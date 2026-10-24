@@ -345,16 +345,16 @@ void mach_irqs_enable(void) {
 void mach_irq_enable(uint32_t irq) {
   if (irq >= 32) {
     /* SPI -> group 1 (served by ICC_IAR1_EL1), then enable */
-    uintptr_t grp = gicd_base + GICD_IGROUPR + (irq / 32) * 4;
+    uintptr_t grp = gicd_base + GICD_IGROUPR + ((uintptr_t)irq / 32) * 4;
     hal_write32(grp, hal_read32(grp) | (1u << (irq % 32)));
-    uintptr_t en = gicd_base + GICD_ISENABLER + (irq / 32) * 4;
+    uintptr_t en = gicd_base + GICD_ISENABLER + ((uintptr_t)irq / 32) * 4;
     hal_write32(en, 1u << (irq % 32));
   } else {
     /* SGI/PPI -> group 1 + enable via redistributor SGI_base frame */
     uintptr_t sgi = gicr_base + GICR_SGI_OFFSET;
-    uintptr_t grp = sgi + GICR_IGROUPR0 + (irq / 32) * 4;
+    uintptr_t grp = sgi + GICR_IGROUPR0 + ((uintptr_t)irq / 32) * 4;
     hal_write32(grp, hal_read32(grp) | (1u << (irq % 32)));
-    uintptr_t en = sgi + GICR_ISENABLER0 + (irq / 32) * 4;
+    uintptr_t en = sgi + GICR_ISENABLER0 + ((uintptr_t)irq / 32) * 4;
     hal_write32(en, 1u << (irq % 32));
   }
 }

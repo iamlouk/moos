@@ -204,8 +204,8 @@ void mach_irqs_enable(void) {
 /* PLIC, context 1 = hart 0 S-mode (enable stride 0x80, ctx base 0x200000) */
 void mach_irq_enable(uint32_t irq) {
   uintptr_t plic = plic_base;
-  hal_write32(plic + irq * 4, 1); /* priority */
-  uintptr_t en = plic + 0x2080 + (irq / 32) * 4;
+  hal_write32(plic + (uintptr_t)irq * 4, 1); /* priority */
+  uintptr_t en = plic + 0x2080 + ((uintptr_t)irq / 32) * 4;
   hal_write32(en, hal_read32(en) | (1u << (irq % 32)));
 }
 

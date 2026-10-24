@@ -14,6 +14,8 @@
 #define PAGE MACH_PAGE_SIZE
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
 
+/* linker-provided symbol
+ * NOLINTNEXTLINE(bugprone-reserved-identifier) */
 extern char __stack_top[]; /* end of the kernel image (linker.ld) */
 
 struct pg {

@@ -674,7 +674,8 @@ static int cmd_cat(int argc, char **argv) {
     return rc;
 
   struct vfs_file f;
-  if ((rc = vfs_open(path, VFS_O_RDONLY, &f))) {
+  rc = vfs_open(path, VFS_O_RDONLY, &f);
+  if (rc) {
     pr_err("cat: open '%s': %d\n", path, rc);
     return rc;
   }

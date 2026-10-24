@@ -82,6 +82,12 @@ compile-commands:
 	compiledb -n make -B all-aarch64-qemu user-aarch64-qemu \
 	  all-rv64-qemu user-rv64-qemu
 
+# clang-tidy over everything in compile_commands.json (kernel + user)
+TIDY := /opt/homebrew/opt/llvm/bin/clang-tidy
+TIDY_FILES := $(shell python3 -c "import json,os;d=json.load(open('compile_commands.json'));files=[os.path.normpath(os.path.join(e['directory'],e['file'])) for e in d];print(' '.join(sorted(set(f for f in files if not f.endswith('.S')))))")
+tidy: compile-commands
+	$(TIDY) -p . --quiet $(TIDY_FILES)
+
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb
 gdb: build
@@ -122,5 +128,5 @@ clean-all:
 	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
-          run-interactive-aarch64 compile-commands analyze gdb lldb size disasm \
+          run-interactive-aarch64 compile-commands analyze tidy gdb lldb size disasm \
           headers symbols test fmt clean clean-all

@@ -66,7 +66,7 @@ static int t_stat(int argc, char **argv) {
     moosk_puts("stat: need a path\n");
     return 1;
   }
-  struct moosk_stat st;
+  struct moosk_stat st = {0};
   long rc = moosk_stat(argv[2], &st);
   if (rc) {
     moosk_printf("stat: failed: %d\n", rc);

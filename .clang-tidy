@@ -1,0 +1,21 @@
+# moosk clang-tidy config — freestanding C11 kernel + user lib.
+# Tuned to be useful, not noisy: bug-finding and correctness checks,
+# no style-only modernize churn. Run: make tidy
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-signed-bitwise,
+  clang-analyzer-*,
+  -clang-analyzer-core.NonNullParamValidation,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  performance-*,
+  -performance-no-int-to-ptr,
+  misc-unused-*,
+  readability-function-cognitive-complexity
+WarningsAsErrors: ""
+HeaderFilterRegex: "^(kernel|lib)/"
+FormatStyle: file
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: "35"

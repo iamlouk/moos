@@ -48,7 +48,7 @@ static void probe_uart(const struct dtb_node *root) {
 static void probe_mem(const struct dtb_node *root) {
   for (const struct dtb_node *c = root->child; c; c = c->sibling) {
     const struct dtb_prop *dt = dtb_get_prop(c, "device_type");
-    if (!dt || strcmp((const char *)dt->val, "memory"))
+    if (!dt || strcmp((const char *)dt->val, "memory") != 0) /* NOLINT(bugprone-suspicious-string-compare) */
       continue;
     const struct dtb_prop *reg = dtb_get_prop(c, "reg");
     if (reg) {

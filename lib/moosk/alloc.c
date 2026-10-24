@@ -108,7 +108,11 @@ void *moosk_alloc_aligned(size_t n, size_t align) {
   return ptr;
 }
 
-void *malloc(size_t n) { return moosk_alloc_aligned(n, 1); }
+void *malloc(size_t n) {
+  if (!n)
+    return NULL; /* C11: malloc(0) may return NULL */
+  return moosk_alloc_aligned(n, 1);
+}
 
 void free(void *p) {
   if (!p || buddy.state != 1)
@@ -138,6 +142,8 @@ void *calloc(size_t n, size_t m) {
   if (m && n > (size_t)-1 / m)
     return 0;
   size_t tot = n * m;
+  if (!tot)
+    return NULL;
   uint8_t *p = malloc(tot);
   if (p)
     for (size_t i = 0; i < tot; i++)

@@ -35,7 +35,7 @@ static struct mount *find_mount(const char *path, const char **rest) {
   struct mount *best = NULL;
   for (unsigned i = 0; i < nmounts; i++) {
     struct mount *m = &mounts[i];
-    if (strncmp(m->path, path, m->len))
+    if (strncmp(m->path, path, m->len) != 0)
       continue;
     /* deeper mounts must end at a component boundary; "/" (len 1)
      * matches every absolute path */
@@ -112,7 +112,7 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   size_t n = strlen(base);
   if (n + 1 + strlen(name) >= cap)
     return MOOSK_ENAMETOOLONG;
-  memcpy(out, base, n);
+  memcpy(out, base, n); /* NOLINT(bugprone-not-null-terminated-result) terminator comes from the name copy below */
   if (n && out[n - 1] != '/')
     out[n++] = '/';
   memcpy(out + n, name, strlen(name) + 1);

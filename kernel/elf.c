@@ -125,7 +125,8 @@ int elf_run(const char *path, int argc, char **argv) {
 
   struct vfs_file f;
   pr_dbg("ld: open '%s' rc=%d\n", abs, rc);
-  if ((rc = vfs_open(abs, VFS_O_RDONLY, &f)))
+  rc = vfs_open(abs, VFS_O_RDONLY, &f);
+  if (rc)
     return rc;
 
   struct elf64_ehdr eh;

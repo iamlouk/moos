@@ -32,9 +32,9 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 /* ---- system registers ---- */
 #define hal_sysreg_read(name)                                                  \
   ({                                                                           \
-    uint64_t __v;                                                              \
-    __asm__ volatile("mrs %0, " #name : "=r"(__v));                            \
-    __v;                                                                       \
+    uint64_t hal_v_;                                                              \
+    __asm__ volatile("mrs %0, " #name : "=r"(hal_v_));                            \
+    hal_v_;                                                                    \
   })
 #define hal_sysreg_write(name, v)                                              \
   __asm__ volatile("msr " #name ", %0" : : "r"((uint64_t)(v)) : "memory")

@@ -34,8 +34,11 @@ void sh_printf(const char *fmt, ...) {
 #define LINE_MAX 256
 #define MAX_ARGS 16
 
+/* linker-provided symbol table bounds
+ * NOLINTBEGIN(bugprone-reserved-identifier) */
 extern const struct shell_cmd __shell_cmds_start[];
 extern const struct shell_cmd __shell_cmds_end[];
+/* NOLINTEND(bugprone-reserved-identifier) */
 
 static int cmd_hello(int argc, char **argv) {
   (void)argc;
