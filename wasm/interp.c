@@ -2730,16 +2730,21 @@ const char *wasm_trap_name(int trap) {
   }
 }
 
-const wexport *wasm_module_find_export(const wasm_module *m, const char *name) {
-  size_t len = 0;
-  while (name[len])
-    len++;
+const wexport *wasm_module_find_export_n(const wasm_module *m,
+                                         const uint8_t *name, uint32_t len) {
   for (uint32_t i = 0; i < m->nexports; i++) {
     if (m->exports[i].name.len == len &&
         memcmp(m->exports[i].name.ptr, name, len) == 0)
       return &m->exports[i];
   }
   return NULL;
+}
+
+const wexport *wasm_module_find_export(const wasm_module *m, const char *name) {
+  size_t len = 0;
+  while (name[len])
+    len++;
+  return wasm_module_find_export_n(m, (const uint8_t *)name, (uint32_t)len);
 }
 
 /* evaluate a validated const expr to a raw slot value */
@@ -3299,6 +3304,23 @@ static void *walloc_zero(wasm_alloc *al, uint64_t n) {
       memset(p, 0, (size_t)n);
   }
   return p;
+}
+
+/* exported-global access for host tooling (wast get/set actions);
+ * gidx is the module-level global index (imports first) */
+int wasm_instance_get_global(wasm_instance *in, uint32_t gidx, wasm_val *out) {
+  if (gidx >= in->nglobals)
+    return -1;
+  slot_to_val(global_type_of(in->m, gidx), in->globals[gidx], out);
+  return 0;
+}
+
+int wasm_instance_set_global(wasm_instance *in, uint32_t gidx,
+                             const wasm_val *v) {
+  if (gidx >= in->nglobals)
+    return -1;
+  in->globals[gidx] = val_to_slot(global_type_of(in->m, gidx), v);
+  return 0;
 }
 
 int wasm_instance_mem_grow(wasm_instance *in, uint32_t pages) {

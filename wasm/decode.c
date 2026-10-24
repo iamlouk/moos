@@ -118,10 +118,53 @@ int w_skip_bytes(wcur *c, size_t n) {
   return 0;
 }
 
+/* UTF-8 validity per the wasm spec: well-formed sequences only —
+ * no overlong encodings, no surrogate code points, max U+10FFFF.
+ * Every name in the binary must pass this. */
+int w_utf8_valid(const uint8_t *p, uint32_t n) {
+  const uint8_t *end = p + n;
+  while (p < end) {
+    uint8_t b = *p;
+    uint32_t cp, need;
+    if (b < 0x80) { /* ASCII */
+      p++;
+      continue;
+    }
+    if ((b & 0xE0) == 0xC0) { /* 2 bytes: U+0080..U+07FF */
+      cp = b & 0x1F;
+      need = 1;
+    } else if ((b & 0xF0) == 0xE0) { /* 3 bytes: U+0800..U+FFFF */
+      cp = b & 0x0F;
+      need = 2;
+    } else if ((b & 0xF8) == 0xF0) { /* 4 bytes: U+10000..U+10FFFF */
+      cp = b & 0x07;
+      need = 3;
+    } else
+      return 0;
+    if ((uint32_t)(end - p) < need + 1)
+      return 0; /* truncated */
+    for (uint32_t i = 1; i <= need; i++) {
+      if ((p[i] & 0xC0) != 0x80)
+        return 0;
+      cp = (cp << 6) | (p[i] & 0x3F);
+    }
+    if (need == 1 && cp < 0x80)
+      return 0; /* overlong */
+    if (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)))
+      return 0; /* overlong / surrogate */
+    if (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))
+      return 0; /* overlong / out of range */
+    p += need + 1;
+  }
+  return 1;
+}
+
 int w_name(wcur *c, wname *out) {
   uint32_t n;
   if (w_u32(c, &n) || (size_t)(c->end - c->p) < n)
     return -1;
+  if (!w_utf8_valid((const uint8_t *)c->p, n))
+    return -1; /* malformed UTF-8 encoding */
   out->ptr = (const char *)c->p;
   out->len = n;
   c->p += n;

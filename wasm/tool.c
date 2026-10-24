@@ -396,10 +396,51 @@ static int load_instance(const char *id, const char *path, char *err,
   return 0;
 }
 
+/* field names arrive hex-encoded on the protocol (they may contain
+ * spaces, control bytes or NUL); decode into name/name_len */
+static int hexdigit(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+static int hex_to_bytes(const char *hex, uint8_t *out, size_t cap,
+                        uint32_t *out_len) {
+  size_t n = strlen(hex);
+  if (n & 1 || n / 2 > cap)
+    return -1;
+  for (size_t i = 0; i < n; i += 2) {
+    int hi, lo;
+    hi = hexdigit(hex[i]);
+    lo = hexdigit(hex[i + 1]);
+    if (hi < 0 || lo < 0)
+      return -1;
+    out[i / 2] = (uint8_t)((hi << 4) | lo);
+  }
+  *out_len = (uint32_t)(n / 2);
+  return 0;
+}
+
+/* decode a protocol field name: "--" is the EMPTY name (a real
+ * empty hex token would be eaten by tokenization); anything else
+ * must be valid hex */
+static int decode_field(const char *tok, uint8_t *out, size_t cap,
+                        uint32_t *out_len) {
+  if (strcmp(tok, "--") == 0) {
+    *out_len = 0;
+    return 0;
+  }
+  return hex_to_bytes(tok, out, cap, out_len);
+}
+
 /* returns 0 ok, >0 trap code, -1 error */
-static int do_invoke(const char *id, const char *field, wasm_val args[],
-                     uint32_t nargs, wasm_val results[MAXV], uint32_t *nr,
-                     char *err, size_t errsz) {
+static int do_invoke(const char *id, const uint8_t *field, uint32_t field_len,
+                     wasm_val args[], uint32_t nargs, wasm_val results[MAXV],
+                     uint32_t *nr, char *err, size_t errsz) {
   inst_ent *ie = find_inst(id);
   const wexport *e;
   const wfunctype *ft;
@@ -408,9 +449,9 @@ static int do_invoke(const char *id, const char *field, wasm_val args[],
     snprintf(err, errsz, "no instance '%s'", id);
     return -1;
   }
-  e = wasm_module_find_export(ie->mod, field);
+  e = wasm_module_find_export_n(ie->mod, field, field_len);
   if (!e || e->kind != WK_FUNC) {
-    snprintf(err, errsz, "unknown function '%s'", field);
+    snprintf(err, errsz, "unknown function (hex name, %u bytes)", field_len);
     return -1;
   }
   ft = &ie->mod->types[ie->mod->func_types[e->idx]];
@@ -453,13 +494,18 @@ static int cmd_serve(void) {
         printf("ok\n");
     } else if (strcmp(tok[0], "invoke") == 0 && nt >= 4) {
       wasm_val args[MAXV], results[MAXV];
-      uint32_t nargs = 0, nr = 0;
+      uint32_t nargs = 0, nr = 0, field_len;
+      uint8_t field[512];
+      if (decode_field(tok[2], field, sizeof(field), &field_len)) {
+        printf("err bad field hex\n");
+        continue;
+      }
       if (parse_val_list(tok[3], args, &nargs)) {
         printf("err bad arg list\n");
         continue;
       }
-      int r = do_invoke(tok[1], tok[2], args, nargs, results, &nr, err,
-                        sizeof(err));
+      int r = do_invoke(tok[1], field, field_len, args, nargs, results, &nr,
+                        err, sizeof(err));
       if (r == 0) {
         int stopped = 0;
         uint32_t code =
@@ -479,6 +525,60 @@ static int cmd_serve(void) {
       } else {
         printf("err %s\n", err);
       }
+    } else if (strcmp(tok[0], "get") == 0 && nt >= 3) {
+      /* get ID FIELDHEX -> ok TYPE:VAL (exported global) */
+      inst_ent *ie = find_inst(tok[1]);
+      const wexport *e;
+      uint32_t field_len;
+      uint8_t field[512];
+      wasm_val v;
+      if (!ie || decode_field(tok[2], field, sizeof(field), &field_len)) {
+        printf("err bad get\n");
+        continue;
+      }
+      e = wasm_module_find_export_n(ie->mod, field, field_len);
+      if (!e || e->kind != WK_GLOBAL ||
+          wasm_instance_get_global(ie->inst, e->idx, &v)) {
+        printf("err unknown global\n");
+        continue;
+      }
+      fmt_val(vbuf, sizeof(vbuf), &v);
+      printf("ok %s\n", vbuf);
+    } else if (strcmp(tok[0], "set") == 0 && nt >= 4) {
+      /* set ID FIELDHEX TYPE:VALUE -> ok (exported global) */
+      inst_ent *ie = find_inst(tok[1]);
+      const wexport *e;
+      uint32_t field_len;
+      uint8_t field[512];
+      wasm_val v;
+      char vtype[16];
+      if (!ie || decode_field(tok[2], field, sizeof(field), &field_len)) {
+        printf("err bad set\n");
+        continue;
+      }
+      e = wasm_module_find_export_n(ie->mod, field, field_len);
+      if (!e || e->kind != WK_GLOBAL) {
+        printf("err unknown global\n");
+        continue;
+      }
+      {
+        char *colon = strchr(tok[3], ':');
+        if (!colon || (size_t)(colon - tok[3]) >= sizeof(vtype)) {
+          printf("err bad value\n");
+          continue;
+        }
+        memcpy(vtype, tok[3], (size_t)(colon - tok[3]));
+        vtype[colon - tok[3]] = 0;
+        if (parse_val(vtype, colon + 1, &v)) {
+          printf("err bad value\n");
+          continue;
+        }
+      }
+      if (wasm_instance_set_global(ie->inst, e->idx, &v)) {
+        printf("err set failed\n");
+        continue;
+      }
+      printf("ok\n");
     } else if (strcmp(tok[0], "validate") == 0 && nt >= 2) {
       size_t blen;
       uint8_t *buf = read_file(tok[1], &blen);

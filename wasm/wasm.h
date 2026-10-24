@@ -517,6 +517,9 @@ struct wctx {
 
 /* exported funcidx (for wasm_instance_run_by_idx) */
 const wexport *wasm_module_find_export(const wasm_module *m, const char *name);
+/* length-aware form (names may contain NUL bytes) */
+const wexport *wasm_module_find_export_n(const wasm_module *m,
+                                         const uint8_t *name, uint32_t len);
 
 /* ------------------------------------------------------------- instance */
 
@@ -554,6 +557,11 @@ int wasm_instance_run_export(wasm_instance *in, const wexport *e,
                              size_t errsz);
 uint32_t wasm_instance_mem_size(wasm_instance *in); /* bytes */
 /* 0 = ok, -1 = failed (not grown) */
+/* host read/write of a global (module-level gidx, imports first);
+ * for tooling/wast get/set actions */
+int wasm_instance_get_global(wasm_instance *in, uint32_t gidx, wasm_val *out);
+int wasm_instance_set_global(wasm_instance *in, uint32_t gidx,
+                             const wasm_val *v);
 int wasm_instance_mem_grow(wasm_instance *in, uint32_t pages);
 
 /* debug dump of the compiled slot IR of one function (host tool `dump`) */
@@ -601,6 +609,8 @@ int w_u32(wcur *c, uint32_t *out);
 int w_s32(wcur *c, int32_t *out);
 int w_s64(wcur *c, int64_t *out);
 int w_name(wcur *c, wname *out);
+/* 0 = valid UTF-8 (no overlongs, no surrogates, <= U+10FFFF) */
+int w_utf8_valid(const uint8_t *p, uint32_t n);
 int w_skip_bytes(wcur *c, size_t n);
 int w_valtype(wcur *c, uint8_t *out);
 int w_limits(wcur *c, wlimits *out);

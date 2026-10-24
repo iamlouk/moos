@@ -230,9 +230,68 @@ class Runner:
             self.skip_n += 1  # linking/imports beyond func-only
             return True
 
+        # get/set actions: exported-global reads/writes
         if t == "action" and c["action"].get("type") in ("get", "set"):
-            self.skip_n += 1
-            return True
+            a = c["action"]
+            iid = self.resolve(a.get("module"))
+            if iid is None:
+                self.skip_n += 1
+                return True
+            fh = a["field"].encode("utf-8").hex() or "--"
+            if a["type"] == "get":
+                resp = self.tool.req(f"get {iid} {fh}")
+                if resp == "ok" or resp.startswith("ok "):
+                    self.pass_n += 1
+                    return True
+                self.fail(line, "get", f"{a['field']}: {resp}")
+                return False
+            v = arg_str(a.get("args", []))
+            if v == "-":
+                resp = self.tool.req(f"set {iid} {fh}")
+            else:  # single value: type:value
+                resp = self.tool.req(f"set {iid} {fh} {v}")
+            if resp == "ok":
+                self.pass_n += 1
+                return True
+            self.fail(line, "set", f"{a['field']} = {v}: {resp}")
+            return False
+
+        if t in ("assert_return", "assert_trap", "assert_exhaustion",
+                 "action") and c["action"].get("type") in ("get", "set"):
+            # assert_return of a get: compare the global's value; a set
+            # returns no values
+            a = c["action"]
+            iid = self.resolve(a.get("module"))
+            if iid is None:
+                self.skip_n += 1
+                return True
+            fh = a["field"].encode("utf-8").hex() or "--"
+            if a["type"] == "get":
+                resp = self.tool.req(f"get {iid} {fh}")
+                if not (resp == "ok" or resp.startswith("ok ")):
+                    self.fail(line, t, f"get {a['field']}: {resp}")
+                    return False
+                got = parse_got(resp.split()[1:])
+                exp = c.get("expected", [])
+                if len(got) != len(exp):
+                    self.fail(line, t, f"get {a['field']}: arity mismatch")
+                    return False
+                for e, g in zip(exp, got):
+                    if not match_one(e, g):
+                        self.fail(line, t, f"get {a['field']}: got "
+                                  f"{g[0]}:{g[1]}, want {e}")
+                        return False
+                self.pass_n += 1
+                return True
+            # set
+            v = arg_str(a.get("args", []))
+            resp = (self.tool.req(f"set {iid} {fh}") if v == "-" else
+                    self.tool.req(f"set {iid} {fh} {v}"))
+            if resp == "ok" and not c.get("expected"):
+                self.pass_n += 1
+                return True
+            self.fail(line, t, f"set {a['field']} = {v}: {resp}")
+            return False
 
         if t in ("action", "assert_return", "assert_trap",
                  "assert_exhaustion"):
@@ -241,9 +300,12 @@ class Runner:
             if iid is None:
                 self.skip_n += 1
                 return True
+            # field names are hex-encoded on the wire (they may
+            # contain spaces/control bytes/NUL)
             field = a["field"]
+            fh = field.encode("utf-8").hex() or "--"
             args = arg_str(a.get("args", []))
-            resp = self.tool.req(f"invoke {iid} {field} {args}")
+            resp = self.tool.req(f"invoke {iid} {fh} {args}")
 
             if t == "action":
                 if resp == "ok" or resp.startswith("ok") or \
