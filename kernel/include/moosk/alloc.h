@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "moosk/attrs.h"
+
 /* provider hook: returns the backing arena, NULL if none */
 struct moosk_arena {
   void *base;
@@ -26,8 +28,10 @@ void moosk_alloc_init(void *base, size_t size);
 /* buddy malloc: blocks are pow2 sized; allocations carry a small
  * header. moosk_alloc_aligned additionally guarantees alignment
  * (pow2) by rounding the block order up. */
-void *malloc(size_t n);
-void free(void *p);
-void *moosk_alloc_aligned(size_t n, size_t align);
+void *malloc(size_t n) MOOSK_MALLOC;
+void free(void *p) MOOSK_TAKES(1);
+void *moosk_alloc_aligned(size_t n, size_t align) MOOSK_MALLOC;
+/* zeroing malloc: n*m bytes, NULL on overflow or OOM */
+void *calloc(size_t n, size_t m) MOOSK_MALLOC;
 
 #endif /* MOOSK_ALLOC_H */

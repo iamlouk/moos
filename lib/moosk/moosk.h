@@ -15,6 +15,11 @@ size_t strnlen(const char *s, size_t max);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
 
+/* fd-1 output helpers */
+void moosk_puts(const char *s);
+void moosk_puti(long v);
+void moosk_printf(const char *fmt, ...);
+
 /* pow-2 buddy allocator (shared kernel/user, see moosk/alloc.h) */
 #include <moosk/alloc.h>
 

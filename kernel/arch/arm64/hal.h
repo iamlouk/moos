@@ -57,4 +57,9 @@ static inline void hal_fence_i(void) {
   __asm__ volatile("dsb sy\n isb" ::: "memory");
 }
 
+/* load/store ordering fence, e.g. before a virtqueue notify */
+static inline void hal_fence_io(void) {
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+
 #endif /* HAL_H */

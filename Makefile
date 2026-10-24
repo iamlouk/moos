@@ -36,7 +36,8 @@ user-%:
 user-build:
 	$(MAKE) -C lib/moosk CC='$(CC)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
 	  BUILD='$(BUILD)'
-	$(MAKE) -C user CC='$(CC)' LD='$(LD)' ARCHFLAGS='$(ARCHFLAGS)' \
+	$(MAKE) -C user CC='$(CC)' LD='$(LD)' ARCH='$(ARCH)' \
+	  ARCHFLAGS='$(ARCHFLAGS)' \
 	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)'
 
 build:
@@ -54,8 +55,9 @@ dtb-all: $(addprefix dtb-,$(TARGETS))
 dtb-%:
 	$(MAKE) CONFIG=$* dtb
 
+# interactive boot: second shell telnets to localhost:4545 (rv64) / 4546 (arm64)
 run: build
-	$(QEMU) $(QEMUFLAGS)
+	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
 
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb
@@ -80,8 +82,12 @@ build/testenv: $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS))
 envline:
 	@printf '%s|%s|%s|%s\n' '$(ARCH)' '$(QEMU)' '$(QEMUFLAGS)' '$(BUILD)/moos.dtb'
 
-test: build/testenv
+# user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
+test: build/testenv user
 	$(LLVM_BUILD)/bin/llvm-lit -q test/
+
+analyze:
+	$(MAKE) -C kernel analyze $(KERNELARGS)
 
 fmt:
 	find kernel \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(LLVM_BINDIR)/clang-format -i
@@ -90,6 +96,6 @@ clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
 clean-all:
-	rm -rf $(CURDIR)/build
+	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
 
 .PHONY: all user build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all

@@ -1,8 +1,7 @@
 /* moosk syscall interface — arch-independent guest app API.
  *
- * write(fd, buf, len) returns len on success, negative error code on
- * failure. exit() never returns. All errors are return codes; there is
- * no errno-style global state in moos.
+ * All errors are negative return codes (linux-ish errno values); there
+ * is no errno-style global state in moos.
  */
 #ifndef MOOSK_SYSCALL_H
 #define MOOSK_SYSCALL_H
@@ -13,29 +12,61 @@
 /* syscall numbers, shared across all moos arches */
 #define MOOSK_SYS_WRITE 1
 #define MOOSK_SYS_EXIT 2
+#define MOOSK_SYS_READ 3
+#define MOOSK_SYS_OPEN 4
+#define MOOSK_SYS_CLOSE 5
+#define MOOSK_SYS_MKDIR 6
+#define MOOSK_SYS_MMAP 7
+#define MOOSK_SYS_CHDIR 8
+#define MOOSK_SYS_GETCWD 9
+#define MOOSK_SYS_FSTAT 10
+#define MOOSK_SYS_STAT 11
+
+/* open(2)-ish flags (linux values, 9P2000.L compatible) */
+#define MOOSK_O_RDONLY 0
+#define MOOSK_O_WRONLY 1
+#define MOOSK_O_RDWR 2
+#define MOOSK_O_CREAT 0100
+#define MOOSK_O_DIRECTORY 0200000
+
+/* mmap: anonymous only for now; the kernel picks the address */
+#define MOOSK_PROT_READ 0x1
+#define MOOSK_PROT_WRITE 0x2
+#define MOOSK_MAP_ANON 0x20
+
+struct moosk_stat {
+  uint64_t size;
+  uint32_t mode; /* unix-ish bits; 0x4000 = directory */
+};
+#define MOOSK_S_IFDIR 0040000
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #if defined(__riscv)
-static inline long moosk_syscall3(long n, long a, long b, long c) {
+static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
   register long a0 __asm__("a0") = a;
   register long a1 __asm__("a1") = b;
   register long a2 __asm__("a2") = c;
+  register long a3 __asm__("a3") = d;
   register long a7 __asm__("a7") = n;
-  __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
+  __asm__ volatile("ecall"
+                   : "+r"(a0)
+                   : "r"(a1), "r"(a2), "r"(a3), "r"(a7)
+                   : "memory");
   return a0;
 }
 #elif defined(__aarch64__)
-static inline long moosk_syscall3(long n, long a, long b, long c) {
+static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
   register long x0 __asm__("x0") = a;
   register long x1 __asm__("x1") = b;
   register long x2 __asm__("x2") = c;
+  register long x3 __asm__("x3") = d;
   register long x8 __asm__("x8") = n;
   __asm__ volatile("svc #0"
                    : "+r"(x0)
-                   : "r"(x1), "r"(x2), "r"(x8)
+                   : "r"(x1), "r"(x2), "r"(x3), "r"(x8)
                    : "memory", "cc");
   return x0;
 }
@@ -47,12 +78,54 @@ static inline long moosk_syscall3(long n, long a, long b, long c) {
 }
 #endif
 
+/* ---- wrappers ---- */
+
 static inline long moosk_write(long fd, const void *buf, size_t len) {
-  return moosk_syscall3(MOOSK_SYS_WRITE, fd, (long)(uintptr_t)buf, (long)len);
+  return moosk_syscall4(MOOSK_SYS_WRITE, fd, (long)(uintptr_t)buf, (long)len,
+                        0);
 }
 
-static inline void moosk_exit(void) {
-  moosk_syscall3(MOOSK_SYS_EXIT, 0, 0, 0);
+static inline long moosk_read(long fd, void *buf, size_t len) {
+  return moosk_syscall4(MOOSK_SYS_READ, fd, (long)(uintptr_t)buf, (long)len, 0);
+}
+
+static inline long moosk_open(const char *path, long flags) {
+  return moosk_syscall4(MOOSK_SYS_OPEN, (long)(uintptr_t)path, flags, 0, 0);
+}
+
+static inline long moosk_close(long fd) {
+  return moosk_syscall4(MOOSK_SYS_CLOSE, fd, 0, 0, 0);
+}
+
+static inline long moosk_mkdir(const char *path) {
+  return moosk_syscall4(MOOSK_SYS_MKDIR, (long)(uintptr_t)path, 0, 0, 0);
+}
+
+static inline void *moosk_mmap(void *addr, size_t len, long prot, long flags) {
+  return (void *)moosk_syscall4(MOOSK_SYS_MMAP, (long)(uintptr_t)addr,
+                                (long)len, prot, flags);
+}
+
+static inline long moosk_chdir(const char *path) {
+  return moosk_syscall4(MOOSK_SYS_CHDIR, (long)(uintptr_t)path, 0, 0, 0);
+}
+
+static inline long moosk_getcwd(char *buf, size_t len) {
+  return moosk_syscall4(MOOSK_SYS_GETCWD, (long)(uintptr_t)buf, (long)len, 0,
+                        0);
+}
+
+static inline long moosk_fstat(long fd, struct moosk_stat *st) {
+  return moosk_syscall4(MOOSK_SYS_FSTAT, fd, (long)(uintptr_t)st, 0, 0);
+}
+
+static inline long moosk_stat(const char *path, struct moosk_stat *st) {
+  return moosk_syscall4(MOOSK_SYS_STAT, (long)(uintptr_t)path,
+                        (long)(uintptr_t)st, 0, 0);
+}
+
+static inline void moosk_exit(long code) {
+  moosk_syscall4(MOOSK_SYS_EXIT, code, 0, 0, 0);
   __builtin_unreachable();
 }
 

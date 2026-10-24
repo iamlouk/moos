@@ -1,4 +1,4 @@
-/* Minimal preemptive round-robin scheduler: static task pool, kernel
+/* Minimal preemptive round-robin scheduler: heap-allocated tasks, kernel
  * tasks, wait queues, tick-based preemption. */
 #ifndef SCHED_H
 #define SCHED_H
@@ -7,6 +7,11 @@
 #include <stdint.h>
 
 struct task;
+struct console; /* fwd: console.h includes us */
+
+/* Interactive console of the current task (its shell), for sh_printf. */
+struct console *sched_con(void);
+void sched_set_con(struct console *con);
 
 /* Block queue: tasks sleeping on an event (uart rx, virtio, ...).
  * Zero-initialized = empty. */
@@ -16,6 +21,9 @@ struct waitq {
 
 void sched_init(void);
 int task_create(const char *name, void (*fn)(void *), void *arg);
+int task_create_user(const char *name, void *aspace, uintptr_t entry,
+                     uintptr_t usp, int argc, char **argv);
+void sched_task_exit(int code) __attribute__((noreturn));
 void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w. Call with irqs disabled; returns with irqs
@@ -37,5 +45,9 @@ void sched_trap_end(void);
 bool sched_in_trap(void);
 bool sched_started(void);
 struct task *sched_current(void);
+void *sched_aspace(void); /* current task's user tables, NULL = kernel */
+void *sched_ctx(void);    /* per-task private context (syscall fs) */
+void sched_set_ctx(void *ctx);
+const char *sched_init_cwd(void); /* cwd this task was spawned with */
 
 #endif /* SCHED_H */

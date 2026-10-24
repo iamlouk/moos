@@ -5,24 +5,30 @@
  */
 #include <stdint.h>
 
+#include "console.h"
 #include "hal.h"
 #include "mach.h"
+#include "moosk/alloc.h"
 #include "printk.h"
 #include "sched.h"
 #include "shell.h"
+#include "syscall.h"
 #include "util.h"
+#include "vfs.h"
 
-#define NTASKS 8
 #define STACK_K 16
+#define STACK_SIZE (STACK_K * 1024)
+/* buddy header (16 B) stays below the block: usable = STACK_SIZE - 16 */
+#define STACK_USABLE (STACK_SIZE - 16)
 #define TICK_MS 10
+#define TRAPFRAME_MAX 288 /* biggest arch trapframe + alignment */
 
 enum tstate {
-  T_FREE,
   T_READY,
   T_RUNNING,
   T_WAIT,
   T_SLEEP,
-  T_DEAD,
+  T_DEAD, /* on the graveyard list, reaped by the next runner */
 };
 
 struct task {
@@ -31,26 +37,46 @@ struct task {
   void *arg;
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
-  uint32_t trap_depth; /* traps pending in THIS task's context */
+  uint32_t trap_depth;     /* traps pending in THIS task's context */
+  struct console *con;     /* interactive console (shell tasks) */
+  void *aspace;            /* user page tables; NULL = kernel map */
+  void *userframe;         /* first-entry trapframe (user tasks) */
+  void *ctx;               /* per-task private data (syscall fs ctx) */
+  char init_cwd[VFS_PATH]; /* cwd inherited by spawned tasks */
+  uint8_t *stack;          /* heap block of STACK_SIZE */
   enum tstate state;
-  struct waitq *wq;  /* set while T_WAIT */
-  struct task *next; /* ready / wq / sleeper list link */
-  uint8_t stack[STACK_K * 1024] __attribute__((aligned(16)));
+  struct waitq *wq;     /* set while T_WAIT */
+  struct task *next;    /* ready / wq / sleeper / dead list link */
+  struct task *allnext; /* all-tasks list link */
 };
 
-static struct task tasks[NTASKS];
+static struct task *tasks_all;      /* every live task, creation order */
+static struct task *tasks_all_tail; /* append end of tasks_all */
+static struct task *dead;  /* exited; memory freed by the next runner */
 static struct task *ready; /* runnable, idle always last */
 static struct task *sleepers;
 static struct task *current_task; /* TODO(SMP): per-cpu */
 static struct task *idle_task;    /* TODO(SMP): one per cpu */
+/* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
+ * it against sscratch so U-mode traps run on the kernel stack; the
+ * sret paths and every task_switch re-arm it. */
+void *sched_kstack_top;
 static uint64_t ticks;
 static bool started;
 static void *boot_sp;
 
-/* arch switch frame build/switch, see arch/$(ARCH)/switch.S */
+/* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
+ * task_switch saves the outgoing context on the outgoing stack while
+ * its aspace is still active, THEN switches to the incoming root table,
+ * THEN loads the incoming context — the incoming stack may be a user
+ * stack mapped only in the incoming aspace. */
 void *task_sp_init(void *stack_top, void *entry);
-void task_switch(void **old_sp, void *new_sp);
+void task_switch(void **old_sp, void *new_sp, uintptr_t new_root,
+                 void *new_kstack_top);
 void task_trampoline(void);
+void mach_user_ret(struct trapframe *tf) __attribute__((noreturn));
+void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+                       unsigned long a0, unsigned long a1);
 
 /* ---- ready list ---- */
 
@@ -78,21 +104,41 @@ static struct task *ready_pop_head(void) {
 
 /* ---- task lifecycle ---- */
 
-int task_create(const char *name, void (*fn)(void *), void *arg) {
-  for (struct task *t = tasks; t < tasks + NTASKS; t++) {
-    if (t->state != T_FREE && t->state != T_DEAD)
-      continue;
-    t->name = name;
-    t->fn = fn;
-    t->arg = arg;
-    t->wq = NULL;
-    t->wake_tick = 0;
-    t->state = T_READY;
-    t->sp = task_sp_init(t->stack + sizeof(t->stack), task_trampoline);
-    ready_push_tail(t);
-    return 0;
+/* heap-allocated task with its own stack block; NULL if OOM */
+static struct task *task_new(const char *name) {
+  struct task *t = calloc(1, sizeof(*t));
+  if (!t)
+    return NULL;
+  t->stack = moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
+  if (!t->stack) {
+    free(t);
+    return NULL;
   }
-  return -1;
+  t->name = name;
+  t->allnext = NULL;
+  if (tasks_all_tail)
+    tasks_all_tail->allnext = t;
+  else
+    tasks_all = t;
+  tasks_all_tail = t;
+  return t;
+}
+
+/* make a fresh task runnable from its trampoline */
+static void task_start(struct task *t, void (*fn)(void *), void *arg) {
+  t->fn = fn;
+  t->arg = arg;
+  t->state = T_READY;
+  t->sp = task_sp_init(t->stack + STACK_USABLE, task_trampoline);
+  ready_push_tail(t);
+}
+
+int task_create(const char *name, void (*fn)(void *), void *arg) {
+  struct task *t = task_new(name);
+  if (!t)
+    return -12; /* -ENOMEM */
+  task_start(t, fn, arg);
+  return 0;
 }
 
 /* irqs must be off; never returns for dying tasks */
@@ -101,8 +147,28 @@ static void switch_away(void) {
   struct task *next = ready_pop_head(); /* idle keeps this non-NULL */
   current_task = next;
   next->state = T_RUNNING;
-  task_switch(&prev->sp, next->sp);
+  sched_kstack_top = next->stack + STACK_USABLE;
+  task_switch(&prev->sp, next->sp, mach_aspace_root(next->aspace),
+              sched_kstack_top);
   /* back in prev; whoever switched into us set current_task = prev */
+}
+
+/* dead tasks run on their own stacks, so they cannot free themselves:
+ * they go on the graveyard list and the next runner reaps them. */
+static void task_die(void) {
+  current_task->state = T_DEAD; /* never resumes */
+  current_task->next = dead;
+  dead = current_task;
+  switch_away();
+}
+
+/* current task ends (syscall exit / user fault kill); never resumes */
+void sched_task_exit(int code) __attribute__((noreturn));
+void sched_task_exit(int code) {
+  (void)code; /* TODO: exit code collection (waitpid-ish) */
+  hal_irq_disable();
+  task_die();
+  __builtin_unreachable();
 }
 
 /* first entry of a fresh task: current_task is us */
@@ -110,23 +176,78 @@ void task_trampoline(void) {
   hal_irq_enable();
   current_task->fn(current_task->arg);
   hal_irq_disable();
-  current_task->state = T_DEAD; /* slot reusable, we never resume */
-  switch_away();
+  task_die();
   __builtin_unreachable();
+}
+
+/* free graveyard memory; must run in ANOTHER task's context */
+static void reap_dead(void) {
+  while (dead) {
+    struct task *t = dead;
+    dead = t->next;
+    t->next = NULL;
+    if (tasks_all == t) {
+      tasks_all = t->allnext;
+      if (tasks_all_tail == t)
+        tasks_all_tail = NULL;
+    } else {
+      struct task *p = tasks_all;
+      while (p->allnext != t)
+        p = p->allnext;
+      p->allnext = t->allnext;
+      if (tasks_all_tail == t)
+        tasks_all_tail = p;
+    }
+    free(t->stack);
+    free(t);
+  }
+}
+
+/* user task first entry: the switch frame sits right below userframe */
+static void user_trampoline(void *arg) {
+  (void)arg;
+  hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
+  mach_user_ret(current_task->userframe);
+  __builtin_unreachable();
+}
+
+int task_create_user(const char *name, void *aspace, uintptr_t entry,
+                     uintptr_t usp, int argc, char **argv) {
+  struct task *t = task_new(name);
+  if (!t)
+    return -12; /* -ENOMEM */
+  t->aspace = aspace;
+  /* the spawned task inherits the spawning task's cwd (unix style) */
+  const char *cwd = task_cwd();
+  size_t n = strlen(cwd);
+  if (n >= VFS_PATH)
+    n = VFS_PATH - 1;
+  memcpy(t->init_cwd, cwd, n);
+  t->init_cwd[n] = 0;
+  t->fn = user_trampoline;
+  t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
+  mach_user_tf_init(t->userframe, entry, usp, argc, (unsigned long)argv);
+  t->state = T_READY;
+  t->sp = task_sp_init(t->userframe, user_trampoline);
+  ready_push_tail(t);
+  return 0;
 }
 
 static void idle(void *arg) {
   (void)arg;
   for (;;) {
+    /* reaping happens in sched_yield/sched_tick (irqs off): reaping
+     * here with irqs on would race the tick's own reap_dead */
     hal_idle(); /* any irq; woken tasks get picked up below */
     sched_yield();
   }
 }
 
 void sched_init(void) {
-  if (task_create("idle0", idle, NULL))
-    panic("sched: no task slot for idle\n");
-  idle_task = &tasks[0];
+  idle_task = task_new("idle0");
+  if (!idle_task)
+    panic("sched: no memory for idle\n");
+  task_start(idle_task, idle, NULL);
 }
 
 static uint64_t tick_delta(void) {
@@ -140,7 +261,10 @@ void sched_run(void) {
   hal_irq_disable();
   current_task = ready_pop_head();
   current_task->state = T_RUNNING;
-  task_switch(&boot_sp, current_task->sp); /* boot context retired */
+  sched_kstack_top = current_task->stack + STACK_USABLE;
+  task_switch(&boot_sp, current_task->sp,
+              mach_aspace_root(current_task->aspace),
+              sched_kstack_top); /* boot context retired */
   __builtin_unreachable();
 }
 
@@ -181,6 +305,7 @@ void sched_sleep_ms(uint32_t ms) {
 
 void sched_yield(void) {
   hal_irq_disable();
+  reap_dead();
   struct task *prev = current_task;
   prev->state = T_READY;
   ready_push_tail(prev);
@@ -188,7 +313,9 @@ void sched_yield(void) {
   if (next != prev) {
     current_task = next;
     next->state = T_RUNNING;
-    task_switch(&prev->sp, next->sp);
+    sched_kstack_top = next->stack + STACK_USABLE;
+    task_switch(&prev->sp, next->sp, mach_aspace_root(next->aspace),
+                sched_kstack_top);
   } else {
     current_task = prev;
     prev->state = T_RUNNING;
@@ -201,6 +328,7 @@ void sched_yield(void) {
 void sched_tick(void) {
   ticks++;
   mach_timer_arm(tick_delta()); /* one-shot re-arm first */
+  reap_dead();
 
   struct task **pp = &sleepers;
   while (*pp) {
@@ -227,7 +355,9 @@ void sched_tick(void) {
   }
   current_task = next;
   next->state = T_RUNNING;
-  task_switch(&prev->sp, next->sp); /* trap epilogue resumes prev later */
+  sched_kstack_top = next->stack + STACK_USABLE;
+  task_switch(&prev->sp, next->sp, /* trap epilogue resumes prev later */
+              mach_aspace_root(next->aspace), sched_kstack_top);
 }
 
 /* ---- introspection ---- */
@@ -257,6 +387,32 @@ bool sched_in_trap(void) {
 bool sched_started(void) { return started; }
 struct task *sched_current(void) { return current_task; }
 
+void *sched_aspace(void) { return current_task ? current_task->aspace : NULL; }
+
+/* per-task private context (syscall fs state); NULL until first use */
+void *sched_ctx(void) { return current_task ? current_task->ctx : NULL; }
+
+void sched_set_ctx(void *ctx) {
+  if (current_task)
+    current_task->ctx = ctx;
+}
+
+/* cwd this task was spawned with: fs_init seeds a fresh context */
+const char *sched_init_cwd(void) {
+  return (current_task && current_task->init_cwd[0]) ? current_task->init_cwd
+                                                     : "/";
+}
+
+struct console *sched_con(void) {
+  return (current_task && current_task->con) ? current_task->con
+                                             : console_boot();
+}
+
+void sched_set_con(struct console *con) {
+  if (current_task)
+    current_task->con = con;
+}
+
 static const char *state_name(enum tstate s) {
   switch (s) {
   case T_READY:
@@ -277,9 +433,8 @@ static const char *state_name(enum tstate s) {
 static int cmd_ps(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  for (struct task *t = tasks; t < tasks + NTASKS; t++)
-    if (t->state != T_FREE)
-      printk("ps: %s %s\n", t->name, state_name(t->state));
+  for (struct task *t = tasks_all; t; t = t->allnext)
+    sh_printf("ps: %s %s\n", t->name, state_name(t->state));
   return 0;
 }
 SHELL_CMD("ps", "list tasks", cmd_ps);

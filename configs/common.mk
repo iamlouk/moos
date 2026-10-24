@@ -14,7 +14,7 @@ NM      := $(LLVM_BINDIR)/llvm-nm
 STRIP   := $(LLVM_BINDIR)/llvm-strip
 LLDB    := $(LLVM_BINDIR)/lldb
 
-MOOSK_DEBUG ?= 1
+MOOSK_DEBUG ?= 0
 
 LLVM_BUILD ?= ../llvm-project/build/rel+deb
 LINUX      ?= ../linux

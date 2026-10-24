@@ -4,7 +4,36 @@
 
 #include <stdint.h>
 
+#define VIRTIO_DEVID_CONSOLE 3
 #define VIRTIO_DEVID_9P 9
+
+/* register offsets (see qemu include/standard-headers/linux/virtio_mmio.h) */
+enum {
+  VMM_MAGIC = 0x000,
+  VMM_VERSION = 0x004,
+  VMM_DEVID = 0x008,
+  VMM_VENDORID = 0x00c,
+  VMM_DEVFEAT = 0x010,    /* R, selected by DEVFEATSEL */
+  VMM_DEVFEATSEL = 0x014, /* W */
+  VMM_DRVFEAT = 0x020,    /* W, selected by DRVFEATSEL */
+  VMM_DRVFEATSEL = 0x024, /* W */
+  VMM_QSEL = 0x030,       /* W */
+  VMM_QNUMMAX = 0x034,    /* R */
+  VMM_QNUM = 0x038,       /* W */
+  VMM_QREADY = 0x044,     /* RW */
+  VMM_QNOTIFY = 0x050,    /* W */
+  VMM_INTSTATUS = 0x060,  /* R */
+  VMM_INTACK = 0x064,     /* W */
+  VMM_STATUS = 0x070,     /* RW */
+  VMM_QDESC = 0x080,      /* W, 64-bit in two halves */
+  VMM_QAVAIL = 0x090,
+  VMM_QUSED = 0x0a0,
+  VMM_CONFIG = 0x100,
+};
+
+/* split virtqueue descriptor flags */
+#define VQ_DESC_F_NEXT 0x1u
+#define VQ_DESC_F_WRITE 0x2u
 
 #define VIRTIO_S_ACKNOWLEDGE 0x01u
 #define VIRTIO_S_DRIVER 0x02u

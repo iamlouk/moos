@@ -1,0 +1,322 @@
+/* Kernel syscall layer: per-task fd table + cwd, dispatch, task exit.
+ * User pointers are dereferenced directly — syscall handlers run with
+ * the task's address space active, and the kernel map is shared into
+ * every task space. */
+#include <stdint.h>
+
+#include "console.h"
+#include "mach.h"
+#include "mm.h"
+#include "moosk/alloc.h"
+#include "moosk/syscall.h"
+#include "printk.h"
+#include "sched.h"
+#include "syscall.h"
+#include "util.h"
+#include "vfs.h"
+
+/* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
+ * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */
+#define USTACK_TOP 0x60000000UL
+#define USTACK_PAGES 4
+#define MMAP_BASE 0x70000000UL
+#define MMAP_MAX 0x10000000UL
+
+struct ufd {
+  bool inuse;
+  struct vfs_file f;
+  uint64_t pos;
+};
+
+struct task_fs {
+  struct ufd fd[VFS_NOFILE];
+  char cwd[VFS_PATH];
+  uintptr_t mmap_top;
+};
+
+/* per-task fs context, lazily heap-allocated: inherited cwd, no fds */
+static struct task_fs *fs_init(void) {
+  struct task_fs *fs = sched_ctx();
+  if (fs)
+    return fs;
+  fs = calloc(1, sizeof(*fs));
+  if (!fs)
+    return NULL;
+  const char *cwd = sched_init_cwd();
+  size_t n = strlen(cwd);
+  if (n >= sizeof(fs->cwd))
+    n = sizeof(fs->cwd) - 1;
+  memcpy(fs->cwd, cwd, n);
+  fs->cwd[n] = 0;
+  fs->mmap_top = MMAP_BASE;
+  sched_set_ctx(fs);
+  return fs;
+}
+
+int task_path(char *out, size_t cap, const char *name) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22; /* boot ctx: no cwd */
+  return vfs_path_join(out, cap, fs->cwd, name);
+}
+
+/* ---- fd helpers ---- */
+
+static long fd_alloc(struct task_fs *fs) {
+  /* 0-2 are the implicit console stdio (sys_read/write), never hand
+   * them out: a file on fd 0 would shadow stdin and read() would
+   * block on the console instead of the file */
+  for (long i = 3; i < VFS_NOFILE; i++)
+    if (!fs->fd[i].inuse) {
+      fs->fd[i].inuse = true;
+      fs->fd[i].pos = 0;
+      return i;
+    }
+  return -24; /* -EMFILE */
+}
+
+static struct ufd *fd_get(struct task_fs *fs, long fd) {
+  if (fd < 0 || fd >= VFS_NOFILE || !fs->fd[fd].inuse)
+    return NULL;
+  return &fs->fd[fd];
+}
+
+/* ---- individual syscalls (a0..a3), negative errno on error ---- */
+
+static long sys_write(long fd, const char *buf, size_t len) {
+  if (fd >= 0 && fd <= 2) { /* console */
+    for (size_t i = 0; i < len; i++)
+      console_putc(buf[i]);
+    return (long)len;
+  }
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return -9; /* -EBADF */
+  long n = vfs_write(&ufd->f, buf, len, ufd->pos);
+  if (n > 0)
+    ufd->pos += (uint64_t)n;
+  return n;
+}
+
+static long sys_read(long fd, char *buf, size_t len) {
+  if (fd == 0) { /* console stdin */
+    for (size_t i = 0; i < len; i++)
+      buf[i] = (char)console_getc();
+    return (long)len;
+  }
+  if (fd == 1 || fd == 2)
+    return -9; /* -EBADF: write-only */
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return -9;
+  long n = vfs_read(&ufd->f, buf, len, ufd->pos);
+  if (n > 0)
+    ufd->pos += (uint64_t)n;
+  return n;
+}
+
+static long sys_open(const char *path, long flags) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22;
+  char abs[VFS_PATH];
+  int rc = task_path(abs, sizeof(abs), path);
+  if (rc)
+    return rc;
+
+  long fd = fd_alloc(fs);
+  if (fd < 0)
+    return fd;
+  rc = vfs_open(abs, (uint32_t)flags, &fs->fd[fd].f);
+  if (rc) {
+    fs->fd[fd].inuse = false;
+    return rc;
+  }
+  return fd;
+}
+
+static long sys_close(long fd) {
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return -9;
+  int rc = vfs_close(&ufd->f);
+  ufd->inuse = false;
+  return rc;
+}
+
+static long sys_mkdir(const char *path) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22;
+  char abs[VFS_PATH];
+  int rc = task_path(abs, sizeof(abs), path);
+  if (rc)
+    return rc;
+  return vfs_mkdir(abs);
+}
+
+/* anonymous mmap: kernel-picked address, eager zero pages */
+static long sys_mmap(long addr, long len, long prot, long flags) {
+  (void)addr; /* hint ignored for now; the kernel picks */
+  if (!(flags & MOOSK_MAP_ANON))
+    return -22; /* -EINVAL: file-backed later */
+  if (len <= 0 || len > (long)MMAP_MAX)
+    return -12;
+  if ((prot & ~(MOOSK_PROT_READ | MOOSK_PROT_WRITE)))
+    return -22;
+
+  struct task_fs *fs = fs_init();
+  void *aspace = sched_aspace();
+  if (!fs || !aspace)
+    return -9; /* no user address space (kernel task) */
+
+  size_t npages = ((size_t)len + 0xfff) >> 12;
+  /* pow2 sizes land pow2-aligned so the buddy arena can use them */
+  uintptr_t base = fs->mmap_top;
+  if (!(len & (len - 1)))
+    base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
+  if (base + npages * 0x1000 > MMAP_BASE + MMAP_MAX)
+    return -12;
+
+  for (size_t i = 0; i < npages; i++) {
+    void *page = mm_page_alloc();
+    if (!page)
+      return -12;
+    memset(page, 0, 0x1000);
+    int rc = mach_aspace_map(aspace, base + i * 0x1000, (uintptr_t)page);
+    if (rc) {
+      mm_page_free(page);
+      return rc;
+    }
+  }
+  fs->mmap_top = base + npages * 0x1000;
+  return (long)base;
+}
+
+int task_chdir(const char *path) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22;
+  char abs[VFS_PATH];
+  int rc = vfs_path_join(abs, sizeof(abs), fs->cwd, path);
+  if (rc)
+    return rc;
+  memcpy(fs->cwd, abs, strlen(abs) + 1);
+  return 0;
+}
+
+const char *task_cwd(void) {
+  struct task_fs *fs = fs_init();
+  return fs ? fs->cwd : "/";
+}
+
+static long sys_chdir(const char *path) { return task_chdir(path); }
+
+static long sys_getcwd(char *buf, size_t len) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22;
+  size_t n = strlen(fs->cwd);
+  if (n + 1 > len)
+    return -36; /* -ERANGE */
+  memcpy(buf, fs->cwd, n + 1);
+  return (long)n;
+}
+
+static long stat_copy(const struct vfs_stat *st, struct moosk_stat *ust) {
+  if (!ust)
+    return -22;
+  ust->size = st->size;
+  ust->mode = st->mode;
+  return 0;
+}
+
+static long sys_fstat(long fd, struct moosk_stat *ust) {
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return -9;
+  struct vfs_stat st;
+  int rc = vfs_fstat(&ufd->f, &st);
+  if (rc)
+    return rc;
+  return stat_copy(&st, ust);
+}
+
+static long sys_stat(const char *path, struct moosk_stat *ust) {
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return -22;
+  char abs[VFS_PATH];
+  int rc = task_path(abs, sizeof(abs), path);
+  if (rc)
+    return rc;
+  struct vfs_stat st;
+  rc = vfs_stat(abs, &st);
+  if (rc)
+    return rc;
+  return stat_copy(&st, ust);
+}
+
+/* ---- dispatch ---- */
+
+long sys_call(long nr, long a0, long a1, long a2, long a3) {
+  pr_dbg("syscall %ld (%lx %lx %lx %lx)\n", nr, a0, a1, a2, a3);
+  switch (nr) {
+  case MOOSK_SYS_WRITE:
+    return sys_write(a0, (const char *)a1, (size_t)a2);
+  case MOOSK_SYS_EXIT:
+    task_do_exit((int)a0);
+    __builtin_unreachable();
+  case MOOSK_SYS_READ:
+    return sys_read(a0, (char *)a1, (size_t)a2);
+  case MOOSK_SYS_OPEN:
+    return sys_open((const char *)a0, a1);
+  case MOOSK_SYS_CLOSE:
+    return sys_close(a0);
+  case MOOSK_SYS_MKDIR:
+    return sys_mkdir((const char *)a0);
+  case MOOSK_SYS_MMAP:
+    return sys_mmap(a0, a1, a2, a3);
+  case MOOSK_SYS_CHDIR:
+    return sys_chdir((const char *)a0);
+  case MOOSK_SYS_GETCWD:
+    return sys_getcwd((char *)a0, (size_t)a1);
+  case MOOSK_SYS_FSTAT:
+    return sys_fstat(a0, (struct moosk_stat *)a1);
+  case MOOSK_SYS_STAT:
+    return sys_stat((const char *)a0, (struct moosk_stat *)a1);
+  default:
+    pr_err("moosk: unknown syscall %ld\n", nr);
+    return -38; /* -ENOSYS */
+  }
+}
+
+/* ---- task exit / fault kill ---- */
+
+void task_do_exit(int code) {
+  struct task_fs *fs = sched_ctx();
+  if (fs) {
+    for (long i = 0; i < VFS_NOFILE; i++) /* may sleep (9p clunk) */
+      if (fs->fd[i].inuse) {
+        vfs_close(&fs->fd[i].f);
+        fs->fd[i].inuse = false;
+      }
+    sched_set_ctx(NULL);
+    free(fs);
+  }
+  void *aspace = sched_aspace(); /* the task's user tables (may leak-free
+                                  * only after the map is switched off) */
+  if (aspace) {
+    mach_aspace_switch(NULL);
+    mach_aspace_destroy(aspace);
+  }
+  sched_task_exit(code);
+}
+
+/* loader constants (kernel/elf.c) */
+uintptr_t task_ustack_top(void) { return USTACK_TOP; }
+size_t task_ustack_pages(void) { return USTACK_PAGES; }

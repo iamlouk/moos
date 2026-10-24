@@ -1,15 +1,52 @@
 /* S-mode trap entry: big fat save/restore, single hart, no nesting.
  * sepc/sstatus go into the frame too: sched_tick may switch tasks inside
  * the handler, and the deferred sret must not see another trap's stale
- * CSRs (sepc would redirect, cleared SPP would drop us to U-mode). */
+ * CSRs (sepc would redirect, cleared SPP would drop us to U-mode).
+ *
+ * U-mode traps run on the CURRENT task's kernel stack (its top is in
+ * sscratch, maintained by task_switch and the sret paths): the frame
+ * would otherwise land on the user stack, which is unmapped in other
+ * aspaces — switch_away saves the outgoing context at the current sp,
+ * so a blocked or exiting user task would fault. sscratch then holds
+ * the task's kernel stack top whenever we execute in S-mode, and the
+ * user sp whenever we execute in U-mode. tp (x4) is prologue scratch:
+ * moosk has no TLS, tp is unused everywhere. */
     .section .text.trap, "ax"
     .balign 4
     .globl trap_entry
 trap_entry:
+    csrrw   sp, sscratch, sp /* swap sp/sscratch: no scratch reg needed */
+    csrr    tp, sstatus
+    andi    tp, tp, 0x100 /* SSTATUS_SPP: 0 = trapped from U-mode */
+    bnez    tp, 2f
+    addi    sp, sp, -264 /* frame at the top of the kernel stack */
+    sd      x1, 0(sp)
+    csrr    tp, sscratch /* the user sp stashed by the swap */
+    sd      tp, 8(sp)
+    j       3f
+2:  /* S-mode origin: frame on the trapping stack */
+    csrrw   sp, sscratch, sp /* undo the swap */
     addi    sp, sp, -264
     sd      x1, 0(sp)
-    sd      x2, 8(sp)
-    sd      x3, 16(sp)
+    addi    tp, sp, 264 /* the addi clobbered x2 (== sp): record the */
+    sd      tp, 8(sp)   /* TRAPPING sp */
+3:  sd      x3, 16(sp)
+    /* trap-loop guard: a SYNCHRONOUS fault whose epc lies inside the
+     * trap-entry code itself means the handler is faulting (e.g. the
+     * frame prologue storing to a user page without SUM). Panic instead
+     * of looping forever. Interrupts skip the check: they may legally
+     * arrive while handler code runs (mm_lock re-enables irqs so
+     * allocations can sleep). x1/x3 are saved above, free as scratch. */
+    csrr    x1, scause
+    bltz    x1, 1f /* bit 63 set = interrupt: epc-in-handler is legal */
+    csrr    x1, sepc
+    la      x3, trap_entry
+    bltu    x1, x3, 1f
+    la      x3, trap_handlers_end
+    bgeu    x1, x3, 1f
+    la      sp, panic_stack_top /* trapping sp may be unusable */
+    call    trap_loop_panic
+1:
     sd      x4, 24(sp)
     sd      x5, 32(sp)
     sd      x6, 40(sp)
@@ -45,7 +82,6 @@ trap_entry:
     mv      a0, sp
     call    trap_dispatch
     ld      x1, 0(sp)
-    ld      x2, 8(sp)
     ld      x3, 16(sp)
     ld      x4, 24(sp)
     ld      x5, 32(sp)
@@ -74,10 +110,70 @@ trap_entry:
     ld      x28, 216(sp)
     ld      x29, 224(sp)
     ld      x30, 232(sp)
-    ld      t0, 248(sp)
-    csrw    sepc, t0
-    ld      t0, 256(sp)
-    csrw    sstatus, t0
+    ld      t6, 248(sp)
+    csrw    sepc, t6
+    ld      t6, 256(sp)
+    csrw    sstatus, t6
+    la      t6, sched_kstack_top /* in U-mode sscratch must be the task's */
+    ld      t6, 0(t6)          /* kernel stack top again (entry swapped it) */
+    csrw    sscratch, t6
     ld      x31, 240(sp)
-    addi    sp, sp, 264
+    ld      x2, 8(sp) /* trapping sp; LAST: sp leaves the frame */
     sret
+
+/* First entry to U-mode: a0 = trapframe built by the loader.
+ * Same restore sequence as trap_entry, then sret into user. */
+    .globl mach_user_ret
+mach_user_ret:
+    mv      sp, a0
+    ld      x1, 0(sp)
+    ld      x3, 16(sp)
+    ld      x4, 24(sp)
+    ld      x5, 32(sp)
+    ld      x6, 40(sp)
+    ld      x7, 48(sp)
+    ld      x8, 56(sp)
+    ld      x9, 64(sp)
+    ld      x10, 72(sp)
+    ld      x11, 80(sp)
+    ld      x12, 88(sp)
+    ld      x13, 96(sp)
+    ld      x14, 104(sp)
+    ld      x15, 112(sp)
+    ld      x16, 120(sp)
+    ld      x17, 128(sp)
+    ld      x18, 136(sp)
+    ld      x19, 144(sp)
+    ld      x20, 152(sp)
+    ld      x21, 160(sp)
+    ld      x22, 168(sp)
+    ld      x23, 176(sp)
+    ld      x24, 184(sp)
+    ld      x25, 192(sp)
+    ld      x26, 200(sp)
+    ld      x27, 208(sp)
+    ld      x28, 216(sp)
+    ld      x29, 224(sp)
+    ld      x30, 232(sp)
+    ld      t6, 248(sp)
+    csrw    sepc, t6
+    ld      t6, 256(sp)
+    csrw    sstatus, t6
+    la      t6, sched_kstack_top
+    ld      t6, 0(t6)
+    csrw    sscratch, t6 /* U-mode: sscratch = this task's kernel top */
+    ld      x31, 240(sp)
+    ld      x2, 8(sp) /* user sp; LAST: sp leaves the frame */
+    sret
+
+    .globl trap_handlers_end
+trap_handlers_end:
+
+/* dedicated stack for trap_loop_panic: the trapping sp may point at a
+ * user page the S-mode handler cannot store to (the very bug the guard
+ * catches), so the panic path must not reuse it */
+    .section .bss,"aw",@nobits
+    .balign 16
+panic_stack:
+    .skip 4096
+panic_stack_top:

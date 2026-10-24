@@ -1,6 +1,11 @@
-/* Task context switch (arm64): x19-x30 callee-saved.
- * task_switch(&old_sp, new_sp) swaps stacks; task_sp_init builds the
- * fresh-task frame so the first switch "returns" into entry. */
+/* Task context switch (aarch64): callee-saved regs + lr, then the
+ * address space. task_switch(&old_sp, new_sp, new_root): the outgoing
+ * context is saved on the outgoing stack while its aspace is still
+ * active, THEN ttbr0 moves to the incoming root table, THEN the
+ * incoming context is loaded from the incoming stack — the incoming
+ * stack may be a user stack mapped only in the incoming aspace.
+ * task_switch may clobber x0-x17. Frame layout (also task_sp_init):
+ * [0]=x29, [8]=x30, [16..88]=x19..x28, 96 bytes. */
     .text
     .balign 4
     .globl task_switch
@@ -13,6 +18,15 @@ task_switch:
     stp     x19, x20, [sp, #80]
     mov     x17, sp
     str     x17, [x0]
+    /* address space switch: the outgoing stack is still mapped for the
+     * save above, the incoming stack is only mapped in the incoming
+     * aspace, so ttbr0 must move before the load. All aspaces share
+     * ASID 0 for now, so the whole EL1 TLB must go too. */
+    msr     ttbr0_el1, x2
+    dsb     sy
+    tlbi    vmalle1
+    dsb     sy
+    isb
     mov     sp, x1
     ldp     x19, x20, [sp, #80]
     ldp     x21, x22, [sp, #64]

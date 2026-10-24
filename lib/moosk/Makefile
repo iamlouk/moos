@@ -4,12 +4,12 @@ AR     ?= ar
 BUILD  ?= ../build
 ARCHFLAGS ?= --target=riscv64-unknown-elf
 
-CFLAGS := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
+CFLAGS := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -Og -g \
           -I../../kernel/include \
           -ffreestanding -fno-builtin
 
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/alloc.o \
-         $(BUILD)/lib/provider.o
+         $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o
 
 all: $(BUILD)/lib/libmoosk.a
 

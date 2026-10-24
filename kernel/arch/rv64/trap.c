@@ -1,10 +1,19 @@
 #include <stdint.h>
 
 #include "hal.h"
+#include "mach.h"
 #include "printk.h"
 #include "sched.h"
+#include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
+
+/* called from trap_entry's loop guard (trap_entry.S) when a fault's
+ * epc is inside the trap-entry code itself — the handler is faulting */
+void trap_loop_panic(void) {
+  panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx", hal_csr_read(scause),
+        hal_csr_read(sepc), hal_csr_read(stval));
+}
 
 void trap_dispatch(struct trapframe *tf) {
   sched_trap_begin();
@@ -26,7 +35,26 @@ void trap_dispatch(struct trapframe *tf) {
      * interleave with shell output and break tests */
     pr_err("trap: async cause %lu\n", cause);
   } else {
-    pr_err("trap: cause %lu, epc %p, tval %p\n", scause,
+    unsigned long cause = scause & 0xff;
+    if (cause == 8 || cause == 9) { /* ecall from U/S: moosk syscall */
+      tf->sepc += 4;
+      /* regs[n] = x(n+1): a0..a3 = regs[9..12], a7 = regs[16] */
+      long ret =
+          sys_call((long)tf->regs[16], (long)tf->regs[9], (long)tf->regs[10],
+                   (long)tf->regs[11], (long)tf->regs[12]);
+      tf->regs[9] = (unsigned long)ret;
+      sched_trap_end();
+      return;
+    }
+
+    /* faults from U-mode kill the task; kernel faults are kernel bugs */
+    if (!(tf->sstatus & SSTATUS_SPP)) {
+      pr_err("moosk: task '%s' fault: cause %lu, epc 0x%lx, tval 0x%lx\n", "?",
+             cause, tf->sepc, hal_csr_read(stval));
+      task_do_exit(139); /* SIGSEGV-ish */
+    }
+
+    pr_err("trap: cause %lu, epc %p, tval %p\n", cause,
            (void *)hal_csr_read(sepc), (void *)hal_csr_read(stval));
   }
 

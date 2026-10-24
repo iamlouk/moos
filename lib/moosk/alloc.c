@@ -133,3 +133,14 @@ void free(void *p) {
   b->next = buddy.free[o];
   buddy.free[o] = b;
 }
+
+void *calloc(size_t n, size_t m) {
+  if (m && n > (size_t)-1 / m)
+    return 0;
+  size_t tot = n * m;
+  uint8_t *p = malloc(tot);
+  if (p)
+    for (size_t i = 0; i < tot; i++)
+      p[i] = 0;
+  return p;
+}

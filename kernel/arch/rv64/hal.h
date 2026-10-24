@@ -45,6 +45,9 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 
 /* sstatus / sie bits */
 #define SSTATUS_SIE (1UL << 1)
+#define SSTATUS_SPIE (1UL << 5)
+#define SSTATUS_SPP (1UL << 8)
+#define SSTATUS_SUM (1UL << 18)
 #define SIE_SSIE (1UL << 1)
 #define SIE_STIE (1UL << 5)
 #define SIE_SEIE (1UL << 9)
@@ -62,5 +65,10 @@ static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 
 /* full memory + io fence, e.g. after writing code */
 static inline void hal_fence_i(void) { __asm__ volatile("fence iorw, iorw"); }
+
+/* load/store ordering fence, e.g. before a virtqueue notify */
+static inline void hal_fence_io(void) {
+  __asm__ volatile("fence rw, rw" ::: "memory");
+}
 
 #endif /* HAL_H */

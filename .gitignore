@@ -1,5 +1,4 @@
 build/
-*.o
-*.d
-.DS_Store
+test/fixture/bin/
+test/fixture/tmpdir/
 test/.lit_test_times.txt

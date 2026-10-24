@@ -8,6 +8,18 @@
 
 void mach_init(void);
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
+
+/* per-task user address spaces (kernel 1:1 map always shared, S-only) */
+struct trapframe;
+void *mach_aspace_create(void);
+int mach_aspace_map(void *as, uintptr_t va, uintptr_t pa); /* 4 KiB U RWX */
+void mach_aspace_switch(void *as);    /* NULL = kernel root */
+uintptr_t mach_aspace_root(void *as); /* root table ptr for task_switch */
+void mach_aspace_destroy(void *as);
+void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+                       unsigned long a0, unsigned long a1);
+void mach_user_ret(struct trapframe *tf) __attribute__((noreturn));
+
 void mach_irqs_enable(void);
 void mach_irq_enable(uint32_t irq);
 uint32_t mach_irq_claim(void);

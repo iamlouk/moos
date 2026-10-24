@@ -22,19 +22,35 @@ trap_vectors:
     VEC trap_irq      /* 0x280: irq,     cur EL SP1 (kernel)  */
     VEC trap_hang     /* 0x300: fiq,     cur EL SP1            */
     VEC trap_hang     /* 0x380: serror,  cur EL SP1            */
-    VEC trap_hang     /* 0x400: sync,    lower EL (user, M5)   */
-    VEC trap_hang     /* 0x480: irq,     lower EL (user, M5)   */
+    VEC trap_sync     /* 0x400: sync,    lower EL (AArch32, unused) */
+    VEC trap_irq      /* 0x480: irq,     lower EL (user)   */
     VEC trap_hang     /* 0x500: fiq,     lower EL              */
     VEC trap_hang     /* 0x580: serror,  lower EL              */
-    VEC trap_hang     /* 0x600: sync,    64-bit lower EL (user) */
-    VEC trap_hang     /* 0x680: irq,     64-bit lower EL (user, M5) */
+    VEC trap_sync     /* 0x600: sync,    64-bit lower EL (user) */
+    VEC trap_irq      /* 0x680: irq,     64-bit lower EL (user) */
     VEC trap_hang     /* 0x700: fiq,     64-bit lower EL       */
     VEC trap_hang     /* 0x780: serror,  64-bit lower EL       */
 
 /* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr; 272B */
-.macro SAVE_REGS
+.macro SAVE_REGS sync=1
     sub     sp, sp, #272
     stp     x0, x1,   [sp, #0]
+.if \sync
+    /* trap-loop guard: a fault whose elr lies inside the trap-handler
+     * code means the handler itself is faulting — panic, don't loop.
+     * Interrupts skip the check: they may legally arrive while handler
+     * code runs (mm_lock re-enables irqs so allocations can sleep).
+     * x0/x1 are saved above and free as scratch. */
+    mrs     x0, elr_el1
+    adr     x1, trap_handlers_begin
+    cmp     x0, x1
+    b.lo    2f
+    adr     x1, trap_handlers_end
+    cmp     x0, x1
+    b.hs    2f
+    bl      trap_loop_panic
+2:
+.endif
     stp     x2, x3,   [sp, #16]
     stp     x4, x5,   [sp, #32]
     stp     x6, x7,   [sp, #48]
@@ -82,20 +98,36 @@ trap_vectors:
     add     sp, sp, #272
 .endm
 
+    .globl trap_handlers_begin
+trap_handlers_begin:
 trap_sync:
-    SAVE_REGS
+    SAVE_REGS 1
     mov     x0, sp
     bl      trap_sync_dispatch
-    RESTORE_REGS
-    eret
+    b       restore_and_eret
 
 trap_irq:
-    SAVE_REGS
+    SAVE_REGS 0
     mov     x0, sp
     bl      trap_irq_dispatch
+    b       restore_and_eret
+
+/* First entry to EL0: x0 = trapframe built by the loader. SP_EL0 comes
+ * from the frame's saved-sp slot; ELR/SPSR from their slots. */
+    .globl mach_user_ret
+mach_user_ret:
+    mov     sp, x0
+    ldr     x18, [sp, #248]
+    msr     sp_el0, x18
+    b       restore_and_eret
+
+restore_and_eret:
     RESTORE_REGS
     eret
 
 trap_hang:
     wfi
     b       trap_hang
+
+    .globl trap_handlers_end
+trap_handlers_end:

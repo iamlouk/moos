@@ -11,4 +11,8 @@ LDARCHFLAGS := -m aarch64elf
 # (arm virt attaches to transports in decreasing address order)
 QEMU      ?= qemu-system-aarch64
 QEMUFLAGS := -accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 \
-             -cpu host -smp 1 -nographic -kernel $(BUILD)/moosk
+             -cpu host -smp 1 -nographic -global virtio-mmio.force-legacy=off \
+             -kernel $(BUILD)/moosk
+# interactive second shell: virtconsole on a host TCP socket (telnet it)
+VSERIALFLAGS := -chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off \
+             -device virtio-serial-device -device virtconsole,chardev=vs0

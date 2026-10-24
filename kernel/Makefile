@@ -15,7 +15,7 @@ MOOSK_DEBUG  ?= 0
 
 LTO    ?= thin
 
-CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
+CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -Og -g \
            -flto=$(LTO) \
            -ffreestanding -fno-builtin -fno-stack-protector \
            -MMD -MP \
@@ -28,11 +28,11 @@ CSRCS := $(wildcard *.c) \
          $(wildcard drivers/*/*.c drivers/*/*/*.c) \
          $(wildcard fs/*/*.c fs/*/*/*.c)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
-# shared kernel/user source (moosk allocator)
-SHARED := ../lib/moosk/alloc.c
+# shared kernel/user sources (moosk allocator + printf core)
+SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
-         $(BUILD)/obj/shared/alloc.o
+         $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 
@@ -52,7 +52,7 @@ $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCHFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/obj/shared/alloc.o: ../lib/moosk/alloc.c
+$(BUILD)/obj/shared/%.o: ../lib/moosk/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -72,3 +72,14 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all size disasm headers symbols clean
+
+# clang static analyzer over the kernel sources (malloc checker picks
+# up the ownership_* attrs in moosk/attrs.h)
+analyze:
+	@for f in $(CSRCS) $(SHARED); do \
+	  $(CC) --analyze -Xanalyzer -analyzer-output=text \
+	    $(filter-out -flto% -Werror -MMD -MP,$(CFLAGS)) $$f 2>&1 \
+	    | grep -E "warning|error"; true; \
+	done
+	@echo "analyze: done (no output above = clean)"
+.PHONY: analyze

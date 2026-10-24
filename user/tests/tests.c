@@ -1,0 +1,124 @@
+/* moosk userspace test driver: one binary, subcommand via argv[1].
+ *   tests hello            - write to stdout, exit 0
+ *   tests cat <path>...   - open + read + write loop
+ *   tests mkdir <path>    - moosk_mkdir
+ *   tests pwd             - moosk_getcwd
+ *   tests stat <path>     - moosk_stat (size + dir bit)
+ *   tests mm              - anonymous mmap + mmap-backed malloc
+ */
+#include <moosk/syscall.h>
+
+#include "moosk.h"
+
+static int t_hello(void) {
+  moosk_puts("Hello from user!\n");
+  return 0;
+}
+
+static int t_cat(int argc, char **argv) {
+  for (int i = 2; i < argc; i++) {
+    long fd = moosk_open(argv[i], MOOSK_O_RDONLY);
+    if (fd < 0) {
+      moosk_puts("cat: open failed: ");
+      moosk_puti(fd);
+      moosk_puts("\n");
+      return 1;
+    }
+    char buf[256];
+    for (;;) {
+      long n = moosk_read(fd, buf, sizeof(buf));
+      if (n <= 0)
+        break;
+      moosk_write(1, buf, (size_t)n);
+    }
+    moosk_close(fd);
+  }
+  return 0;
+}
+
+static int t_mkdir(int argc, char **argv) {
+  if (argc < 3) {
+    moosk_puts("mkdir: need a path\n");
+    return 1;
+  }
+  long rc = moosk_mkdir(argv[2]);
+  if (rc) {
+    moosk_printf("mkdir: failed: %d\n", rc);
+    return 1;
+  }
+  moosk_puts("mkdir: ok\n");
+  return 0;
+}
+
+static int t_pwd(void) {
+  char cwd[128];
+  long n = moosk_getcwd(cwd, sizeof(cwd));
+  if (n < 0) {
+    moosk_puts("pwd: getcwd failed\n");
+    return 1;
+  }
+  moosk_printf("upwd: %s\n", cwd);
+  return 0;
+}
+
+static int t_stat(int argc, char **argv) {
+  if (argc < 3) {
+    moosk_puts("stat: need a path\n");
+    return 1;
+  }
+  struct moosk_stat st;
+  long rc = moosk_stat(argv[2], &st);
+  if (rc) {
+    moosk_printf("stat: failed: %d\n", rc);
+    return 1;
+  }
+  moosk_printf("stat: %s size %lu", argv[2], st.size);
+  if (st.mode & MOOSK_S_IFDIR)
+    moosk_puts(" (dir)");
+  moosk_puts("\n");
+  return 0;
+}
+
+static int t_mm(void) {
+  char *p = moosk_mmap(NULL, 0x1000, MOOSK_PROT_READ | MOOSK_PROT_WRITE,
+                       MOOSK_MAP_ANON);
+  if ((long)p <= 0) {
+    moosk_puts("mm: mmap failed\n");
+    return 1;
+  }
+  memcpy(p, "mm: mmap ok\n", 12);
+  moosk_puts(p);
+
+  char *q = malloc(100); /* buddy arena -> moosk_mmap under the hood */
+  if (!q) {
+    moosk_puts("mm: malloc failed\n");
+    return 1;
+  }
+  memcpy(q, "mm: malloc ok", 14);
+  moosk_puts(q);
+  moosk_puts("\n");
+  free(q);
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2) {
+    moosk_puts("tests: need a subcommand "
+               "(hello|cat|mkdir|pwd|stat|mm)\n");
+    return 1;
+  }
+  if (!strcmp(argv[1], "hello"))
+    return t_hello();
+  if (!strcmp(argv[1], "cat"))
+    return t_cat(argc, argv);
+  if (!strcmp(argv[1], "mkdir"))
+    return t_mkdir(argc, argv);
+  if (!strcmp(argv[1], "pwd"))
+    return t_pwd();
+  if (!strcmp(argv[1], "stat"))
+    return t_stat(argc, argv);
+  if (!strcmp(argv[1], "mm"))
+    return t_mm();
+  moosk_puts("tests: unknown subcommand\n");
+  return 1;
+}

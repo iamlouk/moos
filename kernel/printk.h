@@ -2,7 +2,12 @@
 #ifndef PRINTK_H
 #define PRINTK_H
 
+#include <stdarg.h>
 #include <stdbool.h>
+
+/* format to an emit callback (console channels other than the boot one) */
+typedef void (*printk_emit_fn)(void *oarg, char c);
+void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap);
 
 void printk(const char *fmt, ...);
 void panic(const char *fmt, ...) __attribute__((noreturn));

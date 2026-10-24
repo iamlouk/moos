@@ -1,0 +1,10 @@
+# arm64 leg of vshell.test: second shell on the virtio-serial port.
+# BLOCKED on the aarch64 user-mode L3 page-table issue (see
+# user-arm64.test and memories). Enable with the arm64-user feature
+# in test/lit.cfg.py.
+# REQUIRES: arm64-user
+# RUN: %{vshell-arm64} -dtb %{dtb-arm64} %{virtfs} | %{FileCheck} %s
+# CHECK-DAG: moosk: hello world
+# CHECK-DAG: run: '{{[^']+}}/tests' started
+# CHECK-DAG: Hello from user!
+# CHECK-DAG: moosk: bye

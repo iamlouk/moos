@@ -3,9 +3,11 @@
  * (lib/moosk/alloc.c) and hands out pages for page tables etc. */
 #include <stdint.h>
 
+#include "hal.h"
 #include "mm.h"
 #include "moosk/alloc.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 
 #define PAGE 4096UL
@@ -99,19 +101,62 @@ void mm_page_free(void *page) {
 
 unsigned long mm_free_pages(void) { return npages_free; }
 
+/* malloc lock: tasks allocate concurrently (9p, loader, syscalls) */
+static bool mlocked;
+static struct waitq mm_wq;
+
+static void mm_lock(void) {
+  if (!sched_started()) { /* boot ctx: no contention */
+    mlocked = true;
+    return;
+  }
+  hal_irq_disable();
+  while (mlocked)
+    sched_wait(&mm_wq);
+  mlocked = true;
+  hal_irq_enable();
+}
+
+static void mm_unlock(void) {
+  if (!sched_started()) {
+    mlocked = false;
+    return;
+  }
+  hal_irq_disable();
+  mlocked = false;
+  sched_wake_all(&mm_wq);
+  hal_irq_enable();
+}
+
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
  * TODO: refill/chain arenas when the kernel grows; 4 MiB for now. */
 struct moosk_arena *moosk_arena_provider(void) {
   if (!arena.base) {
-    arena.base = mm_pages_alloc_contig(ARENA_PAGES);
-    if (arena.base)
-      arena.size = ARENA_PAGES * PAGE;
+    /* two first-malloc tasks must not both carve an arena */
+    hal_irq_disable();
+    if (!arena.base) {
+      arena.base = mm_pages_alloc_contig(ARENA_PAGES);
+      if (arena.base)
+        arena.size = ARENA_PAGES * PAGE;
+    }
+    hal_irq_enable();
   }
   return arena.base ? &arena : NULL;
 }
 
 void *mm_alloc(size_t size, size_t align) {
-  return moosk_alloc_aligned(size, align);
+  mm_lock();
+  void *p = moosk_alloc_aligned(size, align);
+  mm_unlock();
+  return p;
+}
+
+void mm_free(void *p) {
+  if (!p)
+    return;
+  mm_lock();
+  free(p);
+  mm_unlock();
 }
 
 static int cmd_mem(int argc, char **argv) {
@@ -119,12 +164,12 @@ static int cmd_mem(int argc, char **argv) {
   (void)argv;
   struct moosk_arena *a = moosk_arena_provider(); /* touch: arena exists */
   if (a)
-    printk("moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
-           (unsigned long)a->base);
+    sh_printf("moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
+              (unsigned long)a->base);
   else
-    printk("moosk: arena none\n");
-  printk("moosk: free pages %lu (%lu MiB)\n", npages_free,
-         npages_free * PAGE >> 20);
+    sh_printf("moosk: arena none\n");
+  sh_printf("moosk: free pages %lu (%lu MiB)\n", npages_free,
+            npages_free * PAGE >> 20);
   return 0;
 }
 SHELL_CMD("mem", "memory stats", cmd_mem);

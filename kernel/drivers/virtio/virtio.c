@@ -14,33 +14,6 @@
 #define VIRTIO_MMIO_MAGIC 0x74726976u
 #define VIRTIO_MMIO_VER_MODERN 2
 
-/* register offsets (see qemu include/standard-headers/linux/virtio_mmio.h) */
-enum {
-  VMM_MAGIC = 0x000,
-  VMM_VERSION = 0x004,
-  VMM_DEVID = 0x008,
-  VMM_VENDORID = 0x00c,
-  VMM_DEVFEAT = 0x010,    /* R, selected by DEVFEATSEL */
-  VMM_DEVFEATSEL = 0x014, /* W */
-  VMM_DRVFEAT = 0x020,    /* W, selected by DRVFEATSEL */
-  VMM_DRVFEATSEL = 0x024, /* W */
-  VMM_QSEL = 0x030,       /* W */
-  VMM_QNUMMAX = 0x034,    /* R */
-  VMM_QNUM = 0x038,       /* W */
-  VMM_QREADY = 0x044,     /* RW */
-  VMM_QNOTIFY = 0x050,    /* W */
-  VMM_INTSTATUS = 0x060,  /* R */
-  VMM_INTACK = 0x064,     /* W */
-  VMM_STATUS = 0x070,     /* RW */
-  VMM_QDESC = 0x080,      /* W, 64-bit in two halves */
-  VMM_QAVAIL = 0x090,
-  VMM_QUSED = 0x0a0,
-  VMM_CONFIG = 0x100,
-};
-
-#define VQ_DESC_F_NEXT 0x1u
-#define VQ_DESC_F_WRITE 0x2u
-
 struct find_arg {
   uint32_t devid;
   struct virtio_loc loc;
@@ -87,8 +60,8 @@ static void dump_cb(const struct dtb_node *n, void *arg) {
   uint32_t ver = hal_read32(base + VMM_VERSION);
   uint32_t devid =
       magic == VIRTIO_MMIO_MAGIC ? hal_read32(base + VMM_DEVID) : 0;
-  printk("virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
-         devid);
+  sh_printf("virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
+            devid);
 }
 
 static int cmd_virtio(int argc, char **argv) {
@@ -171,8 +144,9 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   hal_write32(q->dev->base + VMM_QNOTIFY, 0);
   pr_dbg("virtio: notify req=%u\n", req_len);
 
-  /* completion: sleep on the virtio irq (task ctx); boot ctx wfis */
-  if (sched_started() && !sched_in_trap()) {
+  /* completion: sleep on the virtio irq (any task context, incl. task
+   * trap handlers, may sleep); boot ctx wfis (no scheduler yet) */
+  if (sched_started()) {
     hal_irq_disable();
     while (q->used->idx == q->last_used)
       sched_wait(&vq_wq);

@@ -87,7 +87,7 @@ void platform_init(const struct dtb_node *root) {
 static int cmd_poweroff(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  printk("moosk: powering off\n");
+  sh_printf("moosk: powering off\n");
   mach_poweroff();
   return 0;
 }
@@ -96,7 +96,7 @@ SHELL_CMD("poweroff", "power off moosk", cmd_poweroff);
 static int cmd_bye(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  printk("moosk: bye\n");
+  sh_printf("moosk: bye\n");
   mach_poweroff();
   return 0;
 }

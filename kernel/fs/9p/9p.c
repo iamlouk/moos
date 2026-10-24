@@ -1,7 +1,10 @@
-/* 9P2000.L client over virtio-mmio. Synchronous, one op fid at a time.
- * Message ids follow the final 9P2000.L spec (QEMU hw/9pfs/9p.h):
- * Rlerror=7, Tlopen=12, Treaddir=40, plus the classic 9P2000 ids
- * (Tversion=100, Tattach=104, Twalk=110, Tread=116, Tclunk=120). */
+/* 9P2000.L client over virtio-mmio, mounted via the kernel VFS.
+ * Synchronous RPCs serialized by a sched-friendly lock; one fid per
+ * open file (fid table), errors as negative linux errnos.
+ * Message ids follow the final 9P2000.L spec (linux net/9p/protocol.h):
+ * Tlopen=12, Tlcreate=14, Tgetattr=24, Tmkdir=72, Treaddir=40, plus the
+ * classic 9P2000 ids (Tversion=100, Tattach=104, Twalk=110, Tread=116,
+ * Twrite=118, Tclunk=120). */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -10,21 +13,33 @@
 #include "drivers/virtio/virtio.h"
 #include "dtb.h"
 #include "hal.h"
+#include "mm.h"
+#include "moosk/alloc.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 #include "util.h"
+#include "vfs.h"
 
 #define P9_MSIZE 8192
+#define P9_CHUNK 2048
 #define P9_ROOT_FID 0
-#define P9_OP_FID 1
 #define P9_NOFID 0xffffffffu
+#define P9_FIRST_FID 2
+#define P9_LAST_FID 255
 
 enum {
   P9_RLERROR = 7,
   P9_TLOPEN = 12,
   P9_RLOPEN = 13,
+  P9_TLCREATE = 14,
+  P9_RLCREATE = 15,
+  P9_TGETATTR = 24,
+  P9_RGETATTR = 25,
   P9_TREADDIR = 40,
   P9_RREADDIR = 41,
+  P9_TMKDIR = 72,
+  P9_RMKDIR = 73,
   P9_TVERSION = 100,
   P9_RVERSION = 101,
   P9_TATTACH = 104,
@@ -33,13 +48,18 @@ enum {
   P9_RWALK = 111,
   P9_TREAD = 116,
   P9_RREAD = 117,
+  P9_TWRITE = 118,
+  P9_RWRITE = 119,
   P9_TCLUNK = 120,
   P9_RCLUNK = 121,
 };
 
 /* linux open flags used by 9P2000.L Tlopen */
-#define O_RDONLY 0x00000000u
-#define O_DIRECTORY 0x00010000u
+#define P9_O_ACCMODE 0x00000003u
+
+/* Tgetattr request bits (linux P9_STATS_*) */
+#define P9_STATS_MODE 0x001u
+#define P9_STATS_SIZE 0x200u
 
 #define VMM_CONFIG 0x100
 
@@ -50,6 +70,35 @@ static char mount_tag[32];
 
 static uint8_t tbuf[P9_MSIZE] __attribute__((aligned(8)));
 static uint8_t rbuf[P9_MSIZE] __attribute__((aligned(8)));
+
+static const struct vfs_ops p9_ops;
+
+/* ---- client lock: one rpc in flight at a time ---- */
+static bool p9_locked;
+static struct waitq p9_lock_wq;
+
+static void p9_lock(void) {
+  if (!sched_started()) { /* boot ctx: single hart, no contention */
+    p9_locked = true;
+    return;
+  }
+  hal_irq_disable();
+  while (p9_locked)
+    sched_wait(&p9_lock_wq);
+  p9_locked = true;
+  hal_irq_enable();
+}
+
+static void p9_unlock(void) {
+  if (!sched_started()) {
+    p9_locked = false;
+    return;
+  }
+  hal_irq_disable();
+  p9_locked = false;
+  sched_wake_all(&p9_lock_wq);
+  hal_irq_enable();
+}
 
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;
@@ -93,10 +142,6 @@ static void wstr(const char *s) {
 /* volatile byte reads: response fields are at unaligned offsets */
 static uint8_t rb(size_t off) { return ((const volatile uint8_t *)rbuf)[off]; }
 
-static uint16_t r16(size_t off) {
-  return (uint16_t)(rb(off) | (rb(off + 1) << 8));
-}
-
 static uint32_t r32(size_t off) {
   uint32_t v = 0;
   for (unsigned i = 0; i < 4; i++)
@@ -111,7 +156,8 @@ static uint64_t r64(size_t off) {
   return v;
 }
 
-/* ---- rpc: send tbuf, expect reply type == req + 1 ---- */
+/* ---- rpc: send tbuf, expect reply type == req + 1.
+ * Returns 0, or a negative linux errno (server Rlerror / transport). */
 static int p9_rpc(uint8_t type) {
   uint32_t total = (uint32_t)toff;
   volatile uint8_t *p = tbuf;
@@ -125,27 +171,46 @@ static int p9_rpc(uint8_t type) {
 
   uint32_t rl;
   if (vq_xfer(&vq, tbuf, toff, rbuf, P9_MSIZE, &rl))
-    return -1;
+    return -5; /* -EIO */
 
   uint32_t rsize = r32(0);
   uint8_t rtype = rbuf[4];
   if (rsize < 7 || rsize > P9_MSIZE) {
     pr_err("9p: bad rsize %u (type %u)\n", rsize, rtype);
-    return -1;
+    return -5;
   }
   if (rtype == P9_RLERROR) {
-    pr_err("9p: server error code %u\n", r32(7));
-    return -1;
+    pr_dbg("9p: Rlerror %d for T%u\n", (int)r32(7), type);
+    return -(int)r32(7); /* server errno */
   }
   if (rtype != type + 1) {
     pr_err("9p: bad reply %u for T%u\n", rtype, type);
-    return -1;
+    return -5;
   }
   pr_dbg("9p: T%u -> R%u size %u\n", type, rtype, rsize);
   return 0;
 }
 
+/* ---- fid table ---- */
+static bool fid_used[P9_LAST_FID + 1];
+
+static uint32_t fid_alloc(void) {
+  for (uint32_t f = P9_FIRST_FID; f <= P9_LAST_FID; f++)
+    if (!fid_used[f]) {
+      fid_used[f] = true;
+      return f;
+    }
+  return 0;
+}
+
+static void fid_free(uint32_t fid) {
+  if (fid >= P9_FIRST_FID && fid <= P9_LAST_FID)
+    fid_used[fid] = false;
+}
+
 /* walk root -> newfid along path ("" or "/" = root itself) */
+static int p9_clunk(uint32_t fid);
+
 static int p9_walk(const char *path, uint32_t newfid) {
   char comps[16][28];
   unsigned n = 0;
@@ -158,7 +223,7 @@ static int p9_walk(const char *path, uint32_t newfid) {
       path++;
     size_t len = (size_t)(path - s);
     if (n >= 16 || len >= sizeof(comps[0]))
-      return -1;
+      return -36; /* -ENAMETOOLONG */
     memcpy(comps[n], s, len);
     comps[n][len] = 0;
     n++;
@@ -182,14 +247,102 @@ static int p9_lopen(uint32_t fid, uint32_t flags) {
   return p9_rpc(P9_TLOPEN);
 }
 
+/* lcreate: parent dir dfid, name; leaves newfid open for writing */
+static int p9_lcreate(uint32_t dfid, const char *name) {
+  toff = 7;
+  w32(dfid);
+  wstr(name);
+  w32(0x1);   /* O_WRONLY: accmode only reaches the server */
+  w32(0755u); /* mode */
+  w32(0);     /* gid */
+  return p9_rpc(P9_TLCREATE);
+}
+
 static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
   toff = 7;
   w32(fid);
   w64(off);
   w32(count);
-  if (p9_rpc(P9_TREAD))
-    return -1;
+  int rc = p9_rpc(P9_TREAD);
+  if (rc)
+    return rc;
   *out = r32(7);
+  return 0;
+}
+
+/* Twrite: caller holds the lock; data copied into tbuf at offset 23 */
+static int p9_write(uint32_t fid, uint64_t off, const void *buf,
+                    uint32_t count) {
+  if (23 + count > P9_MSIZE)
+    return -7; /* -E2BIG */
+  toff = 7;
+  w32(fid);
+  w64(off);
+  w32(count);
+  volatile uint8_t *d = tcur();
+  const uint8_t *s = buf;
+  for (uint32_t i = 0; i < count; i++)
+    d[i] = s[i];
+  toff += count;
+  int rc = p9_rpc(P9_TWRITE);
+  if (rc)
+    return rc;
+  return (int)r32(7); /* bytes written */
+}
+
+static int p9_mkdir(const char *path) {
+  /* split into parent dir + name; walk parent, Tmkdir */
+  char dir[VFS_PATH];
+  memcpy(dir, path, strlen(path) + 1);
+  char *slash = NULL;
+  for (char *p = dir; *p; p++)
+    if (*p == '/')
+      slash = p;
+  const char *name;
+  uint32_t dfid = fid_alloc();
+  if (!dfid)
+    return -24; /* -EMFILE */
+  int rc;
+  if (slash) {
+    name = slash + 1;
+    if (!*name) {
+      rc = -22;
+      goto out;
+    }
+    *slash = 0;
+    rc = p9_walk(dir, dfid);
+  } else {
+    name = dir;
+    rc = p9_walk("", dfid);
+  }
+  if (rc)
+    goto out;
+
+  toff = 7;
+  w32(dfid);
+  wstr(name);
+  w32(0755u); /* mode */
+  w32(0);     /* gid */
+  rc = p9_rpc(P9_TMKDIR);
+out:
+  /* dfid was attached by the walk: clunk it server-side too, a mere
+   * fid_free leaks the server-side fid and the next Twalk that
+   * reuses the number fails with EINVAL */
+  p9_clunk(dfid);
+  fid_free(dfid);
+  return rc;
+}
+
+/* stat via Tgetattr: size at rbuf+56, mode at rbuf+28 */
+static int p9_getattr(uint32_t fid, uint32_t *mode, uint64_t *size) {
+  toff = 7;
+  w32(fid);
+  w64(P9_STATS_MODE | P9_STATS_SIZE);
+  int rc = p9_rpc(P9_TGETATTR);
+  if (rc)
+    return rc;
+  *mode = r32(28);
+  *size = r64(56);
   return 0;
 }
 
@@ -200,8 +353,9 @@ static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
   w32(fid);
   w64(off);
   w32(count);
-  if (p9_rpc(P9_TREADDIR))
-    return -1;
+  int rc = p9_rpc(P9_TREADDIR);
+  if (rc)
+    return rc;
   *out = r32(7);
   return 0;
 }
@@ -212,7 +366,199 @@ static int p9_clunk(uint32_t fid) {
   return p9_rpc(P9_TCLUNK);
 }
 
-/* ---- commands ---- */
+/* ---- per-open 9p file state (vfs priv) ---- */
+struct p9file {
+  uint32_t fid;
+  uint64_t cookie; /* readdir position */
+  uint8_t *rdbuf;  /* readdir batch cache (records survive rpcs) */
+  uint32_t rdlen;  /* valid bytes in rdbuf */
+  uint32_t rdpos;  /* parse offset in rdbuf */
+};
+
+static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
+  uint32_t fid = fid_alloc();
+  if (!fid)
+    return -24;
+
+  struct p9file *f = mm_alloc(sizeof(*f) + P9_CHUNK, 16);
+  if (!f) {
+    fid_free(fid);
+    return -12;
+  }
+  memset(f, 0, sizeof(*f));
+  f->fid = fid;
+  f->rdbuf = (uint8_t *)(f + 1);
+
+  int rc;
+  p9_lock(); /* the walk/lopen/create rpcs are one critical section:
+              * unlocked, they race another task's rpc (e.g. the shell
+              * clunking the ELF fd) and replies get cross-matched */
+  if (flags & VFS_O_CREAT) {
+    /* split parent/name, walk parent, create+open */
+    char dir[VFS_PATH];
+    memcpy(dir, path, strlen(path) + 1);
+    char *slash = NULL;
+    for (char *p = dir; *p; p++)
+      if (*p == '/')
+        slash = p;
+    if (!slash || !slash[1]) {
+      p9_unlock();
+      fid_free(fid);
+      mm_free(f);
+      return -22;
+    }
+    const char *name = slash + 1;
+    *slash = 0;
+    uint32_t dfid = fid_alloc();
+    if (!dfid) {
+      rc = -24;
+    } else {
+      rc = p9_walk(dir, dfid);
+      if (!rc)
+        rc = p9_lcreate(dfid, name);
+      p9_clunk(dfid); /* attached by walk/lcreate: no server leak */
+      fid_free(dfid);
+    }
+  } else {
+    rc = p9_walk(path, fid);
+    if (!rc)
+      rc = p9_lopen(fid, flags & P9_O_ACCMODE);
+  }
+  p9_unlock();
+
+  if (rc)
+    goto err;
+  out->ops = &p9_ops;
+  out->priv = f;
+  return 0;
+err:
+  /* the walk may have attached fid server-side (lopen failed after
+   * it): clunk to avoid leaking the server-side fid */
+  p9_lock();
+  p9_clunk(fid);
+  p9_unlock();
+  fid_free(fid);
+  mm_free(f);
+  return rc;
+}
+
+static long p9_vfs_read(struct vfs_file *vf, void *buf, size_t len,
+                        uint64_t off) {
+  struct p9file *f = vf->priv;
+  if (len > P9_CHUNK)
+    len = P9_CHUNK;
+  p9_lock();
+  uint32_t n;
+  int rc = p9_read(f->fid, off, (uint32_t)len, &n);
+  p9_unlock();
+  if (rc)
+    return rc;
+  memcpy(buf, rbuf + 11, n); /* count[4] then data */
+  return n;
+}
+
+static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
+                         uint64_t off) {
+  struct p9file *f = vf->priv;
+  if (len > P9_CHUNK)
+    len = P9_CHUNK;
+  p9_lock();
+  int rc = p9_write(f->fid, off, buf, (uint32_t)len);
+  p9_unlock();
+  return rc;
+}
+
+static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
+                          size_t cap) {
+  struct p9file *f = vf->priv;
+
+  /* refill the per-file batch cache when exhausted */
+  if (f->rdpos >= f->rdlen) {
+    p9_lock();
+    uint32_t n;
+    int rc = p9_readdir(f->fid, f->cookie, P9_CHUNK, &n);
+    if (!rc) {
+      memcpy(f->rdbuf, rbuf + 11, n);
+      f->rdlen = n;
+      f->rdpos = 0;
+    }
+    p9_unlock();
+    if (rc)
+      return rc;
+    if (!n)
+      return 0; /* end */
+  }
+  /* one record: qid[13] cookie[8] type[1] name[s] */
+  uint32_t i = f->rdpos;
+  if (i + 24 > f->rdlen)
+    return -5;
+  uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
+  if (i + 24 + nl > f->rdlen)
+    return -5;
+  if (nl + 1 > cap)
+    nl = (uint16_t)(cap - 1);
+  memcpy(name, f->rdbuf + i + 24, nl);
+  name[nl] = 0;
+  f->cookie = 0;
+  for (unsigned k = 0; k < 8; k++)
+    f->cookie |= (uint64_t)f->rdbuf[i + 13 + k] << (8 * k);
+  f->rdpos = i + 24 + nl;
+  *cookie = f->cookie; /* mirrors the per-file iteration state */
+  return 1;
+}
+
+static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
+  struct p9file *f = vf->priv;
+  p9_lock();
+  int rc = p9_getattr(f->fid, &st->mode, &st->size);
+  p9_unlock();
+  return rc;
+}
+
+static int p9_vfs_close(struct vfs_file *vf) {
+  struct p9file *f = vf->priv;
+  p9_lock();
+  int rc = p9_clunk(f->fid);
+  p9_unlock();
+  fid_free(f->fid);
+  mm_free(f);
+  return rc;
+}
+
+static int p9_vfs_mkdir(const char *path) {
+  p9_lock();
+  int rc = p9_mkdir(path);
+  p9_unlock();
+  return rc;
+}
+
+static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
+  uint32_t fid = fid_alloc();
+  if (!fid)
+    return -24;
+  p9_lock();
+  int rc = p9_walk(path, fid);
+  if (!rc)
+    rc = p9_getattr(fid, &st->mode, &st->size);
+  p9_clunk(fid);
+  p9_unlock();
+  fid_free(fid);
+  return rc;
+}
+
+static const struct vfs_ops p9_ops = {
+    .name = "9p",
+    .open = p9_open,
+    .mkdir = p9_vfs_mkdir,
+    .stat = p9_vfs_stat,
+    .read = p9_vfs_read,
+    .write = p9_vfs_write,
+    .readdir = p9_vfs_readdir,
+    .fstat = p9_vfs_fstat,
+    .close = p9_vfs_close,
+};
+
+/* ---- mount ---- */
 static struct virtio_loc loc;
 
 static int p9_mount(void) {
@@ -220,20 +566,20 @@ static int p9_mount(void) {
     return 0;
   if (virtio_find(VIRTIO_DEVID_9P, &loc)) {
     pr_err("mount: no virtio-9p device\n");
-    return -1;
+    return -19; /* -ENODEV */
   }
   if (virtio_dev_init(&dev, loc.base,
                       VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
-    return -1;
+    return -19;
   }
   if (virtio_irq_init(&dev, loc.irq)) {
     pr_err("mount: irq init failed\n");
-    return -1;
+    return -19;
   }
   if (virtio_queue_init(&dev, 0, &vq, 8)) {
     pr_err("mount: queue init failed\n");
-    return -1;
+    return -19;
   }
 
   /* mount tag from config space */
@@ -244,22 +590,26 @@ static int p9_mount(void) {
     mount_tag[i] = (char)hal_read8(loc.base + VMM_CONFIG + 2 + i);
   mount_tag[tl] = 0;
 
+  p9_lock();
   toff = 7;
   w32(P9_MSIZE);
   wstr("9P2000.L");
-  if (p9_rpc(P9_TVERSION))
-    return -1;
-
-  toff = 7;
-  w32(P9_ROOT_FID);
-  w32(P9_NOFID);
-  wstr("guest");
-  wstr("");      /* aname: whole export */
-  w32(P9_NOFID); /* n_uname */
-  if (p9_rpc(P9_TATTACH))
-    return -1;
+  int rc = p9_rpc(P9_TVERSION);
+  if (!rc) {
+    toff = 7;
+    w32(P9_ROOT_FID);
+    w32(P9_NOFID);
+    wstr("guest");
+    wstr("");      /* aname: whole export */
+    w32(P9_NOFID); /* n_uname */
+    rc = p9_rpc(P9_TATTACH);
+  }
+  p9_unlock();
+  if (rc)
+    return rc;
 
   mounted = true;
+  vfs_mount("/", &p9_ops);
   printk("mount: %s\n", mount_tag);
   return 0;
 }
@@ -268,10 +618,10 @@ static int cmd_mount(int argc, char **argv) {
   (void)argc;
   (void)argv;
   if (mounted) {
-    printk("mount: already mounted as '%s'\n", mount_tag);
+    sh_printf("mount: already mounted as '%s'\n", mount_tag);
     return 0;
   }
-  return p9_mount();
+  return p9_mount() < 0 ? -1 : 0;
 }
 SHELL_CMD("mount", "mount the virtio-9p share", cmd_mount);
 
@@ -284,90 +634,68 @@ void fs9p_auto_mount(const struct dtb_node *root) {
   p9_mount();
 }
 
+/* ---- shell commands (generic VFS users) ---- */
+
+/* resolve argv path against the calling task's cwd (syscall.c) */
+int task_path(char *out, size_t cap, const char *name);
+
 static int cmd_ls(int argc, char **argv) {
-  const char *path = argc > 1 ? argv[1] : "";
-  if (!mounted) {
-    pr_err("ls: not mounted, run 'mount' first\n");
-    return -1;
-  }
-  if (p9_walk(path, P9_OP_FID)) {
-    pr_err("ls: walk '%s' failed\n", path);
-    return -1;
-  }
-  if (p9_lopen(P9_OP_FID, O_RDONLY | O_DIRECTORY)) {
-    pr_err("ls: lopen '%s' failed\n", path);
-    goto out;
+  char path[VFS_PATH];
+  if (argc < 2 || task_path(path, sizeof(path), argv[1]))
+    memcpy(path, "/", 2);
+
+  struct vfs_file f;
+  int rc = vfs_open(path, VFS_O_RDONLY | VFS_O_DIRECTORY, &f);
+  if (rc) {
+    pr_err("ls: open '%s': %d\n", path, rc);
+    return rc;
   }
 
-  /* records: qid[13] cookie[8] type[1] name[s]; cookie drives iteration */
-  uint64_t off = 0;
+  uint64_t cookie = 0;
+  char name[256];
   for (;;) {
-    uint32_t n;
-    if (p9_readdir(P9_OP_FID, off, 2048, &n)) {
-      pr_err("ls: readdir failed\n");
+    rc = vfs_readdir(&f, &cookie, name, sizeof(name));
+    if (rc <= 0)
       break;
-    }
-    if (!n)
-      break;
-    size_t i = 0;
-    uint64_t next = off;
-    while (i + 22 + 2 <= n) {
-      uint16_t nl = r16(7 + 4 + i + 22);
-      if (i + 22 + 2 + nl > n)
-        break;
-      char name[256];
-      if (nl > sizeof(name) - 1)
-        nl = sizeof(name) - 1;
-      for (uint16_t k = 0; k < nl; k++)
-        name[k] = (char)rb(7 + 4 + i + 24 + k);
-      name[nl] = 0;
-      printk("%s\n", name);
-      next = r64(7 + 4 + i + 13); /* cookie of this record */
-      i += 22 + 2 + nl;
-    }
-    off = next;
+    sh_printf("%s\n", name);
   }
-
-out:
-  p9_clunk(P9_OP_FID);
-  return 0;
+  vfs_close(&f);
+  return rc < 0 ? rc : 0;
 }
-SHELL_CMD("ls", "list a directory on the share", cmd_ls);
+SHELL_CMD("ls", "list a directory", cmd_ls);
 
 static int cmd_cat(int argc, char **argv) {
   if (argc < 2) {
     pr_err("cat: need a path\n");
     return -1;
   }
-  if (!mounted) {
-    pr_err("cat: not mounted, run 'mount' first\n");
-    return -1;
-  }
-  if (p9_walk(argv[1], P9_OP_FID)) {
-    pr_err("cat: walk '%s' failed\n", argv[1]);
-    return -1;
-  }
-  if (p9_lopen(P9_OP_FID, O_RDONLY)) {
-    pr_err("cat: lopen '%s' failed\n", argv[1]);
-    goto out;
+  char path[VFS_PATH];
+  int rc = task_path(path, sizeof(path), argv[1]);
+  if (rc)
+    return rc;
+
+  struct vfs_file f;
+  if ((rc = vfs_open(path, VFS_O_RDONLY, &f))) {
+    pr_err("cat: open '%s': %d\n", path, rc);
+    return rc;
   }
 
+  char buf[512];
   uint64_t off = 0;
   for (;;) {
-    uint32_t n;
-    if (p9_read(P9_OP_FID, off, 2048, &n)) {
-      pr_err("cat: read failed\n");
+    long n = vfs_read(&f, buf, sizeof(buf), off);
+    if (n < 0) {
+      pr_err("cat: read: %ld\n", n);
+      rc = (int)n;
       break;
     }
     if (!n)
       break;
-    for (uint32_t i = 0; i < n; i++)
-      console_putc((char)rb(7 + 4 + i));
-    off += n;
+    for (long i = 0; i < n; i++)
+      console_putc(buf[i]);
+    off += (uint64_t)n;
   }
-
-out:
-  p9_clunk(P9_OP_FID);
-  return 0;
+  vfs_close(&f);
+  return rc;
 }
-SHELL_CMD("cat", "print a file on the share", cmd_cat);
+SHELL_CMD("cat", "print a file", cmd_cat);

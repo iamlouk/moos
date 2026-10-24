@@ -1,10 +1,30 @@
+#include <stdarg.h>
 #include <stddef.h>
 
 #include "console.h"
 #include "printk.h"
 #include "shell.h"
+#include "syscall.h"
 #include "time.h"
 #include "util.h"
+
+/* shell printf: formatted output to this shell's console channel */
+static void con_emit(void *oarg, char c) { con_putc(oarg, c); }
+
+static void con_printf(struct console *con, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vprintf_out(con_emit, con, fmt, ap);
+  va_end(ap);
+}
+
+/* printf on the CURRENT task's interactive console (shell commands) */
+void sh_printf(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vprintf_out(con_emit, sched_con(), fmt, ap);
+  va_end(ap);
+}
 
 #define LINE_MAX 256
 #define MAX_ARGS 16
@@ -15,7 +35,7 @@ extern const struct shell_cmd __shell_cmds_end[];
 static int cmd_hello(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  printk("moosk: hello world\n");
+  sh_printf("moosk: hello world\n");
   return 0;
 }
 SHELL_CMD("hello", "print hello world", cmd_hello);
@@ -24,7 +44,8 @@ static int cmd_uptime(int argc, char **argv) {
   uint64_t ms = time_uptime_ms();
   (void)argc;
   (void)argv;
-  printk("uptime: %u.%03u s\n", (uint32_t)(ms / 1000), (uint32_t)(ms % 1000));
+  sh_printf("uptime: %u.%03u s\n", (uint32_t)(ms / 1000),
+            (uint32_t)(ms % 1000));
   return 0;
 }
 SHELL_CMD("uptime", "seconds since boot", cmd_uptime);
@@ -34,43 +55,64 @@ static int cmd_help(int argc, char **argv) {
   (void)argv;
   for (const struct shell_cmd *c = __shell_cmds_start; c != __shell_cmds_end;
        c++)
-    printk("%s: %s\n", c->name, c->help);
+    sh_printf("%s: %s\n", c->name, c->help);
   return 0;
 }
 SHELL_CMD("help", "list commands", cmd_help);
 
-static void read_line(char *buf, size_t cap) {
+/* cwd is per-task: these builtins change the shell task's cwd only,
+ * never a user task's (a process can only chdir itself via the syscall) */
+static int cmd_cd(int argc, char **argv) {
+  if (argc < 2)
+    return -1;
+  int rc = task_chdir(argv[1]);
+  if (rc)
+    sh_printf("cd: '%s' failed: %d\n", argv[1], rc);
+  return rc;
+}
+SHELL_CMD("cd", "change directory", cmd_cd);
+
+static int cmd_pwd(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  sh_printf("cwd: %s\n", task_cwd());
+  return 0;
+}
+SHELL_CMD("pwd", "print working directory", cmd_pwd);
+
+static void read_line(struct console *con, char *buf, size_t cap) {
   size_t n = 0;
 
   for (;;) {
-    int c = console_getc(); /* blocks the shell task */
+    int c = con_getc(con); /* blocks the shell task */
     if (c == '\r' || c == '\n') {
-      console_puts("\r\n");
+      con_puts(con, "\r\n");
       break;
     }
     if (c == 0x7f || c == '\b') {
       if (n) {
         n--;
-        console_puts("\b \b");
+        con_puts(con, "\b \b");
       }
       continue;
     }
     if (n + 1 < cap) {
       buf[n++] = (char)c;
-      console_putc((char)c);
+      con_putc(con, (char)c);
     }
   }
   buf[n] = 0;
 }
 
-void shell_run(void) {
+void shell_run(struct console *con) {
   char line[LINE_MAX];
   char *argv[MAX_ARGS];
 
-  printk("moosk: shell, 'help' lists commands\n");
+  sched_set_con(con);
+  con_printf(con, "moosk: shell, 'help' lists commands\n");
   for (;;) {
-    printk("moosk> ");
-    read_line(line, sizeof(line));
+    con_printf(con, "moosk> ");
+    read_line(con, line, sizeof(line));
 
     /* tokenize in place */
     int argc = 0;
@@ -98,11 +140,11 @@ void shell_run(void) {
       }
     }
     if (!found) {
-      pr_err("moosk: unknown command '%s'\n", argv[0]);
+      con_printf(con, "moosk: unknown command '%s'\n", argv[0]);
       continue;
     }
     int rc = found->fn(argc, argv);
     if (rc)
-      pr_err("%s: rc=%d\n", found->name, rc);
+      con_printf(con, "%s: rc=%d\n", found->name, rc);
   }
 }

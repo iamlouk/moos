@@ -2,6 +2,8 @@
 #ifndef SHELL_H
 #define SHELL_H
 
+#include "console.h"
+
 struct shell_cmd {
   const char *name;
   const char *help;
@@ -17,6 +19,9 @@ struct shell_cmd {
           .fn = _fn,                                                           \
   }
 
-void shell_run(void);
+/* run an interactive shell on console channel con */
+void shell_run(struct console *con);
+/* printf on the current task's interactive console (shell commands) */
+void sh_printf(const char *fmt, ...);
 
 #endif /* SHELL_H */

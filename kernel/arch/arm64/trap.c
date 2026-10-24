@@ -1,15 +1,43 @@
 #include <stdint.h>
 
 #include "hal.h"
+#include "mach.h"
 #include "printk.h"
 #include "sched.h"
+#include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
+
+#define EC_SVC64 0x15 /* SVC instruction execution, AArch64 state */
+
+/* called from SAVE_REGS' loop guard (trap_entry.S) when a fault's elr
+ * is inside the trap-handler code itself — the handler is faulting */
+void trap_loop_panic(void) {
+  panic("trap loop: esr 0x%lx, elr 0x%lx, far 0x%lx", hal_sysreg_read(esr_el1),
+        hal_sysreg_read(elr_el1), hal_sysreg_read(far_el1));
+}
 
 void trap_sync_dispatch(struct trapframe *tf) {
   sched_trap_begin();
   uint64_t esr = hal_sysreg_read(ESR_EL1);
-  pr_dbg("trap: sync esr=%#lx elr=%p\n", esr, (void *)hal_sysreg_read(ELR_EL1));
+  uint32_t ec = (uint32_t)(esr >> 26);
+
+  if (ec == EC_SVC64) { /* moosk syscall: x8 = nr, x0..x3 = args */
+    tf->elr += 4;
+    long ret = sys_call((long)tf->regs[8], (long)tf->regs[0], (long)tf->regs[1],
+                        (long)tf->regs[2], (long)tf->regs[3]);
+    tf->regs[0] = (unsigned long)ret;
+    sched_trap_end();
+    return;
+  }
+
+  /* faults from EL0 kill the task; kernel faults are kernel bugs */
+  if ((tf->spsr & 0xf) == 0) {
+    pr_err("moosk: task fault: esr 0x%lx, elr 0x%lx, far 0x%lx\n", esr, tf->elr,
+           hal_sysreg_read(FAR_EL1));
+    task_do_exit(139); /* SIGSEGV-ish */
+  }
+
   uint64_t elr = hal_sysreg_read(ELR_EL1);
   uint64_t far = hal_sysreg_read(FAR_EL1);
 

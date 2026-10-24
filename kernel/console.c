@@ -1,58 +1,86 @@
+/* Console channels: boot uart (0) + extra registered channels. */
+#include <stddef.h>
+
 #include "console.h"
 #include "hal.h"
-#include "sched.h"
 
-static const struct uart_ops *ops;
-static uintptr_t base;
-static struct waitq rx_wq; /* zero head = empty */
+#define NCONSOLES 2
 
-int console_init(const struct uart_ops *o, uintptr_t b, uint32_t clock_hz) {
-  if (!o)
+static struct console consoles[NCONSOLES];
+static unsigned nconsoles;
+
+int console_init(const struct uart_ops *ops, uintptr_t base,
+                 uint32_t clock_hz) {
+  if (!ops)
     return -1;
-  ops = o;
-  base = b;
+  struct console *c = console_register(ops, base);
+  if (!c)
+    return -1;
   ops->init(base, clock_hz);
   return 0;
 }
 
-const char *console_name(void) { return ops ? ops->name : "none"; }
-
-void console_putc(char c) {
-  if (ops)
-    ops->putc(base, c);
+struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
+  if (nconsoles >= NCONSOLES || !ops)
+    return NULL;
+  struct console *c = &consoles[nconsoles++];
+  c->ops = ops;
+  c->base = base;
+  c->rx_wq.head = NULL;
+  return c;
 }
 
-void console_puts(const char *s) {
-  if (ops)
-    ops->puts(base, s);
+struct console *console_boot(void) { return &consoles[0]; }
+
+const char *console_name(void) {
+  return consoles[0].ops ? consoles[0].ops->name : "none";
 }
 
-int console_getc_nb(void) { return ops ? ops->getc_nb() : -1; }
+void con_putc(struct console *c, char ch) {
+  if (c->ops)
+    c->ops->putc(c->base, ch);
+}
 
-/* blocking read: sleeps the task until the rx ring has a byte */
-int console_getc(void) {
-  if (!ops)
+void con_puts(struct console *c, const char *s) {
+  if (c->ops)
+    c->ops->puts(c->base, s);
+}
+
+int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
+
+/* blocking read: sleeps the task until the channel has a byte */
+int con_getc(struct console *c) {
+  if (!c->ops)
     return -1;
-  if (!sched_started() || sched_in_trap())
-    return console_getc_nb(); /* boot/irq context: poll */
+  if (!sched_started())
+    return con_getc_nb(c); /* boot context: poll */
   hal_irq_disable();
   for (;;) {
-    int c = ops->getc_nb();
-    if (c >= 0) {
+    int ch = con_getc_nb(c);
+    if (ch >= 0) {
       hal_irq_enable();
-      return c;
+      return ch;
     }
-    sched_wait(&rx_wq);
+    sched_wait(&c->rx_wq);
   }
 }
 
-void console_irq_enable(void) {
-  if (ops)
-    ops->irq_enable(base);
+void console_rx_isr_con(struct console *c) {
+  if (c->ops && c->ops->rx_isr)
+    c->ops->rx_isr();
+  sched_wake_all(&c->rx_wq);
 }
 
-void console_rx_isr(void) {
-  if (ops)
-    ops->rx_isr();
-  sched_wake_all(&rx_wq); /* wake blocked console_getc tasks */
+/* ---- channel-0 shorthands (printk & friends) ---- */
+void console_putc(char c) { con_putc(console_boot(), c); }
+void console_puts(const char *s) { con_puts(console_boot(), s); }
+int console_getc(void) { return con_getc(console_boot()); }
+int console_getc_nb(void) { return con_getc_nb(console_boot()); }
+
+void console_irq_enable(void) {
+  struct console *c = console_boot();
+  if (c->ops)
+    c->ops->irq_enable(c->base);
 }
+
+void console_rx_isr(void) { console_rx_isr_con(console_boot()); }

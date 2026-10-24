@@ -47,7 +47,7 @@ static void init(uintptr_t base, uint32_t clock_hz) {
 }
 
 static void uart_putc(uintptr_t base, char c) {
-  if (sched_started() && !sched_in_trap()) {
+  if (sched_started()) { /* any task ctx (incl. trap handlers) may sleep */
     hal_irq_disable();
     while (!(hal_read8(base + LSR) & LSR_THRE)) {
       /* tx-empty irq wakes us when the shift register drains */

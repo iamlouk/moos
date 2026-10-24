@@ -8,7 +8,10 @@
 # CHECK-DAG: poweroff: power off moosk
 # CHECK-DAG: bye: power off moosk
 # CHECK-DAG: mount: mount the virtio-9p share
-# CHECK-DAG: ls: list a directory on the share
-# CHECK-DAG: cat: print a file on the share
+# CHECK-DAG: ls: list a directory
+# CHECK-DAG: cat: print a file
+# CHECK-DAG: run: run a user ELF (run <path> [args...])
+# CHECK-DAG: cd: change directory
+# CHECK-DAG: pwd: print working directory
 # CHECK-DAG: virtio: list virtio-mmio slots
 # CHECK-DAG: debug: show or set debug logs (debug [on|off])

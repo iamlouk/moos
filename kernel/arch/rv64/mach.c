@@ -3,8 +3,10 @@
 #include "dtb.h"
 #include "hal.h"
 #include "mach.h"
+#include "mm.h"
 #include "printk.h"
 #include "trapframe.h"
+#include "util.h"
 
 /* QEMU riscv64 virt defaults, overridden by dtb when present */
 static uintptr_t plic_base = 0x0c000000;
@@ -15,9 +17,15 @@ static uint32_t timebase_hz = 10000000;
 #define PTE_R (1UL << 1)
 #define PTE_W (1UL << 2)
 #define PTE_X (1UL << 3)
+#define PTE_U (1UL << 4)
 #define PTE_A (1UL << 6)
 #define PTE_D (1UL << 7)
 #define PTE_LEAF (PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
+#define PTE_USER_LEAF (PTE_LEAF | PTE_U)
+
+/* per-task user VA window (root[1]): code, stack, mmap */
+#define UAREA_BASE 0x40000000UL
+#define UAREA_SIZE 0x40000000UL
 
 static uint64_t l2pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
@@ -34,6 +42,120 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   hal_csr_write(satp, (8UL << 60) | ((uintptr_t)l2pt >> 12));
   __asm__ volatile("sfence.vma zero, zero" ::: "memory");
   printk("moosk: mmu: sv39, 1:1 enabled\n");
+}
+
+/* ---- per-task Sv39 spaces ----
+ * root[0] (low MMIO leaf) and root[2] (kernel RAM l1pt) are shared with
+ * the kernel map (S-mode only); root[1] is the per-task user window. */
+struct rv64_as {
+  uint64_t *root;
+  uint64_t *l1;
+};
+
+static uint64_t *pt_alloc(void) {
+  uint64_t *p = mm_page_alloc();
+  if (p)
+    memset(p, 0, 4096);
+  return p;
+}
+
+void *mach_aspace_create(void) {
+  struct rv64_as *as = mm_alloc(sizeof(*as), 16);
+  if (!as)
+    return NULL;
+  as->root = pt_alloc();
+  as->l1 = pt_alloc();
+  if (!as->root || !as->l1) {
+    if (as->root)
+      mm_page_free(as->root);
+    if (as->l1)
+      mm_page_free(as->l1);
+    mm_free(as);
+    return NULL;
+  }
+  as->root[0] = l2pt[0]; /* shared low-MMIO leaf, S-mode */
+  as->root[2] = l2pt[2]; /* shared kernel RAM table, S-mode */
+  as->root[1] = ((uintptr_t)as->l1 >> 2) | PTE_V;
+  return as;
+}
+
+/* map one 4 KiB user page (U RWX) at va */
+int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
+  struct rv64_as *as = h;
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
+    return -22;
+  if ((va | pa) & 0xfff)
+    return -22;
+
+  unsigned l1i = (va >> 21) & 0x1ff;
+  unsigned l0i = (va >> 12) & 0x1ff;
+  uint64_t e = as->l1[l1i];
+  uint64_t *l0;
+  if (!(e & PTE_V)) {
+    l0 = pt_alloc();
+    if (!l0)
+      return -12;
+    as->l1[l1i] = ((uintptr_t)l0 >> 2) | PTE_V;
+  } else {
+    if (e & (PTE_R | PTE_W | PTE_X))
+      return -17; /* -EEXIST: 2 MiB leaf where we want a table */
+    l0 = (uint64_t *)((e >> 10) << 12);
+  }
+  if (l0[l0i] & PTE_V)
+    return -17; /* -EEXIST */
+  l0[l0i] = (pa >> 2) | PTE_USER_LEAF;
+  __asm__ volatile("sfence.vma %0, zero" : : "r"(va) : "memory");
+  return 0;
+}
+
+void mach_aspace_switch(void *h) {
+  struct rv64_as *as = h;
+  uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
+  hal_csr_write(satp, (8UL << 60) | (root >> 12));
+  __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+}
+
+/* root-table pointer for task_switch's inline aspace switch */
+uintptr_t mach_aspace_root(void *h) {
+  struct rv64_as *as = h;
+  return as ? (uintptr_t)as->root : (uintptr_t)l2pt;
+}
+
+/* free user data pages (U leaves), level-0 tables, then the space */
+void mach_aspace_destroy(void *h) {
+  struct rv64_as *as = h;
+  if (!as)
+    return;
+  for (unsigned l1i = 0; l1i < 512; l1i++) {
+    uint64_t e = as->l1[l1i];
+    if (!(e & PTE_V) || (e & (PTE_R | PTE_W | PTE_X)))
+      continue;
+    uint64_t *l0 = (uint64_t *)((e >> 10) << 12);
+    for (unsigned l0i = 0; l0i < 512; l0i++)
+      if ((l0[l0i] & PTE_V) && (l0[l0i] & PTE_U))
+        mm_page_free((void *)((l0[l0i] >> 10) << 12));
+    mm_page_free(l0);
+  }
+  mm_page_free(as->l1);
+  mm_page_free(as->root);
+  mm_free(as);
+}
+
+/* first entry to U-mode: frame built by the loader, never returns */
+void mach_user_ret(struct trapframe *tf); /* trap_entry.S */
+
+void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+                       unsigned long a0, unsigned long a1) {
+  memset(tf, 0, sizeof(*tf));
+  tf->regs[1] = sp;  /* x2 */
+  tf->regs[9] = a0;  /* x10 = argc */
+  tf->regs[10] = a1; /* x11 = argv */
+  tf->sepc = entry;
+  /* SPIE: irqs on after sret; SPP=0 -> U-mode. SUM must be set too:
+   * mach_user_ret loads this into sstatus, and the S-mode trap handler
+   * builds its trapframe on the USER stack — without SUM every store
+   * to a U-page faults in trap_entry's prologue (fault loop). */
+  tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
 }
 
 void mach_init(void) {
@@ -55,6 +177,9 @@ void mach_init(void) {
   /* OpenSBI leaves the S-mode context threshold at 7 (disabled);
    * re-enable it or no PLIC irq ever reaches us. */
   hal_write32(plic_base + 0x201000, 0);
+  /* SUM: syscall handlers run in S-mode but touch user pages (write
+   * buffers, trap frames on the user stack) */
+  hal_csr_set(sstatus, SSTATUS_SUM);
   hal_csr_write(stvec, (unsigned long)trap_entry);
 }
 

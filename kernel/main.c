@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "console.h"
+#include "drivers/virtio/vserial.h"
 #include "dtb.h"
 #include "earlycon.h"
 #include "fs/9p/9p.h"
@@ -14,11 +15,20 @@
 #include "time.h"
 #include "trap.h"
 
-/* kernel task: mount the default 9p share, then run the shell */
+/* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(void *arg) {
   (void)arg;
   fs9p_auto_mount(dtb_root());
-  shell_run();
+  shell_run(console_boot());
+}
+
+/* kernel task: probe the virtconsole port, run a second shell on it */
+static void vserial_task(void *arg) {
+  (void)arg;
+  struct console *con = vserial_init();
+  if (!con)
+    return; /* no virtio-serial device in the dtb */
+  shell_run(con);
 }
 
 void kmain(unsigned long cpu, unsigned long dtb_addr) {
@@ -58,5 +68,6 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
 
   sched_init();
   task_create("shell", shell_task, NULL);
+  task_create("shell2", vserial_task, NULL);
   sched_run(); /* never returns */
 }

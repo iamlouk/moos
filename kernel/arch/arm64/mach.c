@@ -3,10 +3,12 @@
 #include "dtb.h"
 #include "hal.h"
 #include "mach.h"
+#include "mm.h"
 #include "printk.h"
 #include "sched.h"
 #include "trap.h"
 #include "trapframe.h"
+#include "util.h"
 
 /* QEMU aarch64 virt defaults (GICv3), overridden by dtb when present */
 static uintptr_t gicd_base = 0x08000000;
@@ -22,6 +24,130 @@ static uintptr_t gicr_base = 0x080a0000;
 static uint64_t l0pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
 static uint64_t l2pt[512] __attribute__((aligned(4096)));
+
+/* per-task user VA window: inside l1[1]'s 1 GiB, past the kernel RAM
+ * blocks (l2[0..63] are shared S-mode; user lives at l2[64..511]) */
+#define UAREA_BASE 0x40000000UL
+#define UAREA_SIZE 0x40000000UL
+#define AP_EL0 (1UL << 6) /* AP[2:1]=01: RW at EL0 and EL1 */
+
+/* ---- per-task stage-1 spaces ----
+ * task L0[0]->task L1; L1[0] device block shared; L1[1]->task L2 whose
+ * first 64 entries are the kernel RAM blocks (S-mode); user maps get
+ * level-3 tables in the 0x40000000..0x80000000 window. */
+struct arm64_as {
+  uint64_t *l0, *l1, *l2;
+};
+
+static uint64_t *pt_alloc(void) {
+  uint64_t *p = mm_page_alloc();
+  if (p)
+    memset(p, 0, 4096);
+  return p;
+}
+
+void *mach_aspace_create(void) {
+  struct arm64_as *as = mm_alloc(sizeof(*as), 16);
+  if (!as)
+    return NULL;
+  as->l0 = pt_alloc();
+  as->l1 = pt_alloc();
+  as->l2 = pt_alloc();
+  if (!as->l0 || !as->l1 || !as->l2) {
+    if (as->l0)
+      mm_page_free(as->l0);
+    if (as->l1)
+      mm_page_free(as->l1);
+    if (as->l2)
+      mm_page_free(as->l2);
+    mm_free(as);
+    return NULL;
+  }
+  as->l0[0] = (uintptr_t)as->l1 | MMU_DESC_TABLE;
+  as->l1[0] = l1pt[0]; /* shared 1 GiB device block */
+  as->l1[1] = (uintptr_t)as->l2 | MMU_DESC_TABLE;
+  for (unsigned i = 0; i < 512; i++)
+    if (l2pt[i] & MMU_DESC_VALID) /* copy kernel RAM blocks, S-mode */
+      as->l2[i] = l2pt[i];
+  return as;
+}
+
+/* map one 4 KiB user page (EL0 RWX, normal memory) at va */
+int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
+  struct arm64_as *as = h;
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
+    return -22;
+  if ((va | pa) & 0xfff)
+    return -22;
+
+  unsigned l2i = (va - UAREA_BASE) >> 21;
+  uint64_t e = as->l2[l2i];
+  uint64_t *l3;
+  if (!(e & MMU_DESC_TABLE)) { /* fresh level-3 table */
+    if (e & MMU_DESC_VALID)
+      return -17; /* S-mode block occupies this region */
+    l3 = pt_alloc();
+    if (!l3)
+      return -12;
+    as->l2[l2i] = (uintptr_t)l3 | MMU_DESC_TABLE;
+  } else {
+    l3 = (uint64_t *)(e & ~0xfffUL);
+  }
+
+  unsigned l3i = (va >> 12) & 0x1ff;
+  if (l3[l3i] & MMU_DESC_VALID)
+    return -17; /* -EEXIST */
+  l3[l3i] =
+      pa | (1UL << 2) /* attr1: normal */ | MMU_AF | MMU_DESC_VALID | AP_EL0;
+  __asm__ volatile("dsb sy" ::: "memory");
+  return 0;
+}
+
+void mach_aspace_switch(void *h) {
+  struct arm64_as *as = h;
+  uintptr_t l0 = as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
+  hal_sysreg_write(ttbr0_el1, l0);
+  hal_fence_i();
+}
+
+/* root-table pointer for task_switch's inline aspace switch */
+uintptr_t mach_aspace_root(void *h) {
+  struct arm64_as *as = h;
+  return as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
+}
+
+/* free user data pages (EL0-accessible leaves), l3 tables, then space */
+void mach_aspace_destroy(void *h) {
+  struct arm64_as *as = h;
+  if (!as)
+    return;
+  for (unsigned l2i = 64; l2i < 512; l2i++) { /* skip kernel RAM blocks */
+    uint64_t e = as->l2[l2i];
+    if ((e & 0x3) != MMU_DESC_TABLE)
+      continue;
+    uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
+    for (unsigned l3i = 0; l3i < 512; l3i++)
+      if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & AP_EL0))
+        mm_page_free((void *)(l3[l3i] & ~0xfffUL));
+    mm_page_free(l3);
+  }
+  mm_page_free(as->l2);
+  mm_page_free(as->l1);
+  mm_page_free(as->l0);
+  mm_free(as);
+}
+
+void mach_user_ret(struct trapframe *tf); /* trap_entry.S */
+
+void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+                       unsigned long a0, unsigned long a1) {
+  memset(tf, 0, sizeof(*tf));
+  tf->regs[31] = sp; /* saved-sp slot: loaded into SP_EL0 on user_ret */
+  tf->regs[0] = a0;  /* argc */
+  tf->regs[1] = a1;  /* argv */
+  tf->elr = entry;
+  tf->spsr = 0; /* EL0t, daif unmasked */
+}
 
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* device attr 0, normal cacheable attr 1 */

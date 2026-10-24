@@ -21,7 +21,8 @@ void *mm_pages_alloc_contig(size_t n);
 
 unsigned long mm_free_pages(void);
 
-/* pow-2 aligned allocation from the kernel arena (buddy) */
+/* pow-2 aligned allocation from the kernel arena (buddy), locked */
 void *mm_alloc(size_t size, size_t align);
+void mm_free(void *p);
 
 #endif /* MM_H */
