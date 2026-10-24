@@ -128,7 +128,7 @@ void free(void *p) {
     while (*pp && (size_t)((uint8_t *)*pp - buddy.base) != buddy_off)
       pp = &(*pp)->next;
     if (!*pp)
-      break; /* buddy not free */
+      break;           /* buddy not free */
     *pp = (*pp)->next; /* unlink buddy */
     off &= ~(1u << o); /* merged base = lower buddy */
     o++;

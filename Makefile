@@ -130,7 +130,9 @@ analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
 
 fmt:
-	find kernel \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(LLVM_BINDIR)/clang-format -i
+	find kernel wasm include lib -name '*.c' -o -name '*.h' 2>/dev/null | \
+		grep -v -E 'wasm/(wasi|wasmspec)/' | \
+		xargs $(LLVM_BINDIR)/clang-format -i
 
 clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean

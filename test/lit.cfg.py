@@ -4,7 +4,7 @@ import lit.formats
 
 config.name = "moos"
 config.test_format = lit.formats.ShTest()
-config.suffixes = [".test"]
+config.suffixes = [".test", "wat"]
 config.test_source_root = os.path.dirname(os.path.abspath(__file__))
 config.test_exec_root = config.test_source_root
 config.maxIndividualTestTime = 60
