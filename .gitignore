@@ -5,3 +5,6 @@ test/.lit_test_times.txt
 compile_commands.json
 test/Output/
 test/wasm/Output/
+test/wasm-suite/Output/
+test/wasm-suite/__pycache__/
+test/wasm-suite/.lit_test_times.txt
