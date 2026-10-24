@@ -21,7 +21,9 @@
 #include "util.h"
 #include "vfs.h"
 
-#define P9_MSIZE 8192
+/* requested msize; the server may lower it (QEMU local caps at 500K,
+ * and warns "degraded performance" when the client asks for <= 8K) */
+#define P9_MSIZE (512u * 1024u)
 #define P9_CHUNK 2048
 #define P9_ROOT_FID 0
 #define P9_NOFID 0xffffffffu
@@ -70,6 +72,9 @@ static char mount_tag[32];
 
 static uint8_t tbuf[P9_MSIZE] __attribute__((aligned(8)));
 static uint8_t rbuf[P9_MSIZE] __attribute__((aligned(8)));
+
+/* negotiated msize (Rversion): the bound for ALL later messages */
+static uint32_t p9_msize = P9_MSIZE;
 
 static const struct vfs_ops p9_ops;
 
@@ -170,12 +175,12 @@ static int p9_rpc(uint8_t type) {
   p[6] = 0;
 
   uint32_t rl;
-  if (vq_xfer(&vq, tbuf, toff, rbuf, P9_MSIZE, &rl))
+  if (vq_xfer(&vq, tbuf, toff, rbuf, p9_msize, &rl))
     return MOOSK_EIO;
 
   uint32_t rsize = r32(0);
   uint8_t rtype = rbuf[4];
-  if (rsize < 7 || rsize > P9_MSIZE) {
+  if (rsize < 7 || rsize > p9_msize) {
     pr_err("9p: bad rsize %u (type %u)\n", rsize, rtype);
     return MOOSK_EIO;
   }
@@ -273,7 +278,7 @@ static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
 /* Twrite: caller holds the lock; data copied into tbuf at offset 23 */
 static int p9_write(uint32_t fid, uint64_t off, const void *buf,
                     uint32_t count) {
-  if (23 + count > P9_MSIZE)
+  if (23 + count > p9_msize)
     return MOOSK_E2BIG;
   toff = 7;
   w32(fid);
@@ -595,6 +600,10 @@ static int p9_mount(void) {
   wstr("9P2000.L");
   int rc = p9_rpc(P9_TVERSION);
   if (!rc) {
+    /* msize = min(ours, server's): every later message is so bound */
+    uint32_t m = r32(7);
+    if (m && m < p9_msize)
+      p9_msize = m;
     toff = 7;
     w32(P9_ROOT_FID);
     w32(P9_NOFID);
