@@ -1,8 +1,18 @@
 # configs/default.mk — macOS host, QEMU riscv64 virt, single core
 # Apple clang lacks the RISC-V backend; Homebrew LLVM/lld provide it.
 LLVM_PREFIX ?= /opt/homebrew/opt/llvm
-CC := $(LLVM_PREFIX)/bin/clang
-LD := /opt/homebrew/opt/lld/bin/ld.lld
+LLVM_BINDIR := $(LLVM_PREFIX)/bin
+
+# LLVM toolchain
+CC      := $(LLVM_BINDIR)/clang
+LD      := /opt/homebrew/opt/lld/bin/ld.lld
+OBJCOPY := $(LLVM_BINDIR)/llvm-objcopy
+OBJDUMP := $(LLVM_BINDIR)/llvm-objdump
+READELF := $(LLVM_BINDIR)/llvm-readelf
+SIZE    := $(LLVM_BINDIR)/llvm-size
+NM      := $(LLVM_BINDIR)/llvm-nm
+STRIP   := $(LLVM_BINDIR)/llvm-strip
+LLDB    := $(LLVM_BINDIR)/lldb
 
 # target
 TARGET := riscv64-unknown-elf
