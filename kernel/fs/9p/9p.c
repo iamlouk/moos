@@ -116,7 +116,7 @@ static int p9_rpc(uint8_t type) {
     return -1;
   }
   if (rtype == P9_RLERROR) {
-    pr_err("9p: server error errno %u\n", r32(7));
+    pr_err("9p: server error code %u\n", r32(7));
     return -1;
   }
   if (rtype != type + 1) {

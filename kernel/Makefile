@@ -47,7 +47,7 @@ $(BUILD)/obj/%.o: %.c
 
 $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
-	$(CC) $(ARCHFLAGS) -c $< -o $@
+	$(CC) $(ARCHFLAGS) -MMD -MP -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)
