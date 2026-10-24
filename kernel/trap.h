@@ -1,4 +1,4 @@
-/* M-mode trap dispatch + irq registration. */
+/* Generic trap/irq plumbing; arch dispatch lives in arch/$(ARCH)/trap.c. */
 #ifndef TRAP_H
 #define TRAP_H
 
@@ -8,9 +8,8 @@
 
 typedef void (*trap_irq_fn)(void);
 
-void trap_init(void);
-void trap_irqs_enable(void);
 void trap_irq_register(uint32_t irq, trap_irq_fn fn);
-void trap_dispatch(struct trapframe *tf);
+void trap_irq_handle(void); /* claim + dispatch + complete */
+void trap_irqs_enable(void);
 
 #endif /* TRAP_H */

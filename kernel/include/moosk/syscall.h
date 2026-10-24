@@ -24,10 +24,7 @@ static inline long moosk_syscall3(long n, long a, long b, long c) {
   register long a1 __asm__("a1") = b;
   register long a2 __asm__("a2") = c;
   register long a7 __asm__("a7") = n;
-  __asm__ volatile("ecall"
-                   : "+r"(a0)
-                   : "r"(a1), "r"(a2), "r"(a7)
-                   : "memory");
+  __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
   return a0;
 }
 #elif defined(__aarch64__)

@@ -1,5 +1,6 @@
 # help lists all registered commands (order is link-order dependent).
-# RUN: printf 'help\nbye\n' | %{qemu-rv64} | %{FileCheck} %s
+# RUN: printf 'help\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
+# RUN: printf 'help\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
 # CHECK-DAG: hello: print hello world
 # CHECK-DAG: uptime: seconds since boot
 # CHECK-DAG: help: list commands

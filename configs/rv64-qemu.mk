@@ -11,4 +11,3 @@ LDARCHFLAGS := -m elf64lriscv --no-relax
 QEMU         ?= qemu-system-riscv64
 QEMUFLAGS    := -machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true \
                 -smp 1 -nographic -bios none -kernel $(BUILD)/moosk
-QEMU_DTBFLAGS := -machine virt

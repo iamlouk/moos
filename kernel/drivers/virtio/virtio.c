@@ -1,10 +1,10 @@
 #include <stdint.h>
 
-#include "hal.h"
 #include "drivers/virtio/virtio.h"
 #include "dtb.h"
+#include "hal.h"
+#include "mach.h"
 #include "mm.h"
-#include "platform.h"
 #include "printk.h"
 #include "shell.h"
 #include "trap.h"
@@ -60,7 +60,7 @@ static void find_cb(const struct dtb_node *n, void *arg) {
   if (hal_read32(base + VMM_DEVID) != a->devid)
     return;
   a->loc.base = base;
-  a->loc.irq = dtb_prop_u32(dtb_get_prop(n, "interrupts"), 0);
+  a->loc.irq = mach_irq_parse(dtb_get_prop(n, "interrupts"));
 }
 
 int virtio_find(uint32_t devid, struct virtio_loc *loc) {
@@ -68,7 +68,9 @@ int virtio_find(uint32_t devid, struct virtio_loc *loc) {
   dtb_for_each_compatible(dtb_root(), "virtio,mmio", find_cb, &a);
   if (!a.loc.base)
     return -1;
-  *loc = a.loc;
+  loc->base = a.loc.base; /* field copy: struct copy vectorizes to a
+                             16-byte store, loc is only 8-aligned */
+  loc->irq = a.loc.irq;
   return 0;
 }
 
@@ -187,6 +189,6 @@ static void virtio_isr(void) {
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
   irq_dev = dev;
   trap_irq_register(irq, virtio_isr);
-  platform_plic_enable(irq);
+  mach_irq_enable(irq);
   return 0;
 }

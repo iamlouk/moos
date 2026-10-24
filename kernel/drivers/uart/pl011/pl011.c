@@ -1,0 +1,85 @@
+/* PL011 UART: polling TX, rx irq into a ring. */
+#include <stdint.h>
+
+#include "hal.h"
+#include "pl011.h"
+
+enum {
+  DR = 0x00,
+  FR = 0x18,
+  IBRD = 0x24,
+  FBRD = 0x28,
+  LCRH = 0x2c,
+  CR = 0x30,
+  IMSC = 0x38,
+  ICR = 0x44,
+};
+
+#define FR_TXFF 0x20
+#define FR_RXFE 0x10
+#define LCRH_8N1_FIFO 0x70
+#define CR_UARTEN_RX_TX 0x301
+#define IMSC_RXIM 0x10
+#define UART_BAUD 115200
+
+#define RXRING 256
+
+static uintptr_t rx_base;
+static volatile char rxbuf[RXRING];
+static volatile unsigned rx_head, rx_tail;
+
+static void init(uintptr_t base, uint32_t clock_hz) {
+  uint32_t div = (clock_hz + 8 * UART_BAUD) / (16 * UART_BAUD);
+
+  hal_write32(base + CR, 0x00);
+  hal_write32(base + ICR, 0x7ff); /* clear pending */
+  hal_write32(base + IBRD, div & 0xffff);
+  hal_write32(base + FBRD, 0);
+  hal_write32(base + LCRH, LCRH_8N1_FIFO);
+  hal_write32(base + CR, CR_UARTEN_RX_TX);
+}
+
+static void uart_putc(uintptr_t base, char c) {
+  while (hal_read32(base + FR) & FR_TXFF)
+    ;
+  hal_write32(base + DR, (uint8_t)c);
+}
+
+static void uart_puts(uintptr_t base, const char *s) {
+  while (*s)
+    uart_putc(base, *s++);
+}
+
+static void irq_enable(uintptr_t base) {
+  rx_base = base;
+  hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_RXIM);
+}
+
+static void rx_isr(void) {
+  while (!(hal_read32(rx_base + FR) & FR_RXFE)) {
+    char c = (char)hal_read32(rx_base + DR);
+    unsigned next = (rx_head + 1) % RXRING;
+    if (next != rx_tail) { /* drop on overflow */
+      rxbuf[rx_head] = c;
+      rx_head = next;
+    }
+  }
+}
+
+static int getc_nb(void) {
+  if (rx_tail == rx_head)
+    return -1;
+  char c = rxbuf[rx_tail];
+  rx_tail = (rx_tail + 1) % RXRING;
+  return (unsigned char)c;
+}
+
+const struct uart_ops pl011_uart_ops = {
+    .name = "pl011",
+    .init = init,
+    .putc = uart_putc,
+    .puts = uart_puts,
+    .irq_enable = irq_enable,
+    .rx_isr = rx_isr,
+    .getc_nb = getc_nb,
+};

@@ -6,10 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "hal.h"
 #include "console.h"
 #include "drivers/virtio/virtio.h"
 #include "dtb.h"
+#include "hal.h"
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
@@ -54,56 +54,74 @@ static uint8_t rbuf[P9_MSIZE] __attribute__((aligned(8)));
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;
 
+/* volatile byte stores: the compiler must not merge these into
+   wider (alignment-strict) stores, tbuf is written at offset 7+ */
+static volatile uint8_t *tcur(void) {
+  return (volatile uint8_t *)(tbuf + toff);
+}
+
 static void w16(uint16_t v) {
-  tbuf[toff++] = (uint8_t)v;
-  tbuf[toff++] = (uint8_t)(v >> 8);
+  volatile uint8_t *p = tcur();
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  toff += 2;
 }
 
 static void w32(uint32_t v) {
+  volatile uint8_t *p = tcur();
   for (unsigned i = 0; i < 4; i++)
-    tbuf[toff++] = (uint8_t)(v >> (8 * i));
+    p[i] = (uint8_t)(v >> (8 * i));
+  toff += 4;
 }
 
 static void w64(uint64_t v) {
+  volatile uint8_t *p = tcur();
   for (unsigned i = 0; i < 8; i++)
-    tbuf[toff++] = (uint8_t)(v >> (8 * i));
+    p[i] = (uint8_t)(v >> (8 * i));
+  toff += 8;
 }
 
 static void wstr(const char *s) {
   uint16_t len = (uint16_t)strlen(s);
   w16(len);
-  memcpy(tbuf + toff, s, len);
+  volatile uint8_t *p = tcur();
+  for (uint16_t i = 0; i < len; i++)
+    p[i] = (uint8_t)s[i];
   toff += len;
 }
 
+/* volatile byte reads: response fields are at unaligned offsets */
+static uint8_t rb(size_t off) { return ((const volatile uint8_t *)rbuf)[off]; }
+
 static uint16_t r16(size_t off) {
-  return (uint16_t)(rbuf[off] | (rbuf[off + 1] << 8));
+  return (uint16_t)(rb(off) | (rb(off + 1) << 8));
 }
 
 static uint32_t r32(size_t off) {
   uint32_t v = 0;
   for (unsigned i = 0; i < 4; i++)
-    v |= (uint32_t)rbuf[off + i] << (8 * i);
+    v |= (uint32_t)rb(off + i) << (8 * i);
   return v;
 }
 
 static uint64_t r64(size_t off) {
   uint64_t v = 0;
   for (unsigned i = 0; i < 8; i++)
-    v |= (uint64_t)rbuf[off + i] << (8 * i);
+    v |= (uint64_t)rb(off + i) << (8 * i);
   return v;
 }
 
 /* ---- rpc: send tbuf, expect reply type == req + 1 ---- */
 static int p9_rpc(uint8_t type) {
   uint32_t total = (uint32_t)toff;
-  tbuf[0] = (uint8_t)total;
-  tbuf[1] = (uint8_t)(total >> 8);
-  tbuf[2] = (uint8_t)(total >> 16);
-  tbuf[3] = (uint8_t)(total >> 24);
-  tbuf[4] = type;
-  tbuf[5] = 0; /* tag */
-  tbuf[6] = 0;
+  volatile uint8_t *p = tbuf;
+  p[0] = (uint8_t)total;
+  p[1] = (uint8_t)(total >> 8);
+  p[2] = (uint8_t)(total >> 16);
+  p[3] = (uint8_t)(total >> 24);
+  p[4] = type;
+  p[5] = 0; /* tag */
+  p[6] = 0;
 
   uint32_t rl;
   if (vq_xfer(&vq, tbuf, toff, rbuf, P9_MSIZE, &rl))
@@ -299,7 +317,8 @@ static int cmd_ls(int argc, char **argv) {
       char name[256];
       if (nl > sizeof(name) - 1)
         nl = sizeof(name) - 1;
-      memcpy(name, rbuf + 7 + 4 + i + 24, nl);
+      for (uint16_t k = 0; k < nl; k++)
+        name[k] = (char)rb(7 + 4 + i + 24 + k);
       name[nl] = 0;
       printk("%s\n", name);
       next = r64(7 + 4 + i + 13); /* cookie of this record */
@@ -342,7 +361,7 @@ static int cmd_cat(int argc, char **argv) {
     if (!n)
       break;
     for (uint32_t i = 0; i < n; i++)
-      console_putc((char)rbuf[7 + 4 + i]);
+      console_putc((char)rb(7 + 4 + i));
     off += n;
   }
 

@@ -1,0 +1,59 @@
+// moosk boot dtb for qemu riscv64 virt (-machine virt).
+// Custom and minimal: the kernel only consumes what it needs.
+/dts-v1/;
+
+/ {
+    model = "moos,virt";
+    compatible = "moos,moosk";
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    chosen {
+        moos,default-mount = "share";
+        stdout-path = "/uart@10000000";
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x0 0x8000000>;
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        timebase-frequency = <10000000>;
+
+        cpu@0 {
+            device_type = "cpu";
+            compatible = "riscv";
+            reg = <0>;
+            status = "okay";
+        };
+    };
+
+    clint: clint@2000000 {
+        compatible = "sifive,clint0";
+        reg = <0x0 0x2000000 0x0 0x10000>;
+    };
+
+    plic: plic@c000000 {
+        compatible = "riscv,plic0";
+        reg = <0x0 0xc000000 0x0 0x600000>;
+    };
+
+    uart: uart@10000000 {
+        compatible = "ns16550a";
+        clock-frequency = <3686400>;
+        reg = <0x0 0x10000000 0x0 0x100>;
+        interrupts = <10>;
+    };
+
+    virtio_mmio@10001000 { compatible = "virtio,mmio"; reg = <0x0 0x10001000 0x0 0x1000>; interrupts = <1>; };
+    virtio_mmio@10002000 { compatible = "virtio,mmio"; reg = <0x0 0x10002000 0x0 0x1000>; interrupts = <2>; };
+    virtio_mmio@10003000 { compatible = "virtio,mmio"; reg = <0x0 0x10003000 0x0 0x1000>; interrupts = <3>; };
+    virtio_mmio@10004000 { compatible = "virtio,mmio"; reg = <0x0 0x10004000 0x0 0x1000>; interrupts = <4>; };
+    virtio_mmio@10005000 { compatible = "virtio,mmio"; reg = <0x0 0x10005000 0x0 0x1000>; interrupts = <5>; };
+    virtio_mmio@10006000 { compatible = "virtio,mmio"; reg = <0x0 0x10006000 0x0 0x1000>; interrupts = <6>; };
+    virtio_mmio@10007000 { compatible = "virtio,mmio"; reg = <0x0 0x10007000 0x0 0x1000>; interrupts = <7>; };
+    virtio_mmio@10008000 { compatible = "virtio,mmio"; reg = <0x0 0x10008000 0x0 0x1000>; interrupts = <8>; };
+};

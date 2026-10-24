@@ -1,7 +1,7 @@
 #include <stddef.h>
 
-#include "hal.h"
 #include "console.h"
+#include "hal.h"
 #include "printk.h"
 #include "shell.h"
 #include "time.h"

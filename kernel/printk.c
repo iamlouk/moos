@@ -1,8 +1,8 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-#include "hal.h"
 #include "console.h"
+#include "hal.h"
 #include "printk.h"
 
 static void putnum(unsigned long long v, unsigned base, int upper, int width,

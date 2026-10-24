@@ -1,15 +1,12 @@
 #include <stdint.h>
 
-#include "hal.h"
-#include "platform.h"
+#include "mach.h"
 #include "time.h"
 
-static uint64_t boot_mtime;
+static uint64_t boot_ticks;
 
-uint64_t time_mtime(void) { return hal_read64(platform_clint_base + 0xbff8); }
-
-void time_init(void) { boot_mtime = time_mtime(); }
+void time_init(void) { boot_ticks = mach_timer_now(); }
 
 uint64_t time_uptime_ms(void) {
-  return (time_mtime() - boot_mtime) * 1000 / platform_timebase_hz;
+  return (mach_timer_now() - boot_ticks) * 1000 / mach_timer_freq();
 }

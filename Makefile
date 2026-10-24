@@ -5,7 +5,7 @@
 #   make CONFIG=aarch64-qemu run    single-target focus
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
-TARGETS ?= rv64-qemu
+TARGETS ?= rv64-qemu aarch64-qemu
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -39,11 +39,10 @@ apps-build:
 build:
 	$(MAKE) -C kernel $(KERNELARGS)
 
-# boot dtb: QEMU's own dtb + moosk overlay (test/dts)
-$(BUILD)/moos.dtb:
-	$(QEMU) $(QEMU_DTBFLAGS),dumpdtb=$(BUILD)/virt.dtb -display none
-	$(DTC) -@ -o $(BUILD)/moos.dtbo test/dts/default-mount.dts
-	$(FDTOVERLAY) -i $(BUILD)/virt.dtb -o $(BUILD)/moos.dtb $(BUILD)/moos.dtbo
+# boot dtb: custom per-target dts, built with Linux's dtc
+$(BUILD)/moos.dtb: test/dts/$(CONFIG).dts
+	@mkdir -p $(dir $@)
+	$(DTC) -I dts -O dtb -o $@ $<
 
 dtb: $(BUILD)/moos.dtb
 

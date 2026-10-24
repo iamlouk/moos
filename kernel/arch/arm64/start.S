@@ -1,0 +1,35 @@
+/* Startup: EL1 entry. QEMU's direct-boot path for ELF kernels jumps
+ * here with x0 = 0 (no Linux-style bootloader stub); with -dtb it
+ * loads the blob at the RAM base, so fall back to that. */
+    .section .text.init
+    .balign 16
+    .globl _entry
+_entry:
+    cbz     x0, 1f
+    b       2f
+1:
+    ldr     x0, =0x40000000        /* dtb at RAM base */
+2:
+    mov     x28, x0                /* dtb */
+    msr     daifset, #0xf          /* mask irqs */
+    msr     spsel, #1              /* kernel stack = SP_EL1 */
+    ldr     x27, =__stack_top
+    mov     sp, x27
+
+    /* zero .bss */
+    ldr     x0, =__bss_start
+    ldr     x1, =__bss_end
+1:
+    cmp     x0, x1
+    b.hs    2f
+    str     xzr, [x0], #8
+    b       1b
+2:
+    mov     x0, xzr                /* cpu 0 */
+    mov     x1, x28                /* dtb */
+    bl      kmain
+
+    /* kmain never returns; idle forever */
+3:
+    wfi
+    b       3b

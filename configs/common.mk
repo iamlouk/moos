@@ -16,4 +16,3 @@ LLDB    := $(LLVM_BINDIR)/lldb
 LLVM_BUILD ?= ../llvm-project/build/rel+deb
 LINUX      ?= ../linux
 DTC        ?= $(LINUX)/scripts/dtc/dtc
-FDTOVERLAY ?= $(LINUX)/scripts/dtc/fdtoverlay

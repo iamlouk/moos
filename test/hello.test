@@ -1,4 +1,5 @@
 # hello command.
-# RUN: printf 'hello\nbye\n' | %{qemu-rv64} | %{FileCheck} %s
+# RUN: printf 'hello\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
+# RUN: printf 'hello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
 # CHECK: Hello from MOOS!
 # CHECK: moosk: hello world
