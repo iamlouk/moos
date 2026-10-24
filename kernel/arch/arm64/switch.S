@@ -20,10 +20,20 @@ task_switch:
     str     x17, [x0]
     /* address space switch: the outgoing stack is still mapped for the
      * save above, the incoming stack is only mapped in the incoming
-     * aspace, so ttbr0 must move before the load. All aspaces share
-     * ASID 0 for now, so the whole EL1 TLB must go too. */
+     * aspace, so ttbr0 must move before the load. Apple hvf (M-series)
+     * keeps serving stale non-leaf TLB/walk-cache entries across a
+     * TTBR0_EL1 change, so the whole EL1 TLB must go with the root;
+     * kernel<->kernel switches (same root) skip the flush. All aspaces
+     * share ASID 0 for now (per-task ASIDs are a later optimization). */
+    mrs     x0, ttbr0_el1
+    cmp     x0, x2
+    b.eq    2f
     msr     ttbr0_el1, x2
     isb
+    tlbi    vmalle1
+    dsb     ish
+    isb
+2:
     mov     sp, x1
     ldp     x19, x20, [sp, #80]
     ldp     x21, x22, [sp, #64]

@@ -3,6 +3,8 @@
  * the handler, and the deferred eret must not see another trap's
  * stale exception state. */
 
+#define PANIC_STACK_SIZE 4096
+
     .section .text.trap, "ax"
     .balign 0x800
     .globl trap_vectors
@@ -31,8 +33,33 @@ trap_vectors:
     VEC trap_hang     /* 0x700: fiq,     64-bit lower EL       */
     VEC trap_hang     /* 0x780: serror,  64-bit lower EL       */
 
-/* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr; 272B */
+/* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr; 272B
+ * x18 is NOT preserved across traps: the entry guards use it as scratch
+ * before anything is stored (user code must not keep live state in x18). */
 .macro SAVE_REGS sync=1
+.if \sync
+    /* sp guard BEFORE any sp-relative store: a fault in this prologue
+     * (e.g. stp to a corrupt sp) re-enters with elr inside this macro
+     * and could never get past the first store — infinite trap loop.
+     * Legit kernel stacks always live inside the 1:1 RAM map, so a
+     * trapping sp outside mach_kva_lo/hi is corruption: panic on the
+     * dedicated stack (the trapping sp may be unusable). */
+    ldr     x18, =mach_kva_lo
+    ldr     x18, [x18]
+    cmp     sp, x18
+    b.lo    8f
+    ldr     x18, =mach_kva_hi
+    ldr     x18, [x18]
+    cmp     sp, x18
+    b.hs    8f
+    b       2f
+8:  mov     x1, sp            /* trapping sp for the panic message */
+    adr     x0, panic_stack
+    add     sp, x0, PANIC_STACK_SIZE
+    mov     x0, x1
+    bl      trap_loop_panic
+2:
+.endif
     sub     sp, sp, #272
     stp     x0, x1,   [sp, #0]
 .if \sync
@@ -48,6 +75,7 @@ trap_vectors:
     adr     x1, trap_handlers_end
     cmp     x0, x1
     b.hs    2f
+    mov     x0, sp            /* sp is valid here (the guard above ran) */
     bl      trap_loop_panic
 2:
 .endif
@@ -131,3 +159,12 @@ trap_hang:
 
     .globl trap_handlers_end
 trap_handlers_end:
+
+/* dedicated stack for trap_loop_panic: the trapping sp may be garbage
+ * (the very bug the entry guard catches), so the panic path must not
+ * reuse it */
+    .section .bss,"aw",@nobits
+    .balign 16
+    .globl panic_stack
+panic_stack:
+    .skip PANIC_STACK_SIZE

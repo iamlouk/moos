@@ -38,6 +38,10 @@ with open(testenv) as f:
             continue
         arch = parts[0]
         config.available_features.add(arch)
+        if arch == "arm64":
+            # arm64 user mode works on hvf (per-task aspace + tlb flush
+            # on every ttbr0 change); user tests share the arm64 legs
+            config.available_features.add("arm64-user")
         config.substitutions.append(("%{qemu-" + arch + "}", run_sh + " " + arch))
         config.substitutions.append(
             ("%{vshell-" + arch + "}", vshell_sh + " " + arch))

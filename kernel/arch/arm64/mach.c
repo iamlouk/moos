@@ -14,6 +14,11 @@
 static uintptr_t gicd_base = 0x08000000;
 static uintptr_t gicr_base = 0x080a0000;
 
+/* valid kernel-sp range for the trap-entry guard (set by mach_mmu_init);
+ * asm-visible, do not rename without updating trap_entry.S */
+uintptr_t mach_kva_lo;
+uintptr_t mach_kva_hi;
+
 /* ---- stage-1 MMU: 4 KiB granule, 48-bit VA, 1:1 ---- */
 #define MMU_ATTR_DEVICE 0x04UL /* MAIR attr0: device-nGnRE */
 #define MMU_ATTR_NORMAL 0xFFUL /* MAIR attr1: normal WBWA */
@@ -63,11 +68,11 @@ static uint64_t *pt_alloc(void) {
   return p;
 }
 
-/* Apple silicon's PTW (QEMU hvf on this Mac) does not observe table pages
- * that are still dirty in the data caches, even with WBWA walk attrs and
- * inner-shareable descriptors (verified empirically; Linux's combo was
- * already in place when the fault persisted). Clean each table page to
- * the point of coherency after writing it. */
+/* Clean a page-table page to the point of coherency after writing it.
+ * The PTW must observe table pages via its own path; keeping the
+ * cleans after every table write is cheap, defensive hygiene (the
+ * real Apple-hvf coherency issue was stale TLB non-leaf entries —
+ * handled by the flush in task_switch). */
 static void mmu_clean_page(const void *va) {
   uintptr_t a = (uintptr_t)va;
   for (unsigned o = 0; o < 4096; o += 64)
@@ -167,8 +172,13 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 void mach_aspace_switch(void *h) {
   struct arm64_as *as = h;
   uintptr_t l0 = as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
+  if ((uintptr_t)hal_sysreg_read(ttbr0_el1) == l0)
+    return; /* same root: TLB entries stay valid */
   hal_sysreg_write(ttbr0_el1, l0);
-  hal_fence_i();
+  /* Apple hvf serves stale non-leaf TLB/walk-cache entries across a
+   * TTBR0 change; the old root's tables may be freed right after this
+   * (task exit), so the flush is mandatory, not hygiene */
+  __asm__ volatile("isb; tlbi vmalle1; dsb ish; isb" ::: "memory");
 }
 
 /* root-table pointer for task_switch's inline aspace switch */
@@ -182,6 +192,26 @@ void mach_aspace_destroy(void *h) {
   struct arm64_as *as = h;
   if (!as)
     return;
+#if MOOSK_SHARED_ASPACE
+  /* the space only borrows the GLOBAL kernel tables — never free them;
+   * zero the user-area l2 slots instead, then flush the (shared) TLB:
+   * stale user entries must not survive into the next task. */
+  for (unsigned l2i = 64; l2i < 512; l2i++) { /* skip kernel RAM blocks */
+    uint64_t e = as->l2[l2i];
+    if ((e & 0x3) != MMU_DESC_TABLE)
+      continue;
+    uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
+    for (unsigned l3i = 0; l3i < 512; l3i++)
+      if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & MMU_AP_USER)) {
+            mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
+      }
+    mm_page_free(l3);
+    as->l2[l2i] = 0;
+  }
+  mmu_clean_page(as->l2);
+  __asm__ volatile("dsb ish; tlbi vmalle1; dsb ish; isb");
+  mm_free(as);
+#else
   for (unsigned l2i = 64; l2i < 512; l2i++) { /* skip kernel RAM blocks */
     uint64_t e = as->l2[l2i];
     if ((e & 0x3) != MMU_DESC_TABLE)
@@ -197,6 +227,7 @@ void mach_aspace_destroy(void *h) {
   mm_page_free(as->l1);
   mm_page_free(as->l0);
   mm_free(as);
+#endif /* MOOSK_SHARED_ASPACE */
 }
 
 void mach_user_ret(struct trapframe *tf); /* trap_entry.S */
@@ -212,6 +243,11 @@ void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
 }
 
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+  /* valid kernel-sp range for the trap-entry guard: all kernel
+   * stacks (task heap blocks, boot stack) live inside the 1:1 RAM
+   * map; a trapping sp outside it is corruption -> panic */
+  mach_kva_lo = ram_base;
+  mach_kva_hi = ram_base + ram_size;
   /* device attr 0, normal cacheable attr 1 */
   hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
   /* IPS=40-bit PA, EPD1 (no TTBR1 walks), TG0=4 KiB, T0SZ=16 (48-bit VA).

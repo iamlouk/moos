@@ -146,6 +146,8 @@ int task_create(const char *name, void (*fn)(void *), void *arg) {
 static void switch_away(void) {
   struct task *prev = current_task;
   struct task *next = ready_pop_head(); /* idle keeps this non-NULL */
+  pr_dbg("switch_away: %s -> %s (sp=%p ksp=%p)\n", prev->name, next->name,
+         next->sp, (void *)(next->stack + STACK_USABLE));
   current_task = next;
   next->state = T_RUNNING;
   sched_kstack_top = next->stack + STACK_USABLE;
@@ -157,6 +159,7 @@ static void switch_away(void) {
 /* dead tasks run on their own stacks, so they cannot free themselves:
  * they go on the graveyard list and the next runner reaps them. */
 static void task_die(void) {
+  pr_dbg("task_die: %s sp=%p\n", current_task->name, current_task->sp);
   current_task->state = T_DEAD; /* never resumes */
   current_task->next = dead;
   dead = current_task;
@@ -187,6 +190,7 @@ static void reap_dead(void) {
     struct task *t = dead;
     dead = t->next;
     t->next = NULL;
+    pr_dbg("reap: %s\n", t->name);
     if (tasks_all == t) {
       tasks_all = t->allnext;
       if (tasks_all_tail == t)

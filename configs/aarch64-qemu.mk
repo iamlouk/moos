@@ -3,7 +3,7 @@ include configs/common.mk
 
 ARCH        := arm64
 ARCHFLAGS   := --target=aarch64-unknown-elf -march=armv8-a -mgeneral-regs-only \
-               -mstrict-align -DMOOSK_SHARED_ASPACE=1
+               -mstrict-align
 LDARCHFLAGS := -m aarch64elf
 
 # machine: native virtualization via Hypervisor.framework (GICv3 only on

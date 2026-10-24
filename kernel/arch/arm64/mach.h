@@ -2,6 +2,11 @@
 #ifndef MACH_H
 #define MACH_H
 
+/* valid kernel-sp range for the trap-entry guard (set by mach_mmu_init);
+ * asm-visible, do not rename without updating trap_entry.S. */
+extern uintptr_t mach_kva_lo;
+extern uintptr_t mach_kva_hi;
+
 /* arch page geometry (the only place the size is defined) */
 #define MACH_PAGE_SHIFT 12
 #define MACH_PAGE_SIZE (1UL << MACH_PAGE_SHIFT)
