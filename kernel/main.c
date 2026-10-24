@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "dtb.h"
+#include "fs/9p/9p.h"
 #include "platform.h"
 #include "printk.h"
 #include "shell.h"
@@ -35,6 +36,8 @@ void kmain(unsigned long hartid, unsigned long dtb_addr) {
   platform_plic_enable(platform_uart_irq);
   console_irq_enable();
   trap_irqs_enable();
+
+  fs9p_auto_mount(dtb); /* if /chosen/moos,default-mount says so */
 
   shell_run();
 }

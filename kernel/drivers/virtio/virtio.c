@@ -4,8 +4,10 @@
 #include "drivers/virtio/virtio.h"
 #include "dtb.h"
 #include "mm.h"
+#include "platform.h"
 #include "printk.h"
 #include "shell.h"
+#include "trap.h"
 #include "util.h"
 
 #define VIRTIO_MMIO_MAGIC 0x74726976u
@@ -40,12 +42,12 @@ enum {
 
 struct find_arg {
   uint32_t devid;
-  uintptr_t base;
+  struct virtio_loc loc;
 };
 
 static void find_cb(const struct dtb_node *n, void *arg) {
   struct find_arg *a = arg;
-  if (a->base)
+  if (a->loc.base)
     return;
   const struct dtb_prop *reg = dtb_get_prop(n, "reg");
   if (!reg)
@@ -55,14 +57,19 @@ static void find_cb(const struct dtb_node *n, void *arg) {
     return;
   if (hal_read32(base + VMM_VERSION) != VIRTIO_MMIO_VER_MODERN)
     return;
-  if (hal_read32(base + VMM_DEVID) == a->devid)
-    a->base = base;
+  if (hal_read32(base + VMM_DEVID) != a->devid)
+    return;
+  a->loc.base = base;
+  a->loc.irq = dtb_prop_u32(dtb_get_prop(n, "interrupts"), 0);
 }
 
-uintptr_t virtio_find(uint32_t devid) {
-  struct find_arg a = {.devid = devid, .base = 0};
+int virtio_find(uint32_t devid, struct virtio_loc *loc) {
+  struct find_arg a = {.devid = devid, .loc = {0, 0}};
   dtb_for_each_compatible(dtb_root(), "virtio,mmio", find_cb, &a);
-  return a.base;
+  if (!a.loc.base)
+    return -1;
+  *loc = a.loc;
+  return 0;
 }
 
 static void dump_cb(const struct dtb_node *n, void *arg) {
@@ -158,12 +165,28 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   hal_fence_i();
   hal_write32(q->dev->base + VMM_QNOTIFY, 0);
 
+  /* wait for completion: idle (wfi), wake on the virtio irq */
   while (q->used->idx == q->last_used)
-    ; /* poll */
+    hal_idle();
   q->last_used = q->used->idx;
   volatile struct virtq_used_elem *e =
       &q->used->ring[(q->last_used - 1) % q->size];
   if (resp_len)
     *resp_len = e->len;
+  return 0;
+}
+
+/* ---- device irq ---- */
+static struct virtio_dev *irq_dev;
+
+static void virtio_isr(void) {
+  if (irq_dev)
+    hal_write32(irq_dev->base + VMM_INTACK, 1); /* queue interrupt */
+}
+
+int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
+  irq_dev = dev;
+  trap_irq_register(irq, virtio_isr);
+  platform_plic_enable(irq);
   return 0;
 }

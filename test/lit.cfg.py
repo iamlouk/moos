@@ -16,6 +16,7 @@ llvm_bin = os.path.join(
 
 config.substitutions.append(("%{qemu}", os.path.join(config.test_source_root, "run.sh")))
 config.substitutions.append(("%{FileCheck}", os.path.join(llvm_bin, "FileCheck")))
+config.substitutions.append(("%{dtb}", os.path.join(moos_root, "build", "moos.dtb")))
 # virtio-mmio 9p: modern only (force-legacy=off), fsdev backend + device
 config.substitutions.append(
     (

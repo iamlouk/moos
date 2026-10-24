@@ -50,9 +50,15 @@ struct virtqueue {
   uint16_t last_used;
 };
 
-/* first virtio-mmio base whose device id matches, 0 if none */
-uintptr_t virtio_find(uint32_t devid);
+/* first virtio-mmio device with this id; base + PLIC irq from dtb */
+struct virtio_loc {
+  uintptr_t base;
+  uint32_t irq;
+};
+
+int virtio_find(uint32_t devid, struct virtio_loc *loc);
 int virtio_dev_init(struct virtio_dev *d, uintptr_t base, uint64_t feats);
+int virtio_irq_init(struct virtio_dev *dev, uint32_t irq);
 int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
                       uint16_t qsize);
 /* synchronous two-descriptor chain: req -> resp, poll for completion */

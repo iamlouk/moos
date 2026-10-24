@@ -9,6 +9,7 @@
 #include "arch/rv64/hal.h"
 #include "console.h"
 #include "drivers/virtio/virtio.h"
+#include "dtb.h"
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
@@ -193,20 +194,22 @@ static int p9_clunk(uint32_t fid) {
 }
 
 /* ---- commands ---- */
-static int cmd_mount(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
-  if (mounted) {
-    printk("mount: already mounted as '%s'\n", mount_tag);
+static struct virtio_loc loc;
+
+static int p9_mount(void) {
+  if (mounted)
     return 0;
-  }
-  uintptr_t base = virtio_find(VIRTIO_DEVID_9P);
-  if (!base) {
+  if (virtio_find(VIRTIO_DEVID_9P, &loc)) {
     pr_err("mount: no virtio-9p device\n");
     return -1;
   }
-  if (virtio_dev_init(&dev, base, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
+  if (virtio_dev_init(&dev, loc.base,
+                      VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
+    return -1;
+  }
+  if (virtio_irq_init(&dev, loc.irq)) {
+    pr_err("mount: irq init failed\n");
     return -1;
   }
   if (virtio_queue_init(&dev, 0, &vq, 8)) {
@@ -215,11 +218,11 @@ static int cmd_mount(int argc, char **argv) {
   }
 
   /* mount tag from config space */
-  uint32_t tl = hal_read16(base + VMM_CONFIG);
+  uint32_t tl = hal_read16(loc.base + VMM_CONFIG);
   if (tl > sizeof(mount_tag) - 1)
     tl = sizeof(mount_tag) - 1;
   for (uint32_t i = 0; i < tl; i++)
-    mount_tag[i] = (char)hal_read8(base + VMM_CONFIG + 2 + i);
+    mount_tag[i] = (char)hal_read8(loc.base + VMM_CONFIG + 2 + i);
   mount_tag[tl] = 0;
 
   toff = 7;
@@ -241,7 +244,26 @@ static int cmd_mount(int argc, char **argv) {
   printk("mount: %s\n", mount_tag);
   return 0;
 }
+
+static int cmd_mount(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  if (mounted) {
+    printk("mount: already mounted as '%s'\n", mount_tag);
+    return 0;
+  }
+  return p9_mount();
+}
 SHELL_CMD("mount", "mount the virtio-9p share", cmd_mount);
+
+void fs9p_auto_mount(const struct dtb_node *root) {
+  const struct dtb_node *chosen = dtb_get_child(root, "chosen");
+  const struct dtb_prop *p =
+      chosen ? dtb_get_prop(chosen, "moos,default-mount") : NULL;
+  if (!p)
+    return; /* boot dtb says nothing, mount manually */
+  p9_mount();
+}
 
 static int cmd_ls(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "";

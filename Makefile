@@ -10,9 +10,20 @@ KERNELARGS := CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               BUILD='$(BUILD)'
 
 LLVM_BUILD ?= ../llvm-project/build/rel+deb
+LINUX      ?= ../linux
+DTC        ?= $(LINUX)/scripts/dtc/dtc
+FDTOVERLAY ?= $(LINUX)/scripts/dtc/fdtoverlay
 
 all:
 	$(MAKE) -C kernel $(KERNELARGS)
+
+# boot dtb: QEMU virt's own dtb + moosk overlay (test/dts)
+$(BUILD)/moos.dtb:
+	$(QEMU) -machine virt,dumpdtb=$(BUILD)/virt.dtb -display none
+	$(DTC) -@ -o $(BUILD)/moos.dtbo test/dts/default-mount.dts
+	$(FDTOVERLAY) -i $(BUILD)/virt.dtb -o $(BUILD)/moos.dtb $(BUILD)/moos.dtbo
+
+dtb: $(BUILD)/moos.dtb
 
 run: all
 	$(QEMU) $(QEMUFLAGS)
@@ -28,7 +39,7 @@ lldb:
 size disasm headers symbols:
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
-test: all
+test: all dtb
 	$(LLVM_BUILD)/bin/llvm-lit test/
 
 fmt:
@@ -37,4 +48,4 @@ fmt:
 clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
-.PHONY: all run gdb lldb size disasm headers symbols test fmt clean
+.PHONY: all dtb run gdb lldb size disasm headers symbols test fmt clean
