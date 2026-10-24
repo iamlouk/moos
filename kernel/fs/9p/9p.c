@@ -171,13 +171,13 @@ static int p9_rpc(uint8_t type) {
 
   uint32_t rl;
   if (vq_xfer(&vq, tbuf, toff, rbuf, P9_MSIZE, &rl))
-    return -5; /* -EIO */
+    return MOOSK_EIO;
 
   uint32_t rsize = r32(0);
   uint8_t rtype = rbuf[4];
   if (rsize < 7 || rsize > P9_MSIZE) {
     pr_err("9p: bad rsize %u (type %u)\n", rsize, rtype);
-    return -5;
+    return MOOSK_EIO;
   }
   if (rtype == P9_RLERROR) {
     pr_dbg("9p: Rlerror %d for T%u\n", (int)r32(7), type);
@@ -185,7 +185,7 @@ static int p9_rpc(uint8_t type) {
   }
   if (rtype != type + 1) {
     pr_err("9p: bad reply %u for T%u\n", rtype, type);
-    return -5;
+    return MOOSK_EIO;
   }
   pr_dbg("9p: T%u -> R%u size %u\n", type, rtype, rsize);
   return 0;
@@ -223,7 +223,7 @@ static int p9_walk(const char *path, uint32_t newfid) {
       path++;
     size_t len = (size_t)(path - s);
     if (n >= 16 || len >= sizeof(comps[0]))
-      return -36; /* -ENAMETOOLONG */
+      return MOOSK_ENAMETOOLONG;
     memcpy(comps[n], s, len);
     comps[n][len] = 0;
     n++;
@@ -274,7 +274,7 @@ static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
 static int p9_write(uint32_t fid, uint64_t off, const void *buf,
                     uint32_t count) {
   if (23 + count > P9_MSIZE)
-    return -7; /* -E2BIG */
+    return MOOSK_E2BIG;
   toff = 7;
   w32(fid);
   w64(off);
@@ -301,7 +301,7 @@ static int p9_mkdir(const char *path) {
   const char *name;
   uint32_t dfid = fid_alloc();
   if (!dfid)
-    return -24; /* -EMFILE */
+    return MOOSK_EMFILE;
   int rc;
   if (slash) {
     name = slash + 1;
@@ -378,14 +378,13 @@ struct p9file {
 static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
   uint32_t fid = fid_alloc();
   if (!fid)
-    return -24;
+    return MOOSK_EMFILE;
 
-  struct p9file *f = mm_alloc(sizeof(*f) + P9_CHUNK, 16);
+  struct p9file *f = calloc(1, sizeof(*f) + P9_CHUNK);
   if (!f) {
     fid_free(fid);
-    return -12;
+    return MOOSK_ENOMEM;
   }
-  memset(f, 0, sizeof(*f));
   f->fid = fid;
   f->rdbuf = (uint8_t *)(f + 1);
 
@@ -405,7 +404,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
       p9_unlock();
       fid_free(fid);
       mm_free(f);
-      return -22;
+      return MOOSK_EINVAL;
     }
     const char *name = slash + 1;
     *slash = 0;
@@ -491,10 +490,10 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
   /* one record: qid[13] cookie[8] type[1] name[s] */
   uint32_t i = f->rdpos;
   if (i + 24 > f->rdlen)
-    return -5;
+    return MOOSK_EIO;
   uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
   if (i + 24 + nl > f->rdlen)
-    return -5;
+    return MOOSK_EIO;
   if (nl + 1 > cap)
     nl = (uint16_t)(cap - 1);
   memcpy(name, f->rdbuf + i + 24, nl);
@@ -535,7 +534,7 @@ static int p9_vfs_mkdir(const char *path) {
 static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
   uint32_t fid = fid_alloc();
   if (!fid)
-    return -24;
+    return MOOSK_EMFILE;
   p9_lock();
   int rc = p9_walk(path, fid);
   if (!rc)
@@ -566,20 +565,20 @@ static int p9_mount(void) {
     return 0;
   if (virtio_find(VIRTIO_DEVID_9P, &loc)) {
     pr_err("mount: no virtio-9p device\n");
-    return -19; /* -ENODEV */
+    return MOOSK_ENODEV;
   }
   if (virtio_dev_init(&dev, loc.base,
                       VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
-    return -19;
+    return MOOSK_ENODEV;
   }
   if (virtio_irq_init(&dev, loc.irq)) {
     pr_err("mount: irq init failed\n");
-    return -19;
+    return MOOSK_ENODEV;
   }
   if (virtio_queue_init(&dev, 0, &vq, 8)) {
     pr_err("mount: queue init failed\n");
-    return -19;
+    return MOOSK_ENODEV;
   }
 
   /* mount tag from config space */

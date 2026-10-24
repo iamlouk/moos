@@ -2,6 +2,7 @@
 
 #include "dtb.h"
 #include "hal.h"
+#include "moosk/alloc.h"
 #include "mach.h"
 #include "mm.h"
 #include "printk.h"
@@ -98,7 +99,7 @@ static uint64_t leaf_bits(unsigned prot) {
 }
 
 void *mach_aspace_create(void) {
-  struct arm64_as *as = mm_alloc(sizeof(*as), 16);
+  struct arm64_as *as = calloc(1, sizeof(*as));
   if (!as)
     return NULL;
 #if MOOSK_SHARED_ASPACE
@@ -140,19 +141,19 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   if (rc)
     return rc;
   if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
-    return -22;
+    return MOOSK_EINVAL;
   if ((va | pa) & 0xfff)
-    return -22;
+    return MOOSK_EINVAL;
 
   unsigned l2i = (va - UAREA_BASE) >> 21;
   uint64_t e = as->l2[l2i];
   uint64_t *l3;
   if (!(e & MMU_DESC_TABLE)) { /* fresh level-3 table */
     if (e & MMU_DESC_VALID)
-      return -17; /* S-mode block occupies this region */
+      return MOOSK_EEXIST; /* S-mode block occupies this region */
     l3 = pt_alloc();
     if (!l3)
-      return -12;
+      return MOOSK_ENOMEM;
     as->l2[l2i] = (uintptr_t)l3 | MMU_DESC_TABLE;
     mmu_clean_page(as->l2);
   } else {
@@ -161,7 +162,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 
   unsigned l3i = (va >> 12) & 0x1ff;
   if (l3[l3i] & MMU_DESC_VALID)
-    return -17; /* -EEXIST */
+    return MOOSK_EEXIST; 
   /* L3 page descriptors are type 0b11 (0b01 at L3 is a block descriptor,
    * invalid at this level for 4 KiB granules — verified on hvf + TCG) */
   l3[l3i] = pa | leaf_bits(prot);

@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "moosk/attrs.h"
 #include "sched.h"
 
 /* Driver vtable, one instance per console channel. */
@@ -45,8 +46,8 @@ int con_getc_nb(struct console *c); /* ring pop, -1 if empty */
  * so irq-off cannot make it atomic — this is a sleeping lock instead
  * (busy flag + wait queue, mm_lock style). Do NOT take it from trap
  * context (printk skips it there). */
-void con_tx_lock(struct console *c);
-void con_tx_unlock(struct console *c);
+void con_tx_lock(struct console *c) MOOSK_NONNULL(1);
+void con_tx_unlock(struct console *c) MOOSK_NONNULL(1);
 /* irq entry for channel c's device: drain + wake readers */
 void console_rx_isr_con(struct console *c);
 

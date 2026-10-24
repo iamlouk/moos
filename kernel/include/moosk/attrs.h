@@ -3,10 +3,10 @@
  * Clang-specific attributes, usable from both the kernel and the
  * userspace lib. They are no-ops on compilers without the attribute.
  *
- *  - MOOSK_NONNULL(n):  parameter n must not be NULL (-Wnonnull)
- *  - MOOSK_RET_NONNULL: result is never NULL
- *  - MOOSK_MALLOC:      returns ownership (analyzer: unix.Malloc)
- *  - MOOSK_TAKES(n):    callee takes ownership of parameter n
+ *  - MOOSK_NONNULL(...):  listed parameters must not be NULL (-Wnonnull)
+ *  - MOOSK_RET_NONNULL:   result is never NULL
+ *  - MOOSK_MALLOC:        returns ownership (analyzer: unix.Malloc)
+ *  - MOOSK_TAKES(n):      callee takes ownership of parameter n
  *
  * BoundsSafety (-fbounds-safety, __counted_by/__sized_by) is adopted
  * per-struct as the kernel grows; the flag requires each annotated
@@ -24,10 +24,10 @@
 
 #if defined(__has_attribute)
 #if __has_attribute(null_retval) /* implies nonnull support */
-#define MOOSK_NONNULL(n) __attribute__((nonnull(n)))
+#define MOOSK_NONNULL(...) __attribute__((nonnull(__VA_ARGS__)))
 #define MOOSK_RET_NONNULL __attribute__((returns_nonnull))
 #else
-#define MOOSK_NONNULL(n)
+#define MOOSK_NONNULL(...)
 #define MOOSK_RET_NONNULL
 #endif
 #if __has_attribute(ownership_returns)
@@ -46,7 +46,7 @@
 #define MOOSK_GUARDED_BY(x)
 #endif
 #else
-#define MOOSK_NONNULL(n)
+#define MOOSK_NONNULL(...)
 #define MOOSK_RET_NONNULL
 #define MOOSK_MALLOC
 #define MOOSK_TAKES(n)

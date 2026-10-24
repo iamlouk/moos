@@ -10,18 +10,19 @@
 #include <stdint.h>
 
 #include "dtb.h"
+#include "moosk/attrs.h"
 
 void mach_init(void);
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
 
 /* per-task user address spaces (kernel 1:1 map always shared, S-only) */
 struct trapframe;
-void *mach_aspace_create(void);
+void *mach_aspace_create(void) MOOSK_MALLOC;
 int mach_aspace_map(void *as, uintptr_t va, uintptr_t pa,
                     unsigned prot); /* 4 KiB, prot per kernel/mm.h */
 void mach_aspace_switch(void *as);    /* NULL = kernel root */
 uintptr_t mach_aspace_root(void *as); /* root table ptr for task_switch */
-void mach_aspace_destroy(void *as);
+void mach_aspace_destroy(void *as) MOOSK_TAKES(1);
 void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                        unsigned long a0, unsigned long a1);
 void mach_user_ret(struct trapframe *tf) __attribute__((noreturn));

@@ -6,6 +6,7 @@
 
 #include "elf.h"
 #include "mach.h"
+#include "moosk.h"
 #include "mm.h"
 #include "printk.h"
 #include "sched.h"
@@ -50,7 +51,7 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
     if (n < 0)
       return (int)n;
     if (n != (long)chunk)
-      return -5; /* -EIO: short read */
+      return MOOSK_EIO; /* short read */
     p += chunk;
     off += chunk;
     len -= chunk;
@@ -78,7 +79,7 @@ static int map_page(void *as, struct lpage *cache, unsigned *ncache,
     }
   void *p = mm_page_alloc();
   if (!p)
-    return -12;
+    return MOOSK_ENOMEM;
   memset(p, 0, MACH_PAGE_SIZE);
   int rc = mach_aspace_map(as, va, (uintptr_t)p, prot);
   if (rc) {
@@ -133,17 +134,17 @@ int elf_run(const char *path, int argc, char **argv) {
   if (!rc &&
       (eh.e_ident[0] != 0x7f || eh.e_ident[1] != 'E' || eh.e_ident[2] != 'L' ||
        eh.e_ident[3] != 'F' || eh.e_ident[4] != 2))
-    rc = -8; /* -ENOEXEC: not ELF64 */
+    rc = MOOSK_ENOEXEC; /* not ELF64 */
   if (!rc &&
       (eh.e_type != E_TYPE_EXEC || eh.e_machine != ELF_MACHINE || !eh.e_phnum ||
        eh.e_phnum > 64 || eh.e_phentsize < sizeof(struct elf64_phdr)))
-    rc = -8;
+    rc = MOOSK_ENOEXEC;
   if (rc)
     goto out;
 
   void *as = mach_aspace_create();
   if (!as) {
-    rc = -12;
+    rc = MOOSK_ENOMEM;
     goto out;
   }
   struct lpage lpages[LPAGES];
@@ -159,7 +160,7 @@ int elf_run(const char *path, int argc, char **argv) {
 
     /* file and vaddr offsets must match in-page (simple loader) */
     if ((ph.p_offset & MACH_PAGE_MASK) != (ph.p_vaddr & MACH_PAGE_MASK)) {
-      rc = -8;
+      rc = MOOSK_ENOEXEC;
       break;
     }
     uintptr_t vbase = ph.p_vaddr & ~MACH_PAGE_MASK;
@@ -222,7 +223,7 @@ int elf_run(const char *path, int argc, char **argv) {
     size_t len = strlen(argv[i]) + 1;
     cursor -= len;
     if (top - cursor > npages * MACH_PAGE_SIZE - 0x400) {
-      rc = -7; /* -E2BIG */
+      rc = MOOSK_E2BIG;
       break;
     }
     strva[i] = cursor;
@@ -254,7 +255,7 @@ int elf_run(const char *path, int argc, char **argv) {
       vfs_close(&f);
       return 0;
     }
-    rc = -12; /* -ENOMEM: task or stack allocation failed */
+    rc = MOOSK_ENOMEM; /* task or stack allocation failed */
   }
   load_fail(as);
 

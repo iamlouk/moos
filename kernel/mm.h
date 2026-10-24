@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "moosk.h"
+#include "moosk/attrs.h"
 
 /* register a physical range the page allocator must never hand out
  * (e.g. the boot dtb); call before mm_page_init */
@@ -15,17 +16,17 @@ void mm_add_reserved(uintptr_t start, size_t len);
 void mm_page_init(uintptr_t ram_base, size_t ram_size);
 
 /* arch-page alloc/free (MACH_PAGE_SIZE); NULL when out */
-void *mm_page_alloc(void);
-void mm_page_free(void *page);
+void *mm_page_alloc(void) MOOSK_MALLOC;
+void mm_page_free(void *page) MOOSK_TAKES(1);
 
 /* n physically contiguous pages, or NULL */
-void *mm_pages_alloc_contig(size_t n);
+void *mm_pages_alloc_contig(size_t n) MOOSK_MALLOC;
 
 unsigned long mm_free_pages(void);
 
 /* pow-2 aligned allocation from the kernel arena (buddy), locked */
-void *mm_alloc(size_t size, size_t align);
-void mm_free(void *p);
+void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC;
+void mm_free(void *p) MOOSK_TAKES(1);
 
 
 /* ---- shared page-permission layer ----

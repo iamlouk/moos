@@ -56,7 +56,7 @@ static struct task_fs *fs_init(void) {
 int task_path(char *out, size_t cap, const char *name) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22; /* boot ctx: no cwd */
+    return MOOSK_EINVAL; /* boot ctx: no cwd */
   return vfs_path_join(out, cap, fs->cwd, name);
 }
 
@@ -72,7 +72,7 @@ static long fd_alloc(struct task_fs *fs) {
       fs->fd[i].pos = 0;
       return i;
     }
-  return -24; /* -EMFILE */
+  return MOOSK_EMFILE; 
 }
 
 static struct ufd *fd_get(struct task_fs *fs, long fd) {
@@ -95,7 +95,7 @@ static long sys_write(long fd, const char *buf, size_t len) {
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
-    return -9; /* -EBADF */
+    return MOOSK_EBADF; 
   long n = vfs_write(&ufd->f, buf, len, ufd->pos);
   if (n > 0)
     ufd->pos += (uint64_t)n;
@@ -110,11 +110,11 @@ static long sys_read(long fd, char *buf, size_t len) {
     return (long)len;
   }
   if (fd == 1 || fd == 2)
-    return -9; /* -EBADF: write-only */
+    return MOOSK_EBADF; 
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
-    return -9;
+    return MOOSK_EBADF;
   long n = vfs_read(&ufd->f, buf, len, ufd->pos);
   if (n > 0)
     ufd->pos += (uint64_t)n;
@@ -124,7 +124,7 @@ static long sys_read(long fd, char *buf, size_t len) {
 static long sys_open(const char *path, long flags) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22;
+    return MOOSK_EINVAL;
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
   if (rc)
@@ -145,7 +145,7 @@ static long sys_close(long fd) {
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
-    return -9;
+    return MOOSK_EBADF;
   int rc = vfs_close(&ufd->f);
   ufd->inuse = false;
   return rc;
@@ -154,7 +154,7 @@ static long sys_close(long fd) {
 static long sys_mkdir(const char *path) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22;
+    return MOOSK_EINVAL;
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
   if (rc)
@@ -166,16 +166,16 @@ static long sys_mkdir(const char *path) {
 static long sys_mmap(long addr, long len, long prot, long flags) {
   (void)addr; /* hint ignored for now; the kernel picks */
   if (!(flags & MOOSK_MAP_ANON))
-    return -22; /* -EINVAL: file-backed later */
+    return MOOSK_EINVAL; 
   if (len <= 0 || len > (long)MMAP_MAX)
-    return -12;
+    return MOOSK_ENOMEM;
   if ((prot & ~(MOOSK_PROT_READ | MOOSK_PROT_WRITE)))
-    return -22;
+    return MOOSK_EINVAL;
 
   struct task_fs *fs = fs_init();
   void *aspace = sched_aspace();
   if (!fs || !aspace)
-    return -9; /* no user address space (kernel task) */
+    return MOOSK_EBADF; /* no user address space (kernel task) */
 
   size_t npages = ((size_t)len + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
   /* pow2 sizes land pow2-aligned so the buddy arena can use them */
@@ -183,12 +183,12 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   if (!(len & (len - 1)))
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
   if (base + npages * MACH_PAGE_SIZE > MMAP_BASE + MMAP_MAX)
-    return -12;
+    return MOOSK_ENOMEM;
 
   for (size_t i = 0; i < npages; i++) {
     void *page = mm_page_alloc();
     if (!page)
-      return -12;
+      return MOOSK_ENOMEM;
     memset(page, 0, MACH_PAGE_SIZE);
     int rc = mach_aspace_map(aspace, base + i * MACH_PAGE_SIZE,
                             (uintptr_t)page,
@@ -205,7 +205,7 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
 int task_chdir(const char *path) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22;
+    return MOOSK_EINVAL;
   char abs[VFS_PATH];
   int rc = vfs_path_join(abs, sizeof(abs), fs->cwd, path);
   if (rc)
@@ -224,17 +224,17 @@ static long sys_chdir(const char *path) { return task_chdir(path); }
 static long sys_getcwd(char *buf, size_t len) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22;
+    return MOOSK_EINVAL;
   size_t n = strlen(fs->cwd);
   if (n + 1 > len)
-    return -36; /* -ERANGE */
+    return MOOSK_ERANGE; 
   memcpy(buf, fs->cwd, n + 1);
   return (long)n;
 }
 
 static long stat_copy(const struct vfs_stat *st, struct moosk_stat *ust) {
   if (!ust)
-    return -22;
+    return MOOSK_EINVAL;
   ust->size = st->size;
   ust->mode = st->mode;
   return 0;
@@ -244,7 +244,7 @@ static long sys_fstat(long fd, struct moosk_stat *ust) {
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
-    return -9;
+    return MOOSK_EBADF;
   struct vfs_stat st;
   int rc = vfs_fstat(&ufd->f, &st);
   if (rc)
@@ -255,7 +255,7 @@ static long sys_fstat(long fd, struct moosk_stat *ust) {
 static long sys_stat(const char *path, struct moosk_stat *ust) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return -22;
+    return MOOSK_EINVAL;
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
   if (rc)
@@ -297,7 +297,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return sys_stat((const char *)a0, (struct moosk_stat *)a1);
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
-    return -38; /* -ENOSYS */
+    return MOOSK_ENOSYS; 
   }
 }
 

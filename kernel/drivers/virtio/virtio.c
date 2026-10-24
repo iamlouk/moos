@@ -43,7 +43,7 @@ int virtio_find(uint32_t devid, struct virtio_loc *loc) {
   struct find_arg a = {.devid = devid, .loc = {0, 0}};
   dtb_for_each_compatible(dtb_root(), "virtio,mmio", find_cb, &a);
   if (!a.loc.base)
-    return -1;
+    return MOOSK_ENODEV;
   loc->base = a.loc.base; /* field copy: struct copy vectorizes to a
                              16-byte store, loc is only 8-aligned */
   loc->irq = a.loc.irq;
@@ -75,11 +75,11 @@ SHELL_CMD("virtio", "list virtio-mmio slots", cmd_virtio);
 int virtio_dev_init(struct virtio_dev *d, uintptr_t base, uint64_t feats) {
   if (hal_read32(base + VMM_MAGIC) != VIRTIO_MMIO_MAGIC ||
       hal_read32(base + VMM_VERSION) != VIRTIO_MMIO_VER_MODERN)
-    return -1;
+    return MOOSK_EIO;
   d->base = base;
   d->devid = hal_read32(base + VMM_DEVID);
   if (!d->devid)
-    return -1;
+    return MOOSK_EIO;
 
   hal_write32(base + VMM_STATUS, 0); /* reset */
   hal_write32(base + VMM_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER);
@@ -90,7 +90,7 @@ int virtio_dev_init(struct virtio_dev *d, uintptr_t base, uint64_t feats) {
   hal_write32(base + VMM_STATUS,
               VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | VIRTIO_S_FEATURES_OK);
   if (!(hal_read32(base + VMM_STATUS) & VIRTIO_S_FEATURES_OK))
-    return -1;
+    return MOOSK_EIO;
   return 0;
 }
 
@@ -98,7 +98,7 @@ int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
                       uint16_t qsize) {
   hal_write32(d->base + VMM_QSEL, idx);
   if (hal_read32(d->base + VMM_QNUMMAX) < qsize)
-    return -1;
+    return MOOSK_EIO;
 
   q->dev = d;
   q->size = qsize;
@@ -107,7 +107,7 @@ int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
   q->avail = mm_alloc(4 + 2 * qsize + 2, 4096);
   q->used = mm_alloc(4 + 8 * qsize + 2, 4096);
   if (!q->desc || !q->avail || !q->used)
-    return -1;
+    return MOOSK_EIO;
   memset((void *)q->desc, 0, qsize * sizeof(*q->desc));
   memset((void *)q->avail, 0, 4 + 2 * qsize + 2);
   memset((void *)q->used, 0, 4 + 8 * qsize + 2);

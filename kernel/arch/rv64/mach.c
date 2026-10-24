@@ -2,6 +2,7 @@
 
 #include "dtb.h"
 #include "hal.h"
+#include "moosk/alloc.h"
 #include "mach.h"
 #include "mm.h"
 #include "printk.h"
@@ -59,7 +60,7 @@ static uint64_t *pt_alloc(void) {
 }
 
 void *mach_aspace_create(void) {
-  struct rv64_as *as = mm_alloc(sizeof(*as), 16);
+  struct rv64_as *as = calloc(1, sizeof(*as));
   if (!as)
     return NULL;
   as->root = pt_alloc();
@@ -85,9 +86,9 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   if (rc)
     return rc;
   if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
-    return -22;
+    return MOOSK_EINVAL;
   if ((va | pa) & 0xfff)
-    return -22;
+    return MOOSK_EINVAL;
 
   unsigned l1i = (va >> 21) & 0x1ff;
   unsigned l0i = (va >> 12) & 0x1ff;
@@ -96,15 +97,15 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   if (!(e & PTE_V)) {
     l0 = pt_alloc();
     if (!l0)
-      return -12;
+      return MOOSK_ENOMEM;
     as->l1[l1i] = ((uintptr_t)l0 >> 2) | PTE_V;
   } else {
     if (e & (PTE_R | PTE_W | PTE_X))
-      return -17; /* -EEXIST: 2 MiB leaf where we want a table */
+      return MOOSK_EEXIST; 
     l0 = (uint64_t *)((e >> 10) << 12);
   }
   if (l0[l0i] & PTE_V)
-    return -17; /* -EEXIST */
+    return MOOSK_EEXIST; 
   uint64_t pte = PTE_V | PTE_A | PTE_D;
   if (prot & MMU_PROT_R)
     pte |= PTE_R;

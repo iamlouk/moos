@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "moosk/attrs.h"
+
 struct task;
 struct console; /* fwd: console.h includes us */
 
@@ -20,7 +22,8 @@ struct waitq {
 };
 
 void sched_init(void);
-int task_create(const char *name, void (*fn)(void *), void *arg);
+int task_create(const char *name, void (*fn)(void *), void *arg)
+    MOOSK_NONNULL(2);
 int task_create_user(const char *name, void *aspace, uintptr_t entry,
                      uintptr_t usp, int argc, char **argv);
 void sched_task_exit(int code) __attribute__((noreturn));
@@ -28,7 +31,7 @@ void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w. Call with irqs disabled; returns with irqs
  * still disabled once woken (caller re-checks its condition). */
-void sched_wait(struct waitq *w);
+void sched_wait(struct waitq *w) MOOSK_NONNULL(1);
 /* Block current task for ~ms milliseconds. */
 void sched_sleep_ms(uint32_t ms);
 /* Cooperative round-robin rotation. */
@@ -37,7 +40,7 @@ void sched_yield(void);
 void sched_tick(void);
 
 /* Wake all tasks blocked on w. Call from irq context or with irqs off. */
-void sched_wake_all(struct waitq *w);
+void sched_wake_all(struct waitq *w) MOOSK_NONNULL(1);
 
 /* Trap nesting, so drivers can poll instead of sleep inside irqs. */
 void sched_trap_begin(void);

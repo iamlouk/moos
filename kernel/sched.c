@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "console.h"
+#include "moosk.h"
 #include "hal.h"
 #include "mach.h"
 #include "moosk/alloc.h"
@@ -137,7 +138,7 @@ static void task_start(struct task *t, void (*fn)(void *), void *arg) {
 int task_create(const char *name, void (*fn)(void *), void *arg) {
   struct task *t = task_new(name);
   if (!t)
-    return -12; /* -ENOMEM */
+    return MOOSK_ENOMEM;
   task_start(t, fn, arg);
   return 0;
 }
@@ -220,7 +221,7 @@ int task_create_user(const char *name, void *aspace, uintptr_t entry,
                      uintptr_t usp, int argc, char **argv) {
   struct task *t = task_new(name);
   if (!t)
-    return -12; /* -ENOMEM */
+    return MOOSK_ENOMEM;
   t->aspace = aspace;
   t->con = sched_con(); /* inherit the spawning shell's console */
   /* the spawned task inherits the spawning task's cwd (unix style) */

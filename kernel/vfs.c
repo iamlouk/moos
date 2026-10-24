@@ -1,6 +1,7 @@
 /* Minimal VFS: mount table, longest-prefix resolution. */
 #include <stdint.h>
 
+#include "moosk.h"
 #include "printk.h"
 #include "util.h"
 #include "vfs.h"
@@ -18,11 +19,11 @@ static unsigned nmounts;
 
 int vfs_mount(const char *path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
-    return -12; /* -ENOMEM-ish */
+    return MOOSK_ENOMEM;
   struct mount *m = &mounts[nmounts++];
   size_t len = strlen(path);
   if (len >= sizeof(m->path))
-    return -22;
+    return MOOSK_EINVAL;
   memcpy(m->path, path, len + 1);
   m->path[len] = 0;
   m->len = len;
@@ -56,7 +57,7 @@ int vfs_open(const char *path, uint32_t flags, struct vfs_file *out) {
   const char *rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
-    return -2; /* -ENOENT */
+    return MOOSK_ENOENT;
   memset(out, 0, sizeof(*out));
   return m->ops->open(rest, flags, out);
 }
@@ -65,7 +66,7 @@ int vfs_mkdir(const char *path) {
   const char *rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
-    return -2;
+    return MOOSK_ENOENT;
   return m->ops->mkdir(rest);
 }
 
@@ -73,7 +74,7 @@ int vfs_stat(const char *path, struct vfs_stat *st) {
   const char *rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
-    return -2;
+    return MOOSK_ENOENT;
   return m->ops->stat(rest, st);
 }
 
@@ -95,22 +96,22 @@ int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
 
 int vfs_close(struct vfs_file *f) {
   if (!f)
-    return -9; /* -EBADF */
+    return MOOSK_EBADF;
   return f->ops->close(f);
 }
 
 int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   if (!name || !*name)
-    return -22;
+    return MOOSK_EINVAL;
   if (*name == '/') {
     if (strlen(name) >= cap)
-      return -36; /* -ENAMETOOLONG */
+      return MOOSK_ENAMETOOLONG;
     memcpy(out, name, strlen(name) + 1);
     return 0;
   }
   size_t n = strlen(base);
   if (n + 1 + strlen(name) >= cap)
-    return -36;
+    return MOOSK_ENAMETOOLONG;
   memcpy(out, base, n);
   if (n && out[n - 1] != '/')
     out[n++] = '/';

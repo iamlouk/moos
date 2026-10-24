@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "moosk/attrs.h"
+
 #define VFS_NOFILE 8
 #define VFS_PATH 256
 
@@ -46,22 +48,27 @@ struct vfs_ops {
 };
 
 /* register ops at abs path (e.g. "/"); longest prefix wins */
-int vfs_mount(const char *path, const struct vfs_ops *ops);
+int vfs_mount(const char *path, const struct vfs_ops *ops) MOOSK_NONNULL(1, 2);
 
 /* absolute paths only; open resolves the mount, rest goes to ops.
  * out is caller-allocated (task fd table, loader, ...); 0 on success */
-int vfs_open(const char *path, uint32_t flags, struct vfs_file *out);
-int vfs_mkdir(const char *path);
-int vfs_stat(const char *path, struct vfs_stat *st);
+int vfs_open(const char *path, uint32_t flags, struct vfs_file *out)
+    MOOSK_NONNULL(1, 3);
+int vfs_mkdir(const char *path) MOOSK_NONNULL(1);
+int vfs_stat(const char *path, struct vfs_stat *st) MOOSK_NONNULL(1, 2);
 
 /* handle wrappers (dispatch through the file's ops) */
-long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
-long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off);
-int vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
-int vfs_fstat(struct vfs_file *f, struct vfs_stat *st);
-int vfs_close(struct vfs_file *f);
+long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
+    MOOSK_NONNULL(1, 2);
+long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off)
+    MOOSK_NONNULL(1, 2);
+int vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
+    MOOSK_NONNULL(1, 2, 3);
+int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) MOOSK_NONNULL(1, 2);
+int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1);
 
 /* join base (cwd) and name into out; absolute name wins; 0 on success */
-int vfs_path_join(char *out, size_t cap, const char *base, const char *name);
+int vfs_path_join(char *out, size_t cap, const char *base, const char *name)
+    MOOSK_NONNULL(1, 3, 4);
 
 #endif /* VFS_H */
