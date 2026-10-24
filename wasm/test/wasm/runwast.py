@@ -198,8 +198,13 @@ class Runner:
         if t == "register":
             src = c.get("name")
             iid = self.resolve(src)
-            if iid is not None and c.get("as"):
-                self.ids[c["as"]] = iid
+            as_name = c.get("as")
+            if iid is not None and as_name:
+                self.ids[as_name] = iid
+                # tell the tool: func imports from modules named
+                # `as_name` now resolve to this instance
+                self.tool.req(
+                    f"register {as_name.encode('utf-8').hex()} {iid}")
             self.skip_n += 1  # bookkeeping, no assertion
             return True
 

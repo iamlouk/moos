@@ -229,6 +229,111 @@ static void host_imports_free(wasm_host_imports *hi) {
   free((void *)hi->gvals);
 }
 
+/* -------------------------------------------------- resident instances */
+
+#define MAX_INSTANCES 64
+
+typedef struct inst_ent {
+  wasm_instance *inst;
+  wasm_module *mod;
+  char id[64];
+} inst_ent;
+
+static inst_ent insts[MAX_INSTANCES];
+static int ninsts;
+
+static inst_ent *find_inst(const char *id) {
+  for (int i = 0; i < ninsts; i++)
+    if (strcmp(insts[i].id, id) == 0)
+      return &insts[i];
+  return NULL;
+}
+
+static void drop_inst(int i) {
+  wasm_instance_free(insts[i].inst);
+  wasm_module_free(insts[i].mod);
+  memmove(&insts[i], &insts[i + 1],
+          (size_t)(ninsts - i - 1) * sizeof(insts[0]));
+  ninsts--;
+}
+
+/* ----- cross-instance linking (wast `register`): func imports ---- */
+
+/* registered module names -> instance id (wast `register NAME`) */
+#define MAX_REGS 64
+static struct {
+  uint8_t name[128];
+  uint32_t name_len;
+  char id[64];
+} regs[MAX_REGS];
+static uint32_t nregs;
+
+static void set_reg(const uint8_t *name, uint32_t name_len, const char *id) {
+  uint32_t i;
+  for (i = 0; i < nregs; i++)
+    if (regs[i].name_len == name_len &&
+        memcmp(regs[i].name, name, name_len) == 0)
+      break;
+  if (i == nregs) {
+    if (nregs < MAX_REGS)
+      nregs++;
+    i = nregs - 1;
+  }
+  memcpy(regs[i].name, name, name_len);
+  regs[i].name_len = name_len;
+  snprintf(regs[i].id, sizeof(regs[i].id), "%s", id);
+}
+
+static int find_reg(const uint8_t *name, uint32_t name_len) {
+  for (uint32_t i = 0; i < nregs; i++)
+    if (regs[i].name_len == name_len &&
+        memcmp(regs[i].name, name, name_len) == 0)
+      return (int)i;
+  return -1;
+}
+
+/* one cross-instance import: re-enter the registered instance's
+ * engine for the exported function. The ctx holds the SOURCE
+ * instance's protocol id + export; the instance is re-resolved on
+ * every call so dropped instances cannot dangle. */
+typedef struct {
+  char id[64];
+  const wexport *e;
+} xlink;
+
+static void hostfn_link(void *hctx, wctx *t, const wasm_val *pv, uint32_t np,
+                        wasm_val *rv, uint32_t nr) {
+  const xlink *l = hctx;
+  const inst_ent *src = find_inst(l->id);
+  char ebuf[128];
+  int r;
+  if (!src) {
+    t->trap = WTRAP_INTERNAL; /* registered instance gone */
+    t->stop = 1;
+    return;
+  }
+  if (wasm_instance_busy(src->inst)) {
+    /* mutual recursion into a busy instance: each instance has ONE
+     * engine ctx; refuse rather than corrupt it */
+    t->trap = WTRAP_EXHAUSTED_CALLS;
+    t->stop = 1;
+    return;
+  }
+  r = wasm_instance_run_export(src->inst, l->e, pv, np, rv, nr, ebuf,
+                               sizeof(ebuf));
+  if (r) {
+    t->trap = r; /* propagate the callee's trap */
+    t->stop = 1;
+  }
+}
+
+static int tool_functype_eq(const wfunctype *a, const wfunctype *b) {
+  if (a->nparams != b->nparams || a->nresults != b->nresults)
+    return 0;
+  return !memcmp(a->params, b->params, a->nparams) &&
+         !memcmp(a->results, b->results, a->nresults);
+}
+
 static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi) {
   wasi_backend *be = malloc(sizeof(*be));
   *be = posix_be(); /* quiet: args/env empty */
@@ -238,11 +343,25 @@ static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi) {
     if (im->kind != WK_FUNC)
       continue;
     if (!hi->fns[k]) {
-      if (im->mod.len == 8 && memcmp(im->mod.ptr, "spectest", 8) == 0)
+      int ri = find_reg((const uint8_t *)im->mod.ptr, im->mod.len);
+      const inst_ent *src = ri >= 0 ? find_inst(regs[ri].id) : NULL;
+      const wexport *e =
+          src ? wasm_module_find_export_n(
+                    src->mod, (const uint8_t *)im->field.ptr, im->field.len)
+              : NULL;
+      if (e && e->kind == WK_FUNC &&
+          tool_functype_eq(&m->types[im->typeidx],
+                           &src->mod->types[src->mod->func_types[e->idx]])) {
+        xlink *l = calloc(1, sizeof(*l));
+        snprintf(l->id, sizeof(l->id), "%s", regs[ri].id);
+        l->e = e;
+        hi->fns[k] = hostfn_link;
+        hi->ctxs[k] = l;
+      } else if (im->mod.len == 8 && memcmp(im->mod.ptr, "spectest", 8) == 0) {
         hi->fns[k] = st_print;
-      else
+      } else {
         hi->fns[k] = st_nop;
-      hi->ctxs[k] = NULL;
+      }
     }
     k++;
   }
@@ -340,34 +459,6 @@ static void fmt_val(char *out, size_t n, const wasm_val *v) {
   default:
     snprintf(out, n, "%s", v->u.ref ? "ref:nonnull" : "ref:null");
   }
-}
-
-/* -------------------------------------------------- resident instances */
-
-#define MAX_INSTANCES 64
-
-typedef struct {
-  wasm_instance *inst;
-  wasm_module *mod;
-  char id[64];
-} inst_ent;
-
-static inst_ent insts[MAX_INSTANCES];
-static int ninsts;
-
-static inst_ent *find_inst(const char *id) {
-  for (int i = 0; i < ninsts; i++)
-    if (strcmp(insts[i].id, id) == 0)
-      return &insts[i];
-  return NULL;
-}
-
-static void drop_inst(int i) {
-  wasm_instance_free(insts[i].inst);
-  wasm_module_free(insts[i].mod);
-  memmove(&insts[i], &insts[i + 1],
-          (size_t)(ninsts - i - 1) * sizeof(insts[0]));
-  ninsts--;
 }
 
 /* decode + validate + instantiate; result kept resident under id */
@@ -507,6 +598,19 @@ static int cmd_serve(void) {
         printf("err %s\n", err);
       else
         printf("ok\n");
+    } else if (strcmp(tok[0], "register") == 0 && nt >= 3) {
+      /* register NAME(HEX) ID: expose ID's exports under NAME for
+       * later modules' imports (wast `register`) */
+      uint8_t name[128];
+      uint32_t name_len;
+      if (decode_field(tok[1], name, sizeof(name), &name_len)) {
+        printf("err bad name hex\n");
+      } else if (!find_inst(tok[2])) {
+        printf("err no instance %s\n", tok[2]);
+      } else {
+        set_reg(name, name_len, tok[2]);
+        printf("ok\n");
+      }
     } else if (strcmp(tok[0], "invoke") == 0 && nt >= 4) {
       wasm_val args[MAXV], results[MAXV];
       uint32_t nargs = 0, nr = 0, field_len;

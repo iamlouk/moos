@@ -3214,6 +3214,7 @@ static int run_cb(wasm_instance *in, const wcallobj *cb, const wasm_val *params,
 
   for (i = 0; i < nresults; i++)
     slot_to_val(ft->results[i], t->sp_base[i], &results[i]);
+  t->fp = -1; /* engine idle (cross-instance imports check this) */
   if (t->trap) {
     snprintf_mini(err, errsz, wasm_trap_name(t->trap));
     return t->trap;
@@ -3587,6 +3588,10 @@ void *wasm_mem_ptr(wasm_instance *in, uint32_t addr, uint32_t size) {
     return NULL;
   return in->mem + addr;
 }
+
+/* busy = an engine call is in flight on this instance's single wctx
+ * (cross-instance imports use this to refuse mutual recursion) */
+int wasm_instance_busy(const wasm_instance *in) { return in->t.fp != -1; }
 
 int wasm_instance_run_export(wasm_instance *in, const wexport *e,
                              const wasm_val *params, uint32_t nparams,

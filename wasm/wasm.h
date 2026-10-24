@@ -561,6 +561,9 @@ int wasm_instance_run(wasm_instance *in, const char *func,
                       wasm_val *results, uint32_t nresults, char *err,
                       size_t errsz);
 /* run by export entry (avoids name lookup; used by the wast runner) */
+/* engine busy? (one wctx per instance; cross-instance callers use
+ * this to refuse recursion into a running instance) */
+int wasm_instance_busy(const wasm_instance *in);
 int wasm_instance_run_export(wasm_instance *in, const wexport *e,
                              const wasm_val *params, uint32_t nparams,
                              wasm_val *results, uint32_t nresults, char *err,
