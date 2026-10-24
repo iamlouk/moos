@@ -14,6 +14,10 @@ SECTIONS
     .rodata : ALIGN(8) {
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
+        . = ALIGN(8);
+        __shell_cmds_start = .;
+        KEEP(*(.shell_cmds))
+        __shell_cmds_end = .;
     }
 
     .data : ALIGN(8) {

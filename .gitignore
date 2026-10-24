@@ -2,3 +2,4 @@ build/
 *.o
 *.d
 .DS_Store
+test/.lit_test_times.txt

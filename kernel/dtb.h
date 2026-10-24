@@ -1,0 +1,31 @@
+/* Minimal flattened device tree (dtb) parser: in-place, static pools. */
+#ifndef DTB_H
+#define DTB_H
+
+#include <stdint.h>
+
+struct dtb_prop {
+  const char *name;
+  const uint32_t *val;
+  uint32_t len;
+  struct dtb_prop *next;
+};
+
+struct dtb_node {
+  const char *name;
+  struct dtb_prop *props;
+  struct dtb_node *child, *sibling;
+};
+
+/* Parse blob in place; nodes/props land in static pools. NULL on error. */
+const struct dtb_node *dtb_parse(const void *fdt);
+const struct dtb_prop *dtb_get_prop(const struct dtb_node *n, const char *name);
+const struct dtb_node *dtb_get_child(const struct dtb_node *n,
+                                     const char *name);
+const struct dtb_node *dtb_find_compatible(const struct dtb_node *root,
+                                           const char *compat);
+unsigned dtb_count_compatible(const struct dtb_node *root, const char *compat);
+uint32_t dtb_prop_u32(const struct dtb_prop *p, unsigned idx);
+uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx);
+
+#endif /* DTB_H */

@@ -9,6 +9,8 @@ KERNELARGS := CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               TARGET='$(TARGET)' ARCH='$(ARCH)' MARCH='$(MARCH)' MABI='$(MABI)' \
               BUILD='$(BUILD)'
 
+LLVM_BUILD ?= ../llvm-project/build/rel+deb
+
 all:
 	$(MAKE) -C kernel $(KERNELARGS)
 
@@ -26,7 +28,13 @@ lldb:
 size disasm headers symbols:
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
+check: all
+	$(LLVM_BUILD)/bin/llvm-lit test/
+
+fmt:
+	find kernel \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(LLVM_BINDIR)/clang-format -i
+
 clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
-.PHONY: all run gdb lldb size disasm headers symbols clean
+.PHONY: all run gdb lldb size disasm headers symbols check fmt clean

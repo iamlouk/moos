@@ -1,0 +1,3 @@
+# uptime command.
+# RUN: printf 'uptime\npoweroff\n' | %{qemu} | %{FileCheck} %s
+# CHECK: uptime: {{[0-9]+}}.{{[0-9]+}} s

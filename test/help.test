@@ -1,0 +1,7 @@
+# help lists all registered commands (order is link-order dependent).
+# RUN: printf 'help\npoweroff\n' | %{qemu} | %{FileCheck} %s
+# CHECK-DAG: hello: print hello world
+# CHECK-DAG: uptime: seconds since boot
+# CHECK-DAG: help: list commands
+# CHECK-DAG: crash: force a trap
+# CHECK-DAG: poweroff: exit QEMU via test device

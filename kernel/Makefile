@@ -24,9 +24,11 @@ LDFLAGS := -m elf64lriscv --no-relax -Tarch/$(ARCH)/linker.ld
 
 CSRCS := $(wildcard *.c) \
          $(wildcard arch/$(ARCH)/*.c) \
-         $(wildcard drivers/*/*/*.c)
+         $(wildcard drivers/*/*/*.c) \
+         $(wildcard fs/*/*/*.c)
+ASSRC := $(wildcard arch/$(ARCH)/*.S)
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
-         $(BUILD)/obj/arch/$(ARCH)/start.o
+         $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o))
 ELF   := $(BUILD)/moosk
 
 all: $(ELF)
@@ -39,7 +41,7 @@ $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/obj/arch/$(ARCH)/start.o: arch/$(ARCH)/start.S
+$(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 

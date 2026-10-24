@@ -1,23 +1,57 @@
-/* HAL — RV64G only. MMIO access + CPU-level primitives. */
+/* HAL — RV64G only. MMIO access + CPU/CSR primitives. */
 #ifndef HAL_H
 #define HAL_H
 
 #include <stdint.h>
 
-static inline uint8_t  hal_read8(uintptr_t a)  { return *(volatile uint8_t  *)a; }
-static inline uint16_t hal_read16(uintptr_t a) { return *(volatile uint16_t *)a; }
-static inline uint32_t hal_read32(uintptr_t a) { return *(volatile uint32_t *)a; }
-static inline uint64_t hal_read64(uintptr_t a) { return *(volatile uint64_t *)a; }
+/* ---- MMIO ---- */
+static inline uint8_t hal_read8(uintptr_t a) { return *(volatile uint8_t *)a; }
+static inline uint16_t hal_read16(uintptr_t a) {
+  return *(volatile uint16_t *)a;
+}
+static inline uint32_t hal_read32(uintptr_t a) {
+  return *(volatile uint32_t *)a;
+}
+static inline uint64_t hal_read64(uintptr_t a) {
+  return *(volatile uint64_t *)a;
+}
 
-static inline void hal_write8(uintptr_t a, uint8_t v)  { *(volatile uint8_t  *)a = v; }
-static inline void hal_write16(uintptr_t a, uint16_t v) { *(volatile uint16_t *)a = v; }
-static inline void hal_write32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
-static inline void hal_write64(uintptr_t a, uint64_t v) { *(volatile uint64_t *)a = v; }
+static inline void hal_write8(uintptr_t a, uint8_t v) {
+  *(volatile uint8_t *)a = v;
+}
+static inline void hal_write16(uintptr_t a, uint16_t v) {
+  *(volatile uint16_t *)a = v;
+}
+static inline void hal_write32(uintptr_t a, uint32_t v) {
+  *(volatile uint32_t *)a = v;
+}
+static inline void hal_write64(uintptr_t a, uint64_t v) {
+  *(volatile uint64_t *)a = v;
+}
+
+/* ---- CSR access ---- */
+#define hal_csr_read(csr)                                                      \
+  ({                                                                           \
+    unsigned long __v;                                                         \
+    __asm__ volatile("csrr %0, " #csr : "=r"(__v));                            \
+    __v;                                                                       \
+  })
+#define hal_csr_write(csr, v)                                                  \
+  __asm__ volatile("csrw " #csr ", %0" : : "r"(v) : "memory")
+#define hal_csr_set(csr, v)                                                    \
+  __asm__ volatile("csrs " #csr ", %0" : : "r"(v) : "memory")
+#define hal_csr_clear(csr, v)                                                  \
+  __asm__ volatile("csrc " #csr ", %0" : : "r"(v) : "memory")
+
+/* mstatus / mie bits */
+#define MSTATUS_MIE (1UL << 3)
+#define MIE_MTIE (1UL << 7)
+#define MIE_MEIE (1UL << 11)
 
 /* wait for interrupt: lowest-power idle */
-static inline void hal_idle(void) { __asm volatile("wfi"); }
+static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 
 /* full memory + io fence, e.g. after writing code */
-static inline void hal_fence_i(void) { __asm volatile("fence iorw, iorw"); }
+static inline void hal_fence_i(void) { __asm__ volatile("fence iorw, iorw"); }
 
 #endif /* HAL_H */
