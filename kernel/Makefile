@@ -15,12 +15,12 @@ MOOSK_DEBUG  ?= 0
 
 LTO    ?= thin
 
-CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -Og -g \
+CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
            -flto=$(LTO) \
            -ffreestanding -fno-builtin -fno-stack-protector \
            -MMD -MP \
            -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
-           -Iarch/$(ARCH) -I. -Iinclude
+           -Iarch/$(ARCH) -I. -Iinclude -I../wasm
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
 CSRCS := $(wildcard *.c) \
@@ -30,9 +30,14 @@ CSRCS := $(wildcard *.c) \
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
 SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c ../lib/moosk/string.c
+# wasm runtime (validated, bounds-checked; fp modules rejected: the
+# kernel has no fp support yet — TODO(fp), see wasm/interp.c)
+WASMSRC := ../wasm/decode.c ../wasm/validate.c ../wasm/interp.c \
+           ../wasm/wasi.c
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
-         $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))
+         $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
+         $(patsubst %.c,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC)))
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 # x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's
@@ -65,6 +70,13 @@ $(BUILD)/obj/%.o: %.S
 $(BUILD)/obj/shared/%.o: ../lib/moosk/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# wasm runtime: no LTO (mixed-ABI trouble down that road), kernel mode
+# (MOOSK_WASM_NOFP — validator rejects fp modules in this build)
+WASMCFLAGS := $(filter-out -flto=%,$(CFLAGS)) -I../wasm -DMOOSK_WASM_NOFP
+$(BUILD)/obj/wasm/%.o: ../wasm/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(WASMCFLAGS) -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)

@@ -69,6 +69,11 @@ run-interactive: build dtb user-build
 
 run-interactive-rv64:
 	$(MAKE) CONFIG=rv64-qemu run-interactive
+# host-side wasm tool (test-moosk-wasm): validate/dump/run wasm modules
+# natively + run official wast2json test scripts (wasm/wasmspec)
+wasm-tool:
+	$(MAKE) -C wasm host
+
 
 run-interactive-aarch64:
 	$(MAKE) CONFIG=aarch64-qemu run-interactive

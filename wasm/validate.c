@@ -33,7 +33,8 @@ typedef struct {
 	uint8_t *locals;
 	uint32_t nlocals;      /* count for the body being validated */
 	uint32_t nlocals_cap;
-	vctrl ctrl[VCAP_CTRL];
+	vctrl *ctrl; /* heap: VCAP_CTRL frames are too big for kernel
+		      * stacks (moosk task stacks are 16 KiB) */
 	int nctrl;
 	int fatal; /* scratch exhausted */
 	char *err;
@@ -1036,7 +1037,8 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 	v.cap = VCAP_VALS;
 	v.vals = m->al->alloc(m->al->ctx, VCAP_VALS);
 	v.locals = m->al->alloc(m->al->ctx, VCAP_LOCALS);
-	if (!v.vals || !v.locals)
+	v.ctrl = m->al->alloc(m->al->ctx, (size_t)VCAP_CTRL * sizeof(vctrl));
+	if (!v.vals || !v.locals || !v.ctrl)
 		goto oom;
 
 #ifdef MOOSK_WASM_NOFP
@@ -1220,6 +1222,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 
 	m->al->free(m->al->ctx, v.vals);
 	m->al->free(m->al->ctx, v.locals);
+	m->al->free(m->al->ctx, v.ctrl);
 	return 0;
 oom:
 	wmsg_set(err, errsz, "out of memory");
@@ -1228,5 +1231,7 @@ bad:
 		m->al->free(m->al->ctx, v.vals);
 	if (v.locals)
 		m->al->free(m->al->ctx, v.locals);
+	if (v.ctrl)
+		m->al->free(m->al->ctx, v.ctrl);
 	return -1;
 }

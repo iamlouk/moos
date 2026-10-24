@@ -1,0 +1,252 @@
+/* kernel/wasm.c — run-wasm: load a wasm module from the VFS and run it
+ * in KERNEL space through the shared wasm runtime (wasm/). The module
+ * is fully validated before instantiation and every guest memory
+ * access is bounds-checked at runtime; traps kill the guest, not the
+ * kernel. Float-typed modules are rejected by the validator in this
+ * build (MOOSK_WASM_NOFP) — TODO(fp): enable hardware fp kernel-wide
+ * (rv64 mstatus.FS, arm64 -mgeneral-regs-only off, x86_64 CR4.OSFXSR
+ * + fp save/restore in task_switch) and drop the define; see
+ * wasm/interp.c.
+ */
+#include "wasm.h"
+
+#include "console.h"
+#include "moosk/alloc.h"
+#include "printk.h"
+#include "sched.h"
+#include "shell.h"
+#include "syscall.h"
+#include "time.h"
+#include "vfs.h"
+
+/* --------------------------------------------------------- kernel glue */
+
+static void *wa_alloc(void *ctx, size_t n)
+{
+	(void)ctx;
+	return malloc(n);
+}
+static void wa_free(void *ctx, void *p)
+{
+	(void)ctx;
+	free(p);
+}
+static void *wa_calloc(void *ctx, size_t n, size_t m)
+{
+	(void)ctx;
+	return calloc(n, m);
+}
+static wasm_alloc wasm_kalloc = { .alloc = wa_alloc,
+				  .free = wa_free,
+				  .calloc = wa_calloc,
+				  .ctx = NULL };
+
+/* ------------------------------------------------- wasi preview1 backend */
+
+static uint32_t k_write(void *ctx, uint32_t fd, const uint8_t *buf,
+			uint32_t len)
+{
+	struct console *c = sched_con();
+	(void)ctx;
+	if (!c || fd > 2)
+		return 8; /* wasi EBADF */
+	for (uint32_t i = 0; i < len; i++)
+		con_putc(c, (char)buf[i]);
+	return 0;
+}
+
+static uint32_t k_read(void *ctx, uint32_t fd, uint8_t *buf, uint32_t len)
+{
+	struct console *c = sched_con();
+	(void)ctx;
+	if (!c || fd > 0)
+		return 8; /* wasi EBADF */
+	for (uint32_t i = 0; i < len; i++) {
+		int ch = con_getc(c);
+		if (ch < 0)
+			return (uint32_t)i;
+		buf[i] = (uint8_t)ch;
+	}
+	return len;
+}
+
+static uint32_t k_close(void *ctx, uint32_t fd)
+{
+	(void)ctx;
+	(void)fd;
+	return 0;
+}
+
+static void k_exit(void *ctx, uint32_t code)
+{
+	/* the engine records stop/exit_code; nothing else to do here */
+	(void)ctx;
+	(void)code;
+}
+
+static uint64_t k_clock(void *ctx, uint32_t id)
+{
+	(void)ctx;
+	(void)id; /* REALTIME vs MONOTONIC: both report uptime ns for now */
+	return time_uptime_ms() * 1000000ull;
+}
+
+static void k_random(void *ctx, uint8_t *buf, uint32_t len)
+{
+	static uint32_t seed = 0x9e3779b9u;
+	(void)ctx;
+	for (uint32_t i = 0; i < len; i++) {
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+		buf[i] = (uint8_t)seed;
+	}
+}
+
+static wasi_backend wasm_kbe = { .ctx = NULL,
+				 .write = k_write,
+				 .read = k_read,
+				 .close = k_close,
+				 .exit = k_exit,
+				 .clock = k_clock,
+				 .random = k_random,
+				 .args = NULL,
+				 .nargs = 0,
+				 .envs = NULL,
+				 .nenvs = 0 };
+
+/* non-WASI imports: trap at runtime (all p1 fns we care about come from
+ * wasi_p1_install; anything else the module wants is not provided) */
+static void hf_unsupported(void *ctx, wctx *t, const wasm_val *params,
+			   uint32_t nparams, wasm_val *results,
+			   uint32_t nresults)
+{
+	(void)ctx;
+	(void)params;
+	(void)nparams;
+	(void)results;
+	(void)nresults;
+	t->trap = WTRAP_INTERNAL;
+}
+
+/* ------------------------------------------------------------ the command */
+
+static int cmd_run_wasm(int argc, char **argv)
+{
+	char abs[VFS_PATH];
+	char err[256] = { 0 };
+	struct vfs_file f;
+	struct vfs_stat st;
+	wasm_module *m = NULL;
+	wasm_instance *in = NULL;
+	wasm_hostfn *fns = NULL;
+	void **ctxs = NULL;
+	uint8_t *buf = NULL;
+	uint64_t off = 0;
+	size_t total = 0;
+	int rc = 1;
+
+	if (argc < 2) {
+		sh_printf("usage: run-wasm <path.wasm>\n");
+		return 1;
+	}
+	if (task_path(abs, sizeof(abs), argv[1])) {
+		sh_printf("run-wasm: bad path\n");
+		return 1;
+	}
+	if (vfs_open(abs, VFS_O_RDONLY, &f)) {
+		sh_printf("run-wasm: cannot open '%s'\n", abs);
+		return 1;
+	}
+	if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
+		sh_printf("run-wasm: bad file size\n");
+		goto out;
+	}
+	buf = malloc((size_t)st.size);
+	if (!buf) {
+		sh_printf("run-wasm: out of memory\n");
+		goto out;
+	}
+	/* 9p caps reads at P9_CHUNK; read in 1 KiB pieces */
+	while (total < st.size) {
+		size_t want = st.size - total;
+		long r;
+
+		if (want > 1024)
+			want = 1024;
+		r = vfs_read(&f, buf + total, want, off + total);
+		if (r <= 0)
+			break;
+		total += (size_t)r;
+	}
+	vfs_close(&f);
+	if (total != st.size) {
+		sh_printf("run-wasm: short read\n");
+		goto out;
+	}
+
+	m = wasm_module_decode(buf, total, &wasm_kalloc, err, sizeof(err));
+	if (!m) {
+		sh_printf("run-wasm: malformed: %s\n", err);
+		goto out;
+	}
+	if (wasm_module_validate(m, err, sizeof(err))) {
+		sh_printf("run-wasm: invalid: %s\n", err);
+		goto out;
+	}
+	fns = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm_hostfn));
+	ctxs = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
+	if (!fns || !ctxs) {
+		sh_printf("run-wasm: out of memory\n");
+		goto out;
+	}
+	{
+		wasm_host_imports hi = { .fns = fns, .ctxs = ctxs };
+
+		wasi_p1_install(m, &hi, &wasm_kbe);
+		for (uint32_t i = 0; i < m->nimp_funcs; i++)
+			if (!fns[i])
+				fns[i] = hf_unsupported;
+
+		/* kernel-side guest resource limits */
+		wasm_limits lim = { .mem_max_pages = 256, /* 16 MiB */
+				    .value_stack_bytes = 128 * 1024,
+				    .call_depth = 512 };
+		in = wasm_instance_new(m, &hi, &lim, &wasm_kalloc, err,
+				       sizeof(err));
+	}
+	if (!in) {
+		sh_printf("run-wasm: instantiate failed: %s\n", err);
+		goto out;
+	}
+
+	{
+		wasm_val results[16];
+		int r = wasm_instance_run(in, "_start", NULL, 0, results, 0,
+					  err, sizeof(err));
+		int stopped = 0;
+		uint32_t code = wasm_instance_exit_code(in, &stopped);
+
+		if (r == 0 && stopped)
+			sh_printf("run-wasm: exited (%u)\n", code);
+		else if (r == 0)
+			sh_printf("run-wasm: _start returned\n");
+		else {
+			sh_printf("run-wasm: trap: %s\n", err);
+			rc = 1;
+			goto out;
+		}
+		rc = 0;
+	}
+
+out:
+	if (in)
+		wasm_instance_free(in);
+	if (m)
+		wasm_module_free(m);
+	free(fns);
+	free(ctxs);
+	free(buf);
+	return rc;
+}
+SHELL_CMD("run-wasm", "run a wasm module in kernel space", cmd_run_wasm);

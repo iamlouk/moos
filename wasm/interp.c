@@ -1452,7 +1452,7 @@ typedef struct {
 	uint8_t *ops;
 	uint32_t h, maxh;
 	int live;
-	cblk blk[256];
+	cblk *blk; /* heap: 256 frames are too big for 16 KiB kernel stacks */
 	int nblk;
 	uint32_t func_end; /* slot idx of the final op_ret */
 	char *err;
@@ -2458,6 +2458,11 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz)
 	cs.in = in;
 	cs.err = err;
 	cs.errsz = errsz;
+	cs.blk = in->al->alloc(in->al->ctx, 256 * sizeof(cblk));
+	if (!cs.blk) {
+		snprintf_mini(err, errsz, "out of memory");
+		return -1;
+	}
 
 	for (i = 0; i < m->nfuncs; i++) {
 		uint32_t typeidx = m->func_types[m->nimp_funcs + i];
@@ -2472,8 +2477,10 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz)
 		cs.ops = NULL;
 		cs.targets = NULL;
 		cs.tlink = NULL;
-		if (compile_walk(&cs, &m->funcs[i], typeidx, &extra))
+		if (compile_walk(&cs, &m->funcs[i], typeidx, &extra)) {
+			in->al->free(in->al->ctx, cs.blk);
 			return -1;
+		}
 		pool_sz = (size_t)cs.ns * sizeof(wslot) +
 			  (size_t)(cs.nt ? cs.nt : 1) * sizeof(wtarget) +
 			  (size_t)(cs.nt ? cs.nt : 1) * sizeof(uint32_t) +
@@ -2489,8 +2496,10 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz)
 		cs.targets = (wtarget *)(pool + cs.ns);
 		cs.tlink = (uint32_t *)(cs.targets + (cs.nt ? cs.nt : 1));
 		cs.ops = (uint8_t *)(cs.tlink + (cs.nt ? cs.nt : 1));
-		if (compile_walk(&cs, &m->funcs[i], typeidx, &extra))
+		if (compile_walk(&cs, &m->funcs[i], typeidx, &extra)) {
+			in->al->free(in->al->ctx, cs.blk);
 			return -1;
+		}
 
 		cb->entry = pool;
 		cb->typeidx = typeidx;
@@ -2501,6 +2510,7 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz)
 		cb->ops = cs.ops;
 		cb->pool = pool;
 	}
+	in->al->free(in->al->ctx, cs.blk);
 	return 0;
 }
 
