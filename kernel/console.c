@@ -27,6 +27,8 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
   c->ops = ops;
   c->base = base;
   c->rx_wq.head = NULL;
+  c->tx_wq.head = NULL;
+  c->tx_busy = false;
   return c;
 }
 
@@ -44,6 +46,32 @@ void con_putc(struct console *c, char ch) {
 void con_puts(struct console *c, const char *s) {
   if (c->ops)
     c->ops->puts(c->base, s);
+}
+
+/* tx region lock: printers sleep inside (vserial per-char completion),
+ * so this is a sleeping lock, not irq-off. The tx path re-enables
+ * irqs itself while waiting (con_getc shape). */
+void con_tx_lock(struct console *c) {
+  if (!sched_started()) { /* boot ctx: single sequential printer */
+    c->tx_busy = true;
+    return;
+  }
+  hal_irq_disable();
+  while (c->tx_busy)
+    sched_wait(&c->tx_wq);
+  c->tx_busy = true;
+  hal_irq_enable();
+}
+
+void con_tx_unlock(struct console *c) {
+  if (!sched_started()) {
+    c->tx_busy = false;
+    return;
+  }
+  hal_irq_disable();
+  c->tx_busy = false;
+  sched_wake_all(&c->tx_wq);
+  hal_irq_enable();
 }
 
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }

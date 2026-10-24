@@ -2,7 +2,8 @@
 # Requires the arm64-user feature (set in lit.cfg.py when the arm64
 # testenv line exists).
 # REQUIRES: arm64-user
-# RUN: %{vshell-arm64} -dtb %{dtb-arm64} %{virtfs} | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: %{vshell-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK-DAG: moosk: hello world
 # CHECK-DAG: run: '{{[^']+}}/tests' started
 # CHECK-DAG: Hello from user!

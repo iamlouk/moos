@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "hal.h"
+#include "sched.h"
 #include "moosk/printf.h"
 #include "printk.h"
 #include "shell.h"
@@ -27,7 +28,15 @@ void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap) {
 void printk(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
+  struct console *con = console_boot();
+  /* no tx lock from trap/isr context (cannot sleep there); a rare
+   * garbled kernel line beats a deadlocked panic path */
+  bool lock = sched_started() && !sched_in_trap();
+  if (lock)
+    con_tx_lock(con);
   moosk_vprintf(con_emit, NULL, fmt, ap);
+  if (lock)
+    con_tx_unlock(con);
   va_end(ap);
 }
 

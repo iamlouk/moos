@@ -84,9 +84,12 @@ static struct ufd *fd_get(struct task_fs *fs, long fd) {
 /* ---- individual syscalls (a0..a3), negative errno on error ---- */
 
 static long sys_write(long fd, const char *buf, size_t len) {
-  if (fd >= 0 && fd <= 2) { /* console */
+  if (fd >= 0 && fd <= 2) { /* console stdio: the task's own console */
+    struct console *con = sched_con();
+    con_tx_lock(con); /* whole buffer, not per char */
     for (size_t i = 0; i < len; i++)
-      console_putc(buf[i]);
+      con_putc(con, buf[i]);
+    con_tx_unlock(con);
     return (long)len;
   }
   struct task_fs *fs = fs_init();
@@ -100,9 +103,10 @@ static long sys_write(long fd, const char *buf, size_t len) {
 }
 
 static long sys_read(long fd, char *buf, size_t len) {
-  if (fd == 0) { /* console stdin */
+  if (fd == 0) { /* console stdin: the task's own console */
+    struct console *con = sched_con();
     for (size_t i = 0; i < len; i++)
-      buf[i] = (char)console_getc();
+      buf[i] = (char)con_getc(con);
     return (long)len;
   }
   if (fd == 1 || fd == 2)

@@ -17,11 +17,11 @@ llvm_bin = os.path.join(
 config.substitutions.append(
     ("%{FileCheck}", os.path.join(llvm_bin, "FileCheck"))
 )
-config.substitutions.append(
-    ("%{virtfs}", "-fsdev "
-     "local,id=fsdev0,path=" + os.path.join(config.test_source_root, "fixture")
-     + ",security_model=none -device virtio-9p-device,fsdev=fsdev0,mount_tag=share")
-)
+
+# Per-test 9p share: tests copy %S/fixture into their own %t dir and
+# pass "-share %t.fs" to the runner scripts (run.sh/vshell.sh build the
+# -fsdev/-device flags from it). %t does NOT expand inside custom
+# substitutions, so it must appear in the RUN line itself.
 
 run_sh = os.path.join(config.test_source_root, "run.sh")
 vshell_sh = os.path.join(config.test_source_root, "vshell.sh")

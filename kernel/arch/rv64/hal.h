@@ -60,6 +60,17 @@ static inline void hal_irq_disable(void) {
 /* unmask interrupts */
 static inline void hal_irq_enable(void) { hal_csr_set(sstatus, SSTATUS_SIE); }
 
+/* save+mask; hal_irq_restore puts the SIE bit back as it was */
+static inline unsigned long hal_irq_save(void) {
+  unsigned long s = hal_csr_read(sstatus);
+  hal_irq_disable();
+  return s;
+}
+static inline void hal_irq_restore(unsigned long s) {
+  if (s & SSTATUS_SIE)
+    hal_irq_enable();
+}
+
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 

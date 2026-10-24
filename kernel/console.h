@@ -22,7 +22,9 @@ struct uart_ops {
 struct console {
   const struct uart_ops *ops;
   uintptr_t base;
-  struct waitq rx_wq; /* blocked con_getc() readers */
+  struct waitq rx_wq;  /* blocked con_getc() readers */
+  bool tx_busy;       /* tx region held (sleeping lock, see below) */
+  struct waitq tx_wq; /* tasks waiting for the tx region */
 };
 
 /* boot console (channel 0); printk target */
@@ -37,6 +39,14 @@ void con_putc(struct console *c, char ch);
 void con_puts(struct console *c, const char *s);
 int con_getc(struct console *c);    /* blocking (task ctx) */
 int con_getc_nb(struct console *c); /* ring pop, -1 if empty */
+
+/* tx atomicity for a multi-char print region (a whole line): printers
+ * SLEEP inside the region (vserial waits per char for tx completion),
+ * so irq-off cannot make it atomic — this is a sleeping lock instead
+ * (busy flag + wait queue, mm_lock style). Do NOT take it from trap
+ * context (printk skips it there). */
+void con_tx_lock(struct console *c);
+void con_tx_unlock(struct console *c);
 /* irq entry for channel c's device: drain + wake readers */
 void console_rx_isr_con(struct console *c);
 

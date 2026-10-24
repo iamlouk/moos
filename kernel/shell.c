@@ -14,7 +14,9 @@ static void con_emit(void *oarg, char c) { con_putc(oarg, c); }
 static void con_printf(struct console *con, const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
+  con_tx_lock(con);
   vprintf_out(con_emit, con, fmt, ap);
+  con_tx_unlock(con);
   va_end(ap);
 }
 
@@ -22,7 +24,10 @@ static void con_printf(struct console *con, const char *fmt, ...) {
 void sh_printf(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  vprintf_out(con_emit, sched_con(), fmt, ap);
+  struct console *con = sched_con();
+  con_tx_lock(con);
+  vprintf_out(con_emit, con, fmt, ap);
+  con_tx_unlock(con);
   va_end(ap);
 }
 

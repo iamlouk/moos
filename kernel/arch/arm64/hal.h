@@ -49,6 +49,16 @@ static inline void hal_irq_enable(void) {
   __asm__ volatile("msr daifclr, #2" ::: "memory"); /* IRQ */
 }
 
+/* save+mask (all four bits); restore puts DAIF back exactly */
+static inline uint64_t hal_irq_save(void) {
+  uint64_t d = hal_sysreg_read(daif);
+  __asm__ volatile("msr daifset, #0xf" ::: "memory");
+  return d;
+}
+static inline void hal_irq_restore(uint64_t d) {
+  hal_sysreg_write(daif, d);
+}
+
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 

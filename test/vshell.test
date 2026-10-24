@@ -1,6 +1,7 @@
 # Second shell on the virtio-serial port (driven over a UNIX socket).
 # REQUIRES: rv64
-# RUN: %{vshell-rv64} -dtb %{dtb-rv64} %{virtfs} | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: %{vshell-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
 # CHECK-DAG: moosk: hello world
 # CHECK-DAG: run: '{{[^']+}}/tests' started
 # CHECK-DAG: Hello from user!

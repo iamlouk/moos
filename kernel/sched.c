@@ -222,6 +222,7 @@ int task_create_user(const char *name, void *aspace, uintptr_t entry,
   if (!t)
     return -12; /* -ENOMEM */
   t->aspace = aspace;
+  t->con = sched_con(); /* inherit the spawning shell's console */
   /* the spawned task inherits the spawning task's cwd (unix style) */
   const char *cwd = task_cwd();
   size_t n = strlen(cwd);
