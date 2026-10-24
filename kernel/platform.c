@@ -90,7 +90,8 @@ void platform_init(const struct dtb_node *root) {
   probe_uart(root);
 }
 
-/* PLIC, context 0 = hart 0 M-mode (QEMU virt: ctx base 0x200000, stride 0x1000) */
+/* PLIC, context 0 = hart 0 M-mode (QEMU virt: ctx base 0x200000, stride 0x1000)
+ */
 void platform_plic_enable(uint32_t irq) {
   uintptr_t plic = platform_plic_base;
   hal_write32(plic + irq * 4, 1); /* priority */

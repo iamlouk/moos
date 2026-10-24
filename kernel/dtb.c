@@ -128,6 +128,8 @@ const struct dtb_node *dtb_parse(const void *fdt) {
   }
 }
 
+const struct dtb_node *dtb_root(void) { return root_node; }
+
 const struct dtb_prop *dtb_get_prop(const struct dtb_node *n,
                                     const char *name) {
   if (!n)
@@ -181,6 +183,16 @@ unsigned dtb_count_compatible(const struct dtb_node *root, const char *compat) {
   for (const struct dtb_node *c = root ? root->child : NULL; c; c = c->sibling)
     n += dtb_count_compatible(c, compat);
   return n;
+}
+
+void dtb_for_each_compatible(const struct dtb_node *root, const char *compat,
+                             void (*fn)(const struct dtb_node *n, void *arg),
+                             void *arg) {
+  const struct dtb_prop *p = dtb_get_prop(root, "compatible");
+  if (p && compat_match(p, compat))
+    fn(root, arg);
+  for (const struct dtb_node *c = root ? root->child : NULL; c; c = c->sibling)
+    dtb_for_each_compatible(c, compat, fn, arg);
 }
 
 uint32_t dtb_prop_u32(const struct dtb_prop *p, unsigned idx) {

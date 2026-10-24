@@ -19,12 +19,16 @@ struct dtb_node {
 
 /* Parse blob in place; nodes/props land in static pools. NULL on error. */
 const struct dtb_node *dtb_parse(const void *fdt);
+const struct dtb_node *dtb_root(void);
 const struct dtb_prop *dtb_get_prop(const struct dtb_node *n, const char *name);
 const struct dtb_node *dtb_get_child(const struct dtb_node *n,
                                      const char *name);
 const struct dtb_node *dtb_find_compatible(const struct dtb_node *root,
                                            const char *compat);
 unsigned dtb_count_compatible(const struct dtb_node *root, const char *compat);
+void dtb_for_each_compatible(const struct dtb_node *root, const char *compat,
+                             void (*fn)(const struct dtb_node *n, void *arg),
+                             void *arg);
 uint32_t dtb_prop_u32(const struct dtb_prop *p, unsigned idx);
 uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx);
 

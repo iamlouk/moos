@@ -6,3 +6,7 @@
 # CHECK-DAG: crash: force a trap
 # CHECK-DAG: poweroff: power off moosk
 # CHECK-DAG: bye: power off moosk
+# CHECK-DAG: mount: mount the virtio-9p share
+# CHECK-DAG: ls: list a directory on the share
+# CHECK-DAG: cat: print a file on the share
+# CHECK-DAG: virtio: list virtio-mmio slots

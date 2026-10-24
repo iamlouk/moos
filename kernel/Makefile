@@ -19,19 +19,23 @@ ARCHFLAGS := --target=$(TARGET) -march=$(MARCH) -mabi=$(MABI) -mcmodel=medany
 CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
            -flto=$(LTO) \
            -ffreestanding -fno-builtin -fno-stack-protector \
+           -MMD -MP \
            -I. -Iarch/$(ARCH) -Iinclude
 LDFLAGS := -m elf64lriscv --no-relax -Tarch/$(ARCH)/linker.ld
 
 CSRCS := $(wildcard *.c) \
          $(wildcard arch/$(ARCH)/*.c) \
-         $(wildcard drivers/*/*/*.c) \
-         $(wildcard fs/*/*/*.c)
+         $(wildcard drivers/*/*.c drivers/*/*/*.c) \
+         $(wildcard fs/*/*.c fs/*/*/*.c)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o))
+DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 
 all: $(ELF)
+
+-include $(DEPS)
 
 $(ELF): $(OBJS) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)

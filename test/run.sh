@@ -14,4 +14,4 @@ KERNEL="$DIR/../build/moosk"
     cat
 ) | qemu-system-riscv64 \
     -machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true \
-    -smp 1 -nographic -bios none -kernel "$KERNEL"
+    -smp 1 -nographic -bios none -kernel "$KERNEL" "$@"

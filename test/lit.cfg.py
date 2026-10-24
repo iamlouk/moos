@@ -16,3 +16,14 @@ llvm_bin = os.path.join(
 
 config.substitutions.append(("%{qemu}", os.path.join(config.test_source_root, "run.sh")))
 config.substitutions.append(("%{FileCheck}", os.path.join(llvm_bin, "FileCheck")))
+# virtio-mmio 9p: modern only (force-legacy=off), fsdev backend + device
+config.substitutions.append(
+    (
+        "%{virtfs}",
+        "-global virtio-mmio.force-legacy=off "
+        "-fsdev local,id=fsdev0,path="
+        + os.path.join(config.test_source_root, "fixture")
+        + ",security_model=none "
+        "-device virtio-9p-device,fsdev=fsdev0,mount_tag=share",
+    )
+)

@@ -1,0 +1,5 @@
+# 9p: mount a host dir via virtfs, ls it, cat a host file.
+# RUN: printf 'mount\nls\ncat hello.txt\nbye\n' | %{qemu} %{virtfs} | %{FileCheck} %s
+# CHECK: mount: share
+# CHECK: hello.txt
+# CHECK: moosk 9p works
