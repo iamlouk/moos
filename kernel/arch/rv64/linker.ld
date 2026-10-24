@@ -1,0 +1,41 @@
+/* moosk linker script — QEMU riscv64 virt, RAM at 0x80000000 */
+OUTPUT_ARCH(riscv)
+ENTRY(_entry)
+
+SECTIONS
+{
+    . = 0x80000000;
+
+    .text : {
+        KEEP(*(.text.init))
+        *(.text .text.*)
+    }
+
+    .rodata : ALIGN(8) {
+        *(.rodata .rodata.*)
+        *(.srodata .srodata.*)
+    }
+
+    .data : ALIGN(8) {
+        __global_pointer$ = . + 0x800;
+        *(.sdata .sdata.*)
+        *(.data .data.*)
+    }
+
+    .bss : ALIGN(8) {
+        __bss_start = .;
+        *(.sbss .sbss.*)
+        *(.bss .bss.*)
+        . = ALIGN(8);
+        __bss_end = .;
+    }
+
+    . = ALIGN(16);
+    __stack_bottom = .;
+    .stack (NOLOAD) : {
+        . += 16K;
+    }
+    __stack_top = .;
+
+    /DISCARD/ : { *(.eh_frame .eh_frame_hdr .comment) }
+}
