@@ -276,16 +276,23 @@ static int parse_val(const char *type, const char *vs, wasm_val *out) {
   if (strcmp(type, "funcref") == 0 || strcmp(type, "externref") == 0) {
     *out = (wasm_val){.type = WT_FUNCREF,
                       .u.ref = strcmp(vs, "null") == 0 ? NULL : &dummy_ref};
-    if (strcmp(type, "externref") == 0)
+    if (strcmp(type, "externref") == 0) {
       out->type = WT_EXTERNREF;
+      /* host extern values are plain integers (wast (ref.extern N));
+       * identity is observable via table.get/set round-trips */
+      if (strcmp(vs, "null") != 0)
+        out->u.ref = (void *)(uintptr_t)strtoull(vs, NULL, 10);
+    }
     return 0;
   }
   return -1;
 }
 
-/* parse "type:value,type:value,..." or "-" into out[16], count in *n */
-static int parse_val_list(const char *list, wasm_val out[16], uint32_t *n) {
-  char buf[512];
+#define MAXV 32 /* func.wast large-sig: 17 params */
+
+/* parse "type:value,type:value,..." or "-" into out[MAXV], count in *n */
+static int parse_val_list(const char *list, wasm_val out[MAXV], uint32_t *n) {
+  char buf[1024];
   char *tok, *save = NULL;
   *n = 0;
   if (strcmp(list, "-") == 0)
@@ -293,7 +300,7 @@ static int parse_val_list(const char *list, wasm_val out[16], uint32_t *n) {
   if (strlen(list) >= sizeof(buf))
     return -1;
   strcpy(buf, list);
-  for (tok = strtok_r(buf, ",", &save); tok && *n < 16;
+  for (tok = strtok_r(buf, ",", &save); tok && *n < MAXV;
        tok = strtok_r(NULL, ",", &save)) {
     char *colon = strchr(tok, ':');
     if (!colon)
@@ -321,6 +328,15 @@ static void fmt_val(char *out, size_t n, const wasm_val *v) {
   case WT_F64:
     snprintf(out, n, "f64:%llu", (unsigned long long)v->u.f64_bits);
     break;
+  case WT_FUNCREF:
+    snprintf(out, n, "%s", v->u.ref ? "ref:nonnull" : "ref:null");
+    break;
+  case WT_EXTERNREF:
+    /* host extern identity: the integer the caller passed (or 0 =
+     * ref.null extern); null and 0 are the same host value here */
+    snprintf(out, n, "extern:%llu",
+             v->u.ref ? (unsigned long long)(uintptr_t)v->u.ref : 0ull);
+    break;
   default:
     snprintf(out, n, "%s", v->u.ref ? "ref:nonnull" : "ref:null");
   }
@@ -329,7 +345,6 @@ static void fmt_val(char *out, size_t n, const wasm_val *v) {
 /* -------------------------------------------------- resident instances */
 
 #define MAX_INSTANCES 64
-#define MAXV 16
 
 typedef struct {
   wasm_instance *inst;

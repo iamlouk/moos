@@ -92,9 +92,13 @@ def match_one(exp, got):
             if gt == "f64":
                 return (int(gp) & 0x7FFFFFFFFFFFFFFF) >= 0x7FF8000000000000
         return False
+    if et == "externref":
+        # host extern identity: the tool echoes the integer (0 = null,
+        # matching ref.null extern == host value 0 in our runtime)
+        return gt == "extern" and gp == ("0" if ev == "null" else ev)
     if et not in ("i32", "i64", "f32", "f64"):
-        # funcref/externref: only null vs non-null is observable (the
-        # tool reports both as "ref"); expected hostref numbers count
+        # funcref: only null vs non-null is observable (the tool
+        # reports both as "ref"); expected hostref numbers count
         # as nonnull
         if gt != "ref":
             return False

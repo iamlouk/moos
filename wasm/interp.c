@@ -47,16 +47,21 @@ typedef struct whost {
   uint32_t typeidx;
 } whost;
 
-struct wasm_instance {
+struct wtab {
+  wcallobj **slots;
+  uint32_t len;
+};
+
+typedef struct wasm_instance {
   const wasm_module *m;
   wasm_alloc *al;
   wasm_limits lim;
-  uint32_t ncb;     /* nimp_funcs + nfuncs */
-  wcallobj *cbs;    /* by module funcidx (imports first) */
-  whost *hosts;     /* [nimp_funcs] */
-  wcallobj **table; /* table 0 */
-  uint32_t table_len;
-  uint8_t *mem; /* NULL if no memory */
+  uint32_t ncb;          /* nimp_funcs + nfuncs */
+  wcallobj *cbs;         /* by module funcidx (imports first) */
+  whost *hosts;          /* [nimp_funcs] */
+  struct wtab *tabs;     /* [ntables] funcref tables */
+  uint8_t *elem_dropped; /* [nelems] */
+  uint8_t *mem;          /* NULL if no memory */
   uint32_t mem_pages;
   uint64_t *globals; /* flat slots */
   uint32_t nglobals;
@@ -64,7 +69,11 @@ struct wasm_instance {
   wctx t;                /* single engine thread */
   uint64_t *vstack;
   struct wframe *frames;
-};
+} wasm_instance;
+
+/* table.grow engine cap when the table declares no maximum: the spec
+ * allows growth to fail for any reason (result -1). */
+#define WTAB_GROW_CAP 0x100000u
 
 #define GO(t, s)                                                               \
   do {                                                                         \
@@ -545,8 +554,10 @@ HANDLER(op_drop) {
 }
 HANDLER(op_select) {
   (void)pc;
+  /* [a, b, cond] -> one result at the slot a occupied */
   uint64_t c = *--t->sp;
-  t->sp[-1] = c ? t->sp[-2] : t->sp[-1];
+  uint64_t b = *--t->sp;
+  t->sp[-1] = c ? t->sp[-1] : b;
   NEXT;
 }
 HANDLER(op_ref_is_null) {
@@ -555,18 +566,109 @@ HANDLER(op_ref_is_null) {
   NEXT;
 }
 HANDLER(op_table_get) {
+  const struct wtab *tb = &t->inst->tabs[pc->a];
   uint32_t idx = (uint32_t)*--t->sp;
-  if (idx >= t->inst->table_len)
-    TRAP(t, WTRAP_OOB_TABLE);
-  *t->sp++ = (uint64_t)(uintptr_t)t->inst->table[idx];
+  if (idx >= tb->len)
+    TRAP(t, WTRAP_TABLE_OOB);
+  *t->sp++ = (uint64_t)(uintptr_t)tb->slots[idx];
   NEXT;
 }
 HANDLER(op_table_set) {
+  const struct wtab *tb = &t->inst->tabs[pc->a];
   uint64_t val = *--t->sp;
   uint32_t idx = (uint32_t)*--t->sp;
-  if (idx >= t->inst->table_len)
-    TRAP(t, WTRAP_OOB_TABLE);
-  t->inst->table[idx] = (wcallobj *)(uintptr_t)val;
+  if (idx >= tb->len)
+    TRAP(t, WTRAP_TABLE_OOB);
+  tb->slots[idx] = (wcallobj *)(uintptr_t)val;
+  NEXT;
+}
+HANDLER(op_table_size) {
+  *t->sp++ = t->inst->tabs[pc->a].len;
+  NEXT;
+}
+HANDLER(op_table_grow) {
+  uint64_t n = *--t->sp;   /* delta (i32) */
+  uint64_t val = *--t->sp; /* init ref */
+  const wasm_module *m = t->inst->m;
+  const wlimits *lim = &m->tables[pc->a].lim;
+  struct wtab *tb = &t->inst->tabs[pc->a];
+  uint64_t old = tb->len;
+  uint64_t newlen = old + (uint32_t)n;
+  uint64_t max = lim->has_max ? lim->max : WTAB_GROW_CAP;
+  if (max > WTAB_GROW_CAP)
+    max = WTAB_GROW_CAP;
+  if (newlen > max || newlen > 0xffffffffu) {
+    *t->sp++ = ~(uint64_t)0; /* -1: growth refused */
+    NEXT;
+  }
+  wcallobj **ns = t->inst->al->alloc(t->inst->al->ctx, (newlen ? newlen : 1) *
+                                                           sizeof(wcallobj *));
+  if (!ns) {
+    *t->sp++ = ~(uint64_t)0;
+    NEXT;
+  }
+  if (old)
+    memcpy(ns, tb->slots, old * sizeof(wcallobj *));
+  for (uint64_t i = old; i < newlen; i++)
+    ns[i] = (wcallobj *)(uintptr_t)val;
+  if (tb->slots)
+    t->inst->al->free(t->inst->al->ctx, tb->slots);
+  tb->slots = ns;
+  tb->len = (uint32_t)newlen;
+  *t->sp++ = old;
+  NEXT;
+}
+HANDLER(op_table_fill) {
+  const struct wtab *tb = &t->inst->tabs[pc->a];
+  uint64_t n = *--t->sp, val = *--t->sp, i = *--t->sp;
+  if (i + n > tb->len)
+    TRAP(t, WTRAP_TABLE_OOB);
+  for (uint64_t j = 0; j < n; j++)
+    tb->slots[i + j] = (wcallobj *)(uintptr_t)val;
+  NEXT;
+}
+HANDLER(op_table_copy) {
+  struct wtab *dst = &t->inst->tabs[pc->a];
+  const struct wtab *src = &t->inst->tabs[pc->b];
+  uint64_t n = *--t->sp, s = *--t->sp, d = *--t->sp;
+  if (d + n > dst->len || s + n > src->len)
+    TRAP(t, WTRAP_TABLE_OOB);
+  if (dst == src && d < s) {
+    for (uint64_t j = 0; j < n; j++)
+      dst->slots[d + j] = src->slots[s + j];
+  } else if (n) {
+    memmove(dst->slots + d, src->slots + s, n * sizeof(wcallobj *));
+  }
+  NEXT;
+}
+HANDLER(op_table_init) {
+  const struct wtab *tb = &t->inst->tabs[pc->a];
+  const wasm_module *m = t->inst->m;
+  const welem *e = &m->elems[pc->b];
+  uint32_t elen = t->inst->elem_dropped[pc->b] ? 0 : e->nfuncs;
+  uint64_t n = *--t->sp, s = *--t->sp, d = *--t->sp;
+  if (d + n > tb->len || s + n > elen)
+    TRAP(t, WTRAP_TABLE_OOB);
+  for (uint64_t j = 0; j < n; j++) {
+    const welem_entry *en = &e->funcs[s + j];
+    wcallobj *v;
+    switch (en->kind) {
+    case WEK_NULL:
+      v = NULL;
+      break;
+    case WEK_GLOBAL:
+      v = (wcallobj *)t->inst->globals[en->idx];
+      break;
+    default:
+      v = &t->inst->cbs[en->idx];
+      break;
+    }
+    tb->slots[d + j] = v;
+  }
+  NEXT;
+}
+HANDLER(op_elem_drop) {
+  t->inst->elem_dropped[pc->a] = 1;
   NEXT;
 }
 HANDLER(op_ref_func) {
@@ -671,14 +773,26 @@ HANDLER(op_ret) {
   } while (0)
 
 HANDLER(op_call) { CALL_BODY(t, (const wcallobj *)pc->aux); }
+
+/* call_indirect matches the callee's type STRUCTURALLY, not by typeidx:
+ * modules may declare duplicate, identical func types. */
+static int wfunctype_eq(const wfunctype *a, const wfunctype *b) {
+  if (a->nparams != b->nparams || a->nresults != b->nresults)
+    return 0;
+  return !memcmp(a->params, b->params, a->nparams) &&
+         !memcmp(a->results, b->results, a->nresults);
+}
+
 HANDLER(op_call_indirect) {
+  const struct wtab *tb = &t->inst->tabs[pc->a];
   uint32_t idx = (uint32_t)*--t->sp;
-  if (idx >= t->inst->table_len)
+  if (idx >= tb->len)
     TRAP(t, WTRAP_OOB_TABLE);
-  const wcallobj *tgt = t->inst->table[idx];
+  const wcallobj *tgt = tb->slots[idx];
   if (!tgt)
     TRAP(t, WTRAP_UNINIT_ELEM);
-  if (tgt->typeidx != pc->c)
+  if (!wfunctype_eq(&t->inst->m->types[tgt->typeidx],
+                    &t->inst->m->types[pc->c]))
     TRAP(t, WTRAP_BAD_TYPE);
   CALL_BODY(t, tgt);
 }
@@ -686,8 +800,8 @@ HANDLER(op_call_indirect) {
 HANDLER(op_host_thunk) {
   const whost *h = (const whost *)pc->aux;
   const wfunctype *ft = &t->inst->m->types[h->typeidx];
-  wasm_val pv[16], rv[16];
-  if (ft->nparams > 16 || ft->nresults > 16)
+  wasm_val pv[32], rv[32]; /* func.wast large-sig: 17 params */
+  if (ft->nparams > 32 || ft->nresults > 32)
     TRAP(t, WTRAP_INTERNAL);
   for (uint32_t i = 0; i < ft->nparams; i++)
     slot_to_val(ft->params[i], t->sp[(int32_t)i - (int32_t)ft->nparams],
@@ -1065,7 +1179,8 @@ HANDLER(op_i32_trunc_f64_s) {
   (void)pc;
   if (x != x)
     TRAP(t, WTRAP_BAD_CONV);
-  if (x < -2147483648.0 || x >= 2147483648.0)
+  /* trunc toward zero: (-2147483649, -2147483648) truncates to INT32_MIN */
+  if (x <= -2147483649.0 || x >= 2147483648.0)
     TRAP(t, WTRAP_INT_OVERFLOW);
   t->sp[-1] = (uint32_t)(int32_t)x;
   NEXT;
@@ -1682,6 +1797,83 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
         cemit(cs, op_memory_fill, op);
         cs->h -= 3;
         break;
+      case WFC_TABLE_SIZE: {
+        wslot *s;
+        if (w_u32(&c, &u)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_table_size, op);
+        if (s)
+          s->a = u;
+        cs->h += 1;
+        if (cs->live && cs->h > cs->maxh)
+          cs->maxh = cs->h;
+        break;
+      }
+      case WFC_TABLE_GROW: {
+        wslot *s;
+        if (w_u32(&c, &u)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_table_grow, op);
+        if (s)
+          s->a = u;
+        cs->h -= 1;
+        break;
+      }
+      case WFC_TABLE_FILL: {
+        wslot *s;
+        if (w_u32(&c, &u)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_table_fill, op);
+        if (s)
+          s->a = u;
+        cs->h -= 3;
+        break;
+      }
+      case WFC_TABLE_COPY: { /* dst src */
+        wslot *s;
+        if (w_u32(&c, &u) || w_u32(&c, &u2)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_table_copy, op);
+        if (s) {
+          s->a = u;
+          s->b = u2;
+        }
+        cs->h -= 3;
+        break;
+      }
+      case WFC_TABLE_INIT: { /* binary order: elemidx, then tableidx */
+        wslot *s;
+        if (w_u32(&c, &u) || w_u32(&c, &u2)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_table_init, op);
+        if (s) {
+          s->b = u;  /* elemidx */
+          s->a = u2; /* tableidx */
+        }
+        cs->h -= 3;
+        break;
+      }
+      case WFC_ELEM_DROP: {
+        wslot *s;
+        if (w_u32(&c, &u)) {
+          cserr(cs, "unexpected end");
+          return -1;
+        }
+        s = cemit(cs, op_elem_drop, op);
+        if (s)
+          s->a = u;
+        break;
+      }
       default:
         cserr(cs, "illegal opcode");
         return -1;
@@ -1876,8 +2068,10 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
         return -1;
       }
       s = cemit(cs, op_call_indirect, op);
-      if (s)
+      if (s) {
         s->c = ty;
+        s->a = tbl;
+      }
       t2 = &m->types[ty];
       cs->h += t2->nresults - t2->nparams - 1;
       if (cs->live && cs->h > cs->maxh)
@@ -2176,11 +2370,14 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
     case WOP_TABLE_GET:
     case WOP_TABLE_SET: {
       uint32_t tbl;
+      wslot *s;
       if (w_u32(&c, &tbl)) {
         cserr(cs, "unexpected end");
         return -1;
       }
-      cemit(cs, op == WOP_TABLE_GET ? op_table_get : op_table_set, op);
+      s = cemit(cs, op == WOP_TABLE_GET ? op_table_get : op_table_set, op);
+      if (s)
+        s->a = tbl;
       if (op == WOP_TABLE_GET) {
         cs->h += 1;
         if (cs->live && cs->h > cs->maxh)
@@ -2723,6 +2920,8 @@ const char *wasm_trap_name(int trap) {
     return "out of bounds data access";
   case WTRAP_ELEMOFF_OOB:
     return "out of bounds table access";
+  case WTRAP_TABLE_OOB:
+    return "out of bounds table access";
   case WTRAP_BAD_CONV:
     return "invalid conversion to integer";
   default:
@@ -3126,19 +3325,26 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
       goto oom;
   }
 
-  /* table 0 */
-  if (m->ntables > 1) {
-    snprintf_mini(err, errsz, "multiple tables unsupported");
-    goto fail;
-  }
+  /* tables (all of them: multi-table modules are supported) */
   if (m->ntables) {
-    in->table_len = m->tables[0].lim.min;
-    in->table = al->alloc(al->ctx, (in->table_len ? in->table_len : 1) *
-                                       sizeof(wcallobj *));
-    if (!in->table)
+    in->tabs = walloc_zero(al, m->ntables * sizeof(struct wtab));
+    if (!in->tabs)
       goto oom;
-    memset(in->table, 0,
-           (in->table_len ? in->table_len : 1) * sizeof(wcallobj *));
+    for (i = 0; i < m->ntables; i++) {
+      in->tabs[i].len = m->tables[i].lim.min;
+      in->tabs[i].slots =
+          al->alloc(al->ctx, (in->tabs[i].len ? in->tabs[i].len : 1) *
+                                 sizeof(wcallobj *));
+      if (!in->tabs[i].slots)
+        goto oom;
+      memset(in->tabs[i].slots, 0,
+             (in->tabs[i].len ? in->tabs[i].len : 1) * sizeof(wcallobj *));
+    }
+  }
+  if (m->nelems) {
+    in->elem_dropped = walloc_zero(al, m->nelems);
+    if (!in->elem_dropped)
+      goto oom;
   }
 
   /* globals: imported first (host-provided initial values), then
@@ -3189,17 +3395,19 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
   if (compile_funcs(in, err, errsz))
     goto fail;
 
-  /* table inline initializer (function-references 0x40 form): the
+  /* table inline initializers (function-references 0x40 form): the
    * same const expr initializes every element slot */
-  if (m->ntables && m->tables[0].init) {
-    for (i = 0; i < in->table_len; i++) {
+  for (i = 0; i < m->ntables; i++) {
+    if (!m->tables[i].init)
+      continue;
+    for (uint32_t j = 0; j < in->tabs[i].len; j++) {
       uint64_t v;
-      if (eval_const(in, m->tables[0].init, m->tables[0].init_len, &v, ebuf,
+      if (eval_const(in, m->tables[i].init, m->tables[i].init_len, &v, ebuf,
                      sizeof(ebuf))) {
         snprintf_mini(err, errsz, ebuf);
         goto fail;
       }
-      in->table[i] = (wcallobj *)(uintptr_t)v;
+      in->tabs[i].slots[j] = (wcallobj *)(uintptr_t)v;
     }
   }
 
@@ -3207,13 +3415,14 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
   for (i = 0; i < m->nelems; i++) {
     const welem *e = &m->elems[i];
     if (e->mode != WELEM_ACTIVE)
-      continue; /* passive/decl: no table.* runtime yet */
+      continue; /* passive: table.init; decl: ref.func validation only */
+    struct wtab *tb = &in->tabs[e->tableidx];
     uint64_t off;
     if (eval_const(in, e->offset, e->offset_len, &off, ebuf, sizeof(ebuf))) {
       snprintf_mini(err, errsz, ebuf);
       goto fail;
     }
-    if (off + e->nfuncs > in->table_len) {
+    if (off + e->nfuncs > tb->len) {
       snprintf_mini(err, errsz, wasm_trap_name(WTRAP_ELEMOFF_OOB));
       goto fail;
     }
@@ -3221,20 +3430,27 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
       const welem_entry *en = &e->funcs[j];
       switch (en->kind) {
       case WEK_NULL:
-        in->table[off + j] = NULL;
+        tb->slots[off + j] = NULL;
         break;
       case WEK_GLOBAL:
         /* funcref-typed immutable global (the
          * validator checked); slot holds the
          * wcallobj pointer */
-        in->table[off + j] = (wcallobj *)in->globals[en->idx];
+        tb->slots[off + j] = (wcallobj *)in->globals[en->idx];
         break;
       default:
-        in->table[off + j] = &in->cbs[en->idx];
+        tb->slots[off + j] = &in->cbs[en->idx];
         break;
       }
     }
   }
+
+  /* active and declarative segments are implicitly dropped once
+   * instantiation finishes: later table.init sees them as
+   * zero-length (elem.wast "implicitly dropped elements") */
+  for (i = 0; i < m->nelems; i++)
+    if (m->elems[i].mode != WELEM_PASSIVE)
+      in->elem_dropped[i] = 1;
 
   /* data segments (active) */
   for (i = 0; i < m->ndatas; i++) {
@@ -3280,7 +3496,12 @@ void wasm_instance_free(wasm_instance *in) {
       in->al->free(in->al->ctx, in->cbs[i].pool);
   in->al->free(in->al->ctx, in->cbs);
   in->al->free(in->al->ctx, in->hosts);
-  in->al->free(in->al->ctx, in->table);
+  if (in->tabs) {
+    for (uint32_t i = 0; i < in->m->ntables; i++)
+      in->al->free(in->al->ctx, in->tabs[i].slots);
+    in->al->free(in->al->ctx, in->tabs);
+  }
+  in->al->free(in->al->ctx, in->elem_dropped);
   if (in->mem)
     in->al->free(in->al->ctx, in->mem);
   in->al->free(in->al->ctx, in->globals);

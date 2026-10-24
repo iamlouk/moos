@@ -35,7 +35,8 @@ typedef struct {
   vctrl *ctrl; /* heap: VCAP_CTRL frames are too big for kernel
                 * stacks (moosk task stacks are 16 KiB) */
   int nctrl;
-  int fatal; /* scratch exhausted */
+  int fatal;     /* scratch exhausted */
+  uint8_t *decl; /* [w_total_funcs] declared-func bitmap (ref.func) */
   char *err;
   size_t errsz;
 } vst;
@@ -127,6 +128,28 @@ static int pop_vals(vst *v, vts ts) {
   return 0;
 }
 
+/* pop ts, then push back the ACTUAL types popped: polymorphic
+ * bottoms (VALUNKNOWN) stay bottom, so labels of the same arity but
+ * different value types are accepted after unreachable (algorithm.rst
+ * br_table: push_vals(pop_vals(label_types))) */
+static int pop_vals_keep(vst *v, vts ts) {
+  uint8_t *actual;
+  if (!ts.n)
+    return 0;
+  actual = v->m->al->alloc(v->m->al->ctx, ts.n);
+  if (!actual)
+    return -1;
+  for (uint32_t i = ts.n; i > 0; i--)
+    if (pop_expect(v, ts.t[i - 1], &actual[i - 1])) {
+      v->m->al->free(v->m->al->ctx, actual);
+      return -1;
+    }
+  for (uint32_t i = 0; i < ts.n; i++)
+    push_val(v, actual[i]);
+  v->m->al->free(v->m->al->ctx, actual);
+  return 0;
+}
+
 static vts label_types(const vctrl *f) {
   return f->opcode == 1 /* loop */ ? f->start : f->end;
 }
@@ -168,8 +191,8 @@ static int global_import_by_idx(const wasm_module *m, uint32_t idx,
  * glimit bounds the global.get index space: imported + already
  * declared globals for global inits, all globals for elem/data. */
 static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
-                            uint8_t want, uint32_t glimit, char *err,
-                            size_t errsz) {
+                            uint8_t want, uint32_t glimit, uint8_t *decl,
+                            char *err, size_t errsz) {
   wcur c = {p, p + len};
   uint8_t stack[16];
   int depth = 0;
@@ -270,6 +293,11 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
       uint32_t fi;
       if (w_u32(&c, &fi) || fi >= w_total_funcs(m))
         return -1;
+      /* a ref.func in a const expr (global/table init) DECLARES the
+       * function for the whole module (spec: C.refs collects funcidx
+       * occurring outside function bodies) */
+      if (decl)
+        decl[fi] = 1;
       if (depth == 16)
         goto overflow;
       stack[depth++] = WT_FUNCREF;
@@ -454,6 +482,7 @@ static int validate_insn(vst *v, wcur *c) {
     /* NOTE: no unreachable() here — the else body is reachable
      * and must produce the block results (spec appendix) */
     push_vals(v, f->start);
+    f->unreachable = 0; /* else body starts reachable (algorithm.rst) */
     f->opcode = 3;
     return 0;
   }
@@ -465,6 +494,13 @@ static int validate_insn(vst *v, wcur *c) {
      * stack (pop_val reads ctrl[nctrl-1] for the height) */
     vctrl *fp = &v->ctrl[v->nctrl - 1];
     if (pop_vals(v, fp->end) || v->nvals != fp->height)
+      VERR("type mismatch");
+    /* if without else == "else epsilon end": the empty else sequence
+     * types [t1*]->[t1*], so the block type must map t1* to itself
+     * (if.wast "type-no-else" / empty-else cases) */
+    if (fp->opcode == 2 &&
+        (fp->start.n != fp->end.n ||
+         (fp->end.n && memcmp(fp->start.t, fp->end.t, fp->end.n))))
       VERR("type mismatch");
     f = v->ctrl[--v->nctrl];
     if (v->nctrl == 0)
@@ -517,9 +553,8 @@ static int validate_insn(vst *v, wcur *c) {
       vts lt = label_types(&v->ctrl[v->nctrl - 1 - depths[i]]);
       if (lt.n != arity)
         VERR("type mismatch");
-      if (pop_vals(v, lt))
+      if (pop_vals_keep(v, lt))
         VERR("type mismatch");
-      push_vals(v, lt);
     }
     if (pop_vals(v, dflt))
       VERR("type mismatch");
@@ -1058,6 +1093,62 @@ static int validate_insn_fc(vst *v, wcur *c, uint32_t sub) {
     POP1(WT_I32);
     return 0;
   }
+  case WFC_TABLE_SIZE: { /* table.size x */
+    if (w_u32(c, &u) || u >= m->ntables)
+      VERR("unknown table");
+    push_val(v, WT_I32);
+    return 0;
+  }
+  case WFC_TABLE_GROW: { /* table.grow x */
+    uint8_t rt;
+    if (w_u32(c, &u) || u >= m->ntables)
+      VERR("unknown table");
+    rt = m->tables[u].reftype;
+    if (!wt_is_ref(rt))
+      VERR("type mismatch");
+    POP1(WT_I32);
+    POP1(rt);
+    push_val(v, WT_I32);
+    return 0;
+  }
+  case WFC_TABLE_FILL: { /* table.fill x */
+    uint8_t rt;
+    if (w_u32(c, &u) || u >= m->ntables)
+      VERR("unknown table");
+    rt = m->tables[u].reftype;
+    if (!wt_is_ref(rt))
+      VERR("type mismatch");
+    POP1(WT_I32); /* n */
+    POP1(rt);     /* val */
+    POP1(WT_I32); /* i */
+    return 0;
+  }
+  case WFC_TABLE_COPY: { /* table.copy x(dst) y(src) */
+    if (w_u32(c, &u) || w_u32(c, &u2) || u >= m->ntables || u2 >= m->ntables)
+      VERR("unknown table");
+    if (m->tables[u].reftype != m->tables[u2].reftype)
+      VERR("type mismatch");
+    POP1(WT_I32);
+    POP1(WT_I32);
+    POP1(WT_I32);
+    return 0;
+  }
+  case WFC_TABLE_INIT: { /* table.init x(table) y(elem) */
+    uint32_t x;
+    if (w_u32(c, &u) || w_u32(c, &x) || u >= m->nelems || x >= m->ntables)
+      VERR("unknown table or elem segment");
+    if (m->tables[x].reftype != WT_FUNCREF)
+      VERR("type mismatch");
+    POP1(WT_I32);
+    POP1(WT_I32);
+    POP1(WT_I32);
+    return 0;
+  }
+  case WFC_ELEM_DROP: { /* elem.drop x */
+    if (w_u32(c, &u) || u >= m->nelems)
+      VERR("unknown elem segment");
+    return 0;
+  }
   default:
     VERR("illegal opcode");
   }
@@ -1157,6 +1248,10 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
       c.p++;
       if (w_u32(&c, &fi) || fi >= w_total_funcs(v->m))
         VERR("unknown function");
+      /* must be declared: elem segment (any mode), global/table init
+       * expr, or func export; the start function does NOT declare */
+      if (v->decl && !v->decl[fi])
+        VERR("undeclared function reference");
       push_val(v, WT_FUNCREF);
       continue;
     }
@@ -1193,8 +1288,10 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   v.vals = m->al->alloc(m->al->ctx, VCAP_VALS);
   v.locals = m->al->alloc(m->al->ctx, VCAP_LOCALS);
   v.ctrl = m->al->alloc(m->al->ctx, (size_t)VCAP_CTRL * sizeof(vctrl));
-  if (!v.vals || !v.locals || !v.ctrl)
+  v.decl = m->al->alloc(m->al->ctx, w_total_funcs(m));
+  if (!v.vals || !v.locals || !v.ctrl || !v.decl)
     goto oom;
+  memset(v.decl, 0, w_total_funcs(m));
 
 #ifdef MOOSK_WASM_NOFP
   for (i = 0; i < m->ntypes; i++) {
@@ -1272,7 +1369,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
 
   /* table/memory limits */
   for (i = 0; i < m->ntables; i++) {
-    if (m->tables[i].reftype != WT_FUNCREF) {
+    if (!wt_is_ref(m->tables[i].reftype)) {
       wmsg_set(err, errsz, "unsupported table reference type");
       goto bad;
     }
@@ -1285,8 +1382,8 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     }
     if (m->tables[i].init &&
         check_const_expr(m, m->tables[i].init, m->tables[i].init_len,
-                         m->tables[i].reftype, nimp_g + m->nglobals, err,
-                         errsz))
+                         m->tables[i].reftype, nimp_g + m->nglobals, v.decl,
+                         err, errsz))
       goto bad;
   }
   for (i = 0; i < m->nmems; i++) {
@@ -1318,8 +1415,8 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
       wmsg_set(err, errsz, "malformed mutability");
       goto bad;
     }
-    if (check_const_expr(m, g->init, g->init_len, g->type, nimp_g + i, err,
-                         errsz))
+    if (check_const_expr(m, g->init, g->init_len, g->type, nimp_g + i, v.decl,
+                         err, errsz))
       goto bad;
   }
 
@@ -1383,7 +1480,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
         goto bad;
       }
       if (check_const_expr(m, e->offset, e->offset_len, WT_I32,
-                           nimp_g + m->nglobals, err, errsz))
+                           nimp_g + m->nglobals, v.decl, err, errsz))
         goto bad;
     }
     for (uint32_t j = 0; j < e->nfuncs; j++) {
@@ -1433,10 +1530,23 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
         goto bad;
       }
       if (check_const_expr(m, d->offset, d->offset_len, WT_I32,
-                           nimp_g + m->nglobals, err, errsz))
+                           nimp_g + m->nglobals, v.decl, err, errsz))
         goto bad;
     }
   }
+
+  /* declared function references (spec C.refs): funcidx occurring in
+   * the module outside function bodies -- elem segments of any mode,
+   * global/table init exprs (collected by check_const_expr above),
+   * and func exports. The start function does NOT declare. */
+  for (i = 0; i < m->nelems; i++)
+    for (uint32_t j = 0; j < m->elems[i].nfuncs; j++)
+      if (m->elems[i].funcs[j].kind == WEK_FUNC &&
+          m->elems[i].funcs[j].idx < w_total_funcs(m))
+        v.decl[m->elems[i].funcs[j].idx] = 1;
+  for (i = 0; i < m->nexports; i++)
+    if (m->exports[i].kind == WK_FUNC && m->exports[i].idx < w_total_funcs(m))
+      v.decl[m->exports[i].idx] = 1;
 
   /* code bodies */
   for (i = 0; i < m->nfuncs; i++) {
@@ -1449,6 +1559,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   m->al->free(m->al->ctx, v.vals);
   m->al->free(m->al->ctx, v.locals);
   m->al->free(m->al->ctx, v.ctrl);
+  m->al->free(m->al->ctx, v.decl);
   return 0;
 oom:
   wmsg_set(err, errsz, "out of memory");
@@ -1459,5 +1570,6 @@ bad:
     m->al->free(m->al->ctx, v.locals);
   if (v.ctrl)
     m->al->free(m->al->ctx, v.ctrl);
+  m->al->free(m->al->ctx, v.decl);
   return -1;
 }

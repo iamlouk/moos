@@ -47,6 +47,18 @@ static void *al_zero(wasm_alloc *al, size_t n, size_t sz) {
 
 /* ------------------------------------------------------------- LEB/cursor */
 
+/* LEB128 byte shape, named (no raw hex per repo rule). WOP_I64_DIV_S
+ * (0x7f) is the 7 payload bits, WOP_I64_DIV_U (0x80) the continuation
+ * bit; the others constrain the FINAL byte of a max-width encoding. */
+enum {
+  LEB_U32_TOP = 0x70,  /* u32, 5th byte: bits 4..6 would be bits 32..34 */
+  LEB_S32_SIGN = 0x08, /* s32, 5th byte bit 3 = value bit 31 (the sign) */
+  LEB_S32_EXT = 0x70,  /* s32, 5th byte bits 4..6: must equal the sign */
+  LEB_S64_SIGN = 0x01, /* s64, 10th byte bit 0 = value bit 63 */
+  LEB_S64_EXT = 0x7e,  /* s64, 10th byte bits 1..6: must equal the sign */
+  LEB_U64_TOP = 0x7e,  /* u64, 10th byte: bits 1..6 would be bits 64..69 */
+};
+
 int w_u32(wcur *c, uint32_t *out) {
   uint32_t v = 0;
   int shift = 0;
@@ -55,7 +67,7 @@ int w_u32(wcur *c, uint32_t *out) {
     if (c->p >= c->end)
       return -1;
     b = *c->p++;
-    if (i == 4 && (b & 0xf0))
+    if (i == 4 && (b & LEB_U32_TOP))
       return -1; /* does not fit u32 */
     v |= (uint32_t)(b & WOP_I64_DIV_S) << shift;
     if (!(b & WOP_I64_DIV_U)) {
@@ -78,7 +90,9 @@ int w_s32(wcur *c, int32_t *out) {
     v |= (int32_t)(b & WOP_I64_DIV_S) << shift;
     shift += 7;
     if (!(b & WOP_I64_DIV_U)) {
-      if (i == 4 && (b & WOP_I32_ROTR)) /* sign extension overflows i32 */
+      /* last byte of a 5-byte sLEB: bits 32..34 must be the sign
+       * extension of bit 31 (e.g. -2147483648 = 80 80 80 80 78) */
+      if (i == 4 && (b & LEB_S32_EXT) != ((b & LEB_S32_SIGN) ? LEB_S32_EXT : 0))
         return -1;
       if (shift < 32 && (b & WOP_MEMORY_GROW))
         v |= ~0u << shift;
@@ -100,7 +114,9 @@ int w_s64(wcur *c, int64_t *out) {
     v |= (int64_t)(b & WOP_I64_DIV_S) << shift;
     shift += 7;
     if (!(b & WOP_I64_DIV_U)) {
-      if (i == 9 && (b & WOP_I64_MUL))
+      /* last byte of a 10-byte sLEB: bits 64..69 must be the sign
+       * extension of bit 63 (0x00 or 0x7f only) */
+      if (i == 9 && (b & LEB_S64_EXT) != ((b & LEB_S64_SIGN) ? LEB_S64_EXT : 0))
         return -1;
       if (shift < 64 && (b & WOP_MEMORY_GROW))
         v |= ~(int64_t)0 << shift;
@@ -183,11 +199,17 @@ int w_valtype(wcur *c, uint8_t *out) {
   return 0;
 }
 
+/* limits flags: only 0 (no max) and WLIMITS_HAS_MAX are defined in
+ * the encodings we accept; anything else is malformed */
+enum { WLIMITS_NO_MAX = 0 };
+
 int w_limits(wcur *c, wlimits *out) {
   uint8_t flag;
   if (c->p >= c->end)
     return -1;
   flag = *c->p++;
+  if (flag != WLIMITS_NO_MAX && flag != WLIMITS_HAS_MAX)
+    return -1; /* malformed limits flags */
   if (w_u32(c, &out->min))
     return -1;
   if (flag & 1) {
@@ -401,8 +423,16 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
     wcur b = s.body;
 
     switch (s.id) {
-    case WSEC_CUSTOM:
+    case WSEC_CUSTOM: {
+      /* the section name must be well-formed UTF-8 and fit inside
+       * the section; the remaining payload is arbitrary bytes
+       * (name/debug info) and is ignored */
+      wname cname;
+      if (w_name(&b, &cname))
+        FAIL("malformed custom section name");
+      b.p = b.end;
       break;
+    }
     case WSEC_TYPE: /* type */
       if (rd_count(&b, &m->ntypes, 1000000))
         FAIL("too many types");
@@ -621,8 +651,8 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
       break;
     }
     case WSEC_CODE: { /* code */
-      if (!m->funcs)
-        FAIL("function and code section have inconsistent lengths");
+      /* a code section with count 0 is legal even without a function
+       * section (binary.wast "zero count") */
       uint32_t n;
       if (w_u32(&b, &n) || n != m->nfuncs)
         FAIL("function and code section have inconsistent lengths");

@@ -375,6 +375,13 @@ enum wfc {
   WFC_DATA_DROP = 9,
   WFC_MEMORY_COPY = 10,
   WFC_MEMORY_FILL = 11,
+  /* table.init binary order: elemidx FIRST, then tableidx */
+  WFC_TABLE_INIT = 12,
+  WFC_ELEM_DROP = 13,
+  WFC_TABLE_COPY = 14,
+  WFC_TABLE_GROW = 15,
+  WFC_TABLE_SIZE = 16,
+  WFC_TABLE_FILL = 17,
 };
 
 /* element segment entry: funcidx, null, or global.get (immutable
@@ -479,8 +486,11 @@ enum {
   WTRAP_EXHAUSTED_CALLS, /* frame pool */
   WTRAP_DATA_OOB,
   WTRAP_ELEMOFF_OOB,
-  WTRAP_BAD_CONV, /* NaN into integer (trunc) */
-  WTRAP_INTERNAL, /* engine limitation (unsupported feature at runtime) */
+  WTRAP_BAD_CONV,  /* NaN into integer (trunc) */
+  WTRAP_INTERNAL,  /* engine limitation (unsupported feature at runtime) */
+  WTRAP_TABLE_OOB, /* table.get/set/fill/copy/init bounds ("out of bounds
+                      table access"); WTRAP_OOB_TABLE stays the
+                      call_indirect "undefined element" */
 };
 const char *wasm_trap_name(int trap);
 
