@@ -1,10 +1,15 @@
 build/
+compile_commands.json
 test/fixture/bin/
 test/fixture/tmpdir*/
-test/.lit_test_times.txt
-compile_commands.json
-test/Output/
-test/wasm/Output/
-test/wasm-suite/Output/
-test/wasm-suite/__pycache__/
-test/wasm-suite/.lit_test_times.txt
+
+# lit artifacts (exec dirs + timing files, anywhere in the tree)
+Output/
+.lit_test_times.txt
+
+# python caches, anywhere in the tree
+__pycache__/
+*.py[cod]
+
+# editor/tool caches
+.cache/
