@@ -59,6 +59,29 @@ dtb-%:
 run: build
 	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
 
+# interactive boot WITH the test dtb + the 9p share carrying the
+# userspace bins (make user-build links them into test/fixture/bin/):
+#   make run-interactive-rv64      -> ls, cat hello.txt, run /bin/rv64/tests
+run-interactive: build dtb user-build
+	$(QEMU) $(QEMUFLAGS) -dtb $(BUILD)/moos.dtb \
+	  -fsdev local,id=fsdev0,path=test/fixture,security_model=none \
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
+
+run-interactive-rv64:
+	$(MAKE) CONFIG=rv64-qemu run-interactive
+
+run-interactive-aarch64:
+	$(MAKE) CONFIG=aarch64-qemu run-interactive
+
+# compile_commands.json for clangd etc: compiledb(1) parses a make
+# dry run (-n -B: never executes, every command printed). compiledb
+# keeps ONE entry per file, last seen wins — arm64 runs first so the
+# rv64 flags (the primary target) win the shared sources.
+# (bear's preload does not survive Apple's signed make on macOS.)
+compile-commands:
+	compiledb -n make -B all-aarch64-qemu user-aarch64-qemu \
+	  all-rv64-qemu user-rv64-qemu
+
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb
 gdb: build
@@ -98,4 +121,6 @@ clean:
 clean-all:
 	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
 
-.PHONY: all user build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all
+.PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
+          run-interactive-aarch64 compile-commands analyze gdb lldb size disasm \
+          headers symbols test fmt clean clean-all
