@@ -1072,6 +1072,28 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 					 "malformed reference type");
 				goto bad;
 			}
+			if (im->table.has_max &&
+			    im->table.min > im->table.max) {
+				wmsg_set(err, errsz,
+					 "size minimum must not be greater "
+					 "than maximum");
+				goto bad;
+			}
+			break;
+		case WK_MEMORY:
+			if (im->mem.min > 65536u ||
+			    (im->mem.has_max && im->mem.max > 65536u)) {
+				wmsg_set(err, errsz,
+					 "memory size must be at most 65536 "
+					 "pages (4GiB)");
+				goto bad;
+			}
+			if (im->mem.has_max && im->mem.min > im->mem.max) {
+				wmsg_set(err, errsz,
+					 "size minimum must not be greater "
+					 "than maximum");
+				goto bad;
+			}
 			break;
 		case WK_GLOBAL:
 #ifdef MOOSK_WASM_NOFP
@@ -1095,6 +1117,31 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 			wmsg_set(err, errsz, "unknown type");
 			goto bad;
 		}
+
+	/* table/memory limits */
+	for (i = 0; i < m->ntables; i++)
+		if (m->tables[i].lim.has_max &&
+		    m->tables[i].lim.min > m->tables[i].lim.max) {
+			wmsg_set(err, errsz,
+				 "size minimum must not be greater than "
+				 "maximum");
+			goto bad;
+		}
+	for (i = 0; i < m->nmems; i++) {
+		if (m->mems[i].min > 65536u ||
+		    (m->mems[i].has_max && m->mems[i].max > 65536u)) {
+			wmsg_set(err, errsz,
+				 "memory size must be at most 65536 pages "
+				 "(4GiB)");
+			goto bad;
+		}
+		if (m->mems[i].has_max && m->mems[i].min > m->mems[i].max) {
+			wmsg_set(err, errsz,
+				 "size minimum must not be greater than "
+				 "maximum");
+			goto bad;
+		}
+	}
 
 	/* globals */
 	for (i = 0; i < m->nglobals; i++) {
@@ -1180,19 +1227,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 					     WT_I32, err, errsz))
 				goto bad;
 		}
-		{
-			uint32_t off = (uint32_t)(e->funcs - m->bytes);
-			wcur fc = { m->bytes + off, m->bytes + m->len };
-			(void)off;
-			fc.p = e->funcs;
-			for (uint32_t j = 0; j < e->nfuncs; j++) {
-				uint32_t fi;
-				if (w_u32(&fc, &fi) ||
-				    fi >= w_total_funcs(m)) {
-					wmsg_set(err, errsz,
-						 "unknown function");
-					goto bad;
-				}
+		for (uint32_t j = 0; j < e->nfuncs; j++) {
+			if (e->funcs[j] != WELEM_FUNC_NULL &&
+			    e->funcs[j] >= w_total_funcs(m)) {
+				wmsg_set(err, errsz,
+					 "unknown function");
+				goto bad;
 			}
 		}
 	}

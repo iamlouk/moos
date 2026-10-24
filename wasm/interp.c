@@ -482,7 +482,6 @@ HANDLER(op_push0)
 }
 HANDLER(op_i32_const)
 {
-	(void)pc;
 	*t->sp++ = pc->a;
 	NEXT;
 }
@@ -687,10 +686,12 @@ HANDLER(op_host_thunk)
 	GO(t, fr->ret_pc);
 }
 
-/* --------------------------------------------------------------- memory */
-
+/* load effective address: PEEK the address at sp[-1] (load handlers
+ * replace it in place with the loaded value — net stack effect 0).
+ * Per spec the i32 address is zero-extended and the u32 memarg offset
+ * is added in 64 bits — no 32-bit wrap (0xffffffff + 1 traps). */
 #define MEM_EA(t, pc, n)                                                      \
-	uint64_t ea_ = (uint64_t)(uint32_t)(*--t->sp + pc->a);                \
+	uint64_t ea_ = (uint64_t)(uint32_t)t->sp[-1] + pc->a;               \
 	if (ea_ + (n) > t->mem_bytes)                                         \
 		TRAP(t, WTRAP_OOB_MEMORY)
 
@@ -783,8 +784,10 @@ HANDLER(op_i64_load32_u)
 	HANDLER(nm)                                                            \
 	{                                                                      \
 		uint64_t v_ = t->sp[-1];                                      \
-		uint64_t ea_ =                                                 \
-			(uint64_t)(uint32_t)(t->sp[-2] + pc->a);               \
+		/* spec effective address: zero-extended i32 + u32 offset,     \
+		 * added in 64 bits (no 32-bit wrap) */                      \
+		uint64_t ea_ =                                               \
+			(uint64_t)(uint32_t)t->sp[-2] + pc->a;                \
 		t->sp -= 2;                                                    \
 		if (ea_ + (n) > t->mem_bytes)                                 \
 			TRAP(t, WTRAP_OOB_MEMORY);                            \
@@ -1591,7 +1594,6 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 	cs->ns = 0;
 	cs->nt = 0;
 	cs->nblk = 1;
-	cs->lo = ft->nparams + extra;
 	cs->blk[0] = (cblk){ .kind = CB_FUNC, .height = 0,
 			    .abs_height = 0, .parity = 0,
 			    .arity = nresults, .brs = 0, .tbrs = 0 };
@@ -1610,6 +1612,10 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 		extra += cnt;
 	}
 	*out_extra = extra;
+	/* operand-stack heights are recorded relative to the locals base
+	 * fb (params + extra locals live at fb[0 .. lo)) — must be set
+	 * AFTER extra is known, before any block records abs_height */
+	cs->lo = ft->nparams + extra;
 
 	for (;;) {
 		uint8_t op;
@@ -2397,12 +2403,20 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
 			have = 1;
 			break;
 		}
-		case WOP_GLOBAL_GET:
-			/* imported globals are not instantiated (unsupported) */
-			if (err)
-				snprintf_mini(err, errsz,
-					      "unsupported global.get");
-			return -1;
+		case WOP_GLOBAL_GET: {
+			/* only imported globals are const-usable (validator
+			 * enforces); they are instantiated before this */
+			uint32_t gi;
+			if (w_u32(&c, &gi) || gi >= in->m->nimp_globals) {
+				if (err)
+					snprintf_mini(err, errsz,
+						      "unsupported global.get");
+				return -1;
+			}
+			v = in->globals[gi];
+			have = 1;
+			break;
+		}
 		case WOP_REF_NULL:
 			if (c.p >= c.end)
 				return -1;
@@ -2591,11 +2605,14 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 		lim = &limdef;
 	}
 
-	/* imports: only functions are instantiated for now */
+	/* imports: funcs and globals are instantiated; tables/memories
+	 * (host-shared) are not supported yet */
 	for (i = 0; i < m->nimports; i++) {
-		if (m->imports[i].kind != WK_FUNC) {
+		if (m->imports[i].kind != WK_FUNC &&
+		    m->imports[i].kind != WK_GLOBAL) {
 			snprintf_mini(err, errsz,
-				      "unsupported import kind (only func imports)");
+				      "unsupported import kind "
+				      "(only func/global imports)");
 			return NULL;
 		}
 	}
@@ -2673,17 +2690,26 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 			       sizeof(wcallobj *));
 	}
 
-	/* globals */
-	in->nglobals = m->nglobals;
-	if (m->nglobals) {
+	/* globals: imported first (host-provided initial values), then
+	 * module-defined ones (const-expr initialized; the exprs may
+	 * global.get the imported ones, so imports are set up first) */
+	in->nglobals = m->nimp_globals + m->nglobals;
+	if (in->nglobals) {
 		in->globals = al->alloc(al->ctx,
-					m->nglobals * sizeof(uint64_t));
+					in->nglobals * sizeof(uint64_t));
 		if (!in->globals)
 			goto oom;
-		memset(in->globals, 0, m->nglobals * sizeof(uint64_t));
+		memset(in->globals, 0, in->nglobals * sizeof(uint64_t));
+		for (i = 0; i < m->nimp_globals; i++) {
+			if (hi && hi->gvals)
+				in->globals[i] =
+					val_to_slot(hi->gvals[i].type,
+						    &hi->gvals[i]);
+		}
 		for (i = 0; i < m->nglobals; i++) {
 			if (eval_const(in, m->globals[i].init,
-				       m->globals[i].init_len, &in->globals[i],
+				       m->globals[i].init_len,
+				       &in->globals[m->nimp_globals + i],
 				       ebuf, sizeof(ebuf))) {
 				snprintf_mini(err, errsz, ebuf);
 				goto fail;
@@ -2724,7 +2750,6 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 		if (e->mode != WELEM_ACTIVE)
 			continue; /* passive/decl: no table.* runtime yet */
 		uint64_t off;
-		wcur fc;
 		if (eval_const(in, e->offset, e->offset_len, &off, ebuf,
 			       sizeof(ebuf))) {
 			snprintf_mini(err, errsz, ebuf);
@@ -2735,16 +2760,10 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 				      wasm_trap_name(WTRAP_ELEMOFF_OOB));
 			goto fail;
 		}
-		fc.p = e->funcs;
-		fc.end = m->bytes + m->len;
-		for (uint32_t j = 0; j < e->nfuncs; j++) {
-			uint32_t fi;
-			if (w_u32(&fc, &fi)) {
-				snprintf_mini(err, errsz, "unexpected end");
-				goto fail;
-			}
-			in->table[off + j] = &in->cbs[fi];
-		}
+		for (uint32_t j = 0; j < e->nfuncs; j++)
+			in->table[off + j] =
+				e->funcs[j] == WELEM_FUNC_NULL ?
+					NULL : &in->cbs[e->funcs[j]];
 	}
 
 	/* data segments (active) */

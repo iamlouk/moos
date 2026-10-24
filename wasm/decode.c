@@ -207,20 +207,109 @@ static int rd_count(wcur *c, uint32_t *n, uint32_t cap)
 	return 0;
 }
 
-/* active offset expr: strictly i32.const end */
-static int rd_offset_expr(wcur *b, const uint8_t **off, size_t *off_len)
+/* scan one init/offset constant expression: capture raw bytes up to
+ * the matching end. Validation of the contained ops happens later
+ * (check_const_expr); here we only need correct immediate skipping. */
+static int scan_const_expr(wcur *b, const uint8_t **start, size_t *len)
 {
-	int32_t iv;
-	*off = b->p;
-	if (b->p >= b->end || *b->p != WOP_I32_CONST)
+	const uint8_t *p0 = b->p;
+	uint32_t depth = 1;
+	while (depth > 0) {
+		uint8_t op;
+		int64_t iv;
+		uint32_t u;
+		if (b->p >= b->end)
+			return -1;
+		op = *b->p++;
+		switch (op) {
+		case WOP_END:
+			depth--;
+			break;
+		case WOP_I32_CONST:
+			if (w_s32(b, (int32_t *)&u))
+				return -1;
+			break;
+		case WOP_I64_CONST:
+			if (w_s64(b, &iv))
+				return -1;
+			break;
+		case WOP_F32_CONST:
+			if (w_skip_bytes(b, 4))
+				return -1;
+			break;
+		case WOP_F64_CONST:
+			if (w_skip_bytes(b, 8))
+				return -1;
+			break;
+		case WOP_GLOBAL_GET:
+			if (w_u32(b, &u))
+				return -1;
+			break;
+		case WOP_REF_NULL:
+			if (b->p >= b->end)
+				return -1;
+			b->p++;
+			break;
+		case WOP_REF_FUNC:
+			if (w_u32(b, &u))
+				return -1;
+			break;
+		default:
+			return -1; /* not a constant expression */
+		}
+	}
+	*start = p0;
+	*len = (size_t)(b->p - p0);
+	return 0;
+}
+
+/* funcidx-form element entries: vec of LEB funcidx -> decoded array */
+static int rd_elem_funcs(wasm_alloc *al, wcur *b, welem *e)
+{
+	if (rd_count(b, &e->nfuncs, 10000000))
 		return -1;
-	b->p++;
-	if (w_s32(b, &iv))
+	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(uint32_t));
+	if (!e->funcs)
 		return -1;
-	if (b->p >= b->end || *b->p != WOP_END)
+	for (uint32_t j = 0; j < e->nfuncs; j++)
+		if (w_u32(b, &e->funcs[j]))
+			return -1;
+	return 0;
+}
+
+/* expression-form element entries (flags bit 2): each entry is a const
+ * expr; only ref.func x / ref.null t are supported (that is all the
+ * funcref-table feature set can hold). ref.null -> WELEM_FUNC_NULL. */
+static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e)
+{
+	if (rd_count(b, &e->nfuncs, 10000000))
 		return -1;
-	b->p++;
-	*off_len = (size_t)(b->p - *off);
+	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(uint32_t));
+	if (!e->funcs)
+		return -1;
+	for (uint32_t j = 0; j < e->nfuncs; j++) {
+		if (b->p >= b->end)
+			return -1;
+		if (*b->p == WOP_REF_FUNC) {
+			b->p++;
+			if (w_u32(b, &e->funcs[j]))
+				return -1;
+		} else if (*b->p == WOP_REF_NULL) {
+			uint8_t rt;
+			b->p++;
+			if (b->p >= b->end)
+				return -1;
+			rt = *b->p++;
+			if (rt != WT_FUNCREF && rt != WT_EXTERNREF)
+				return -1;
+			e->funcs[j] = WELEM_FUNC_NULL;
+		} else {
+			return -1;
+		}
+		if (b->p >= b->end || *b->p != WOP_END)
+			return -1;
+		b->p++;
+	}
 	return 0;
 }
 
@@ -328,6 +417,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 					    b.p >= b.end)
 						FAIL("unexpected end");
 					im->mut = *b.p++;
+					m->nimp_globals++;
 					break;
 				default:
 					FAIL("malformed import kind");
@@ -381,52 +471,8 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 					FAIL("unexpected end");
 				g->mut = *b.p++;
 				g->init = b.p;
-				uint32_t depth = 1;
-				while (depth > 0) {
-					uint8_t op;
-					int64_t iv;
-					uint32_t u;
-					if (b.p >= b.end)
-						FAIL("unexpected end");
-					op = *b.p++;
-					switch (op) {
-					case WOP_END:
-						depth--;
-						break;
-					case WOP_I32_CONST:
-						if (w_s32(&b, (int32_t *)&u))
-							FAIL("unexpected end");
-						break;
-					case WOP_I64_CONST:
-						if (w_s64(&b, &iv))
-							FAIL("unexpected end");
-						break;
-					case WOP_F32_CONST:
-						if (w_skip_bytes(&b, 4))
-							FAIL("unexpected end");
-						break;
-					case WOP_F64_CONST:
-						if (w_skip_bytes(&b, 8))
-							FAIL("unexpected end");
-						break;
-					case WOP_GLOBAL_GET: /* global.get */
-						if (w_u32(&b, &u))
-							FAIL("unexpected end");
-						break;
-					case WOP_REF_NULL: /* ref.null ht */
-						if (b.p >= b.end)
-							FAIL("unexpected end");
-						b.p++;
-						break;
-					case WOP_REF_FUNC: /* ref.func x */
-						if (w_u32(&b, &u))
-							FAIL("unexpected end");
-						break;
-					default:
-						FAIL("illegal opcode in constant expression");
-					}
-				}
-				g->init_len = (size_t)(b.p - g->init);
+				if (scan_const_expr(&b, &g->init, &g->init_len))
+					FAIL("illegal constant expression");
 			}
 			break;
 		}
@@ -459,26 +505,46 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 			for (i = 0; i < m->nelems; i++) {
 				welem *e = &m->elems[i];
 				uint32_t flags;
-				if (w_u32(&b, &flags) || flags > 3)
+				/* flags: bit0 passive/declarative, bit1
+				 * tableidx (active) or declarative, bit2
+				 * expression-form entries
+				 * (function-references encoding) */
+				if (w_u32(&b, &flags) || flags > 7)
 					FAIL("unsupported element segment flags");
-				e->mode = flags == 1 ? WELEM_PASSIVE :
-					 flags == 3 ? WELEM_DECL :
-						      WELEM_ACTIVE;
+				e->mode = (flags & 1) ?
+						  ((flags & 2) ? WELEM_DECL :
+								 WELEM_PASSIVE) :
+						  WELEM_ACTIVE;
 				e->tableidx = 0;
-				if (flags == 2 && w_u32(&b, &e->tableidx))
+				if ((flags & 2) && !(flags & 1) &&
+				    w_u32(&b, &e->tableidx))
 					FAIL("unexpected end");
-				if (flags != 0) {
-					if (b.p >= b.end || *b.p++ != WELEMKIND_FUNCREF)
-						FAIL("unsupported elemkind");
-				} else if (rd_offset_expr(&b, &e->offset, &e->offset_len)) {
+				if (!(flags & 1) &&
+				    scan_const_expr(&b, &e->offset,
+						   &e->offset_len))
 					FAIL("illegal offset expression");
-				}
-				if (w_u32(&b, &e->nfuncs))
-					FAIL("unexpected end");
-				e->funcs = b.p;
-				for (uint32_t j = 0; j < e->nfuncs; j++) {
-					uint32_t fi;
-					if (w_u32(&b, &fi))
+				if (flags & 4) { /* reftype byte or exprs */
+					if (flags & 3) {
+						uint8_t rt;
+						if (b.p >= b.end)
+							FAIL("unexpected end");
+						rt = *b.p++;
+						if (rt != WT_FUNCREF)
+							FAIL("unsupported "
+							     "element "
+							     "reference type");
+					}
+					if (rd_elem_exprs(al, &b, e))
+						FAIL("illegal element "
+						     "expression");
+				} else {
+					if (flags & 3) { /* elemkind byte */
+						if (b.p >= b.end ||
+						    *b.p++ != WELEMKIND_FUNCREF)
+							FAIL("unsupported "
+							     "elemkind");
+					}
+					if (rd_elem_funcs(al, &b, e))
 						FAIL("unexpected end");
 				}
 			}
@@ -540,7 +606,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 				if (flags == 2 && w_u32(&b, &d->memidx))
 					FAIL("unexpected end");
 				if (flags != 1) {
-					if (rd_offset_expr(&b, &d->offset, &d->offset_len))
+					if (scan_const_expr(&b, &d->offset, &d->offset_len))
 						FAIL("illegal offset expression");
 				}
 				uint32_t dlen;
@@ -595,6 +661,8 @@ void wasm_module_free(wasm_module *m)
 	m->al->free(m->al->ctx, m->funcs);
 	m->al->free(m->al->ctx, m->func_types);
 	m->al->free(m->al->ctx, m->exports);
+	for (i = 0; i < m->nelems; i++)
+		m->al->free(m->al->ctx, m->elems[i].funcs);
 	m->al->free(m->al->ctx, m->elems);
 	m->al->free(m->al->ctx, m->datas);
 	m->al->free(m->al->ctx, m->bytes);

@@ -381,9 +381,13 @@ typedef struct {
 	uint32_t tableidx;
 	const uint8_t *offset; /* raw const-expr (active) */
 	size_t offset_len;
-	const uint8_t *funcs; /* raw funcidx list (LEB-encoded) */
+	uint32_t *funcs;   /* decoded entry list; WELEM_FUNC_NULL = null */
 	uint32_t nfuncs;
 } welem;
+
+/* marker for a null table entry (expression-form elem segments);
+ * not a valid function index */
+#define WELEM_FUNC_NULL UINT32_MAX
 
 enum { WDATA_ACTIVE = 0, WDATA_PASSIVE = 1 };
 
@@ -406,7 +410,8 @@ typedef struct wasm_module {
 
 	uint32_t nimports;
 	wimport *imports;
-	uint32_t nimp_funcs; /* imports of kind func (lowest funcidx range) */
+	uint32_t nimp_funcs;   /* imports of kind func (lowest funcidx range) */
+	uint32_t nimp_globals; /* imports of kind global (lowest globalidx) */
 
 	uint32_t ntables;
 	struct { uint8_t reftype; wlimits lim; } *tables;
@@ -505,6 +510,9 @@ typedef struct wasm_host_imports {
 	/* arrays parallel to module->imports (func kind only, in order) */
 	wasm_hostfn *fns; /* [nimp_funcs] */
 	void **ctxs;	    /* [nimp_funcs] */
+	/* initial values for imported globals, in import order; NULL or
+	 * zero-filled entries become 0 (the kernel has no host globals) */
+	const wasm_val *gvals; /* [nimp_globals] */
 } wasm_host_imports;
 
 wasm_instance *wasm_instance_new(const wasm_module *m,

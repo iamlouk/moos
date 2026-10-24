@@ -1,30 +1,35 @@
 /* test-moosk-wasm — host-side tool for the moos wasm runtime.
  *
- * Consumes only the wasm BINARY format. Subcommands:
- *   validate FILE           decode + full spec validation
+ * Subcommands:
+ *   validate FILE           decode + full spec validation (one-shot)
  *   dump FILE               module summary + compiled slot IR
  *   run FILE [--func F]     instantiate + run an exported function
- *   script FILE             run a wast2script line file (official suite;
- *                           produced by test/wasm/wast2script.py from
- *                           wast2json output — the tool never sees JSON)
+ *   serve                   resident line protocol on stdin/stdout — the
+ *                           ONLY stateful mode; the python oracle
+ *                           (test/wasm/runwast.py) drives it. The tool
+ *                           never sees JSON; the tool never judges
+ *                           pass/fail — it reports raw outcomes.
  *
- * Script line format (one command per line, first token = wast line no):
- *   N module FILE NAME
- *   N register NAME
- *   N invoke MOD FIELD ARGS
- *   N assert_return MOD FIELD ARGS EXPECTED
- *   N assert_trap MOD FIELD ARGS TEXT(rest of line)
- *   N assert_exhaustion MOD FIELD ARGS TEXT
- *   N assert_invalid FILE
- *   N assert_malformed FILE
- *   N assert_uninstantiable FILE
- *   assert_unlinkable is emitted but skipped by the runner.
- * MOD is "-" for the most recent instance; ARGS/EXPECTED are
- * comma-separated type:value lists or "-" for none.
+ * Serve protocol (one request per line, one response per line):
+ *   load ID FILE          -> ok | err REASON...
+ *                           (decode + validate + instantiate; keeps the
+ *                           instance resident under ID; covers
+ *                           assert_uninstantiable via the err path)
+ *   invoke ID FIELD ARGS  -> ok RESULTS | trap NAME | exit CODE
+ *                           | err REASON...
+ *                           ARGS/RESULTS = "-" / "i32:5,f64:1" lists and
+ *                           "i32:-5 f32:2147483648" words; i32 decimal
+ *                           signed, i64/f32/f64 raw bit patterns unsigned
+ *                           decimal (wast2json conventions), refs as
+ *                           "null"/"nonnull"
+ *   validate FILE         -> ok | bad REASON...
+ *                           (covers assert_invalid/assert_malformed)
+ *   free ID               -> ok | err no-instance
+ *   # comment, blank lines ignored; EOF ends the session.
+ * The instance table holds 64 entries; the oldest is evicted.
  */
 #include "wasm.h"
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,10 +148,10 @@ static wasi_backend posix_be(void)
 	return be;
 }
 
-/* silent backend for script-run modules (no args/env) */
-
 /* ------------------------------------------------------------ spectest */
 
+/* serve mode shares stdout with the protocol: spectest output goes to
+ * stderr so the oracle's framing is never corrupted */
 static void st_print(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 		     wasm_val *r, uint32_t nr)
 {
@@ -154,27 +159,27 @@ static void st_print(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 	(void)t;
 	(void)r;
 	(void)nr;
-	printf("spectest:");
+	fprintf(stderr, "spectest:");
 	for (uint32_t i = 0; i < np; i++) {
 		switch (p[i].type) {
 		case WT_I32:
-			printf(" %d", p[i].u.i32);
+			fprintf(stderr, " %d", p[i].u.i32);
 			break;
 		case WT_I64:
-			printf(" %lld", (long long)p[i].u.i64);
+			fprintf(stderr, " %lld", (long long)p[i].u.i64);
 			break;
 		case WT_F32:
-			printf(" f32:0x%x", p[i].u.f32_bits);
+			fprintf(stderr, " f32:0x%x", p[i].u.f32_bits);
 			break;
 		case WT_F64:
-			printf(" f64:0x%llx",
-			       (unsigned long long)p[i].u.f64_bits);
+			fprintf(stderr, " f64:0x%llx",
+				(unsigned long long)p[i].u.f64_bits);
 			break;
 		default:
-			printf(" ref");
+			fprintf(stderr, " ref");
 		}
 	}
-	printf("\n");
+	fprintf(stderr, "\n");
 }
 static void st_nop(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 		   wasm_val *r, uint32_t nr)
@@ -185,6 +190,61 @@ static void st_nop(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 	(void)np;
 	(void)r;
 	(void)nr;
+}
+
+static int name_eq(const wname *n, const char *s)
+{
+	size_t l = strlen(s);
+	return n->len == l && memcmp(n->ptr, s, l) == 0;
+}
+
+/* spectest host global values (official spec-interpreter defaults) */
+enum {
+	SPECTEST_GLOBAL_I32 = 666,
+	SPECTEST_GLOBAL_I64 = 666,
+	SPECTEST_GLOBAL_F32_BITS = 1143383654,	 /* 666.6f */
+	SPECTEST_GLOBAL_F64_BITS = 4649074691427585229, /* 666.6 */
+};
+
+static void host_imports_new(const wasm_module *m, wasm_host_imports *hi)
+{
+	uint32_t nf = m->nimp_funcs ? m->nimp_funcs : 1;
+	uint32_t ng = m->nimp_globals ? m->nimp_globals : 1;
+
+	memset(hi, 0, sizeof(*hi));
+	hi->fns = calloc(nf, sizeof(wasm_hostfn));
+	hi->ctxs = calloc(nf, sizeof(void *));
+	hi->gvals = calloc(ng, sizeof(wasm_val));
+	for (uint32_t i = 0, g = 0; i < m->nimports; i++) {
+		const wimport *im = &m->imports[i];
+		if (im->kind != WK_GLOBAL)
+			continue;
+		if (im->mod.len == 8 &&
+		    memcmp(im->mod.ptr, "spectest", 8) == 0) {
+			wasm_val *v = (wasm_val *)&hi->gvals[g];
+			if (name_eq(&im->field, "global_i32")) {
+				v->type = WT_I32;
+				v->u.i32 = SPECTEST_GLOBAL_I32;
+			} else if (name_eq(&im->field, "global_i64")) {
+				v->type = WT_I64;
+				v->u.i64 = SPECTEST_GLOBAL_I64;
+			} else if (name_eq(&im->field, "global_f32")) {
+				v->type = WT_F32;
+				v->u.f32_bits = SPECTEST_GLOBAL_F32_BITS;
+			} else if (name_eq(&im->field, "global_f64")) {
+				v->type = WT_F64;
+				v->u.f64_bits = SPECTEST_GLOBAL_F64_BITS;
+			}
+		}
+		g++;
+	}
+}
+
+static void host_imports_free(wasm_host_imports *hi)
+{
+	free(hi->fns);
+	free(hi->ctxs);
+	free((void *)hi->gvals);
 }
 
 static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi)
@@ -210,36 +270,20 @@ static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi)
 
 /* -------------------------------------------------------------- helpers */
 
-static void print_val(const wasm_val *v)
-{
-	switch (v->type) {
-	case WT_I32:
-		printf("%d", v->u.i32);
-		break;
-	case WT_I64:
-		printf("%lld", (long long)v->u.i64);
-		break;
-	case WT_F32:
-		printf("f32:0x%x", v->u.f32_bits);
-		break;
-	case WT_F64:
-		printf("f64:0x%llx", (unsigned long long)v->u.f64_bits);
-		break;
-	default:
-		printf("ref:%p", v->u.ref);
-	}
-}
+/* sentinel for non-null host refs passed as args (real hostrefs are not
+ * supported; presence/absence is all the runtime can observe) */
+static char dummy_ref;
 
 static int parse_val(const char *type, const char *vs, wasm_val *out)
 {
 	if (strcmp(type, "i32") == 0) {
 		*out = (wasm_val){ .type = WT_I32,
-				  .u.i32 = (int32_t)strtoll(vs, NULL, 10) };
+				   .u.i32 = (int32_t)strtoll(vs, NULL, 10) };
 		return 0;
 	}
 	if (strcmp(type, "i64") == 0) {
 		*out = (wasm_val){ .type = WT_I64,
-				  .u.i64 = (int64_t)strtoull(vs, NULL, 10) };
+				  .u.i64 = strtoull(vs, NULL, 10) };
 		return 0;
 	}
 	if (strcmp(type, "f32") == 0) {
@@ -254,7 +298,12 @@ static int parse_val(const char *type, const char *vs, wasm_val *out)
 		return 0;
 	}
 	if (strcmp(type, "funcref") == 0 || strcmp(type, "externref") == 0) {
-		*out = (wasm_val){ .type = WT_FUNCREF, .u.ref = NULL };
+		*out = (wasm_val){ .type = WT_FUNCREF,
+				   .u.ref = strcmp(vs, "null") == 0
+						    ? NULL
+						    : &dummy_ref };
+		if (strcmp(type, "externref") == 0)
+			out->type = WT_EXTERNREF;
 		return 0;
 	}
 	return -1;
@@ -284,7 +333,28 @@ static int parse_val_list(const char *list, wasm_val out[16], uint32_t *n)
 	return 0;
 }
 
-/* ------------------------------------------------------ script runner */
+/* format one value in wast2json conventions (see protocol doc above) */
+static void fmt_val(char *out, size_t n, const wasm_val *v)
+{
+	switch (v->type) {
+	case WT_I32:
+		snprintf(out, n, "i32:%d", v->u.i32);
+		break;
+	case WT_I64:
+		snprintf(out, n, "i64:%llu", (unsigned long long)v->u.i64);
+		break;
+	case WT_F32:
+		snprintf(out, n, "f32:%u", v->u.f32_bits);
+		break;
+	case WT_F64:
+		snprintf(out, n, "f64:%llu", (unsigned long long)v->u.f64_bits);
+		break;
+	default:
+		snprintf(out, n, "%s", v->u.ref ? "ref:nonnull" : "ref:null");
+	}
+}
+
+/* -------------------------------------------------- resident instances */
 
 #define MAX_INSTANCES 64
 #define MAXV 16
@@ -292,36 +362,32 @@ static int parse_val_list(const char *list, wasm_val out[16], uint32_t *n)
 typedef struct {
 	wasm_instance *inst;
 	wasm_module *mod;
-	char name[64];
+	char id[64];
 } inst_ent;
 
 static inst_ent insts[MAX_INSTANCES];
 static int ninsts;
-static int pass_count, fail_count, skip_count;
 
-static void note_fail(int line, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
-static void note_fail(int line, const char *fmt, ...)
+static inst_ent *find_inst(const char *id)
 {
-	va_list ap;
-	printf("FAIL line %d: ", line);
-	va_start(ap, fmt);
-	vprintf(fmt, ap);
-	va_end(ap);
-	printf("\n");
-	fail_count++;
-}
-
-static inst_ent *find_inst(const char *modname)
-{
-	if (strcmp(modname, "-") == 0)
-		return ninsts ? &insts[ninsts - 1] : NULL;
 	for (int i = 0; i < ninsts; i++)
-		if (strcmp(insts[i].name, modname) == 0)
+		if (strcmp(insts[i].id, id) == 0)
 			return &insts[i];
 	return NULL;
 }
 
-static int load_module_file(const char *path, char *err, size_t errsz)
+static void drop_inst(int i)
+{
+	wasm_instance_free(insts[i].inst);
+	wasm_module_free(insts[i].mod);
+	memmove(&insts[i], &insts[i + 1],
+		(size_t)(ninsts - i - 1) * sizeof(insts[0]));
+	ninsts--;
+}
+
+/* decode + validate + instantiate; result kept resident under id */
+static int load_instance(const char *id, const char *path, char *err,
+			 size_t errsz)
 {
 	size_t len;
 	uint8_t *buf = read_file(path, &len);
@@ -341,37 +407,37 @@ static int load_module_file(const char *path, char *err, size_t errsz)
 		return -1;
 	}
 	wasm_host_imports hi;
-	hi.fns = calloc(m->nimp_funcs ? m->nimp_funcs : 1,
-			sizeof(wasm_hostfn));
-	hi.ctxs = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
+	host_imports_new(m, &hi);
 	fill_host_imports(m, &hi);
 	in = wasm_instance_new(m, &hi, NULL, &libcal, err, errsz);
-	free(hi.fns);
-	free(hi.ctxs);
+	host_imports_free(&hi);
 	if (!in) {
 		wasm_module_free(m);
 		return -1;
 	}
+	inst_ent *old = find_inst(id);
+	if (old)
+		drop_inst((int)(old - insts));
 	if (ninsts == MAX_INSTANCES)
-		ninsts = MAX_INSTANCES - 1;
+		drop_inst(0); /* oldest */
+	snprintf(insts[ninsts].id, sizeof(insts[0].id), "%s", id);
 	insts[ninsts].inst = in;
 	insts[ninsts].mod = m;
-	insts[ninsts].name[0] = 0;
 	ninsts++;
 	return 0;
 }
 
-/* returns 0 ok, >0 trap code, -1 engine/invoke error */
-static int do_invoke(const char *modname, const char *field, wasm_val args[],
+/* returns 0 ok, >0 trap code, -1 error */
+static int do_invoke(const char *id, const char *field, wasm_val args[],
 		     uint32_t nargs, wasm_val results[MAXV], uint32_t *nr,
 		     char *err, size_t errsz)
 {
-	inst_ent *ie = find_inst(modname);
+	inst_ent *ie = find_inst(id);
 	const wexport *e;
 	const wfunctype *ft;
 
 	if (!ie) {
-		snprintf(err, errsz, "no instance '%s'", modname);
+		snprintf(err, errsz, "no instance '%s'", id);
 		return -1;
 	}
 	e = wasm_module_find_export(ie->mod, field);
@@ -387,290 +453,103 @@ static int do_invoke(const char *modname, const char *field, wasm_val args[],
 		return -1;
 	}
 	return wasm_instance_run_export(ie->inst, e, args, nargs, results, *nr,
-				       err, errsz);
+					err, errsz);
 }
 
-static int val_matches(const wasm_val *got, const char *type, const char *vs)
-{
-	if (strcmp(type, "nan:canonical") == 0) {
-		if (got->type == WT_F32)
-			return (got->u.f32_bits & 0x7fffffffu) == 0x7fc00000u;
-		return (got->u.f64_bits & 0x7fffffffffffffffull) ==
-		       0x7ff8000000000000ull;
-	}
-	if (strcmp(type, "nan:arithmetic") == 0) {
-		if (got->type == WT_F32)
-			return (got->u.f32_bits & 0x7fffffffu) >= 0x7fc00000u;
-		return (got->u.f64_bits & 0x7fffffffffffffffull) >=
-		       0x7ff8000000000000ull;
-	}
-	if (strcmp(type, "i32") == 0)
-		return got->type == WT_I32 &&
-		       (uint32_t)got->u.i32 == (uint32_t)strtoll(vs, NULL, 10);
-	if (strcmp(type, "i64") == 0)
-		return got->type == WT_I64 &&
-		       got->u.i64 == strtoull(vs, NULL, 10);
-	if (strcmp(type, "f32") == 0)
-		return got->type == WT_F32 &&
-		       got->u.f32_bits == (uint32_t)strtoull(vs, NULL, 10);
-	if (strcmp(type, "f64") == 0)
-		return got->type == WT_F64 &&
-		       got->u.f64_bits == strtoull(vs, NULL, 10);
-	/* null/externref: accept any ref */
-	return wt_is_ref(got->type);
-}
+/* -------------------------------------------------------------- serve */
 
-/* expected-list check: comma tokens are "type:value" or "nan:canonical" */
-static int check_results(const wasm_val *results, uint32_t nr,
-			 const char *expspec)
+static int cmd_serve(void)
 {
-	char ebuf[512];
-	char *tok2, *save = NULL;
-	uint32_t k = 0;
-
-	if (strcmp(expspec, "-") == 0)
-		return nr == 0;
-	if (strlen(expspec) >= sizeof(ebuf))
-		return 0;
-	strcpy(ebuf, expspec);
-	for (tok2 = strtok_r(ebuf, ",", &save); tok2;
-	     tok2 = strtok_r(NULL, ",", &save)) {
-		if (k >= nr)
-			return 0;
-		if (strncmp(tok2, "nan:", 4) == 0) {
-			if (!val_matches(&results[k], tok2, ""))
-				return 0;
-		} else {
-			char *colon = strchr(tok2, ':');
-			if (!colon)
-				return 0;
-			*colon = 0;
-			if (!val_matches(&results[k], tok2, colon + 1))
-				return 0;
-		}
-		k++;
-	}
-	return k == nr;
-}
-
-static int cmd_script(const char *path)
-{
-	size_t len;
-	char *text = (char *)read_file(path, &len);
-	char dirbuf[512];
-	const char *slash = strrchr(path, '/');
+	char line[4096];
 	char err[256];
-	char linebuf[1024];
-	int rc = 0;
+	char vbuf[64];
 
-	if (!text) {
-		fprintf(stderr, "cannot read %s\n", path);
-		return 2;
-	}
-	if (slash) {
-		size_t n = (size_t)(slash - path);
-		if (n >= sizeof(dirbuf))
-			n = sizeof(dirbuf) - 1;
-		memcpy(dirbuf, path, n);
-		dirbuf[n] = 0;
-	} else
-		strcpy(dirbuf, ".");
-
-	char *saveptr = NULL;
-	for (char *line = strtok_r(text, "\n", &saveptr); line;
-	     line = strtok_r(NULL, "\n", &saveptr)) {
-		char *tok[8];
-		char *lsave = NULL;
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	while (fgets(line, sizeof(line), stdin)) {
+		char *tok[5];
+		char *save = NULL;
 		int nt = 0;
-		strncpy(linebuf, line, sizeof(linebuf) - 1);
-		linebuf[sizeof(linebuf) - 1] = 0;
-		for (tok[nt] = strtok_r(linebuf, " ", &lsave);
-		     tok[nt] && nt < 8; tok[++nt] = strtok_r(NULL, " ", &lsave))
+		char *eol = strchr(line, '\n');
+
+		if (eol)
+			*eol = 0;
+		for (tok[nt] = strtok_r(line, " ", &save);
+		     tok[nt] && nt < 5; tok[++nt] = strtok_r(NULL, " ", &save))
 			;
-		if (nt < 2)
+		if (nt == 0 || tok[0][0] == '#')
 			continue;
-		int ln = atoi(tok[0]);
-		const char *cmd = tok[1];
 		err[0] = 0;
 
-		if (strcmp(cmd, "module") == 0 && nt >= 3) {
-			char fpath[1024];
-			snprintf(fpath, sizeof(fpath), "%s/%s", dirbuf, tok[2]);
-			if (load_module_file(fpath, err, sizeof(err)) == 0) {
-				if (nt >= 4 && strcmp(tok[3], "-") != 0)
-					snprintf(insts[ninsts - 1].name,
-						 sizeof(insts[0].name), "%s",
-						 tok[3]);
-				pass_count++;
-			} else
-				note_fail(ln, "module %s: %s", tok[2], err);
-			continue;
-		}
-		if (strcmp(cmd, "register") == 0 && nt >= 3) {
-			/* alias the most recent instance */
-			if (ninsts)
-				snprintf(insts[ninsts - 1].name,
-					 sizeof(insts[0].name), "%s", tok[2]);
-			skip_count++;
-			continue;
-		}
-		if (strcmp(cmd, "assert_unlinkable") == 0) {
-			skip_count++;
-			continue;
-		}
-		if ((strcmp(cmd, "assert_invalid") == 0 ||
-		     strcmp(cmd, "assert_malformed") == 0) && nt >= 3) {
-			char fpath[1024];
-			snprintf(fpath, sizeof(fpath), "%s/%s", dirbuf, tok[2]);
-			size_t blen;
-			uint8_t *buf = read_file(fpath, &blen);
-			int bad = 1;
-			if (buf) {
-				wasm_module *m = wasm_module_decode(
-					buf, blen, &libcal, err, sizeof(err));
-				if (m) {
-					if (wasm_module_validate(m, err,
-								 sizeof(err)))
-						bad = 1;
-					else
-						bad = 0;
-					wasm_module_free(m);
-				}
-				free(buf);
-			}
-			if (bad)
-				pass_count++;
+		if (strcmp(tok[0], "load") == 0 && nt >= 3) {
+			if (load_instance(tok[1], tok[2], err, sizeof(err)))
+				printf("err %s\n", err);
 			else
-				note_fail(ln, "accepted invalid module %s",
-					  tok[2]);
-			continue;
-		}
-		if (strcmp(cmd, "assert_uninstantiable") == 0 && nt >= 3) {
-			char fpath[1024];
-			snprintf(fpath, sizeof(fpath), "%s/%s", dirbuf, tok[2]);
-			size_t blen;
-			uint8_t *buf = read_file(fpath, &blen);
-			int failed = 0;
-			if (buf) {
-				wasm_module *m = wasm_module_decode(
-					buf, blen, &libcal, err, sizeof(err));
-				if (m) {
-					if (!wasm_module_validate(m, err,
-								   sizeof(err))) {
-						wasm_host_imports hi;
-						hi.fns = calloc(
-							m->nimp_funcs ? m->nimp_funcs : 1,
-							sizeof(wasm_hostfn));
-						hi.ctxs = calloc(
-							m->nimp_funcs ? m->nimp_funcs : 1,
-							sizeof(void *));
-						fill_host_imports(m, &hi);
-						wasm_instance *in2 =
-							wasm_instance_new(
-								m, &hi, NULL,
-								&libcal, err,
-								sizeof(err));
-						if (in2)
-							wasm_instance_free(in2);
-						else
-							failed = 1;
-						free(hi.fns);
-						free(hi.ctxs);
-					} else
-						failed = 1;
-					wasm_module_free(m);
-				}
-				free(buf);
-			}
-			if (failed)
-				pass_count++;
-			else
-				note_fail(ln, "module instantiated fine");
-			continue;
-		}
-
-		/* invoke-family commands */
-		const char *invcmds[] = { "invoke", "assert_return", "assert_trap",
-					  "assert_exhaustion" };
-		int inv = -1;
-		for (int i = 0; i < 4; i++)
-			if (strcmp(cmd, invcmds[i]) == 0)
-				inv = i;
-		if (inv >= 0 && nt >= 5) {
-			const char *modname = tok[2];
-			const char *field = tok[3];
-			const char *argspec = tok[4];
-			const char *expspec = nt >= 6 ? tok[5] : "-";
+				printf("ok\n");
+		} else if (strcmp(tok[0], "invoke") == 0 && nt >= 4) {
 			wasm_val args[MAXV], results[MAXV];
 			uint32_t nargs = 0, nr = 0;
-			if (parse_val_list(argspec, args, &nargs)) {
-				note_fail(ln, "bad arg list");
+			if (parse_val_list(tok[3], args, &nargs)) {
+				printf("err bad arg list\n");
 				continue;
 			}
-			int r = do_invoke(modname, field, args, nargs, results,
+			int r = do_invoke(tok[1], tok[2], args, nargs, results,
 					  &nr, err, sizeof(err));
-			if (inv == 0) { /* invoke: print results */
-				if (r == 0) {
-					for (uint32_t i = 0; i < nr; i++) {
-						print_val(&results[i]);
-						if (i + 1 < nr)
-							printf(" ");
-					}
-					printf("\n");
-					pass_count++;
-				} else
-					note_fail(ln, "invoke %s failed (%s)",
-						  field, err);
-				continue;
-			}
-			if (inv == 1) { /* assert_return */
-				int ok = (r == 0);
-				if (ok)
-					ok = check_results(results, nr, expspec);
-				if (ok)
-					pass_count++;
-				else {
-					if (r == 0) {
-						printf("FAIL line %d: assert_return mismatch: got ",
-						       ln);
-						for (uint32_t i = 0; i < nr; i++) {
-							print_val(&results[i]);
-							printf(" ");
-						}
-						printf(" want %s\n", expspec);
-						fail_count++;
-					} else
-						note_fail(ln,
-							  "assert_return trap: %s",
-							  err);
+			if (r == 0) {
+				int stopped = 0;
+				uint32_t code = wasm_instance_exit_code(
+					find_inst(tok[1])->inst, &stopped);
+				if (stopped) {
+					printf("exit %u\n", code);
+					continue;
 				}
+				printf("ok");
+				for (uint32_t i = 0; i < nr; i++) {
+					fmt_val(vbuf, sizeof(vbuf),
+						&results[i]);
+					printf(" %s", vbuf);
+				}
+				printf("\n");
+			} else if (r > 0) {
+				printf("trap %s\n", wasm_trap_name(r));
+			} else {
+				printf("err %s\n", err);
+			}
+		} else if (strcmp(tok[0], "validate") == 0 && nt >= 2) {
+			size_t blen;
+			uint8_t *buf = read_file(tok[1], &blen);
+			wasm_module *m;
+			if (!buf) {
+				printf("err cannot read %s\n", tok[1]);
 				continue;
 			}
-			/* assert_trap / assert_exhaustion */
-			{
-				int want_exh = (inv == 3);
-				int ok = r > 0;
-				if (want_exh &&
-				    r != WTRAP_EXHAUSTED_STACK &&
-				    r != WTRAP_EXHAUSTED_CALLS)
-					ok = 0;
-				if (ok)
-					pass_count++;
-				else
-					note_fail(ln, "%s got rc=%d (%s), want %s",
-						  cmd, r, r > 0 ? err : err,
-						  expspec);
+			m = wasm_module_decode(buf, blen, &libcal, err,
+					       sizeof(err));
+			free(buf);
+			if (!m) {
+				printf("bad %s\n", err);
 				continue;
 			}
+			if (wasm_module_validate(m, err, sizeof(err))) {
+				printf("bad %s\n", err);
+				wasm_module_free(m);
+				continue;
+			}
+			printf("ok\n");
+			wasm_module_free(m);
+		} else if (strcmp(tok[0], "free") == 0 && nt >= 2) {
+			inst_ent *ie = find_inst(tok[1]);
+			if (ie) {
+				drop_inst((int)(ie - insts));
+				printf("ok\n");
+			} else {
+				printf("err no instance\n");
+			}
+		} else {
+			printf("err bad command\n");
 		}
-		skip_count++;
+		fflush(stdout);
 	}
-
-	printf("pass %d, fail %d, skip %d\n", pass_count, fail_count,
-	       skip_count);
-	rc = fail_count ? 1 : 0;
-	free(text);
-	return rc;
+	return 0;
 }
 
 /* --------------------------------------------------------------- cmds */
@@ -743,14 +622,11 @@ static int cmd_dump(const char *path)
 		return 1;
 	}
 	wasm_host_imports hi;
-	hi.fns = calloc(m->nimp_funcs ? m->nimp_funcs : 1,
-			sizeof(wasm_hostfn));
-	hi.ctxs = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
+	host_imports_new(m, &hi);
 	fill_host_imports(m, &hi);
 	wasm_instance *in = wasm_instance_new(m, &hi, NULL, &libcal, err,
 					      sizeof(err));
-	free(hi.fns);
-	free(hi.ctxs);
+	host_imports_free(&hi);
 	if (!in) {
 		printf("instantiate failed: %s\n", err);
 		wasm_module_free(m);
@@ -802,14 +678,11 @@ static int cmd_run(const char *path, int argc, char **argv)
 	be.envs = NULL;
 	be.nenvs = 0;
 	wasm_host_imports hi;
-	hi.fns = calloc(m->nimp_funcs ? m->nimp_funcs : 1,
-			sizeof(wasm_hostfn));
-	hi.ctxs = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
+	host_imports_new(m, &hi);
 	wasi_p1_install(m, &hi, &be);
 	fill_host_imports(m, &hi);
 	in = wasm_instance_new(m, &hi, NULL, &libcal, err, sizeof(err));
-	free(hi.fns);
-	free(hi.ctxs);
+	host_imports_free(&hi);
 	if (!in) {
 		fprintf(stderr, "instantiate failed: %s\n", err);
 		wasm_module_free(m);
@@ -817,7 +690,7 @@ static int cmd_run(const char *path, int argc, char **argv)
 	}
 	wasm_val results[16];
 	int r = wasm_instance_run(in, func, NULL, 0, results, 16, err,
-				  sizeof(err));
+				   sizeof(err));
 	int stopped = 0;
 	uint32_t code = wasm_instance_exit_code(in, &stopped);
 	wasm_instance_free(in);
@@ -833,10 +706,13 @@ static int cmd_run(const char *path, int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+	if (argc >= 2 && strcmp(argv[1], "serve") == 0)
+		return cmd_serve();
 	if (argc < 3) {
 		fprintf(stderr,
-			"usage: %s {validate|dump|run|script} FILE [args...]\n",
-			argv[0]);
+			"usage: %s {validate|dump|run} FILE [args...]\n"
+			"       %s serve            (line protocol on stdio)\n",
+			argv[0], argv[0]);
 		return 2;
 	}
 	wasm_alloc_libc = libcal;
@@ -844,10 +720,10 @@ int main(int argc, char **argv)
 		return cmd_validate(argv[2]);
 	if (strcmp(argv[1], "dump") == 0)
 		return cmd_dump(argv[2]);
-	if (strcmp(argv[1], "script") == 0)
-		return cmd_script(argv[2]);
 	if (strcmp(argv[1], "run") == 0)
 		return cmd_run(argv[2], argc - 3, argv + 3);
+	if (strcmp(argv[1], "serve") == 0)
+		return cmd_serve();
 	fprintf(stderr, "unknown command %s\n", argv[1]);
 	return 2;
 }
