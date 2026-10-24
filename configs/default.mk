@@ -14,12 +14,15 @@ NM      := $(LLVM_BINDIR)/llvm-nm
 STRIP   := $(LLVM_BINDIR)/llvm-strip
 LLDB    := $(LLVM_BINDIR)/lldb
 
-# target
+# target — gc already implies C, Zicsr, Zifencei; _b adds the bitmanip
+# bundle (zba/zbb/zbc/zbs). S-mode with Sv48 MMU ships by default on
+# QEMU virt's rv64 CPU.
 TARGET := riscv64-unknown-elf
 ARCH   := rv64
-MARCH  := rv64gc
+MARCH  := rv64gc_b_zicsr_zifencei
 MABI   := lp64d
 
 # machine
 QEMU      ?= qemu-system-riscv64
-QEMUFLAGS := -machine virt -nographic -bios none -kernel $(BUILD)/moosk
+QEMUFLAGS := -machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true \
+             -smp 1 -nographic -bios none -kernel $(BUILD)/moosk
