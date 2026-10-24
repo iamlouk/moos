@@ -120,4 +120,13 @@ static int cmd_poweroff(int argc, char **argv) {
   platform_poweroff();
   return 0;
 }
-SHELL_CMD("poweroff", "exit QEMU via test device", cmd_poweroff);
+SHELL_CMD("poweroff", "power off moosk", cmd_poweroff);
+
+static int cmd_bye(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  printk("moosk: bye\n");
+  platform_poweroff();
+  return 0;
+}
+SHELL_CMD("bye", "power off moosk", cmd_bye);

@@ -4,4 +4,5 @@
 # CHECK-DAG: uptime: seconds since boot
 # CHECK-DAG: help: list commands
 # CHECK-DAG: crash: force a trap
-# CHECK-DAG: poweroff: exit QEMU via test device
+# CHECK-DAG: poweroff: power off moosk
+# CHECK-DAG: bye: power off moosk

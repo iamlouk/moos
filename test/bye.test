@@ -1,0 +1,4 @@
+# bye powers moosk off (QEMU exits cleanly).
+# RUN: printf 'bye\n' | %{qemu} | %{FileCheck} %s
+# CHECK: Hello from MOOS!
+# CHECK: moosk: bye

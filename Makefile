@@ -28,7 +28,7 @@ lldb:
 size disasm headers symbols:
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
-check: all
+test: all
 	$(LLVM_BUILD)/bin/llvm-lit test/
 
 fmt:
@@ -37,4 +37,4 @@ fmt:
 clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
-.PHONY: all run gdb lldb size disasm headers symbols check fmt clean
+.PHONY: all run gdb lldb size disasm headers symbols test fmt clean

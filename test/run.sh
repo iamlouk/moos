@@ -1,7 +1,7 @@
 #!/bin/sh
 # moosk QEMU test runner: shell commands on stdin, one line at a time
-# (paced, no uart fifo overrun). Input must end with 'poweroff', which
-# makes moosk exit QEMU cleanly via the sifive test device.
+# (paced, no uart fifo overrun). Input must end with 'bye' or 'poweroff',
+# which makes moosk exit QEMU cleanly via the sifive test device.
 # QEMU flags mirror configs/default.mk — keep in sync.
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 KERNEL="$DIR/../build/moosk"
