@@ -1,10 +1,10 @@
-/* moosk linker script — QEMU riscv64 virt, RAM at 0x80000000 */
+/* moosk linker script — QEMU riscv64 virt, OpenSBI loads us at 0x80200000 */
 OUTPUT_ARCH(riscv)
 ENTRY(_entry)
 
 SECTIONS
 {
-    . = 0x80000000;
+    . = 0x80200000;
 
     .text : {
         KEEP(*(.text.init))

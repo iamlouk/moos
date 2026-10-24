@@ -43,14 +43,15 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 #define hal_csr_clear(csr, v)                                                  \
   __asm__ volatile("csrc " #csr ", %0" : : "r"(v) : "memory")
 
-/* mstatus / mie bits */
-#define MSTATUS_MIE (1UL << 3)
-#define MIE_MTIE (1UL << 7)
-#define MIE_MEIE (1UL << 11)
+/* sstatus / sie bits */
+#define SSTATUS_SIE (1UL << 1)
+#define SIE_SSIE (1UL << 1)
+#define SIE_STIE (1UL << 5)
+#define SIE_SEIE (1UL << 9)
 
 /* mask all interrupts */
 static inline void hal_irq_disable(void) {
-  hal_csr_clear(mstatus, MSTATUS_MIE);
+  hal_csr_clear(sstatus, SSTATUS_SIE);
 }
 
 /* wait for interrupt: lowest-power idle */

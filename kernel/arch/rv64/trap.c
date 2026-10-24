@@ -6,19 +6,19 @@
 #include "trapframe.h"
 
 void trap_dispatch(struct trapframe *tf) {
-  unsigned long mcause = hal_csr_read(mcause);
-  pr_dbg("trap: mcause=%#lx epc=%p\n", mcause, (void *)hal_csr_read(mepc));
+  unsigned long scause = hal_csr_read(scause);
+  pr_dbg("trap: scause=0x%lx epc=%p\n", scause, (void *)hal_csr_read(sepc));
 
-  if (mcause & (1UL << 63)) { /* async */
-    unsigned long cause = mcause & 0xff;
-    if (cause == 11) { /* machine external (PLIC) */
+  if (scause & (1UL << 63)) { /* async */
+    unsigned long cause = scause & 0xff;
+    if (cause == 9) { /* supervisor external (PLIC) */
       trap_irq_handle();
       return;
     }
     pr_err("trap: async cause %lu\n", cause);
   } else {
-    pr_err("trap: cause %lu, epc %p, tval %p\n", mcause,
-           (void *)hal_csr_read(mepc), (void *)hal_csr_read(mtval));
+    pr_err("trap: cause %lu, epc %p, tval %p\n", scause,
+           (void *)hal_csr_read(sepc), (void *)hal_csr_read(stval));
   }
 
   pr_err("regs:\n");

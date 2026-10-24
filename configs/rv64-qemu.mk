@@ -8,6 +8,7 @@ ARCHFLAGS   := --target=riscv64-unknown-elf \
 LDARCHFLAGS := -m elf64lriscv --no-relax
 
 # machine (imafdc + B bundle, soft lp64 kernel ABI, S-mode+MMU on the CPU)
+# default bios = OpenSBI fw_dynamic: hart enters moosk at 0x80200000 in S-mode
 QEMU         ?= qemu-system-riscv64
 QEMUFLAGS    := -machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true \
-                -smp 1 -nographic -bios none -kernel $(BUILD)/moosk
+                -smp 1 -nographic -kernel $(BUILD)/moosk

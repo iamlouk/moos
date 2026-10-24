@@ -7,9 +7,11 @@
     compatible = "moos,moosk";
     #address-cells = <2>;
     #size-cells = <2>;
+    interrupt-parent = <&plic>;
 
     chosen {
         moos,default-mount = "share";
+        moos,earlycon = "sbi";
         stdout-path = "/uart@10000000";
     };
 
@@ -28,17 +30,30 @@
             compatible = "riscv";
             reg = <0>;
             status = "okay";
+            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
+            mmu-type = "riscv,sv48";
+
+            cpu_intc: interrupt-controller {
+                #interrupt-cells = <1>;
+                interrupt-controller;
+                compatible = "riscv,cpu-intc";
+            };
         };
     };
 
     clint: clint@2000000 {
-        compatible = "sifive,clint0";
+        compatible = "sifive,clint0", "riscv,clint0";
         reg = <0x0 0x2000000 0x0 0x10000>;
+        interrupts-extended = <&cpu_intc 3 &cpu_intc 7>;
     };
 
     plic: plic@c000000 {
-        compatible = "riscv,plic0";
+        compatible = "riscv,plic0", "sifive,plic-1.0.0";
         reg = <0x0 0xc000000 0x0 0x600000>;
+        riscv,ndev = <95>;
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        interrupts-extended = <&cpu_intc 11 &cpu_intc 9>;
     };
 
     uart: uart@10000000 {

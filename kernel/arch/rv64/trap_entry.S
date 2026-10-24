@@ -1,4 +1,4 @@
-/* M-mode trap entry: big fat save/restore, single hart, no nesting. */
+/* S-mode trap entry: big fat save/restore, single hart, no nesting. */
     .section .text.trap, "ax"
     .balign 4
     .globl trap_entry
@@ -69,4 +69,4 @@ trap_entry:
     ld      x30, 232(sp)
     ld      x31, 240(sp)
     addi    sp, sp, 248
-    mret
+    sret

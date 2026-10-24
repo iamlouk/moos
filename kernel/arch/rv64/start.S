@@ -1,4 +1,5 @@
-/* Startup: M-mode entry at 0x80000000 (QEMU -bios none), hart 0. */
+/* Startup: S-mode entry at 0x80200000 (OpenSBI fw_dynamic), hart 0.
+ * a0 = hartid, a1 = dtb — passed through to kmain. */
     .section .text.init
     .globl _entry
 _entry:
