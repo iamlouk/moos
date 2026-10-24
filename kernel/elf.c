@@ -117,6 +117,106 @@ static void load_fail(void *as) {
   mach_aspace_destroy(as);
 }
 
+/* ehdr sanity: ELF64, our machine, EXEC with phdrs we can walk */
+static int elf_check(const struct elf64_ehdr *eh) {
+  if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' ||
+      eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F' || eh->e_ident[4] != 2)
+    return MOOSK_ENOEXEC; /* not ELF64 */
+  if (eh->e_type != E_TYPE_EXEC || eh->e_machine != ELF_MACHINE ||
+      !eh->e_phnum || eh->e_phnum > 64 ||
+      eh->e_phentsize < sizeof(struct elf64_phdr))
+    return MOOSK_ENOEXEC;
+  return 0;
+}
+
+/* map one PT_LOAD segment into as, copying p_filesz bytes from the
+ * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
+static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
+                        unsigned *ncache, const struct elf64_phdr *ph) {
+  if (!ph->p_memsz)
+    return 0;
+  /* file and vaddr offsets must match in-page (simple loader) */
+  if ((ph->p_offset & MACH_PAGE_MASK) != (ph->p_vaddr & MACH_PAGE_MASK))
+    return MOOSK_ENOEXEC;
+  uintptr_t vbase = ph->p_vaddr & ~MACH_PAGE_MASK;
+  size_t inoff = ph->p_vaddr & MACH_PAGE_MASK;
+  size_t npages = (inoff + ph->p_memsz + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
+  unsigned prot = MMU_PROT_R | MMU_PROT_USER;
+  if (ph->p_flags & PF_W)
+    prot |= MMU_PROT_W;
+  if (ph->p_flags & PF_X)
+    prot |= MMU_PROT_X;
+
+  size_t copied = 0;
+  for (size_t pg = 0; pg < npages; pg++) {
+    void *pa;
+    int rc =
+        map_page(as, cache, ncache, vbase + pg * MACH_PAGE_SIZE, prot, &pa);
+    if (rc)
+      return rc;
+    size_t off = pg ? 0 : inoff;
+    size_t cap = MACH_PAGE_SIZE - off;
+    size_t want = (size_t)ph->p_filesz - copied;
+    if (want > cap)
+      want = cap;
+    if (want) {
+      rc = rd(f, (char *)pa + off, want, ph->p_offset + copied);
+      if (rc)
+        return rc;
+      copied += want;
+    }
+  }
+  return 0;
+}
+
+/* map the user-stack pages below top; pas gets the page pointers */
+static int map_stack(void *as, struct lpage *cache, unsigned *ncache,
+                     uintptr_t top, size_t npages, void **pas) {
+  for (size_t pg = 0; pg < npages; pg++) {
+    int rc = map_page(as, cache, ncache, top - (pg + 1) * MACH_PAGE_SIZE,
+                      MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
+    if (rc)
+      return rc;
+  }
+  return 0;
+}
+
+/* pack argv onto the user stack: strings down from the top, then
+ * [argc][argv[0..n-1]][NULL] glued at sp (crt0 derives argv from sp,
+ * so the array must stay adjacent to the argc slot; sp stays
+ * 16-aligned — realignment is safe because arr is derived from the
+ * FINAL sp, not from an intermediate cursor). */
+static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
+                      char **argv, uintptr_t *sp_out, int *narg_out) {
+  uintptr_t cursor = top;
+  uintptr_t strva[32];
+  int narg = argc > 32 ? 32 : argc;
+  for (int i = narg - 1; i >= 0; i--) {
+    size_t len = strlen(argv[i]) + 1;
+    cursor -= len;
+    if (top - cursor > npages * MACH_PAGE_SIZE - 0x400)
+      return MOOSK_E2BIG;
+    strva[i] = cursor;
+    ustack_copy(top, npages, pas, cursor, argv[i], len);
+  }
+  cursor &= ~0xfUL;
+  cursor -= (uintptr_t)(narg + 2) * 8; /* argc + argv[] + NULL */
+  cursor &= ~0xfUL;
+  uintptr_t sp = cursor;
+  uintptr_t arr = sp + 8;
+
+  uint64_t w = (uint64_t)narg;
+  ustack_copy(top, npages, pas, sp, &w, 8);
+  for (int i = 0; i < narg; i++)
+    ustack_copy(top, npages, pas, arr + (uintptr_t)i * 8, &strva[i], 8);
+  w = 0;
+  ustack_copy(top, npages, pas, arr + (uintptr_t)narg * 8, &w, 8);
+
+  *sp_out = sp;
+  *narg_out = narg;
+  return 0;
+}
+
 int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
@@ -124,22 +224,15 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
     return rc;
 
   struct vfs_file f;
-  pr_dbg("ld: open '%s' rc=%d\n", abs, rc);
+  pr_dbg("ld: open '%s'\n", abs);
   rc = vfs_open(abs, VFS_O_RDONLY, &f);
   if (rc)
     return rc;
 
   struct elf64_ehdr eh;
   rc = rd(&f, &eh, sizeof(eh), 0);
-  pr_dbg("ld: ehdr rc=%d\n", rc);
-  if (!rc &&
-      (eh.e_ident[0] != 0x7f || eh.e_ident[1] != 'E' || eh.e_ident[2] != 'L' ||
-       eh.e_ident[3] != 'F' || eh.e_ident[4] != 2))
-    rc = MOOSK_ENOEXEC; /* not ELF64 */
-  if (!rc &&
-      (eh.e_type != E_TYPE_EXEC || eh.e_machine != ELF_MACHINE || !eh.e_phnum ||
-       eh.e_phnum > 64 || eh.e_phentsize < sizeof(struct elf64_phdr)))
-    rc = MOOSK_ENOEXEC;
+  if (!rc)
+    rc = elf_check(&eh);
   if (rc)
     goto out;
 
@@ -154,114 +247,38 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++) {
     struct elf64_phdr ph;
     rc = rd(&f, &ph, sizeof(ph), eh.e_phoff + (uint64_t)i * eh.e_phentsize);
-    if (rc)
-      break;
-    if (ph.p_type != PT_LOAD || !ph.p_memsz)
-      continue;
-
-    /* file and vaddr offsets must match in-page (simple loader) */
-    if ((ph.p_offset & MACH_PAGE_MASK) != (ph.p_vaddr & MACH_PAGE_MASK)) {
-      rc = MOOSK_ENOEXEC;
-      break;
-    }
-    uintptr_t vbase = ph.p_vaddr & ~MACH_PAGE_MASK;
-    size_t inoff = ph.p_vaddr & MACH_PAGE_MASK;
-    size_t npages = (inoff + ph.p_memsz + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
-    unsigned prot = MMU_PROT_R | MMU_PROT_USER;
-    if (ph.p_flags & PF_W)
-      prot |= MMU_PROT_W;
-    if (ph.p_flags & PF_X)
-      prot |= MMU_PROT_X;
-
-    /* pages are pre-zeroed: p_memsz > p_filesz tails come out zero */
-    size_t copied = 0;
-    for (size_t pg = 0; pg < npages && !rc; pg++) {
-      void *pa;
-      rc = map_page(as, lpages, &nlp, vbase + pg * MACH_PAGE_SIZE, prot, &pa);
-      if (rc) {
-        pr_dbg("ld: map va=%p rc=%d\n", (void *)(vbase + pg * MACH_PAGE_SIZE),
-               rc);
-        break;
-      }
-      size_t off = pg ? 0 : inoff;
-      size_t cap = MACH_PAGE_SIZE - off;
-      size_t want = (size_t)ph.p_filesz - copied;
-      if (want > cap)
-        want = cap;
-      if (want) {
-        rc = rd(&f, (char *)pa + off, want, ph.p_offset + copied);
-        copied += want;
-      }
-    }
+    if (!rc && ph.p_type == PT_LOAD)
+      rc = load_segment(&f, as, lpages, &nlp, &ph);
   }
-  if (rc) {
-    pr_dbg("ld: ptload rc=%d\n", rc);
-    load_fail(as);
-    goto out;
-  }
+  if (rc)
+    goto fail;
 
-  /* user stack: a few pages below the top */
   uintptr_t top = task_ustack_top();
   size_t npages = task_ustack_pages();
   void *pas[8];
-  for (size_t pg = 0; pg < npages; pg++) {
-    rc = map_page(as, lpages, &nlp, top - (pg + 1) * MACH_PAGE_SIZE,
-                  MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
-    if (rc) {
-      pr_dbg("ld: stack map rc=%d\n", rc);
-      load_fail(as);
-      goto out;
-    }
-  }
+  rc = map_stack(as, lpages, &nlp, top, npages, pas);
+  if (rc)
+    goto fail;
 
-  /* argv: strings packed down from the stack top, then below them
-   * [argc][argv[0..argc-1]][NULL]; sp -> argc, a1 = &argv[0] */
-  uintptr_t cursor = top;
-  uintptr_t strva[32];
-  int narg = argc > 32 ? 32 : argc;
-  for (int i = narg - 1; i >= 0; i--) {
-    size_t len = strlen(argv[i]) + 1;
-    cursor -= len;
-    if (top - cursor > npages * MACH_PAGE_SIZE - 0x400) {
-      rc = MOOSK_E2BIG;
-      break;
-    }
-    strva[i] = cursor;
-    ustack_copy(top, npages, pas, cursor, argv[i], len);
-  }
-  if (!rc) {
-    /* sp: [argc][argv[0..narg-1]][NULL], argv = sp+8 (crt0 derives it
-     * from sp, so the array must stay glued to the argc slot). The
-     * block sits BELOW the packed strings and sp stays 16-aligned:
-     * realignment is safe here because arr is derived from the FINAL
-     * sp, not from an intermediate cursor. */
-    cursor &= ~0xfUL;
-    cursor -= (uintptr_t)(narg + 2) * 8; /* argc + argv[] + NULL */
-    cursor &= ~0xfUL;
-    uintptr_t sp = cursor;
-    uintptr_t arr = sp + 8;
+  uintptr_t sp;
+  int narg;
+  rc = build_argv(top, npages, pas, argc, argv, &sp, &narg);
+  if (rc)
+    goto fail;
 
-    uint64_t w;
-    w = (uint64_t)narg;
-    ustack_copy(top, npages, pas, sp, &w, 8);
-    for (int i = 0; i < narg; i++)
-      ustack_copy(top, npages, pas, arr + (uintptr_t)i * 8, &strva[i], 8);
-    w = 0;
-    ustack_copy(top, npages, pas, arr + (uintptr_t)narg * 8, &w, 8);
-
-    struct task *t =
-        task_create_user(argv[0], as, eh.e_entry, sp, narg, (char **)(arr),
-                         true);
-    if (t) {
-      *task_out = t;
-      sh_printf("run: '%s' started\n", argv[0]);
-      vfs_close(&f);
-      return 0;
-    }
+  struct task *t = task_create_user(argv[0], as, eh.e_entry, sp, narg,
+                                    (char **)(sp + 8), true);
+  if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
+    goto fail;
   }
-  load_fail(as);
+  *task_out = t;
+  sh_printf("run: '%s' started\n", argv[0]);
+  vfs_close(&f);
+  return 0;
 
+fail:
+  load_fail(as);
 out:
   vfs_close(&f);
   return rc;
