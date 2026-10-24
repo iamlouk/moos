@@ -6,6 +6,7 @@
 #include "mach.h"
 #include "mm.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 #include "trap.h"
 #include "util.h"
@@ -44,6 +45,8 @@ struct find_arg {
   uint32_t devid;
   struct virtio_loc loc;
 };
+
+static struct waitq vq_wq; /* tasks waiting for queue completion */
 
 static void find_cb(const struct dtb_node *n, void *arg) {
   struct find_arg *a = arg;
@@ -168,9 +171,16 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   hal_write32(q->dev->base + VMM_QNOTIFY, 0);
   pr_dbg("virtio: notify req=%u\n", req_len);
 
-  /* wait for completion: idle (wfi), wake on the virtio irq */
-  while (q->used->idx == q->last_used)
-    hal_idle();
+  /* completion: sleep on the virtio irq (task ctx); boot ctx wfis */
+  if (sched_started() && !sched_in_trap()) {
+    hal_irq_disable();
+    while (q->used->idx == q->last_used)
+      sched_wait(&vq_wq);
+    hal_irq_enable();
+  } else {
+    while (q->used->idx == q->last_used)
+      hal_idle();
+  }
   q->last_used = q->used->idx;
   volatile struct virtq_used_elem *e =
       &q->used->ring[(q->last_used - 1) % q->size];
@@ -185,6 +195,7 @@ static struct virtio_dev *irq_dev;
 static void virtio_isr(void) {
   if (irq_dev)
     hal_write32(irq_dev->base + VMM_INTACK, 1); /* queue interrupt */
+  sched_wake_all(&vq_wq);
 }
 
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {

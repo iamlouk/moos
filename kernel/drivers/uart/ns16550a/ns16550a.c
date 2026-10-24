@@ -1,8 +1,10 @@
-/* NS16550A UART: byte-stride regs, polling TX, rx irq into a ring. */
+/* NS16550A UART: byte-stride regs, rx irq into a ring, tx sleeps in
+ * task context (THRE irq) and polls in boot/irq context. */
 #include <stdint.h>
 
 #include "hal.h"
 #include "ns16550a.h"
+#include "sched.h"
 
 enum {
   RBR = 0,
@@ -19,16 +21,18 @@ enum {
 #define LCR_8N1 0x03
 #define LCR_DLAB 0x80
 #define IER_RDA 0x01
+#define IER_ETBEI 0x02
 #define LSR_THRE 0x20
 #define LSR_DR 0x01
 
 #define UART_BAUD 115200
 #define RXRING 256
 
-/* rx ring for the console instance */
+/* rx ring + tx waiters for the console instance */
 static uintptr_t rx_base;
 static volatile char rxbuf[RXRING];
 static volatile unsigned rx_head, rx_tail;
+static struct waitq tx_wq;
 
 static void init(uintptr_t base, uint32_t clock_hz) {
   uint32_t div = (clock_hz + 8 * UART_BAUD) / (16 * UART_BAUD);
@@ -43,8 +47,21 @@ static void init(uintptr_t base, uint32_t clock_hz) {
 }
 
 static void uart_putc(uintptr_t base, char c) {
+  if (sched_started() && !sched_in_trap()) {
+    hal_irq_disable();
+    while (!(hal_read8(base + LSR) & LSR_THRE)) {
+      /* tx-empty irq wakes us when the shift register drains */
+      hal_write8(base + IER, IER_RDA | IER_ETBEI);
+      sched_wait(&tx_wq);
+    }
+    hal_write8(base + THR, (uint8_t)c); /* write inside the lock: an irq
+                                          printk between check and write
+                                          would overflow the fifo */
+    hal_irq_enable();
+    return;
+  }
   while (!(hal_read8(base + LSR) & LSR_THRE))
-    ;
+    ; /* boot/irq context: bounded poll */
   hal_write8(base + THR, (uint8_t)c);
 }
 
@@ -66,6 +83,10 @@ static void rx_isr(void) {
       rxbuf[rx_head] = c;
       rx_head = next;
     }
+  }
+  if (hal_read8(rx_base + LSR) & LSR_THRE) {
+    hal_write8(rx_base + IER, IER_RDA); /* tx drained: off + wake */
+    sched_wake_all(&tx_wq);
   }
 }
 

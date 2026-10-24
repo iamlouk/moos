@@ -54,6 +54,9 @@ static inline void hal_irq_disable(void) {
   hal_csr_clear(sstatus, SSTATUS_SIE);
 }
 
+/* unmask interrupts */
+static inline void hal_irq_enable(void) { hal_csr_set(sstatus, SSTATUS_SIE); }
+
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 

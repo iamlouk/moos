@@ -2,10 +2,12 @@
 
 #include "hal.h"
 #include "printk.h"
+#include "sched.h"
 #include "trap.h"
 #include "trapframe.h"
 
 void trap_dispatch(struct trapframe *tf) {
+  sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
   pr_dbg("trap: scause=0x%lx epc=%p\n", scause, (void *)hal_csr_read(sepc));
 
@@ -13,6 +15,12 @@ void trap_dispatch(struct trapframe *tf) {
     unsigned long cause = scause & 0xff;
     if (cause == 9) { /* supervisor external (PLIC) */
       trap_irq_handle();
+      sched_trap_end();
+      return;
+    }
+    if (cause == 5) { /* supervisor timer (SBI set_timer) */
+      sched_tick();
+      sched_trap_end();
       return;
     }
     pr_err("trap: async cause %lu\n", cause);

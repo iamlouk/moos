@@ -14,6 +14,8 @@ void mach_irq_complete(uint32_t irq);
 uint32_t mach_irq_parse(const struct dtb_prop *p);
 uint64_t mach_timer_now(void);
 uint32_t mach_timer_freq(void);
+void mach_timer_arm(uint64_t delta_ticks); /* schedule a timer irq */
+void mach_timer_irq_enable(void);          /* unmask timer irqs */
 void mach_poweroff(void);
 
 #endif /* MACH_H */

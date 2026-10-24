@@ -64,6 +64,39 @@ uint64_t mach_timer_now(void) {
 
 uint32_t mach_timer_freq(void) { return timebase_hz; }
 
+/* SBI set_timer: schedule a supervisor timer irq delta timebase units
+ * from now. Takes ABSOLUTE time (Linux does now + delta too). TIME
+ * extension first, legacy ecall fallback.
+ * SBI ecalls return {error, value} in a0/a1 and clobber a1-a5 — the
+ * clobber list is load-bearing. */
+#define SBI_ECALL_CLOBBERS                                                     \
+  "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5"
+
+void mach_timer_arm(uint64_t delta) {
+  unsigned long when = hal_csr_read(time) + delta;
+  register long a0 __asm__("a0") = (long)when;
+  register long a6 __asm__("a6") = 0;
+  register long a7 __asm__("a7") = 0x54494D45; /* "TIME" */
+  __asm__ volatile("ecall"
+                   : "+r"(a0), "+r"(a6), "+r"(a7)
+                   :
+                   : SBI_ECALL_CLOBBERS);
+  if (a0 < 0) { /* legacy set_timer (ext 0, fid 0) */
+    a0 = (long)when;
+    a6 = 0;
+    a7 = 0;
+    __asm__ volatile("ecall"
+                     : "+r"(a0), "+r"(a6), "+r"(a7)
+                     :
+                     : SBI_ECALL_CLOBBERS);
+  }
+}
+
+void mach_timer_irq_enable(void) {
+  /* pending boot STIP clears once the first set_timer re-arms mtimecmp */
+  hal_csr_set(sie, SIE_STIE);
+}
+
 /* QEMU virt sifive test device: 0x5555 = clean exit */
 void mach_poweroff(void) {
   hal_write32(0x100000, 0x5555);

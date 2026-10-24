@@ -1,10 +1,16 @@
-/* SBI legacy console: ecall CONSOLE_PUTCHAR(0x01), a0 = char. */
+/* SBI legacy console: ecall CONSOLE_PUTCHAR(0x01), a0 = char.
+ * Legacy ecalls clobber a1-a5 — declare it or the compiler keeps live
+ * values there across the call. */
 #include <stdint.h>
 
 void arch_earlycon_puts(const char *s) {
   while (*s) {
     register unsigned long a0 __asm__("a0") = (unsigned char)*s++;
+    register unsigned long a6 __asm__("a6") = 0;
     register unsigned long a7 __asm__("a7") = 0x01;
-    __asm__ volatile("ecall" : "+r"(a0) : "r"(a7) : "memory");
+    __asm__ volatile("ecall"
+                     : "+r"(a0), "+r"(a6), "+r"(a7)
+                     :
+                     : "memory", "a1", "a2", "a3", "a4", "a5");
   }
 }

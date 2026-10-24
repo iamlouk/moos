@@ -19,7 +19,8 @@ int console_init(const struct uart_ops *ops, uintptr_t base, uint32_t clock_hz);
 const char *console_name(void);
 void console_putc(char c);
 void console_puts(const char *s);
-int console_getc_nb(void);
+int console_getc(void);    /* blocking (task ctx) */
+int console_getc_nb(void); /* ring pop, -1 if empty */
 void console_irq_enable(void);
 void console_rx_isr(void);
 

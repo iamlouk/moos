@@ -1,4 +1,7 @@
-/* AArch64 EL1 trap entry: vector table + big fat save/restore. */
+/* AArch64 EL1 trap entry: vector table + big fat save/restore.
+ * ELR/SPSR go into the frame too: sched_tick may switch tasks inside
+ * the handler, and the deferred eret must not see another trap's
+ * stale exception state. */
 
     .section .text.trap, "ax"
     .balign 0x800
@@ -28,9 +31,9 @@ trap_vectors:
     VEC trap_hang     /* 0x700: fiq,     64-bit lower EL       */
     VEC trap_hang     /* 0x780: serror,  64-bit lower EL       */
 
-/* regs[0..30] = x0..x30, regs[31] = saved sp; frame 256 bytes */
+/* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr; 272B */
 .macro SAVE_REGS
-    sub     sp, sp, #256
+    sub     sp, sp, #272
     stp     x0, x1,   [sp, #0]
     stp     x2, x3,   [sp, #16]
     stp     x4, x5,   [sp, #32]
@@ -47,11 +50,19 @@ trap_vectors:
     stp     x26, x27, [sp, #208]
     stp     x28, x29, [sp, #224]
     str     x30,      [sp, #240]
-    add     x18, sp, #256
+    add     x18, sp, #272
     str     x18,      [sp, #248]
+    mrs     x18, elr_el1
+    str     x18,      [sp, #256]
+    mrs     x18, spsr_el1
+    str     x18,      [sp, #264]
 .endm
 
 .macro RESTORE_REGS
+    ldr     x18,      [sp, #256]
+    msr     elr_el1, x18
+    ldr     x18,      [sp, #264]
+    msr     spsr_el1, x18
     ldr     x30,      [sp, #240]
     ldp     x28, x29, [sp, #224]
     ldp     x26, x27, [sp, #208]
@@ -68,7 +79,7 @@ trap_vectors:
     ldp     x4, x5,   [sp, #32]
     ldp     x2, x3,   [sp, #16]
     ldp     x0, x1,   [sp, #0]
-    add     sp, sp, #256
+    add     sp, sp, #272
 .endm
 
 trap_sync:

@@ -44,6 +44,11 @@ static inline void hal_irq_disable(void) {
   __asm__ volatile("msr daifset, #0xf" ::: "memory");
 }
 
+/* unmask interrupts */
+static inline void hal_irq_enable(void) {
+  __asm__ volatile("msr daifclr, #2" ::: "memory"); /* IRQ */
+}
+
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 

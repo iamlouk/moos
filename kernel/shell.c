@@ -1,7 +1,6 @@
 #include <stddef.h>
 
 #include "console.h"
-#include "hal.h"
 #include "printk.h"
 #include "shell.h"
 #include "time.h"
@@ -44,11 +43,7 @@ static void read_line(char *buf, size_t cap) {
   size_t n = 0;
 
   for (;;) {
-    int c = console_getc_nb();
-    if (c < 0) {
-      hal_idle(); /* wfi: wake on uart rx irq */
-      continue;
-    }
+    int c = console_getc(); /* blocks the shell task */
     if (c == '\r' || c == '\n') {
       console_puts("\r\n");
       break;

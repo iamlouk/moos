@@ -17,11 +17,13 @@ void trap_irqs_enable(void) { mach_irqs_enable(); }
 
 void trap_irq_handle(void) {
   uint32_t irq = mach_irq_claim();
+  /* EOI before the handler: handlers may switch tasks (timer tick), and
+   * GICv3 would mask all same-priority irqs until the EOIR write. */
+  mach_irq_complete(irq);
   if (irq && irq < MAX_IRQ && handlers[irq])
     handlers[irq]();
   else if (irq)
     pr_err("trap: unhandled irq %u\n", irq);
-  mach_irq_complete(irq);
 }
 
 static int cmd_crash(int argc, char **argv) {

@@ -1,9 +1,12 @@
-/* S-mode trap entry: big fat save/restore, single hart, no nesting. */
+/* S-mode trap entry: big fat save/restore, single hart, no nesting.
+ * sepc/sstatus go into the frame too: sched_tick may switch tasks inside
+ * the handler, and the deferred sret must not see another trap's stale
+ * CSRs (sepc would redirect, cleared SPP would drop us to U-mode). */
     .section .text.trap, "ax"
     .balign 4
     .globl trap_entry
 trap_entry:
-    addi    sp, sp, -248
+    addi    sp, sp, -264
     sd      x1, 0(sp)
     sd      x2, 8(sp)
     sd      x3, 16(sp)
@@ -35,6 +38,10 @@ trap_entry:
     sd      x29, 224(sp)
     sd      x30, 232(sp)
     sd      x31, 240(sp)
+    csrr    t0, sepc
+    sd      t0, 248(sp)
+    csrr    t0, sstatus
+    sd      t0, 256(sp)
     mv      a0, sp
     call    trap_dispatch
     ld      x1, 0(sp)
@@ -67,6 +74,10 @@ trap_entry:
     ld      x28, 216(sp)
     ld      x29, 224(sp)
     ld      x30, 232(sp)
+    ld      t0, 248(sp)
+    csrw    sepc, t0
+    ld      t0, 256(sp)
+    csrw    sstatus, t0
     ld      x31, 240(sp)
-    addi    sp, sp, 248
+    addi    sp, sp, 264
     sret

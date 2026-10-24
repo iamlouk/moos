@@ -8,12 +8,20 @@
 #include "mach.h"
 #include "platform.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 #include "time.h"
 #include "trap.h"
 
+/* kernel task: mount the default 9p share, then run the shell */
+static void shell_task(void *arg) {
+  (void)arg;
+  fs9p_auto_mount(dtb_root());
+  shell_run();
+}
+
 void kmain(unsigned long cpu, unsigned long dtb_addr) {
-  /* qemu hands cpu/hartid and a dtb pointer at entry. */
+  /* OpenSBI/QEMU hands cpu/hartid and a dtb pointer at entry. */
   const struct dtb_node *dtb = dtb_parse((const void *)dtb_addr);
   earlycon_init(dtb);
   earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
@@ -39,7 +47,7 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
   console_irq_enable();
   trap_irqs_enable();
 
-  fs9p_auto_mount(dtb); /* if /chosen/moos,default-mount says so */
-
-  shell_run();
+  sched_init();
+  task_create("shell", shell_task, NULL);
+  sched_run(); /* never returns */
 }

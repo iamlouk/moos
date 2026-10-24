@@ -39,3 +39,19 @@ void *memcpy(void *dst, const void *src, size_t n) {
     *d++ = *s++;
   return dst;
 }
+
+int u32_parse(const char *s, uint32_t *out) {
+  uint32_t v = 0;
+  if (!*s)
+    return -1;
+  for (; *s; s++) {
+    unsigned d = (unsigned)*s - '0';
+    if (d > 9)
+      return -1;
+    if (v > (0xffffffffu - d) / 10)
+      return -1;
+    v = v * 10 + d;
+  }
+  *out = v;
+  return 0;
+}

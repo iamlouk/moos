@@ -4,24 +4,32 @@
 #include "hal.h"
 #include "mach.h"
 #include "printk.h"
+#include "sched.h"
+#include "trap.h"
 #include "trapframe.h"
 
 /* QEMU aarch64 virt defaults (GICv3), overridden by dtb when present */
 static uintptr_t gicd_base = 0x08000000;
 static uintptr_t gicr_base = 0x080a0000;
 
-/* GICv3 distributor register offsets */
+/* GICv3 distributor + redistributor register offsets */
 #define GICD_CTLR 0x000
 #define GICD_IGROUPR 0x080
 #define GICD_ISENABLER 0x100
+
+/* GICR frame offsets (RD_base of cpu 0) */
+#define GICR_WAKER 0x14
+#define GICR_WAKER_CHILDREN_ASLEEP (1u << 2)
+#define GICR_SGI_OFFSET 0x10000
+#define GICR_IGROUPR0 0x80
+#define GICR_ISENABLER0 0x100
 
 /* GICD_CTLR fields (QEMU hw/intc/gicv3_internal.h) */
 #define GICD_CTLR_EN_GRP1 (1u << 1)
 #define GICD_CTLR_RWP (1u << 31)
 
-/* GICR frame offsets (RD_base of cpu 0) */
-#define GICR_WAKER 0x14
-#define GICR_WAKER_CHILDREN_ASLEEP (1u << 2)
+/* EL1 physical timer PPI (intid 30) */
+#define IRQ_TIMER_PPI 30
 
 void mach_init(void) {
   const struct dtb_node *root = dtb_root();
@@ -74,9 +82,16 @@ void mach_irq_enable(uint32_t irq) {
     /* SPI -> group 1 (served by ICC_IAR1_EL1), then enable */
     uintptr_t grp = gicd_base + GICD_IGROUPR + (irq / 32) * 4;
     hal_write32(grp, hal_read32(grp) | (1u << (irq % 32)));
+    uintptr_t en = gicd_base + GICD_ISENABLER + (irq / 32) * 4;
+    hal_write32(en, 1u << (irq % 32));
+  } else {
+    /* SGI/PPI -> group 1 + enable via redistributor SGI_base frame */
+    uintptr_t sgi = gicr_base + GICR_SGI_OFFSET;
+    uintptr_t grp = sgi + GICR_IGROUPR0 + (irq / 32) * 4;
+    hal_write32(grp, hal_read32(grp) | (1u << (irq % 32)));
+    uintptr_t en = sgi + GICR_ISENABLER0 + (irq / 32) * 4;
+    hal_write32(en, 1u << (irq % 32));
   }
-  uintptr_t en = gicd_base + GICD_ISENABLER + (irq / 32) * 4;
-  hal_write32(en, 1u << (irq % 32));
 }
 
 uint32_t mach_irq_claim(void) {
@@ -103,6 +118,18 @@ uint32_t mach_irq_parse(const struct dtb_prop *p) {
 uint64_t mach_timer_now(void) { return hal_sysreg_read(CNTPCT_EL0); }
 
 uint32_t mach_timer_freq(void) { return (uint32_t)hal_sysreg_read(CNTFRQ_EL0); }
+
+/* EL1 physical timer: one-shot delta in ticks (CNTP_TVAL + enable) */
+void mach_timer_arm(uint64_t delta) {
+  hal_sysreg_write(CNTP_CTL_EL0, 0);      /* disable, clear pending */
+  hal_sysreg_write(CNTP_TVAL_EL0, delta); /* comparator = now + delta */
+  hal_sysreg_write(CNTP_CTL_EL0, 1);      /* enable, unmasked */
+}
+
+void mach_timer_irq_enable(void) {
+  trap_irq_register(IRQ_TIMER_PPI, sched_tick);
+  mach_irq_enable(IRQ_TIMER_PPI);
+}
 
 /* PSCI SYSTEM_OFF. QEMU virt with virtualization=off (no EL2) uses HVC
  * as the conduit; SMC is the fallback for EL2 configs (virt.c psci_conduit). */

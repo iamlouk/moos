@@ -1,8 +1,10 @@
-/* PL011 UART: polling TX, rx irq into a ring. */
+/* PL011 UART: rx irq into a ring, tx sleeps in task context (TX irq)
+ * and polls in boot/irq context. */
 #include <stdint.h>
 
 #include "hal.h"
 #include "pl011.h"
+#include "sched.h"
 
 enum {
   DR = 0x00,
@@ -20,6 +22,7 @@ enum {
 #define LCRH_8N1_FIFO 0x70
 #define CR_UARTEN_RX_TX 0x301
 #define IMSC_RXIM 0x10
+#define IMSC_TXIM 0x20
 #define UART_BAUD 115200
 
 #define RXRING 256
@@ -27,6 +30,7 @@ enum {
 static uintptr_t rx_base;
 static volatile char rxbuf[RXRING];
 static volatile unsigned rx_head, rx_tail;
+static struct waitq tx_wq;
 
 static void init(uintptr_t base, uint32_t clock_hz) {
   uint32_t div = (clock_hz + 8 * UART_BAUD) / (16 * UART_BAUD);
@@ -40,8 +44,21 @@ static void init(uintptr_t base, uint32_t clock_hz) {
 }
 
 static void uart_putc(uintptr_t base, char c) {
+  if (sched_started() && !sched_in_trap()) {
+    hal_irq_disable();
+    while (hal_read32(base + FR) & FR_TXFF) {
+      /* tx irq wakes us when the fifo drains below threshold */
+      hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_TXIM);
+      sched_wait(&tx_wq);
+    }
+    hal_write32(base + DR, (uint8_t)c); /* write inside the lock: an irq
+                                           printk between check and write
+                                           would overflow the fifo */
+    hal_irq_enable();
+    return;
+  }
   while (hal_read32(base + FR) & FR_TXFF)
-    ;
+    ; /* boot/irq context: bounded poll */
   hal_write32(base + DR, (uint8_t)c);
 }
 
@@ -63,6 +80,11 @@ static void rx_isr(void) {
       rxbuf[rx_head] = c;
       rx_head = next;
     }
+  }
+  if (!(hal_read32(rx_base + FR) & FR_TXFF)) {
+    hal_write32(rx_base + IMSC,
+                hal_read32(rx_base + IMSC) & ~IMSC_TXIM); /* + wake */
+    sched_wake_all(&tx_wq);
   }
 }
 
