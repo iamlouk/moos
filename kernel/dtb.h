@@ -2,6 +2,7 @@
 #ifndef DTB_H
 #define DTB_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct dtb_prop {
@@ -20,6 +21,7 @@ struct dtb_node {
 /* Parse blob in place; nodes/props land in static pools. NULL on error. */
 const struct dtb_node *dtb_parse(const void *fdt);
 const struct dtb_node *dtb_root(void);
+size_t dtb_blob_size(const void *fdt); /* total blob size, 0 if invalid */
 const struct dtb_prop *dtb_get_prop(const struct dtb_node *n, const char *name);
 const struct dtb_node *dtb_get_child(const struct dtb_node *n,
                                      const char *name);

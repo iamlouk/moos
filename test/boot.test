@@ -1,9 +1,11 @@
 # Boot banner, arch-neutral checks (values pinned per arch in test/<arch>/).
 # RUN: printf 'bye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'bye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
+# CHECK: mmu: {{[^,]+}}, 1:1 enabled
 # CHECK: Hello from MOOS!
 # CHECK: model: moos,virt
 # CHECK: cpus: 1, ram: 128 MiB
 # CHECK: timebase: {{[0-9]+}} Hz
 # CHECK: virtio-mmio devices: 8
+# CHECK: mem: {{[0-9]+}} free pages
 # CHECK: moosk: bye

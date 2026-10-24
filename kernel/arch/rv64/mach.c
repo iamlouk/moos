@@ -10,6 +10,32 @@
 static uintptr_t plic_base = 0x0c000000;
 static uint32_t timebase_hz = 10000000;
 
+/* ---- Sv39 MMU: 1:1 map of low MMIO + RAM ---- */
+#define PTE_V (1UL << 0)
+#define PTE_R (1UL << 1)
+#define PTE_W (1UL << 2)
+#define PTE_X (1UL << 3)
+#define PTE_A (1UL << 6)
+#define PTE_D (1UL << 7)
+#define PTE_LEAF (PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
+
+static uint64_t l2pt[512] __attribute__((aligned(4096)));
+static uint64_t l1pt[512] __attribute__((aligned(4096)));
+
+void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+  /* root entry 0: 1 GiB leaf over low MMIO (test, plic, uart, virtio) */
+  l2pt[0] = PTE_LEAF;
+  /* root entry for RAM -> level-1 table, 2 MiB leaves, 1:1.
+   * leaf/table PTEs carry the PPN at bit 10: pa >> 2 */
+  l2pt[ram_base >> 30] = ((uintptr_t)l1pt >> 2) | PTE_V;
+  for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
+    l1pt[i] = ((ram_base + (i << 21)) >> 2) | PTE_LEAF;
+
+  hal_csr_write(satp, (8UL << 60) | ((uintptr_t)l2pt >> 12));
+  __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+  printk("moosk: mmu: sv39, 1:1 enabled\n");
+}
+
 void mach_init(void) {
   const struct dtb_node *root = dtb_root();
   if (root) {

@@ -14,6 +14,7 @@ const struct uart_ops *platform_uart_ops = &ns16550a_uart_ops;
 uintptr_t platform_uart_base = 0x10000000;
 uint32_t platform_uart_irq = 10;
 uint32_t platform_uart_clock = 3686400;
+uintptr_t platform_ram_base = 0x80000000;
 size_t platform_ram_size = 128UL << 20;
 unsigned platform_ncpus = 1;
 unsigned platform_nvirtio = 0;
@@ -50,8 +51,10 @@ static void probe_mem(const struct dtb_node *root) {
     if (!dt || strcmp((const char *)dt->val, "memory"))
       continue;
     const struct dtb_prop *reg = dtb_get_prop(c, "reg");
-    if (reg)
+    if (reg) {
+      platform_ram_base = (uintptr_t)dtb_prop_u64(reg, 0);
       platform_ram_size = dtb_prop_u64(reg, 1); /* cells 2,3 = size */
+    }
     return;
   }
 }

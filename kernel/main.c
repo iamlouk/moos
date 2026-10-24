@@ -6,6 +6,7 @@
 #include "earlycon.h"
 #include "fs/9p/9p.h"
 #include "mach.h"
+#include "mm.h"
 #include "platform.h"
 #include "printk.h"
 #include "sched.h"
@@ -27,6 +28,13 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
   earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
   platform_init(dtb);
   console_init(platform_uart_ops, platform_uart_base, platform_uart_clock);
+
+  /* free pages over RAM above the image (dtb stays reserved), then 1:1 MMU */
+  if (dtb_addr)
+    mm_add_reserved(dtb_addr, dtb_blob_size((const void *)dtb_addr));
+  mm_page_init(platform_ram_base, platform_ram_size);
+  mach_mmu_init(platform_ram_base, platform_ram_size);
+
   mach_init(); /* trap vectors + irq controller */
   time_init();
 
@@ -41,6 +49,7 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
   printk("moosk: uart: %s @ 0x%lx (irq %u)\n", console_name(),
          platform_uart_base, platform_uart_irq);
   printk("moosk: virtio-mmio devices: %u\n", platform_nvirtio);
+  printk("moosk: mem: %lu free pages\n", mm_free_pages());
 
   trap_irq_register(platform_uart_irq, console_rx_isr);
   mach_irq_enable(platform_uart_irq);

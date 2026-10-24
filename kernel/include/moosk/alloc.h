@@ -2,9 +2,7 @@
  *
  * Backing memory comes from a registered provider arena (base must be
  * size-aligned, size a power of two):
- *   - kernel: kernel/mm.c registers a static arena
- *     TODO(kernel provider): serve the arena from the page/virt-mem
- *     layer once it exists.
+ *   - kernel: kernel/mm.c serves the arena from the free-page allocator
  *   - userspace: lib/moosk/provider.c registers a static arena
  *     TODO(userspace provider): serve the arena via an mmap-style
  *     syscall once moosk has dynamic memory syscalls.

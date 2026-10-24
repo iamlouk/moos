@@ -7,6 +7,7 @@
 #include "dtb.h"
 
 void mach_init(void);
+void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
 void mach_irqs_enable(void);
 void mach_irq_enable(uint32_t irq);
 uint32_t mach_irq_claim(void);

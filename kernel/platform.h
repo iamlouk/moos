@@ -12,6 +12,7 @@ extern const struct uart_ops *platform_uart_ops;
 extern uintptr_t platform_uart_base;
 extern uint32_t platform_uart_irq;
 extern uint32_t platform_uart_clock;
+extern uintptr_t platform_ram_base;
 extern size_t platform_ram_size;
 extern unsigned platform_ncpus;
 extern unsigned platform_nvirtio;

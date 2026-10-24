@@ -24,7 +24,8 @@ void trap_sync_dispatch(struct trapframe *tf) {
 void trap_irq_dispatch(struct trapframe *tf) {
   (void)tf;
   sched_trap_begin();
-  pr_dbg("trap: irq\n");
+  /* routine irqs are not logged: tick D: lines interleave with shell
+   * output and break tests; unhandled irqs log via pr_err */
   trap_irq_handle();
   sched_trap_end();
 }

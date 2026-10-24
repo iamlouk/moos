@@ -9,7 +9,6 @@
 void trap_dispatch(struct trapframe *tf) {
   sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
-  pr_dbg("trap: scause=0x%lx epc=%p\n", scause, (void *)hal_csr_read(sepc));
 
   if (scause & (1UL << 63)) { /* async */
     unsigned long cause = scause & 0xff;
@@ -23,6 +22,8 @@ void trap_dispatch(struct trapframe *tf) {
       sched_trap_end();
       return;
     }
+    /* routine ticks/irqs are not logged: 100 D: lines per second
+     * interleave with shell output and break tests */
     pr_err("trap: async cause %lu\n", cause);
   } else {
     pr_err("trap: cause %lu, epc %p, tval %p\n", scause,

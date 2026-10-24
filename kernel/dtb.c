@@ -130,6 +130,13 @@ const struct dtb_node *dtb_parse(const void *fdt) {
 
 const struct dtb_node *dtb_root(void) { return root_node; }
 
+size_t dtb_blob_size(const void *fdt) {
+  const struct fdt_header *h = fdt;
+  if (rd32(&h->magic) != FDT_MAGIC)
+    return 0;
+  return rd32(&h->totalsize);
+}
+
 const struct dtb_prop *dtb_get_prop(const struct dtb_node *n,
                                     const char *name) {
   if (!n)

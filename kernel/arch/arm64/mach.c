@@ -12,6 +12,39 @@
 static uintptr_t gicd_base = 0x08000000;
 static uintptr_t gicr_base = 0x080a0000;
 
+/* ---- stage-1 MMU: 4 KiB granule, 48-bit VA, 1:1 ---- */
+#define MMU_ATTR_DEVICE 0x04UL /* MAIR attr0: device-nGnRE */
+#define MMU_ATTR_NORMAL 0xFFUL /* MAIR attr1: normal WBWA */
+#define MMU_AF (1UL << 10)     /* access flag (must be set) */
+#define MMU_DESC_VALID 0x1UL
+#define MMU_DESC_TABLE 0x3UL
+
+static uint64_t l0pt[512] __attribute__((aligned(4096)));
+static uint64_t l1pt[512] __attribute__((aligned(4096)));
+static uint64_t l2pt[512] __attribute__((aligned(4096)));
+
+void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+  /* device attr 0, normal cacheable attr 1 */
+  hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
+  /* IPS=40-bit PA, EPD1 (no TTBR1 walks), TG0=4 KiB, T0SZ=16 (48-bit VA) */
+  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | 16UL);
+  __asm__ volatile("tlbi vmalle1");
+  hal_fence_i();
+
+  l0pt[0] = (uintptr_t)l1pt | MMU_DESC_TABLE;
+  /* 1 GiB device block over low MMIO (gic, uart, virtio, ...) */
+  l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
+  l1pt[ram_base >> 30] = (uintptr_t)l2pt | MMU_DESC_TABLE;
+  for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
+    l2pt[i] = (ram_base + (i << 21)) | (1UL << 2) | MMU_AF | MMU_DESC_VALID;
+
+  hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
+  hal_fence_i();
+  hal_sysreg_write(sctlr_el1, hal_sysreg_read(sctlr_el1) | 1UL); /* M */
+  hal_fence_i();
+  printk("moosk: mmu: stage-1, 1:1 enabled\n");
+}
+
 /* GICv3 distributor + redistributor register offsets */
 #define GICD_CTLR 0x000
 #define GICD_IGROUPR 0x080
