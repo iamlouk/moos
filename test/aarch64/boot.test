@@ -4,4 +4,4 @@
 # CHECK: dtb at 0x40000000
 # CHECK: timebase: {{[0-9]+}} Hz
 # CHECK: uart: pl011 @ 0x9000000 (irq 33)
-# CHECK: virtio-mmio devices: 8
+# CHECK: virtio devices: 8

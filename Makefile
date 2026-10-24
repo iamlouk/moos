@@ -1,11 +1,11 @@
-# moos — minimal OS, RV64G + AArch64
+# moos — minimal OS, RV64G + AArch64 + x86_64
 #
 # dev loop:
 #   make                    build + dtb + test ALL targets in TARGETS
 #   make CONFIG=aarch64-qemu run    single-target focus
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
-TARGETS ?= rv64-qemu aarch64-qemu
+TARGETS ?= rv64-qemu aarch64-qemu x86_64-qemu
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -73,6 +73,9 @@ run-interactive-rv64:
 run-interactive-aarch64:
 	$(MAKE) CONFIG=aarch64-qemu run-interactive
 
+run-interactive-x86_64:
+	$(MAKE) CONFIG=x86_64-qemu run-interactive
+
 # compile_commands.json for clangd etc: compiledb(1) parses a make
 # dry run (-n -B: never executes, every command printed). compiledb
 # keeps ONE entry per file, last seen wins — arm64 runs first so the
@@ -131,5 +134,5 @@ clean-all:
 	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
-          run-interactive-aarch64 compile-commands analyze tidy gdb lldb size disasm \
-          headers symbols test fmt clean clean-all
+          run-interactive-aarch64 run-interactive-x86_64 compile-commands analyze \
+          tidy gdb lldb size disasm headers symbols test fmt clean clean-all

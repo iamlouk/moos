@@ -35,7 +35,9 @@ static void vserial_isr(void) {
 
   if (!ready)
     return;
-  hal_write32(dev.base + VMM_INTACK, 3); /* ack BOTH queues: rx q0 + tx q1 */
+  /* ack BOTH queues: rx q0 + tx q1 (pci: reports the pending bit) */
+  if (!dev.trans->int_ack(&dev, 3))
+    return;
 
   if (txq.used->idx != tx_last_used) {
     tx_last_used = txq.used->idx;
@@ -59,7 +61,7 @@ static void vserial_isr(void) {
     /* repost the buffer for the next host write */
     rxq.avail->ring[rxq.avail->idx % rxq.size] = 0;
     rxq.avail->idx++;
-    hal_write32(dev.base + VMM_QNOTIFY, 0);
+    virtio_notify(&rxq);
   }
   sched_wake_all(&con->rx_wq);
 }
@@ -80,7 +82,7 @@ static int vserial_tx(const char *buf, uint32_t len) {
   txq.avail->ring[txq.avail->idx % txq.size] = 0;
   txq.avail->idx++;
   hal_fence_io();
-  hal_write32(dev.base + VMM_QNOTIFY, 1);
+  virtio_notify(&txq);
   tx_posted++;
 
   /* wait for OUR buffer: the isr consumes completions into
@@ -155,7 +157,7 @@ struct console *vserial_init(void) {
     return con;
   if (virtio_find(VIRTIO_DEVID_CONSOLE, &loc))
     return NULL;
-  if (virtio_dev_init(&dev, loc.base, VIRTIO_F_VERSION_1))
+  if (virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1))
     return NULL;
   if (virtio_queue_init(&dev, 0, &rxq, 8) ||
       virtio_queue_init(&dev, 1, &txq, 8))
@@ -176,7 +178,7 @@ struct console *vserial_init(void) {
   rxq.avail->ring[0] = 0;
   rxq.avail->idx = 1;
   hal_fence_i();
-  hal_write32(dev.base + VMM_QNOTIFY, 0);
+  virtio_notify(&rxq);
 
   tx_last_used = 0;
   ready = true;

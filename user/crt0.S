@@ -20,6 +20,16 @@ _start:
     svc     #0
 1:  wfi
     b       1b
+#elif defined(__x86_64__)
+_start:
+    mov   (%rsp), %rdi        /* argc */
+    lea   8(%rsp), %rsi       /* argv */
+    call  main
+    mov   %rax, %rdi         /* exit code */
+    mov   $2, %rax           /* MOOSK_SYS_EXIT */
+    int   $0x80
+1:  hlt
+    jmp   1b
 #else
 #error "moos: unsupported arch"
 #endif

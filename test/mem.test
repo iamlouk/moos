@@ -1,5 +1,6 @@
 # mem command: buddy arena carved from the page allocator.
 # RUN: printf 'mem\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'mem\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
+# RUN: printf 'mem\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
 # CHECK: arena 4096 KiB @ 0x{{[0-9a-f]+}}
 # CHECK: free pages {{[0-9]+}} ({{[0-9]+}} MiB)

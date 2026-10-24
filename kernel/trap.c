@@ -7,7 +7,7 @@
 #include "trap.h"
 #include "trapframe.h"
 
-#define MAX_IRQ 64
+#define MAX_IRQ 256 /* x86 keys handlers by IDT vector */
 
 static trap_irq_fn handlers[MAX_IRQ];
 
@@ -20,10 +20,17 @@ void trap_irq_handle(void) {
   /* EOI before the handler: handlers may switch tasks (timer tick), and
    * GICv3 would mask all same-priority irqs until the EOIR write. */
   mach_irq_complete(irq);
-  if (irq && irq < MAX_IRQ && handlers[irq])
-    handlers[irq]();
-  else if (irq)
-    pr_err("trap: unhandled irq %u\n", irq);
+  if (irq)
+    trap_irq_run(irq);
+}
+
+/* claim-less dispatch: arches that know the vector at trap entry (x86)
+ * call this directly with the handler-table key */
+void trap_irq_run(uint32_t key) {
+  if (key && key < MAX_IRQ && handlers[key])
+    handlers[key]();
+  else
+    pr_err("trap: unhandled irq %u\n", key);
 }
 
 static int cmd_crash(int argc, char **argv) {

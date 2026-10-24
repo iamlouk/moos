@@ -35,14 +35,24 @@ OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
+# x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's
+# multiboot loader only takes ELF32 or the a.out-kludge flat form)
+ifeq ($(ARCH),x86_64)
+IMAGES := $(BUILD)/moosk.bin
+else
+IMAGES :=
+endif
 
-all: $(ELF)
+all: $(ELF) $(IMAGES)
 
 -include $(DEPS)
 
 $(ELF): $(OBJS) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+$(BUILD)/moosk.bin: $(ELF)
+	$(OBJCOPY) -O binary $(ELF) $@
 
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)

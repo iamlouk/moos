@@ -35,15 +35,20 @@ for a in "$@"; do
 done
 [ -n "$SHARE" ] || { echo "vshell.sh: -share <dir> missing" >&2; exit 1; }
 
+case "$ARCH" in
+x86_64) V9DEV=virtio-9p-pci,disable-legacy=on; VSDEV=virtio-serial-pci,disable-legacy=on ;;
+*) V9DEV=virtio-9p-device; VSDEV=virtio-serial-device ;;
+esac
+
 SOCK=$(mktemp -u /tmp/moosk-vs.XXXXXX)
 LOG=$(mktemp /tmp/moosk-vshell.XXXXXX)
 PLOG=$(mktemp /tmp/moosk-port.XXXXXX)
 
 "$QEMU" $FLAGS $ARGS \
     -fsdev local,id=fsdev0,path=$SHARE,security_model=none \
-    -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
+    -device $V9DEV,fsdev=fsdev0,mount_tag=share \
     -chardev socket,id=vs0,path="$SOCK",server=on,wait=on \
-    -device virtio-serial-device -device virtconsole,chardev=vs0 \
+    -device $VSDEV -device virtconsole,chardev=vs0 \
     > "$LOG" 2>&1 &
 QPID=$!
 

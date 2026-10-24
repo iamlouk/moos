@@ -40,7 +40,13 @@ for a in "$@"; do
 done
 
 FSFLAGS=""
-[ -n "$SHARE" ] && FSFLAGS="-fsdev local,id=fsdev0,path=$SHARE,security_model=none -device virtio-9p-device,fsdev=fsdev0,mount_tag=share"
+[ -n "$SHARE" ] && {
+    case "$ARCH" in
+    x86_64) V9DEV=virtio-9p-pci,disable-legacy=on ;;
+    *) V9DEV=virtio-9p-device ;;
+    esac
+    FSFLAGS="-fsdev local,id=fsdev0,path=$SHARE,security_model=none -device $V9DEV,fsdev=fsdev0,mount_tag=share"
+}
 
 (
     sleep 0.5 # let moosk boot + init uart before first input byte

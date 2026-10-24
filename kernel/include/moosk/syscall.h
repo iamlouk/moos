@@ -74,6 +74,20 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
                    : "memory", "cc");
   return x0;
 }
+#elif defined(__x86_64__)
+/* int $0x80 gate (IDT dpl 3): rax = nr, rdi/rsi/rdx/r10 = args */
+static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
+  register long rax __asm__("rax") = n;
+  register long rdi __asm__("rdi") = a;
+  register long rsi __asm__("rsi") = b;
+  register long rdx __asm__("rdx") = c;
+  register long r10 __asm__("r10") = d;
+  __asm__ volatile("int $0x80"
+                   : "+r"(rax)
+                   : "r"(rdi), "r"(rsi), "r"(rdx), "r"(r10)
+                   : "memory");
+  return rax;
+}
 #else
 #error "moos: unsupported arch"
 #endif

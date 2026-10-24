@@ -1,3 +1,5 @@
+/* Virtio core: transport discovery + split-virtqueue xfer + device irq.
+ * Transport specifics live in virtio_mmio.c / virtio_pci.c. */
 #include <stdint.h>
 
 #include "drivers/virtio/virtio.h"
@@ -5,125 +7,41 @@
 #include "hal.h"
 #include "mach.h"
 #include "mm.h"
+#include "moosk/moosk.h"
+#include "moosk/string.h"
 #include "printk.h"
 #include "sched.h"
 #include "shell.h"
 #include "trap.h"
 #include "util.h"
 
-#define VIRTIO_MMIO_MAGIC 0x74726976u
-#define VIRTIO_MMIO_VER_MODERN 2
-
-struct find_arg {
-  uint32_t devid;
-  struct virtio_loc loc;
-};
-
 static struct waitq vq_wq; /* tasks waiting for queue completion */
 
-static void find_cb(const struct dtb_node *n, void *arg) {
-  struct find_arg *a = arg;
-  if (a->loc.base)
-    return;
-  const struct dtb_prop *reg = dtb_get_prop(n, "reg");
-  if (!reg)
-    return;
-  uintptr_t base = (uintptr_t)dtb_prop_u64(reg, 0);
-  if (hal_read32(base + VMM_MAGIC) != VIRTIO_MMIO_MAGIC)
-    return;
-  if (hal_read32(base + VMM_VERSION) != VIRTIO_MMIO_VER_MODERN)
-    return;
-  if (hal_read32(base + VMM_DEVID) != a->devid)
-    return;
-  a->loc.base = base;
-  a->loc.irq = mach_irq_parse(dtb_get_prop(n, "interrupts"));
-}
-
 int virtio_find(uint32_t devid, struct virtio_loc *loc) {
-  struct find_arg a = {.devid = devid, .loc = {0, 0}};
-  dtb_for_each_compatible(dtb_root(), "virtio,mmio", find_cb, &a);
-  if (!a.loc.base)
-    return MOOSK_ENODEV;
-  loc->base = a.loc.base; /* field copy: struct copy vectorizes to a
-                             16-byte store, loc is only 8-aligned */
-  loc->irq = a.loc.irq;
-  return 0;
+  if (!virtio_mmio_find(devid, loc))
+    return 0;
+  return virtio_pci_find(devid, loc);
 }
 
-static void dump_cb(const struct dtb_node *n, void *arg) {
-  (void)arg;
-  const struct dtb_prop *reg = dtb_get_prop(n, "reg");
-  if (!reg)
-    return;
-  uintptr_t base = (uintptr_t)dtb_prop_u64(reg, 0);
-  uint32_t magic = hal_read32(base + VMM_MAGIC);
-  uint32_t ver = hal_read32(base + VMM_VERSION);
-  uint32_t devid =
-      magic == VIRTIO_MMIO_MAGIC ? hal_read32(base + VMM_DEVID) : 0;
-  sh_printf("virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
-            devid);
-}
-
-static int cmd_virtio(int argc, char **argv) {
-  (void)argc;
-  (void)argv;
-  dtb_for_each_compatible(dtb_root(), "virtio,mmio", dump_cb, NULL);
-  return 0;
-}
-SHELL_CMD("virtio", "list virtio-mmio slots", cmd_virtio);
-
-int virtio_dev_init(struct virtio_dev *d, uintptr_t base, uint64_t feats) {
-  if (hal_read32(base + VMM_MAGIC) != VIRTIO_MMIO_MAGIC ||
-      hal_read32(base + VMM_VERSION) != VIRTIO_MMIO_VER_MODERN)
-    return MOOSK_EIO;
-  d->base = base;
-  d->devid = hal_read32(base + VMM_DEVID);
-  if (!d->devid)
-    return MOOSK_EIO;
-
-  hal_write32(base + VMM_STATUS, 0); /* reset */
-  hal_write32(base + VMM_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER);
-  hal_write32(base + VMM_DRVFEATSEL, 0);
-  hal_write32(base + VMM_DRVFEAT, (uint32_t)feats);
-  hal_write32(base + VMM_DRVFEATSEL, 1);
-  hal_write32(base + VMM_DRVFEAT, (uint32_t)(feats >> 32));
-  hal_write32(base + VMM_STATUS,
-              VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER | VIRTIO_S_FEATURES_OK);
-  if (!(hal_read32(base + VMM_STATUS) & VIRTIO_S_FEATURES_OK))
-    return MOOSK_EIO;
-  return 0;
+int virtio_dev_init(struct virtio_dev *d, const struct virtio_loc *loc,
+                    uint64_t feats) {
+  memset(d, 0, sizeof(*d));
+  d->trans = loc->trans;
+  d->base = loc->base;
+  d->priv = loc->priv;
+  return d->trans->dev_init(d, feats);
 }
 
 int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
                       uint16_t qsize) {
-  hal_write32(d->base + VMM_QSEL, idx);
-  if (hal_read32(d->base + VMM_QNUMMAX) < qsize)
-    return MOOSK_EIO;
+  return d->trans->queue_init(d, idx, q, qsize);
+}
 
-  q->dev = d;
-  q->size = qsize;
-  q->last_used = 0;
-  q->desc = mm_alloc(qsize * sizeof(*q->desc), 4096);
-  q->avail = mm_alloc(4 + 2 * qsize + 2, 4096);
-  q->used = mm_alloc(4 + 8 * qsize + 2, 4096);
-  if (!q->desc || !q->avail || !q->used)
-    return MOOSK_EIO;
-  memset((void *)q->desc, 0, qsize * sizeof(*q->desc));
-  memset((void *)q->avail, 0, 4 + 2 * qsize + 2);
-  memset((void *)q->used, 0, 4 + 8 * qsize + 2);
+void virtio_notify(const struct virtqueue *q) { q->dev->trans->notify(q); }
 
-  hal_write32(d->base + VMM_QNUM, qsize);
-  hal_write32(d->base + VMM_QDESC, (uint32_t)(uintptr_t)q->desc);
-  hal_write32(d->base + VMM_QDESC + 4, 0);
-  hal_write32(d->base + VMM_QAVAIL, (uint32_t)(uintptr_t)q->avail);
-  hal_write32(d->base + VMM_QAVAIL + 4, 0);
-  hal_write32(d->base + VMM_QUSED, (uint32_t)(uintptr_t)q->used);
-  hal_write32(d->base + VMM_QUSED + 4, 0);
-  hal_write32(d->base + VMM_QREADY, 1);
-  hal_write32(d->base + VMM_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
-                                        VIRTIO_S_FEATURES_OK |
-                                        VIRTIO_S_DRIVER_OK);
-  return 0;
+void virtio_config_read(const struct virtio_dev *d, unsigned off, void *buf,
+                        unsigned len) {
+  d->trans->config_read(d, off, buf, len);
 }
 
 int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
@@ -141,11 +59,11 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   q->avail->ring[q->avail->idx % q->size] = 0;
   q->avail->idx++;
   hal_fence_i();
-  hal_write32(q->dev->base + VMM_QNOTIFY, 0);
+  virtio_notify(q);
   pr_dbg("virtio: notify req=%u\n", req_len);
 
   /* completion: sleep on the virtio irq (any task context, incl. task
-   * trap handlers, may sleep); boot ctx wfis (no scheduler yet) */
+   * trap handlers, may sleep); boot ctx idles (no scheduler yet) */
   if (sched_started()) {
     hal_irq_disable();
     while (q->used->idx == q->last_used)
@@ -167,9 +85,8 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
 static struct virtio_dev *irq_dev;
 
 static void virtio_isr(void) {
-  if (irq_dev)
-    hal_write32(irq_dev->base + VMM_INTACK, 1); /* queue interrupt */
-  sched_wake_all(&vq_wq);
+  if (irq_dev && irq_dev->trans->int_ack(irq_dev, 1))
+    sched_wake_all(&vq_wq);
 }
 
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
@@ -178,3 +95,13 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
   mach_irq_enable(irq);
   return 0;
 }
+
+/* ---- shell ---- */
+static int cmd_virtio(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  virtio_mmio_dump();
+  virtio_pci_dump();
+  return 0;
+}
+SHELL_CMD("virtio", "list virtio devices", cmd_virtio);

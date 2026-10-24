@@ -49,8 +49,8 @@ struct task {
   enum tstate state;
   struct waitq exit_wq; /* parent blocked in sched_wait_task */
   int exit_code;
-  bool hold;    /* reaper keeps the struct until it is waited on */
-  bool exited;  /* ran task_die; exit_wq has been kicked */
+  bool hold;            /* reaper keeps the struct until it is waited on */
+  bool exited;          /* ran task_die; exit_wq has been kicked */
   struct waitq *wq;     /* set while T_WAIT */
   struct task *next;    /* ready / wq / sleeper / dead list link */
   struct task *allnext; /* all-tasks list link */
@@ -242,8 +242,7 @@ static void user_trampoline(void *arg) {
 }
 
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
-                              uintptr_t usp, int argc, char **argv,
-                              bool wait) {
+                              uintptr_t usp, int argc, char **argv, bool wait) {
   struct task *t = task_new(name);
   if (!t)
     return NULL;

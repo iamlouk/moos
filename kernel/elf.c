@@ -17,6 +17,8 @@
 
 #if defined(__riscv)
 #define ELF_MACHINE 243 /* EM_RISCV */
+#elif defined(__x86_64__)
+#define ELF_MACHINE 62 /* EM_X86_64 */
 #else
 #define ELF_MACHINE 183 /* EM_AARCH64 */
 #endif

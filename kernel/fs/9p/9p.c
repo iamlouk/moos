@@ -63,8 +63,6 @@ enum {
 #define P9_STATS_MODE 0x001u
 #define P9_STATS_SIZE 0x200u
 
-#define VMM_CONFIG 0x100
-
 static struct virtio_dev dev;
 static struct virtqueue vq;
 static bool mounted;
@@ -572,8 +570,7 @@ static int p9_mount(void) {
     pr_err("mount: no virtio-9p device\n");
     return MOOSK_ENODEV;
   }
-  if (virtio_dev_init(&dev, loc.base,
-                      VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
+  if (virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
     return MOOSK_ENODEV;
   }
@@ -586,12 +583,16 @@ static int p9_mount(void) {
     return MOOSK_ENODEV;
   }
 
-  /* mount tag from config space */
-  uint32_t tl = hal_read16(loc.base + VMM_CONFIG);
+  /* mount tag from config space: u16 length, then the bytes */
+  uint8_t taglen[2];
+  virtio_config_read(&dev, 0, taglen, sizeof(taglen));
+  uint32_t tl = (uint32_t)taglen[0] | ((uint32_t)taglen[1] << 8);
   if (tl > sizeof(mount_tag) - 1)
     tl = sizeof(mount_tag) - 1;
+  char tag[64];
+  virtio_config_read(&dev, 2, tag, tl);
   for (uint32_t i = 0; i < tl; i++)
-    mount_tag[i] = (char)hal_read8(loc.base + VMM_CONFIG + 2 + i);
+    mount_tag[i] = tag[i];
   mount_tag[tl] = 0;
 
   p9_lock();

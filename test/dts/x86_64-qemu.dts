@@ -1,0 +1,42 @@
+// moosk boot dtb for qemu-system-x86_64 -machine pc.
+// Passed via fw_cfg (opt/moos-dtb) — x86 machines have no -dtb.
+// LAPIC (0xfee00000), IOAPIC (0xfec00000) and the fw_cfg ports are
+// arch constants in mach.c/fwcfg.c; this dtb carries what the generic
+// platform code probes: memory, uart (port I/O 0x3f8, irq 4), cpus.
+/dts-v1/;
+
+/ {
+    model = "moos,pc";
+    compatible = "moos,moosk";
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    chosen {
+        moos,default-mount = "share";
+        stdout-path = "/uart@3f8";
+    };
+
+    memory@0 {
+        device_type = "memory";
+        reg = <0x0 0x0 0x0 0x8000000>;
+    };
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        cpu@0 {
+            device_type = "cpu";
+            compatible = "x86";
+            reg = <0x0 0x0>;
+            status = "okay";
+        };
+    };
+
+    uart: uart@3f8 {
+        compatible = "ns16550a-pio";
+        clock-frequency = <1843200>;
+        reg = <0x0 0x3f8 0x0 0x8>;
+        interrupts = <4>;
+    };
+};

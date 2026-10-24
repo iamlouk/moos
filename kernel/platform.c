@@ -1,7 +1,11 @@
 #include <stdint.h>
 
 #include "drivers/uart/ns16550a/ns16550a.h"
+#if defined(__x86_64__)
+#include "drivers/uart/ns16550a_pio/ns16550a_pio.h"
+#endif
 #include "drivers/uart/pl011/pl011.h"
+#include "drivers/virtio/virtio.h"
 #include "mach.h"
 #include "platform.h"
 #include "printk.h"
@@ -21,11 +25,21 @@ unsigned platform_nvirtio = 0;
 const char *platform_model = "unknown";
 
 static void probe_uart(const struct dtb_node *root) {
-  const struct dtb_node *n = dtb_find_compatible(root, "ns16550a");
+  const struct dtb_node *n = NULL;
   const struct uart_ops *ops = NULL;
-  if (n) {
-    ops = &ns16550a_uart_ops;
-  } else {
+#if defined(__x86_64__)
+  if (!ops) { /* x86 pc: port I/O at reg[0] */
+    n = dtb_find_compatible(root, "ns16550a-pio");
+    if (n)
+      ops = &ns16550a_pio_uart_ops;
+  }
+#endif
+  if (!ops) {
+    n = dtb_find_compatible(root, "ns16550a");
+    if (n)
+      ops = &ns16550a_uart_ops;
+  }
+  if (!ops) {
     n = dtb_find_compatible(root, "arm,pl011");
     if (n)
       ops = &pl011_uart_ops;
@@ -80,7 +94,8 @@ void platform_init(const struct dtb_node *root) {
       platform_ncpus = n;
   }
 
-  platform_nvirtio = dtb_count_compatible(root, "virtio,mmio");
+  platform_nvirtio =
+      dtb_count_compatible(root, "virtio,mmio") + virtio_pci_count();
 
   probe_uart(root);
 }

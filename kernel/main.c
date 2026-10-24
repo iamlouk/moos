@@ -58,7 +58,7 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
   printk("moosk: timebase: %u Hz\n", mach_timer_freq());
   printk("moosk: uart: %s @ 0x%lx (irq %u)\n", console_name(),
          platform_uart_base, platform_uart_irq);
-  printk("moosk: virtio-mmio devices: %u\n", platform_nvirtio);
+  printk("moosk: virtio devices: %u\n", platform_nvirtio);
   printk("moosk: mem: %lu free pages\n", mm_free_pages());
 
   trap_irq_register(platform_uart_irq, console_rx_isr);

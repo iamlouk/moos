@@ -23,6 +23,8 @@ void earlycon_init(const struct dtb_node *root) {
 #elif defined(__aarch64__)
   if (!strcmp(name, "semihosting"))
     enabled = true;
+#else
+  (void)name; /* no arch earlycon (x86_64): property never matches */
 #endif
 }
 

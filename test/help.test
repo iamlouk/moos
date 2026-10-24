@@ -1,6 +1,7 @@
 # help lists all registered commands (order is link-order dependent).
 # RUN: printf 'help\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'help\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
+# RUN: printf 'help\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
 # CHECK-DAG: hello: print hello world
 # CHECK-DAG: uptime: seconds since boot
 # CHECK-DAG: help: list commands
@@ -13,5 +14,5 @@
 # CHECK-DAG: run: run a user ELF in the foreground (run <path> [args...])
 # CHECK-DAG: cd: change directory
 # CHECK-DAG: pwd: print working directory
-# CHECK-DAG: virtio: list virtio-mmio slots
+# CHECK-DAG: virtio: list virtio devices
 # CHECK-DAG: debug: show or set debug logs (debug [on|off])

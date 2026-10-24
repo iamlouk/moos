@@ -16,6 +16,10 @@
 # RUN: printf 'run /bin/rv64/snake\n\033[A\n\n\n\n\n\n\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} --check-prefixes=I %s
 # RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
 # RUN: printf 'run /bin/rv64/snake auto\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} --check-prefixes=A %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/x86_64/snake\n\033[A\n\n\n\n\n\n\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} --check-prefixes=I %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/x86_64/snake auto\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} --check-prefixes=A %s
 # I: run: '{{[^']+}}/snake' started
 # I: GAME OVER - score: {{[0-9]+}}
 # I: moosk: bye

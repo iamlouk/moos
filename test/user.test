@@ -4,6 +4,8 @@
 # exit), the per-task fd table + cwd, and the mmap-backed userspace
 # malloc. Outputs are DAGs: user tasks run concurrently with the shell.
 # RUN: printf 'run /bin/rv64/tests hello\ncat hello.txt\nrun /bin/rv64/tests cat hello.txt\nrun /bin/rv64/tests stat hello.txt\nrun /bin/rv64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/rv64/tests pwd\nrun /bin/rv64/tests mm\nrun /bin/rv64/tests poll\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests hello\ncat hello.txt\nrun /bin/x86_64/tests cat hello.txt\nrun /bin/x86_64/tests stat hello.txt\nrun /bin/x86_64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/x86_64/tests pwd\nrun /bin/x86_64/tests mm\nrun /bin/x86_64/tests poll\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK-DAG: run: '{{[^']+}}/tests' started
 # CHECK-DAG: Hello from user!
 # CHECK-DAG: moosk 9p works
