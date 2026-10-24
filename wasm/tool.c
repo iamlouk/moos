@@ -212,6 +212,8 @@ static void host_imports_new(const wasm_module *m, wasm_host_imports *hi)
 	uint32_t ng = m->nimp_globals ? m->nimp_globals : 1;
 
 	memset(hi, 0, sizeof(*hi));
+	/* spectest host memory: 1 page (spec-interpreter default) */
+	hi->mem_min_pages = 1;
 	hi->fns = calloc(nf, sizeof(wasm_hostfn));
 	hi->ctxs = calloc(nf, sizeof(void *));
 	hi->gvals = calloc(ng, sizeof(wasm_val));

@@ -179,14 +179,20 @@ static int global_import_by_idx(const wasm_module *m, uint32_t idx,
 
 /* ------------------------------------------------------------ const exprs */
 
+/* Validate a constant expression (global init / elem+data offset).
+ * Extended-const arithmetic (i32/i64 add/sub/mul) is allowed; the
+ * expression must produce exactly one value of type `want`.
+ * glimit bounds the global.get index space: imported + already
+ * declared globals for global inits, all globals for elem/data. */
 static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
-			    uint8_t want, char *err, size_t errsz)
+			    uint8_t want, uint32_t glimit, char *err,
+			    size_t errsz)
 {
 	wcur c = { p, p + len };
-	uint8_t got = VALUNKNOWN;
-	int done = 0;
+	uint8_t stack[16];
+	int depth = 0;
 
-	while (!done) {
+	for (;;) {
 		uint8_t op;
 		if (c.p >= c.end) {
 			wmsg_set(err, errsz, "unexpected end");
@@ -194,18 +200,22 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
 		}
 		op = *c.p++;
 		switch (op) {
-		case WOP_I32_CONST: { /* i32.const */
+		case WOP_I32_CONST: {
 			int32_t x;
 			if (w_s32(&c, &x))
 				return -1;
-			got = WT_I32;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = WT_I32;
 			break;
 		}
-		case WOP_I64_CONST: { /* i64.const */
+		case WOP_I64_CONST: {
 			int64_t x;
 			if (w_s64(&c, &x))
 				return -1;
-			got = WT_I64;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = WT_I64;
 			break;
 		}
 		case WOP_F32_CONST:
@@ -215,7 +225,9 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
 #endif
 			if (w_skip_bytes(&c, 4))
 				return -1;
-			got = WT_F32;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = WT_F32;
 			break;
 		case WOP_F64_CONST:
 #ifdef MOOSK_WASM_NOFP
@@ -224,55 +236,106 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
 #endif
 			if (w_skip_bytes(&c, 8))
 				return -1;
-			got = WT_F64;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = WT_F64;
 			break;
-		case WOP_GLOBAL_GET: { /* global.get: imported immutable only */
+		case WOP_GLOBAL_GET: {
+			/* immutable global (imported or module-defined) */
 			uint32_t idx;
-			const wimport *gi;
+			uint32_t nimp = nimp_globals(m);
 			if (w_u32(&c, &idx))
 				return -1;
-			if (global_import_by_idx(m, idx, &gi))
+			if (idx >= glimit)
 				return -1;
-			if (gi->mut) {
-				wmsg_set(err, errsz,
-					 "constant expression required");
-				return -1;
+			if (idx < nimp) {
+				const wimport *gi;
+				global_import_by_idx(m, idx, &gi);
+				if (gi->mut) {
+					wmsg_set(err, errsz,
+						 "constant expression "
+						 "required");
+					return -1;
+				}
+				if (depth == 16)
+					goto overflow;
+				stack[depth++] = gi->gt;
+			} else {
+				const wglobal *g =
+					&m->globals[idx - nimp];
+				if (g->mut) {
+					wmsg_set(err, errsz,
+						 "constant expression "
+						 "required");
+					return -1;
+				}
+				if (depth == 16)
+					goto overflow;
+				stack[depth++] = g->type;
 			}
-			got = gi->gt;
 			break;
 		}
-		case WOP_REF_NULL: { /* ref.null ht */
+		case WOP_REF_NULL: {
 			uint8_t ht;
 			if (c.p >= c.end || (!wt_is_ref(*c.p)))
 				return -1;
 			ht = *c.p++;
-			got = ht;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = ht;
 			break;
 		}
-		case WOP_REF_FUNC: { /* ref.func */
+		case WOP_REF_FUNC: {
 			uint32_t fi;
 			if (w_u32(&c, &fi) || fi >= w_total_funcs(m))
 				return -1;
-			got = WT_FUNCREF;
+			if (depth == 16)
+				goto overflow;
+			stack[depth++] = WT_FUNCREF;
 			break;
 		}
-		case WOP_END:
-			done = 1;
+		case WOP_I32_ADD:
+		case WOP_I32_SUB:
+		case WOP_I32_MUL:
+			if (depth < 2 || stack[depth - 1] != WT_I32 ||
+			    stack[depth - 2] != WT_I32) {
+				wmsg_set(err, errsz, "type mismatch");
+				return -1;
+			}
+			stack[depth - 2] = WT_I32;
+			depth--;
 			break;
+		case WOP_I64_ADD:
+		case WOP_I64_SUB:
+		case WOP_I64_MUL:
+			if (depth < 2 || stack[depth - 1] != WT_I64 ||
+			    stack[depth - 2] != WT_I64) {
+				wmsg_set(err, errsz, "type mismatch");
+				return -1;
+			}
+			stack[depth - 2] = WT_I64;
+			depth--;
+			break;
+		case WOP_END:
+			goto done;
 		default:
 			wmsg_set(err, errsz, "constant expression required");
 			return -1;
 		}
 	}
+done:
 	if (c.p != c.end) {
 		wmsg_set(err, errsz, "unexpected end");
 		return -1;
 	}
-	if (got != want) {
+	if (depth != 1 || stack[0] != want) {
 		wmsg_set(err, errsz, "type mismatch");
 		return -1;
 	}
 	return 0;
+overflow:
+	wmsg_set(err, errsz, "constant expression too deeply nested");
+	return -1;
 }
 
 /* ---------------------------------------------------------- instructions */
@@ -556,6 +619,22 @@ static int validate_insn(vst *v, wcur *c)
 		return 0;
 	}
 	/* ---------------------------------------------------------- variable */
+	case WOP_TABLE_GET:  /* table.get x */
+	case WOP_TABLE_SET: { /* table.set x */
+		uint32_t tbl;
+		uint8_t rt;
+		if (w_u32(c, &tbl) || tbl >= m->ntables)
+			VERR("unknown table");
+		rt = m->tables[tbl].reftype;
+		if (!wt_is_ref(rt))
+			VERR("type mismatch");
+		if (op == WOP_TABLE_SET)
+			POP1(rt);
+		POP1(WT_I32);
+		if (op == WOP_TABLE_GET)
+			push_val(v, rt);
+		return 0;
+	}
 	case WOP_LOCAL_GET: /* local.get */
 		if (w_u32(c, &u) || u >= v->nlocals)
 			VERR("unknown local");
@@ -1119,7 +1198,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 		}
 
 	/* table/memory limits */
-	for (i = 0; i < m->ntables; i++)
+	for (i = 0; i < m->ntables; i++) {
+		if (m->tables[i].reftype != WT_FUNCREF) {
+			wmsg_set(err, errsz,
+				 "unsupported table reference type");
+			goto bad;
+		}
 		if (m->tables[i].lim.has_max &&
 		    m->tables[i].lim.min > m->tables[i].lim.max) {
 			wmsg_set(err, errsz,
@@ -1127,6 +1211,13 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 				 "maximum");
 			goto bad;
 		}
+		if (m->tables[i].init &&
+		    check_const_expr(m, m->tables[i].init,
+				     m->tables[i].init_len,
+				     m->tables[i].reftype,
+				     nimp_g + m->nglobals, err, errsz))
+			goto bad;
+	}
 	for (i = 0; i < m->nmems; i++) {
 		if (m->mems[i].min > 65536u ||
 		    (m->mems[i].has_max && m->mems[i].max > 65536u)) {
@@ -1156,8 +1247,8 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 			wmsg_set(err, errsz, "malformed mutability");
 			goto bad;
 		}
-		if (check_const_expr(m, g->init, g->init_len, g->type, err,
-				     errsz))
+		if (check_const_expr(m, g->init, g->init_len, g->type,
+				     nimp_g + i, err, errsz))
 			goto bad;
 	}
 
@@ -1224,14 +1315,51 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 				goto bad;
 			}
 			if (check_const_expr(m, e->offset, e->offset_len,
-					     WT_I32, err, errsz))
+					     WT_I32, nimp_g + m->nglobals,
+					     err, errsz))
 				goto bad;
 		}
 		for (uint32_t j = 0; j < e->nfuncs; j++) {
-			if (e->funcs[j] != WELEM_FUNC_NULL &&
-			    e->funcs[j] >= w_total_funcs(m)) {
-				wmsg_set(err, errsz,
-					 "unknown function");
+			const welem_entry *en = &e->funcs[j];
+			switch (en->kind) {
+			case WEK_NULL:
+				break;
+			case WEK_FUNC:
+				if (en->idx >= w_total_funcs(m)) {
+					wmsg_set(err, errsz,
+						 "unknown function");
+					goto bad;
+				}
+				break;
+			case WEK_GLOBAL: {
+				uint32_t nimp = nimp_globals(m);
+				if (en->idx >= nimp + m->nglobals) {
+					wmsg_set(err, errsz,
+						 "unknown global");
+					goto bad;
+				}
+				if (en->idx < nimp) {
+					const wimport *gi;
+					global_import_by_idx(m, en->idx,
+							      &gi);
+					if (gi->mut ||
+					    gi->gt != WT_FUNCREF) {
+						wmsg_set(err, errsz,
+							 "type mismatch");
+						goto bad;
+					}
+				} else if (m->globals[en->idx - nimp]
+						   .mut ||
+					   m->globals[en->idx - nimp].type !=
+						   WT_FUNCREF) {
+					wmsg_set(err, errsz,
+						 "type mismatch");
+					goto bad;
+				}
+				break;
+			}
+			default:
+				wmsg_set(err, errsz, "type mismatch");
 				goto bad;
 			}
 		}
@@ -1246,7 +1374,8 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 				goto bad;
 			}
 			if (check_const_expr(m, d->offset, d->offset_len,
-					     WT_I32, err, errsz))
+					     WT_I32, nimp_g + m->nglobals,
+					     err, errsz))
 				goto bad;
 		}
 	}

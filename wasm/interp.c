@@ -398,6 +398,43 @@ static double w_neard(double x)
 	}
 #endif
 #ifdef MOOSK_WASM_NOFP
+#define F32SIGNH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
+/* sign-bit-only unops (abs/neg): no NaN canonicalization — the
+ * payload (and for neg the sign) must be preserved bit-exactly */
+#define F32SIGNH(nm, expr)                                                    \
+	HANDLER(nm)                                                            \
+	{                                                                      \
+		float a = f32_of(t->sp[-1]);                                   \
+		(void)pc;                                                       \
+		t->sp[-1] = f32_bits(expr);                                   \
+		NEXT;                                                           \
+	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F32SIGNH2(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
+#define F32SIGNH2(nm, expr)                                                   \
+	HANDLER(nm)                                                            \
+	{                                                                      \
+		float b = f32_of(t->sp[-1]), a = f32_of(t->sp[-2]);            \
+		(void)pc;                                                       \
+		t->sp--;                                                        \
+		t->sp[-1] = f32_bits(expr);                                   \
+		NEXT;                                                           \
+	}
+#endif
+#ifdef MOOSK_WASM_NOFP
 #define F32CMPH(nm, expr) \
 	HANDLER(nm)\
 	{\
@@ -447,6 +484,42 @@ static double w_neard(double x)
 		double a = f64_of(t->sp[-1]);                                   \
 		(void)pc;                                                       \
 		t->sp[-1] = f64_bits(f64_canon(expr));                         \
+		NEXT;                                                           \
+	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F64SIGNH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
+/* sign-bit-only unops (abs/neg): no NaN canonicalization */
+#define F64SIGNH(nm, expr)                                                    \
+	HANDLER(nm)                                                            \
+	{                                                                      \
+		double a = f64_of(t->sp[-1]);                                   \
+		(void)pc;                                                       \
+		t->sp[-1] = f64_bits(expr);                                   \
+		NEXT;                                                           \
+	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F64SIGNH2(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
+#define F64SIGNH2(nm, expr)                                                   \
+	HANDLER(nm)                                                            \
+	{                                                                      \
+		double b = f64_of(t->sp[-1]), a = f64_of(t->sp[-2]);            \
+		(void)pc;                                                       \
+		t->sp--;                                                        \
+		t->sp[-1] = f64_bits(expr);                                   \
 		NEXT;                                                           \
 	}
 #endif
@@ -543,6 +616,23 @@ HANDLER(op_ref_is_null)
 	t->sp[-1] = t->sp[-1] == 0;
 	NEXT;
 }
+HANDLER(op_table_get)
+{
+	uint32_t idx = (uint32_t)*--t->sp;
+	if (idx >= t->inst->table_len)
+		TRAP(t, WTRAP_OOB_TABLE);
+	*t->sp++ = (uint64_t)(uintptr_t)t->inst->table[idx];
+	NEXT;
+}
+HANDLER(op_table_set)
+{
+	uint64_t val = *--t->sp;
+	uint32_t idx = (uint32_t)*--t->sp;
+	if (idx >= t->inst->table_len)
+		TRAP(t, WTRAP_OOB_TABLE);
+	t->inst->table[idx] = (wcallobj *)(uintptr_t)val;
+	NEXT;
+}
 HANDLER(op_ref_func)
 {
 	(void)pc;
@@ -601,6 +691,14 @@ HANDLER(op_br_table)
 HANDLER(op_br_ret)
 {
 	(void)pc;
+	GO(t, (const wslot *)pc->aux);
+}
+/* br_if to function level: pop the condition; when taken the values
+ * stay (op_ret reads the top n) */
+HANDLER(op_br_if_ret)
+{
+	if (!*--t->sp)
+		NEXT;
 	GO(t, (const wslot *)pc->aux);
 }
 
@@ -1005,8 +1103,8 @@ I64BINH(op_i64_shr_u, a >> (b & 63))
 I64BINH(op_i64_rotl, (a << (b & 63)) | (a >> ((64 - b) & 63)))
 I64BINH(op_i64_rotr, (a >> (b & 63)) | (a << ((64 - b) & 63)))
 
-F32UNH(op_f32_abs, __builtin_fabsf(a))
-F32UNH(op_f32_neg, -a)
+F32SIGNH(op_f32_abs, __builtin_fabsf(a))
+F32SIGNH(op_f32_neg, -a)
 F32UNH(op_f32_ceil, __builtin_ceilf(a))
 F32UNH(op_f32_floor, __builtin_floorf(a))
 F32UNH(op_f32_trunc, __builtin_truncf(a))
@@ -1018,9 +1116,9 @@ F32BINH(op_f32_mul, a * b)
 F32BINH(op_f32_div, a / b)
 F32BINH(op_f32_min, w_minf(a, b))
 F32BINH(op_f32_max, w_maxf(a, b))
-F32BINH(op_f32_copysign, __builtin_copysignf(a, b))
-F64UNH(op_f64_abs, __builtin_fabs(a))
-F64UNH(op_f64_neg, -a)
+F32SIGNH2(op_f32_copysign, __builtin_copysignf(a, b))
+F64SIGNH(op_f64_abs, __builtin_fabs(a))
+F64SIGNH(op_f64_neg, -a)
 F64UNH(op_f64_ceil, __builtin_ceil(a))
 F64UNH(op_f64_floor, __builtin_floor(a))
 F64UNH(op_f64_trunc, __builtin_trunc(a))
@@ -1032,7 +1130,7 @@ F64BINH(op_f64_mul, a * b)
 F64BINH(op_f64_div, a / b)
 F64BINH(op_f64_min, w_mind(a, b))
 F64BINH(op_f64_max, w_maxd(a, b))
-F64BINH(op_f64_copysign, __builtin_copysign(a, b))
+F64SIGNH2(op_f64_copysign, __builtin_copysign(a, b))
 
 HANDLER(op_i32_wrap_i64)
 {
@@ -1045,7 +1143,9 @@ HANDLER(op_i32_trunc_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x < -2147483648.0f || x >= 2147483648.0f)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x < -2147483648.0f || x >= 2147483648.0f)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint32_t)(int32_t)x;
 	NEXT;
@@ -1059,7 +1159,9 @@ HANDLER(op_i32_trunc_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x <= -1.0f || x >= 4294967296.0f)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x <= -1.0f || x >= 4294967296.0f)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint32_t)x;
 	NEXT;
@@ -1073,7 +1175,9 @@ HANDLER(op_i32_trunc_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x < -2147483648.0 || x >= 2147483648.0)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x < -2147483648.0 || x >= 2147483648.0)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint32_t)(int32_t)x;
 	NEXT;
@@ -1087,7 +1191,9 @@ HANDLER(op_i32_trunc_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x <= -1.0 || x >= 4294967296.0)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x <= -1.0 || x >= 4294967296.0)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint32_t)x;
 	NEXT;
@@ -1113,7 +1219,9 @@ HANDLER(op_i64_trunc_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x < -9223372036854775808.0f || x >= 9223372036854775808.0f)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x < -9223372036854775808.0f || x >= 9223372036854775808.0f)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
@@ -1127,7 +1235,9 @@ HANDLER(op_i64_trunc_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x <= -1.0f || x >= 18446744073709551616.0f)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x <= -1.0f || x >= 18446744073709551616.0f)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	if (x >= 9223372036854775808.0f)
 		x -= 9223372036854775808.0f,
@@ -1145,7 +1255,9 @@ HANDLER(op_i64_trunc_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x < -9223372036854775808.0 || x >= 9223372036854775808.0)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x < -9223372036854775808.0 || x >= 9223372036854775808.0)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
@@ -1159,7 +1271,9 @@ HANDLER(op_i64_trunc_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
 	(void)pc;
-	if (x != x || x <= -1.0 || x >= 18446744073709551616.0)
+	if (x != x)
+		TRAP(t, WTRAP_BAD_CONV);
+	if (x <= -1.0 || x >= 18446744073709551616.0)
 		TRAP(t, WTRAP_INT_OVERFLOW);
 	if (x >= 9223372036854775808.0) {
 		x -= 9223372036854775808.0;
@@ -1434,7 +1548,11 @@ typedef struct {
 	uint32_t abs_height; /* same, but relative to t->fb (locals base):
 			      * what runtime branch slots store */
 	uint32_t parity;     /* block params */
-	uint32_t arity;      /* loop: params; block/if/func: results */
+	uint32_t arity;      /* loop: params; block/if/func: results
+			      * (branch arity) */
+	uint32_t end_arity;  /* results: fallthrough height at block end
+			      * (loops carry params around, but END with
+			      * their results) */
 	uint32_t entry_slot; /* loop body start */
 	uint32_t brs;	      /* pending op_br/op_br_if slots (idx+1), via slot->c */
 	uint32_t tbrs;	      /* pending br_table targets (idx+1), via tlink */
@@ -1545,9 +1663,11 @@ static int set_br_target(cstate *cs, cblk *b, wslot *s, wtarget *tgt)
 	}
 	if (b->kind == CB_FUNC) {
 		/* jump to the function's final op_ret slot; the values
-		 * stay where they are (op_ret reads the top n) */
+		 * stay where they are (op_ret reads the top n). br_if
+		 * keeps its own handler (condition pop) */
 		if (s) {
-			s->fn = op_br_ret;
+			s->fn = s->fn == op_br_if ? op_br_if_ret :
+						   op_br_ret;
 			s->aux = &cs->slots[cs->func_end];
 			s->a = 0;
 			s->b = 0;
@@ -1596,7 +1716,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 	cs->nblk = 1;
 	cs->blk[0] = (cblk){ .kind = CB_FUNC, .height = 0,
 			    .abs_height = 0, .parity = 0,
-			    .arity = nresults, .brs = 0, .tbrs = 0 };
+			    .end_arity = nresults, .arity = nresults, .brs = 0, .tbrs = 0 };
 
 	if (w_u32(&lc, &nloc)) {
 		cserr(cs, "unexpected end");
@@ -1724,6 +1844,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 				.abs_height = cs->lo + cs->h - np,
 				.parity = np,
 				.arity = op == WOP_LOOP ? np : nr,
+				.end_arity = nr,
 				.entry_slot = cs->ns,
 				.brs = 0,
 				.tbrs = 0
@@ -1749,6 +1870,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 				.abs_height = cs->lo + cs->h - np,
 				.parity = np,
 				.arity = nr,
+				.end_arity = nr,
 				.brs = 0,
 				.tbrs = 0,
 				.if_slot = s,
@@ -1807,7 +1929,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 					link = cs->tlink[k];
 				}
 			}
-			cs->h = b.height + b.arity;
+			cs->h = b.height + b.end_arity;
 			cs->live = 1;
 			if (cs->h > cs->maxh)
 				cs->maxh = cs->h;
@@ -2129,6 +2251,24 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
 		case WOP_REF_IS_NULL:
 			cemit(cs, op_ref_is_null, op);
 			break;
+		case WOP_TABLE_GET:
+		case WOP_TABLE_SET: {
+			uint32_t tbl;
+			if (w_u32(&c, &tbl)) {
+				cserr(cs, "unexpected end");
+				return -1;
+			}
+			cemit(cs, op == WOP_TABLE_GET ? op_table_get :
+					     op_table_set, op);
+			if (op == WOP_TABLE_GET) {
+				cs->h += 1;
+				if (cs->live && cs->h > cs->maxh)
+					cs->maxh = cs->h;
+			} else {
+				cs->h -= 2;
+			}
+			break;
+		}
 		case WOP_REF_FUNC: {
 			uint32_t fi;
 			wslot *s;
@@ -2336,6 +2476,8 @@ const char *wasm_trap_name(int trap)
 		return "out of bounds data access";
 	case WTRAP_ELEMOFF_OOB:
 		return "out of bounds table access";
+	case WTRAP_BAD_CONV:
+		return "invalid conversion to integer";
 	default:
 		return "engine error";
 	}
@@ -2355,12 +2497,31 @@ const wexport *wasm_module_find_export(const wasm_module *m, const char *name)
 }
 
 /* evaluate a validated const expr to a raw slot value */
+/* value type of global #gi (imports take the lowest indexes) */
+static uint8_t global_type_of(const wasm_module *m, uint32_t gi)
+{
+	uint32_t seen = 0;
+	for (uint32_t i = 0; i < m->nimports; i++) {
+		if (m->imports[i].kind != WK_GLOBAL)
+			continue;
+		if (seen == gi)
+			return m->imports[i].gt;
+		seen++;
+	}
+	return m->globals[gi - m->nimp_globals].type;
+}
+
+/* evaluate a constant expression (global init / elem+data offset);
+ * mirrors check_const_expr: consts, global.get of already-initialized
+ * immutable globals, ref.null/ref.func, extended-const i32/i64
+ * add/sub/mul. Produces exactly one value. */
 static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
 		      uint64_t *out, char *err, size_t errsz)
 {
 	wcur c = { p, p + len };
-	uint64_t v = 0;
-	int have = 0;
+	uint64_t stack[16];
+	uint8_t stype[16];
+	int depth = 0;
 
 	while (1) {
 		uint8_t op;
@@ -2375,79 +2536,125 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
 			int32_t x;
 			if (w_s32(&c, &x))
 				return -1;
-			v = (uint32_t)x;
-			have = 1;
+			stack[depth] = (uint32_t)x;
+			stype[depth] = WT_I32;
+			depth++;
 			break;
 		}
 		case WOP_I64_CONST: {
 			int64_t x;
 			if (w_s64(&c, &x))
 				return -1;
-			v = (uint64_t)x;
-			have = 1;
+			stack[depth] = (uint64_t)x;
+			stype[depth] = WT_I64;
+			depth++;
 			break;
 		}
 		case WOP_F32_CONST: {
 			if (c.p + 4 > c.end)
 				return -1;
-			v = ld32(c.p);
+			stack[depth] = ld32(c.p);
+			stype[depth] = WT_F32;
+			depth++;
 			c.p += 4;
-			have = 1;
 			break;
 		}
 		case WOP_F64_CONST: {
 			if (c.p + 8 > c.end)
 				return -1;
-			v = ld64(c.p);
+			stack[depth] = ld64(c.p);
+			stype[depth] = WT_F64;
+			depth++;
 			c.p += 8;
-			have = 1;
 			break;
 		}
 		case WOP_GLOBAL_GET: {
-			/* only imported globals are const-usable (validator
-			 * enforces); they are instantiated before this */
+			/* imported globals are initialized first; local
+			 * ones in declaration order — both are
+			 * instantiated before their first const use
+			 * (the validator enforces immutability) */
 			uint32_t gi;
-			if (w_u32(&c, &gi) || gi >= in->m->nimp_globals) {
+			if (w_u32(&c, &gi) || gi >= in->nglobals) {
 				if (err)
 					snprintf_mini(err, errsz,
-						      "unsupported global.get");
+						      "unknown global");
 				return -1;
 			}
-			v = in->globals[gi];
-			have = 1;
+			stack[depth] = in->globals[gi];
+			stype[depth] = global_type_of(in->m, gi);
+			depth++;
 			break;
 		}
 		case WOP_REF_NULL:
 			if (c.p >= c.end)
 				return -1;
 			c.p++;
-			v = 0;
-			have = 1;
+			stack[depth] = 0;
+			stype[depth] = WT_FUNCREF;
+			depth++;
 			break;
 		case WOP_REF_FUNC: {
 			uint32_t fi;
 			if (w_u32(&c, &fi) || fi >= w_total_funcs(in->m))
 				return -1;
-			v = (uint64_t)(uintptr_t)&in->cbs[fi];
-			have = 1;
+			stack[depth] = (uint64_t)(uintptr_t)&in->cbs[fi];
+			stype[depth] = WT_FUNCREF;
+			depth++;
+			break;
+		}
+		case WOP_I32_ADD:
+		case WOP_I32_SUB:
+		case WOP_I32_MUL: {
+			uint32_t a, b;
+			if (depth < 2)
+				goto bad;
+			b = (uint32_t)stack[depth - 1];
+			a = (uint32_t)stack[depth - 2];
+			depth--;
+			stack[depth - 1] =
+				op == WOP_I32_ADD ? (uint32_t)(a + b) :
+				op == WOP_I32_SUB ? (uint32_t)(a - b) :
+						    (uint32_t)(a * b);
+			break;
+		}
+		case WOP_I64_ADD:
+		case WOP_I64_SUB:
+		case WOP_I64_MUL: {
+			uint64_t a, b;
+			if (depth < 2)
+				goto bad;
+			b = stack[depth - 1];
+			a = stack[depth - 2];
+			depth--;
+			stack[depth - 1] =
+				op == WOP_I64_ADD ? a + b :
+				op == WOP_I64_SUB ? a - b : a * b;
 			break;
 		}
 		case WOP_END:
-			if (!have) {
+			if (depth != 1) {
 				if (err)
 					snprintf_mini(err, errsz,
-						      "empty constant");
+						      "bad constant");
 				return -1;
 			}
-			*out = v;
+			*out = stack[0];
 			return 0;
 		default:
+			goto bad;
+		}
+		if (depth > 16) {
 			if (err)
 				snprintf_mini(err, errsz,
-					      "constant expression required");
+					      "constant expression too "
+					      "deeply nested");
 			return -1;
 		}
 	}
+bad:
+	if (err)
+		snprintf_mini(err, errsz, "constant expression required");
+	return -1;
 }
 
 static void snprintf_mini(char *dst, size_t cap, const char *msg)
@@ -2605,14 +2812,16 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 		lim = &limdef;
 	}
 
-	/* imports: funcs and globals are instantiated; tables/memories
-	 * (host-shared) are not supported yet */
+	/* imports: funcs/globals are instantiated; memories become a
+	 * private instance memory with the declared limits (true host
+	 * shared memories need linking); tables are not supported */
 	for (i = 0; i < m->nimports; i++) {
 		if (m->imports[i].kind != WK_FUNC &&
-		    m->imports[i].kind != WK_GLOBAL) {
+		    m->imports[i].kind != WK_GLOBAL &&
+		    m->imports[i].kind != WK_MEMORY) {
 			snprintf_mini(err, errsz,
 				      "unsupported import kind "
-				      "(only func/global imports)");
+				      "(only func/global/memory imports)");
 			return NULL;
 		}
 	}
@@ -2668,6 +2877,10 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 			goto fail;
 		}
 		in->mem_pages = m->mems[0].min;
+		/* imported memory: host backing may be larger than the
+		 * declared minimum (spectest exports 1 page) */
+		if (m->nimp_mems && hi && hi->mem_min_pages > in->mem_pages)
+			in->mem_pages = hi->mem_min_pages;
 		in->mem = walloc_zero(al, (uint64_t)in->mem_pages * 65536);
 		if (!in->mem)
 			goto oom;
@@ -2744,6 +2957,21 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 	if (compile_funcs(in, err, errsz))
 		goto fail;
 
+	/* table inline initializer (function-references 0x40 form): the
+	 * same const expr initializes every element slot */
+	if (m->ntables && m->tables[0].init) {
+		for (i = 0; i < in->table_len; i++) {
+			uint64_t v;
+			if (eval_const(in, m->tables[0].init,
+				       m->tables[0].init_len, &v, ebuf,
+				       sizeof(ebuf))) {
+				snprintf_mini(err, errsz, ebuf);
+				goto fail;
+			}
+			in->table[i] = (wcallobj *)(uintptr_t)v;
+		}
+	}
+
 	/* element segments (active) */
 	for (i = 0; i < m->nelems; i++) {
 		const welem *e = &m->elems[i];
@@ -2760,10 +2988,24 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
 				      wasm_trap_name(WTRAP_ELEMOFF_OOB));
 			goto fail;
 		}
-		for (uint32_t j = 0; j < e->nfuncs; j++)
-			in->table[off + j] =
-				e->funcs[j] == WELEM_FUNC_NULL ?
-					NULL : &in->cbs[e->funcs[j]];
+		for (uint32_t j = 0; j < e->nfuncs; j++) {
+			const welem_entry *en = &e->funcs[j];
+			switch (en->kind) {
+			case WEK_NULL:
+				in->table[off + j] = NULL;
+				break;
+			case WEK_GLOBAL:
+				/* funcref-typed immutable global (the
+				 * validator checked); slot holds the
+				 * wcallobj pointer */
+				in->table[off + j] =
+					(wcallobj *)in->globals[en->idx];
+				break;
+			default:
+				in->table[off + j] = &in->cbs[en->idx];
+				break;
+			}
+		}
 	}
 
 	/* data segments (active) */

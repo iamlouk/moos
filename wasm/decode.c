@@ -192,7 +192,14 @@ static int next_sec(wcur *c, sec *s, int *last_id)
 		s->id = (uint8_t)id;
 		c->p += size;
 		if (id != 0) {
-			if (id <= (uint32_t)*last_id)
+			/* canonical order x2; DataCount (12) slots
+			 * between Elem (9) and Code (10) */
+			uint32_t ord = id == WSEC_DATACOUNT ?
+					WSEC_ELEM * 2 + 1 : id * 2;
+			uint32_t last = *last_id == WSEC_DATACOUNT ?
+					WSEC_ELEM * 2 + 1 :
+					(uint32_t)*last_id * 2;
+			if (ord <= last)
 				return -1; /* out of order / duplicate */
 			*last_id = (int)id;
 		}
@@ -254,6 +261,14 @@ static int scan_const_expr(wcur *b, const uint8_t **start, size_t *len)
 			if (w_u32(b, &u))
 				return -1;
 			break;
+		/* extended const expressions */
+		case WOP_I32_ADD:
+		case WOP_I32_SUB:
+		case WOP_I32_MUL:
+		case WOP_I64_ADD:
+		case WOP_I64_SUB:
+		case WOP_I64_MUL:
+			break;
 		default:
 			return -1; /* not a constant expression */
 		}
@@ -268,23 +283,27 @@ static int rd_elem_funcs(wasm_alloc *al, wcur *b, welem *e)
 {
 	if (rd_count(b, &e->nfuncs, 10000000))
 		return -1;
-	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(uint32_t));
+	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1,
+			   sizeof(welem_entry));
 	if (!e->funcs)
 		return -1;
-	for (uint32_t j = 0; j < e->nfuncs; j++)
-		if (w_u32(b, &e->funcs[j]))
+	for (uint32_t j = 0; j < e->nfuncs; j++) {
+		if (w_u32(b, &e->funcs[j].idx))
 			return -1;
+		e->funcs[j].kind = WEK_FUNC;
+	}
 	return 0;
 }
 
 /* expression-form element entries (flags bit 2): each entry is a const
- * expr; only ref.func x / ref.null t are supported (that is all the
- * funcref-table feature set can hold). ref.null -> WELEM_FUNC_NULL. */
+ * expr; ref.func x / ref.null t / global.get g (immutable funcref
+ * global, resolved at instantiation) are supported. */
 static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e)
 {
 	if (rd_count(b, &e->nfuncs, 10000000))
 		return -1;
-	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(uint32_t));
+	e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1,
+			   sizeof(welem_entry));
 	if (!e->funcs)
 		return -1;
 	for (uint32_t j = 0; j < e->nfuncs; j++) {
@@ -292,8 +311,9 @@ static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e)
 			return -1;
 		if (*b->p == WOP_REF_FUNC) {
 			b->p++;
-			if (w_u32(b, &e->funcs[j]))
+			if (w_u32(b, &e->funcs[j].idx))
 				return -1;
+			e->funcs[j].kind = WEK_FUNC;
 		} else if (*b->p == WOP_REF_NULL) {
 			uint8_t rt;
 			b->p++;
@@ -302,7 +322,12 @@ static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e)
 			rt = *b->p++;
 			if (rt != WT_FUNCREF && rt != WT_EXTERNREF)
 				return -1;
-			e->funcs[j] = WELEM_FUNC_NULL;
+			e->funcs[j].kind = WEK_NULL;
+		} else if (*b->p == WOP_GLOBAL_GET) {
+			b->p++;
+			if (w_u32(b, &e->funcs[j].idx))
+				return -1;
+			e->funcs[j].kind = WEK_GLOBAL;
 		} else {
 			return -1;
 		}
@@ -411,6 +436,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 				case WK_MEMORY:
 					if (w_limits(&b, &im->mem))
 						FAIL("unexpected end");
+					m->nimp_mems++;
 					break;
 				case WK_GLOBAL:
 					if (w_valtype(&b, &im->gt) ||
@@ -444,21 +470,56 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 			m->tables = ALLOC(al, m->ntables, *m->tables);
 			if (!m->tables)
 				FAIL("out of memory");
-			for (i = 0; i < m->ntables; i++)
-				if (w_valtype(&b, &m->tables[i].reftype) ||
-				    w_limits(&b, &m->tables[i].lim))
+			for (i = 0; i < m->ntables; i++) {
+				if (b.p >= b.end)
 					FAIL("unexpected end");
+				if (*b.p == WTAB_INIT) {
+					/* 0x40 0x00 rt limits expr: table
+					 * with inline initializer */
+					if (b.p + 1 >= b.end || b.p[1] != 0)
+						FAIL("unsupported table form");
+					b.p += 2;
+					if (w_valtype(&b,
+						      &m->tables[i].reftype) ||
+					    w_limits(&b, &m->tables[i].lim))
+						FAIL("unexpected end");
+					if (scan_const_expr(
+						    &b, &m->tables[i].init,
+						    &m->tables[i].init_len))
+						FAIL("illegal constant "
+						     "expression");
+				} else {
+					if (w_valtype(&b,
+						      &m->tables[i].reftype) ||
+					    w_limits(&b, &m->tables[i].lim))
+						FAIL("unexpected end");
+					m->tables[i].init = NULL;
+					m->tables[i].init_len = 0;
+				}
+			}
 			break;
-		case WSEC_MEMORY: /* memory */
-			if (rd_count(&b, &m->nmems, 1))
+		case WSEC_MEMORY: { /* memory: imported memories take the
+				    * lowest memidxes (imports precede this
+				    * section in the binary) */
+			uint32_t nlocal, k = 0;
+			if (rd_count(&b, &nlocal, 1))
+				FAIL("too many memories");
+			if (m->nimp_mems + nlocal > 1)
 				FAIL("multiple memories");
+			m->nmems = m->nimp_mems + nlocal;
 			m->mems = ALLOC(al, m->nmems, wlimits);
 			if (!m->mems)
 				FAIL("out of memory");
-			for (i = 0; i < m->nmems; i++)
-				if (w_limits(&b, &m->mems[i]))
+			for (i = 0; i < m->nimports; i++) {
+				const wimport *im = &m->imports[i];
+				if (im->kind == WK_MEMORY)
+					m->mems[k++] = im->mem;
+			}
+			for (i = 0; i < nlocal; i++)
+				if (w_limits(&b, &m->mems[k++]))
 					FAIL("unexpected end");
 			break;
+		}
 		case WSEC_GLOBAL: { /* global */
 			if (rd_count(&b, &m->nglobals, 1000000))
 				FAIL("too many globals");
@@ -632,11 +693,32 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
 	}
 
 	/* prepend imported-func typeidxs into func_types */
+	if (!m->func_types && m->nimp_funcs) {
+		/* no function section: imports only */
+		m->func_types = ALLOC(al, m->nimp_funcs, uint32_t);
+		if (!m->func_types)
+			FAIL("out of memory");
+	}
 	{
 		uint32_t k = 0;
 		for (i = 0; i < m->nimports; i++)
 			if (m->imports[i].kind == WK_FUNC)
 				m->func_types[k++] = m->imports[i].typeidx;
+	}
+	/* imported memory without a memory section: fold it in so the
+	 * memidx space and instantiation see it */
+	if (!m->mems && m->nimp_mems) {
+		if (m->nimp_mems > 1)
+			FAIL("multiple memories");
+		m->nmems = m->nimp_mems;
+		m->mems = ALLOC(al, m->nmems, wlimits);
+		if (!m->mems)
+			FAIL("out of memory");
+		for (i = 0; i < m->nimports; i++) {
+			const wimport *im = &m->imports[i];
+			if (im->kind == WK_MEMORY)
+				m->mems[0] = im->mem;
+		}
 	}
 	if (m->has_datacount && !m->datas && m->ndatas_checked != 0)
 		FAIL("data count and data section have inconsistent lengths");

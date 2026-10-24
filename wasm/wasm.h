@@ -165,6 +165,10 @@ enum wblocktype {
 	WFT_FUNC = 0x60, /* functype form byte */
 };
 
+/* table section entry marker: 0x40 0x00 rt limits expr = table with
+ * inline per-element initializer (function-references form) */
+enum { WTAB_INIT = 0x40 };
+
 enum wlimits_flag {
 	WLIMITS_HAS_MAX = 0x01,
 };
@@ -376,18 +380,22 @@ enum wfc {
 };
 
 
+/* element segment entry: funcidx, null, or global.get (immutable
+ * funcref global; resolved at instantiation) */
+enum { WEK_FUNC = 0, WEK_NULL, WEK_GLOBAL };
+typedef struct {
+	uint32_t idx;
+	uint8_t kind;
+} welem_entry;
+
 typedef struct {
 	int mode;
 	uint32_t tableidx;
 	const uint8_t *offset; /* raw const-expr (active) */
 	size_t offset_len;
-	uint32_t *funcs;   /* decoded entry list; WELEM_FUNC_NULL = null */
+	welem_entry *funcs;
 	uint32_t nfuncs;
 } welem;
-
-/* marker for a null table entry (expression-form elem segments);
- * not a valid function index */
-#define WELEM_FUNC_NULL UINT32_MAX
 
 enum { WDATA_ACTIVE = 0, WDATA_PASSIVE = 1 };
 
@@ -412,9 +420,17 @@ typedef struct wasm_module {
 	wimport *imports;
 	uint32_t nimp_funcs;   /* imports of kind func (lowest funcidx range) */
 	uint32_t nimp_globals; /* imports of kind global (lowest globalidx) */
+	uint32_t nimp_mems;    /* imports of kind memory (lowest memidx) */
 
 	uint32_t ntables;
-	struct { uint8_t reftype; wlimits lim; } *tables;
+	struct {
+		uint8_t reftype;
+		wlimits lim;
+		/* inline per-element initializer (function-references
+		 * table form 0x40 0x00 rt limits expr); NULL = none */
+		const uint8_t *init;
+		size_t init_len;
+	} *tables;
 
 	uint32_t nmems;
 	wlimits *mems;
@@ -466,6 +482,7 @@ enum {
 	WTRAP_EXHAUSTED_CALLS,  /* frame pool */
 	WTRAP_DATA_OOB,
 	WTRAP_ELEMOFF_OOB,
+	WTRAP_BAD_CONV, /* NaN into integer (trunc) */
 	WTRAP_INTERNAL, /* engine limitation (unsupported feature at runtime) */
 };
 const char *wasm_trap_name(int trap);
@@ -513,6 +530,11 @@ typedef struct wasm_host_imports {
 	/* initial values for imported globals, in import order; NULL or
 	 * zero-filled entries become 0 (the kernel has no host globals) */
 	const wasm_val *gvals; /* [nimp_globals] */
+	/* host memory backing an imported memory: an imported memory is
+	 * instantiated as a private allocation of at least this many
+	 * pages (the spectest host exports a 1-page memory; modules
+	 * may declare a smaller minimum); 0 = declared minimum only */
+	uint32_t mem_min_pages;
 } wasm_host_imports;
 
 wasm_instance *wasm_instance_new(const wasm_module *m,

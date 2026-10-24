@@ -123,7 +123,7 @@ envline:
 	@printf '%s|%s|%s|%s\n' '$(ARCH)' '$(QEMU)' '$(QEMUFLAGS)' '$(BUILD)/moos.dtb'
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
-test: build/testenv user
+test: wasm-tool build/testenv user
 	$(LLVM_BUILD)/bin/llvm-lit -q test/
 
 analyze:

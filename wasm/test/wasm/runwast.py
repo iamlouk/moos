@@ -92,6 +92,15 @@ def match_one(exp, got):
             if gt == "f64":
                 return (int(gp) & 0x7FFFFFFFFFFFFFFF) >= 0x7FF8000000000000
         return False
+    if et not in ("i32", "i64", "f32", "f64"):
+        # funcref/externref: only null vs non-null is observable (the
+        # tool reports both as "ref"); expected hostref numbers count
+        # as nonnull
+        if gt != "ref":
+            return False
+        if ev == "null":
+            return gp == "null"
+        return gp == "nonnull"
     if et != gt:
         return False
     if et == "i32":
@@ -100,7 +109,10 @@ def match_one(exp, got):
         return (int(ev) & 0xFFFFFFFFFFFFFFFF) == int(gp)
     if et in ("f32", "f64"):
         return int(ev) == int(gp)  # raw bit patterns, unsigned decimal
-    # funcref/externref: only null vs non-null is observable
+    # funcref/externref: only null vs non-null is observable (the tool
+    # reports both as "ref"); expected hostref numbers count as nonnull
+    if gt != "ref":
+        return False
     if ev == "null":
         return gp == "null"
     return gp == "nonnull"
