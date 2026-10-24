@@ -26,6 +26,16 @@ all: $(addprefix all-,$(TARGETS))
 all-%:
 	$(MAKE) CONFIG=$* build
 
+# guest applications (freestanding userspace ELFs)
+apps: $(addprefix apps-,$(TARGETS))
+
+apps-%:
+	$(MAKE) CONFIG=$* apps-build
+
+apps-build:
+	$(MAKE) -C apps CC='$(CC)' LD='$(LD)' ARCHFLAGS='$(ARCHFLAGS)' \
+	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)'
+
 build:
 	$(MAKE) -C kernel $(KERNELARGS)
 
@@ -80,4 +90,4 @@ clean:
 clean-all:
 	rm -rf $(CURDIR)/build
 
-.PHONY: all build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all
+.PHONY: all apps build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all
