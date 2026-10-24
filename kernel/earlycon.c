@@ -1,0 +1,32 @@
+#include <stdbool.h>
+
+#include "dtb.h"
+#include "earlycon.h"
+#include "util.h"
+
+/* arch backend, arch/$(ARCH)/earlycon.c */
+void arch_earlycon_puts(const char *s);
+
+static bool enabled;
+
+void earlycon_init(const struct dtb_node *root) {
+  const struct dtb_node *chosen = dtb_get_child(root, "chosen");
+  const struct dtb_prop *p =
+      chosen ? dtb_get_prop(chosen, "moos,earlycon") : NULL;
+  if (!p)
+    return;
+
+  const char *name = (const char *)p->val;
+#if defined(__riscv)
+  if (!strcmp(name, "sbi"))
+    enabled = true;
+#elif defined(__aarch64__)
+  if (!strcmp(name, "semihosting"))
+    enabled = true;
+#endif
+}
+
+void earlycon_puts(const char *s) {
+  if (enabled)
+    arch_earlycon_puts(s);
+}

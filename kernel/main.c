@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "dtb.h"
+#include "earlycon.h"
 #include "fs/9p/9p.h"
 #include "mach.h"
 #include "platform.h"
@@ -14,6 +15,8 @@
 void kmain(unsigned long cpu, unsigned long dtb_addr) {
   /* qemu hands cpu/hartid and a dtb pointer at entry. */
   const struct dtb_node *dtb = dtb_parse((const void *)dtb_addr);
+  earlycon_init(dtb);
+  earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
   platform_init(dtb);
   console_init(platform_uart_ops, platform_uart_base, platform_uart_clock);
   mach_init(); /* trap vectors + irq controller */

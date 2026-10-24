@@ -11,6 +11,7 @@ BUILD   ?= ../build
 ARCH    ?= rv64
 ARCHFLAGS    ?= --target=riscv64-unknown-elf
 LDARCHFLAGS  ?= -m elf64lriscv --no-relax
+MOOSK_DEBUG  ?= 0
 
 LTO    ?= thin
 
@@ -18,6 +19,7 @@ CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
            -flto=$(LTO) \
            -ffreestanding -fno-builtin -fno-stack-protector \
            -MMD -MP \
+           -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
            -Iarch/$(ARCH) -I. -Iinclude
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 

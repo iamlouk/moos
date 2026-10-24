@@ -166,6 +166,7 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   q->avail->idx++;
   hal_fence_i();
   hal_write32(q->dev->base + VMM_QNOTIFY, 0);
+  pr_dbg("virtio: notify req=%u\n", req_len);
 
   /* wait for completion: idle (wfi), wake on the virtio irq */
   while (q->used->idx == q->last_used)

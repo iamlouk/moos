@@ -19,21 +19,24 @@ include configs/$(CONFIG).mk
 KERNELARGS := CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
               ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
-              LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)'
+              LDARCHFLAGS='$(LDARCHFLAGS)' MOOSK_DEBUG='$(MOOSK_DEBUG)' \
+              BUILD='$(BUILD)'
 
 all: $(addprefix all-,$(TARGETS))
 
 all-%:
 	$(MAKE) CONFIG=$* build
 
-# guest applications (freestanding userspace ELFs)
-apps: $(addprefix apps-,$(TARGETS))
+# guest user-space: lib/moosk support library + user/ programs
+user: $(addprefix user-,$(TARGETS))
 
-apps-%:
-	$(MAKE) CONFIG=$* apps-build
+user-%:
+	$(MAKE) CONFIG=$* user-build
 
-apps-build:
-	$(MAKE) -C apps CC='$(CC)' LD='$(LD)' ARCHFLAGS='$(ARCHFLAGS)' \
+user-build:
+	$(MAKE) -C lib/moosk CC='$(CC)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
+	  BUILD='$(BUILD)'
+	$(MAKE) -C user CC='$(CC)' LD='$(LD)' ARCHFLAGS='$(ARCHFLAGS)' \
 	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)'
 
 build:
@@ -89,4 +92,4 @@ clean:
 clean-all:
 	rm -rf $(CURDIR)/build
 
-.PHONY: all apps build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all
+.PHONY: all user build dtb dtb-all run gdb lldb size disasm headers symbols test fmt clean clean-all

@@ -4,6 +4,14 @@
 #include "console.h"
 #include "hal.h"
 #include "printk.h"
+#include "shell.h"
+#include "util.h"
+
+#ifndef MOOSK_DEBUG
+#define MOOSK_DEBUG 0
+#endif
+
+bool moosk_debug = MOOSK_DEBUG;
 
 static void putnum(unsigned long long v, unsigned base, int upper, int width,
                    char pad) {
@@ -118,3 +126,13 @@ void panic(const char *fmt, ...) {
   for (;;)
     hal_idle();
 }
+
+static int cmd_debug(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "on"))
+    moosk_debug = true;
+  else if (argc > 1 && !strcmp(argv[1], "off"))
+    moosk_debug = false;
+  printk("debug: %s\n", moosk_debug ? "on" : "off");
+  return 0;
+}
+SHELL_CMD("debug", "show or set debug logs (debug [on|off])", cmd_debug);

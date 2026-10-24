@@ -141,6 +141,7 @@ static int p9_rpc(uint8_t type) {
     pr_err("9p: bad reply %u for T%u\n", rtype, type);
     return -1;
   }
+  pr_dbg("9p: T%u -> R%u size %u\n", type, rtype, rsize);
   return 0;
 }
 

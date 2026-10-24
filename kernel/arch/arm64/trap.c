@@ -7,6 +7,7 @@
 
 void trap_sync_dispatch(struct trapframe *tf) {
   uint64_t esr = hal_sysreg_read(ESR_EL1);
+  pr_dbg("trap: sync esr=%#lx elr=%p\n", esr, (void *)hal_sysreg_read(ELR_EL1));
   uint64_t elr = hal_sysreg_read(ELR_EL1);
   uint64_t far = hal_sysreg_read(FAR_EL1);
 
@@ -20,5 +21,6 @@ void trap_sync_dispatch(struct trapframe *tf) {
 
 void trap_irq_dispatch(struct trapframe *tf) {
   (void)tf;
+  pr_dbg("trap: irq\n");
   trap_irq_handle();
 }

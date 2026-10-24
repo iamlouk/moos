@@ -7,6 +7,8 @@
 
 void trap_dispatch(struct trapframe *tf) {
   unsigned long mcause = hal_csr_read(mcause);
+  pr_dbg("trap: mcause=%#lx epc=%p\n", mcause,
+         (void *)hal_csr_read(mepc));
 
   if (mcause & (1UL << 63)) { /* async */
     unsigned long cause = mcause & 0xff;
