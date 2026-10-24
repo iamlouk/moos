@@ -1,0 +1,603 @@
+/* wasm binary-format decoder (structural; wasm_module_validate does typing).
+ * Reference: wasm/wasmspec document/core/binary.
+ */
+#include "wasm.h"
+
+#include <string.h>
+
+wasm_alloc wasm_alloc_libc; /* zeroed = "libc"; the tool sets up real fns */
+
+/* freestanding msg formatting: literal text, optional single %s */
+static void wmsg(char *dst, size_t cap, const char *fmt, const char *s)
+{
+	size_t i = 0;
+	while (*fmt && i + 1 < cap) {
+		if (fmt[0] == '%' && fmt[1] == 's') {
+			const char *q = s;
+			while (*q && i + 1 < cap)
+				dst[i++] = *q++;
+			fmt += 2;
+		} else {
+			dst[i++] = *fmt++;
+		}
+	}
+	dst[i] = 0;
+}
+
+#define FAIL(msg)                                                             \
+	do {                                                                   \
+		if (err)                                                       \
+			wmsg(err, errsz, "%s", (msg));                          \
+		return NULL;                                                   \
+	} while (0)
+
+#define ALLOC(al, n, T) al_zero(al, (n) ? (size_t)(n) : 1, sizeof(T))
+#define ALLOC_RAW(al, n) al_alloc(al, (n) ? (size_t)(n) : 1)
+
+static void *al_alloc(wasm_alloc *al, size_t n)
+{
+	return al->alloc(al->ctx, n);
+}
+
+static void *al_zero(wasm_alloc *al, size_t n, size_t sz)
+{
+	void *p;
+	if (sz && n > (size_t)-1 / sz)
+		return NULL;
+	p = al->alloc(al->ctx, n * sz);
+	if (p)
+		memset(p, 0, n * sz);
+	return p;
+}
+
+/* ------------------------------------------------------------- LEB/cursor */
+
+int w_u32(wcur *c, uint32_t *out)
+{
+	uint32_t v = 0;
+	int shift = 0;
+	for (int i = 0; i < 5; i++) {
+		uint8_t b;
+		if (c->p >= c->end)
+			return -1;
+		b = *c->p++;
+		if (i == 4 && (b & 0xf0))
+			return -1; /* does not fit u32 */
+		v |= (uint32_t)(b & WOP_I64_DIV_S) << shift;
+		if (!(b & WOP_I64_DIV_U)) {
+			*out = v;
+			return 0;
+		}
+		shift += 7;
+	}
+	return -1;
+}
+
+int w_s32(wcur *c, int32_t *out)
+{
+	int32_t v = 0;
+	int shift = 0;
+	for (int i = 0; i < 5; i++) {
+		uint8_t b;
+		if (c->p >= c->end)
+			return -1;
+		b = *c->p++;
+		v |= (int32_t)(b & WOP_I64_DIV_S) << shift;
+		shift += 7;
+		if (!(b & WOP_I64_DIV_U)) {
+			if (i == 4 && (b & WOP_I32_ROTR)) /* sign extension overflows i32 */
+				return -1;
+			if (shift < 32 && (b & WOP_MEMORY_GROW))
+				v |= ~0u << shift;
+			*out = v;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int w_s64(wcur *c, int64_t *out)
+{
+	int64_t v = 0;
+	int shift = 0;
+	for (int i = 0; i < 10; i++) {
+		uint8_t b;
+		if (c->p >= c->end)
+			return -1;
+		b = *c->p++;
+		v |= (int64_t)(b & WOP_I64_DIV_S) << shift;
+		shift += 7;
+		if (!(b & WOP_I64_DIV_U)) {
+			if (i == 9 && (b & WOP_I64_MUL))
+				return -1;
+			if (shift < 64 && (b & WOP_MEMORY_GROW))
+				v |= ~(int64_t)0 << shift;
+			*out = v;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int w_skip_bytes(wcur *c, size_t n)
+{
+	if ((size_t)(c->end - c->p) < n)
+		return -1;
+	c->p += n;
+	return 0;
+}
+
+int w_name(wcur *c, wname *out)
+{
+	uint32_t n;
+	if (w_u32(c, &n) || (size_t)(c->end - c->p) < n)
+		return -1;
+	out->ptr = (const char *)c->p;
+	out->len = n;
+	c->p += n;
+	return 0;
+}
+
+int w_valtype(wcur *c, uint8_t *out)
+{
+	uint8_t t;
+	if (c->p >= c->end)
+		return -1;
+	t = *c->p;
+	if (!wt_is_num(t) && !wt_is_ref(t))
+		return -1;
+	c->p++;
+	*out = t;
+	return 0;
+}
+
+int w_limits(wcur *c, wlimits *out)
+{
+	uint8_t flag;
+	if (c->p >= c->end)
+		return -1;
+	flag = *c->p++;
+	if (w_u32(c, &out->min))
+		return -1;
+	if (flag & 1) {
+		if (w_u32(c, &out->max))
+			return -1;
+		if (out->max < out->min)
+			return -1;
+		out->has_max = 1;
+	} else {
+		out->max = 0;
+		out->has_max = 0;
+	}
+	return 0;
+}
+
+/* ---------------------------------------------------------------- sections */
+
+typedef struct {
+	wcur body;
+	uint8_t id;
+} sec;
+
+static int next_sec(wcur *c, sec *s, int *last_id)
+{
+	while (1) {
+		uint32_t size, id;
+		if (c->p >= c->end)
+			return 1; /* done */
+		id = *c->p++;
+		if (w_u32(c, &size) || (size_t)(c->end - c->p) < size)
+			return -1;
+		s->body.p = c->p;
+		s->body.end = c->p + size;
+		s->id = (uint8_t)id;
+		c->p += size;
+		if (id != 0) {
+			if (id <= (uint32_t)*last_id)
+				return -1; /* out of order / duplicate */
+			*last_id = (int)id;
+		}
+		return 0;
+	}
+}
+
+static int rd_count(wcur *c, uint32_t *n, uint32_t cap)
+{
+	if (w_u32(c, n) || *n > cap)
+		return -1;
+	return 0;
+}
+
+/* active offset expr: strictly i32.const end */
+static int rd_offset_expr(wcur *b, const uint8_t **off, size_t *off_len)
+{
+	int32_t iv;
+	*off = b->p;
+	if (b->p >= b->end || *b->p != WOP_I32_CONST)
+		return -1;
+	b->p++;
+	if (w_s32(b, &iv))
+		return -1;
+	if (b->p >= b->end || *b->p != WOP_END)
+		return -1;
+	b->p++;
+	*off_len = (size_t)(b->p - *off);
+	return 0;
+}
+
+wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
+				char *err, size_t errsz)
+{
+	wasm_module *m;
+	wcur c;
+	sec s;
+	int last_id = 0;
+	uint32_t i;
+
+	if (!al)
+		al = &wasm_alloc_libc;
+	if (!al->alloc || !al->free)
+		FAIL("no allocator");
+	if (len < 8)
+		FAIL("unexpected end");
+	if (memcmp(buf, "\0asm", 4) != 0)
+		FAIL("magic header not detected");
+	if (memcmp(buf + 4, "\1\0\0\0", 4) != 0)
+		FAIL("unknown binary version");
+
+	m = al_zero(al, 1, sizeof(*m));
+	if (!m)
+		FAIL("out of memory");
+	m->al = al;
+	m->bytes = al_alloc(al, len);
+	if (!m->bytes)
+		FAIL("out of memory");
+	m->len = len;
+	memcpy(m->bytes, buf, len);
+	c.p = m->bytes + 8;
+	c.end = m->bytes + len;
+
+	for (;;) {
+		int r = next_sec(&c, &s, &last_id);
+		if (r < 0)
+			FAIL("section size mismatch / junk after last section");
+		if (r > 0)
+			break;
+		wcur b = s.body;
+
+		switch (s.id) {
+		case WSEC_CUSTOM:
+			break;
+		case WSEC_TYPE: /* type */
+			if (rd_count(&b, &m->ntypes, 1000000))
+				FAIL("too many types");
+			m->types = ALLOC(al, m->ntypes, wfunctype);
+			if (!m->types)
+				FAIL("out of memory");
+			for (i = 0; i < m->ntypes; i++) {
+				wfunctype *ft = &m->types[i];
+				if (b.p >= b.end || *b.p++ != WOP_F32_GE)
+					FAIL("malformed functype");
+				if (rd_count(&b, &ft->nparams, 1000))
+					FAIL("too many parameters");
+				ft->params = al_alloc(al, ft->nparams ? ft->nparams : 1);
+				if (!ft->params)
+					FAIL("out of memory");
+				for (uint32_t j = 0; j < ft->nparams; j++)
+					if (w_valtype(&b, &ft->params[j]))
+						FAIL("unexpected end");
+				if (rd_count(&b, &ft->nresults, 1000))
+					FAIL("too many results");
+				ft->results = al_alloc(al, ft->nresults ? ft->nresults : 1);
+				if (!ft->results)
+					FAIL("out of memory");
+				for (uint32_t j = 0; j < ft->nresults; j++)
+					if (w_valtype(&b, &ft->results[j]))
+						FAIL("unexpected end");
+			}
+			break;
+		case WSEC_IMPORT: /* import */
+			if (rd_count(&b, &m->nimports, 100000))
+				FAIL("too many imports");
+			m->imports = ALLOC(al, m->nimports, wimport);
+			if (!m->imports)
+				FAIL("out of memory");
+			for (i = 0; i < m->nimports; i++) {
+				wimport *im = &m->imports[i];
+				if (w_name(&b, &im->mod) || w_name(&b, &im->field))
+					FAIL("unexpected end");
+				if (b.p >= b.end)
+					FAIL("unexpected end");
+				im->kind = *b.p++;
+				switch (im->kind) {
+				case WK_FUNC:
+					if (w_u32(&b, &im->typeidx))
+						FAIL("unexpected end");
+					m->nimp_funcs++;
+					break;
+				case WK_TABLE:
+					if (w_valtype(&b, &im->reftype) ||
+					    w_limits(&b, &im->table))
+						FAIL("unexpected end");
+					break;
+				case WK_MEMORY:
+					if (w_limits(&b, &im->mem))
+						FAIL("unexpected end");
+					break;
+				case WK_GLOBAL:
+					if (w_valtype(&b, &im->gt) ||
+					    b.p >= b.end)
+						FAIL("unexpected end");
+					im->mut = *b.p++;
+					break;
+				default:
+					FAIL("malformed import kind");
+				}
+			}
+			break;
+		case WSEC_FUNC: /* function */
+			if (rd_count(&b, &m->nfuncs, 1000000))
+				FAIL("too many functions");
+			m->funcs = ALLOC(al, m->nfuncs, wfunc);
+			if (!m->funcs)
+				FAIL("out of memory");
+			m->func_types = ALLOC(al, m->nimp_funcs + m->nfuncs,
+					      uint32_t);
+			if (!m->func_types)
+				FAIL("out of memory");
+			for (i = 0; i < m->nfuncs; i++)
+				if (w_u32(&b, &m->func_types[m->nimp_funcs + i]))
+					FAIL("unexpected end");
+			break;
+		case WSEC_TABLE: /* table */
+			if (rd_count(&b, &m->ntables, 100))
+				FAIL("too many tables");
+			m->tables = ALLOC(al, m->ntables, *m->tables);
+			if (!m->tables)
+				FAIL("out of memory");
+			for (i = 0; i < m->ntables; i++)
+				if (w_valtype(&b, &m->tables[i].reftype) ||
+				    w_limits(&b, &m->tables[i].lim))
+					FAIL("unexpected end");
+			break;
+		case WSEC_MEMORY: /* memory */
+			if (rd_count(&b, &m->nmems, 1))
+				FAIL("multiple memories");
+			m->mems = ALLOC(al, m->nmems, wlimits);
+			if (!m->mems)
+				FAIL("out of memory");
+			for (i = 0; i < m->nmems; i++)
+				if (w_limits(&b, &m->mems[i]))
+					FAIL("unexpected end");
+			break;
+		case WSEC_GLOBAL: { /* global */
+			if (rd_count(&b, &m->nglobals, 1000000))
+				FAIL("too many globals");
+			m->globals = ALLOC(al, m->nglobals, wglobal);
+			if (!m->globals)
+				FAIL("out of memory");
+			for (i = 0; i < m->nglobals; i++) {
+				wglobal *g = &m->globals[i];
+				if (w_valtype(&b, &g->type) || b.p >= b.end)
+					FAIL("unexpected end");
+				g->mut = *b.p++;
+				g->init = b.p;
+				uint32_t depth = 1;
+				while (depth > 0) {
+					uint8_t op;
+					int64_t iv;
+					uint32_t u;
+					if (b.p >= b.end)
+						FAIL("unexpected end");
+					op = *b.p++;
+					switch (op) {
+					case WOP_END:
+						depth--;
+						break;
+					case WOP_I32_CONST:
+						if (w_s32(&b, (int32_t *)&u))
+							FAIL("unexpected end");
+						break;
+					case WOP_I64_CONST:
+						if (w_s64(&b, &iv))
+							FAIL("unexpected end");
+						break;
+					case WOP_F32_CONST:
+						if (w_skip_bytes(&b, 4))
+							FAIL("unexpected end");
+						break;
+					case WOP_F64_CONST:
+						if (w_skip_bytes(&b, 8))
+							FAIL("unexpected end");
+						break;
+					case WOP_GLOBAL_GET: /* global.get */
+						if (w_u32(&b, &u))
+							FAIL("unexpected end");
+						break;
+					case WOP_REF_NULL: /* ref.null ht */
+						if (b.p >= b.end)
+							FAIL("unexpected end");
+						b.p++;
+						break;
+					case WOP_REF_FUNC: /* ref.func x */
+						if (w_u32(&b, &u))
+							FAIL("unexpected end");
+						break;
+					default:
+						FAIL("illegal opcode in constant expression");
+					}
+				}
+				g->init_len = (size_t)(b.p - g->init);
+			}
+			break;
+		}
+		case WSEC_EXPORT: /* export */
+			if (rd_count(&b, &m->nexports, 100000))
+				FAIL("too many exports");
+			m->exports = ALLOC(al, m->nexports, wexport);
+			if (!m->exports)
+				FAIL("out of memory");
+			for (i = 0; i < m->nexports; i++) {
+				wexport *e = &m->exports[i];
+				if (w_name(&b, &e->name) || b.p >= b.end)
+					FAIL("unexpected end");
+				e->kind = *b.p++;
+				if (w_u32(&b, &e->idx))
+					FAIL("unexpected end");
+			}
+			break;
+		case WSEC_START: /* start */
+			m->has_start = 1;
+			if (w_u32(&b, &m->start))
+				FAIL("unexpected end");
+			break;
+		case WSEC_ELEM: { /* element */
+			if (rd_count(&b, &m->nelems, 100000))
+				FAIL("too many element segments");
+			m->elems = ALLOC(al, m->nelems, welem);
+			if (!m->elems)
+				FAIL("out of memory");
+			for (i = 0; i < m->nelems; i++) {
+				welem *e = &m->elems[i];
+				uint32_t flags;
+				if (w_u32(&b, &flags) || flags > 3)
+					FAIL("unsupported element segment flags");
+				e->mode = flags == 1 ? WELEM_PASSIVE :
+					 flags == 3 ? WELEM_DECL :
+						      WELEM_ACTIVE;
+				e->tableidx = 0;
+				if (flags == 2 && w_u32(&b, &e->tableidx))
+					FAIL("unexpected end");
+				if (flags != 0) {
+					if (b.p >= b.end || *b.p++ != WELEMKIND_FUNCREF)
+						FAIL("unsupported elemkind");
+				} else if (rd_offset_expr(&b, &e->offset, &e->offset_len)) {
+					FAIL("illegal offset expression");
+				}
+				if (w_u32(&b, &e->nfuncs))
+					FAIL("unexpected end");
+				e->funcs = b.p;
+				for (uint32_t j = 0; j < e->nfuncs; j++) {
+					uint32_t fi;
+					if (w_u32(&b, &fi))
+						FAIL("unexpected end");
+				}
+			}
+			break;
+		}
+		case WSEC_CODE: { /* code */
+			if (!m->funcs)
+				FAIL("function and code section have inconsistent lengths");
+			uint32_t n;
+			if (w_u32(&b, &n) || n != m->nfuncs)
+				FAIL("function and code section have inconsistent lengths");
+			for (i = 0; i < m->nfuncs; i++) {
+				wfunc *f = &m->funcs[i];
+				uint32_t bsize;
+				if (w_u32(&b, &bsize) ||
+				    (size_t)(b.end - b.p) < bsize || bsize < 2)
+					FAIL("unexpected end");
+				const uint8_t *body = b.p;
+				b.p += bsize;
+				wcur fc = { body, body + bsize };
+				uint32_t nloc, total = 0;
+				f->locals = fc.p; /* includes the count LEB */
+				if (w_u32(&fc, &nloc))
+					FAIL("unexpected end");
+				for (uint32_t j = 0; j < nloc; j++) {
+					uint32_t cnt;
+					uint8_t vt;
+					if (w_u32(&fc, &cnt) || cnt > 100000)
+						FAIL("too many locals");
+					if (w_valtype(&fc, &vt))
+						FAIL("unexpected end");
+					total += cnt;
+					if (total > 100000)
+						FAIL("too many locals");
+				}
+				f->locals_len = (size_t)(fc.p - f->locals);
+				f->code = fc.p;
+				f->code_len = (size_t)(fc.end - fc.p);
+				if (f->code_len == 0)
+					FAIL("unexpected end");
+			}
+			break;
+		}
+		case WSEC_DATA: { /* data */
+			if (rd_count(&b, &m->ndatas, 100000))
+				FAIL("too many data segments");
+			if (m->has_datacount && m->ndatas != m->ndatas_checked)
+				FAIL("data count and data section have inconsistent lengths");
+			m->datas = ALLOC(al, m->ndatas, wdata);
+			if (!m->datas)
+				FAIL("out of memory");
+			for (i = 0; i < m->ndatas; i++) {
+				wdata *d = &m->datas[i];
+				uint32_t flags;
+				if (w_u32(&b, &flags) || flags > 2)
+					FAIL("unsupported data segment flags");
+				d->mode = flags == 1 ? WDATA_PASSIVE : WDATA_ACTIVE;
+				d->memidx = 0;
+				if (flags == 2 && w_u32(&b, &d->memidx))
+					FAIL("unexpected end");
+				if (flags != 1) {
+					if (rd_offset_expr(&b, &d->offset, &d->offset_len))
+						FAIL("illegal offset expression");
+				}
+				uint32_t dlen;
+				if (w_u32(&b, &dlen) ||
+				    (size_t)(b.end - b.p) < dlen)
+					FAIL("unexpected end");
+				d->len = dlen;
+				d->data = b.p;
+				b.p += dlen;
+			}
+			break;
+		}
+		case WSEC_DATACOUNT: /* datacount */
+			if (w_u32(&b, &m->ndatas_checked))
+				FAIL("unexpected end");
+			m->has_datacount = 1;
+			break;
+		default:
+			FAIL("malformed section id");
+		}
+		if (b.p != b.end)
+			FAIL("section size mismatch");
+	}
+
+	/* prepend imported-func typeidxs into func_types */
+	{
+		uint32_t k = 0;
+		for (i = 0; i < m->nimports; i++)
+			if (m->imports[i].kind == WK_FUNC)
+				m->func_types[k++] = m->imports[i].typeidx;
+	}
+	if (m->has_datacount && !m->datas && m->ndatas_checked != 0)
+		FAIL("data count and data section have inconsistent lengths");
+
+	return m;
+}
+
+void wasm_module_free(wasm_module *m)
+{
+	uint32_t i;
+	if (!m)
+		return;
+	for (i = 0; i < m->ntypes; i++) {
+		m->al->free(m->al->ctx, m->types[i].params);
+		m->al->free(m->al->ctx, m->types[i].results);
+	}
+	m->al->free(m->al->ctx, m->types);
+	m->al->free(m->al->ctx, m->imports);
+	m->al->free(m->al->ctx, m->tables);
+	m->al->free(m->al->ctx, m->mems);
+	m->al->free(m->al->ctx, m->globals);
+	m->al->free(m->al->ctx, m->funcs);
+	m->al->free(m->al->ctx, m->func_types);
+	m->al->free(m->al->ctx, m->exports);
+	m->al->free(m->al->ctx, m->elems);
+	m->al->free(m->al->ctx, m->datas);
+	m->al->free(m->al->ctx, m->bytes);
+	m->al->free(m->al->ctx, m);
+}
