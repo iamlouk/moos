@@ -6,7 +6,6 @@
  */
 #include "wasm.h"
 
-#include <string.h>
 
 #define VALUNKNOWN 0 /* 0 is not a valtype; used as Unknown */
 
@@ -50,6 +49,19 @@ static void wmsg_set(char *dst, size_t cap, const char *s)
 	}
 	dst[i] = 0;
 }
+
+#ifdef MOOSK_WASM_NOFP
+/* Kernel build has no fp support (TODO(fp): enable hardware FP kernel-
+ * wide — rv64 mstatus.FS + lp64d objects, arm64 drop -mgeneral-regs-
+ * only, x86_64 CR4.OSFXSR - plus fp save/restore in task_switch; see
+ * interp.c). Until then the validator REJECTS float-typed modules so
+ * the engine never meets fp code it cannot execute. */
+static int nofp_type(uint8_t t)
+{
+	return t == WT_F32 || t == WT_F64;
+}
+#define NOFP_MSG "float type not supported (kernel build)"
+#endif
 
 #define VERR(msg)                                                              \
 	do {                                                                   \
@@ -196,11 +208,19 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
 			break;
 		}
 		case WOP_F32_CONST:
+#ifdef MOOSK_WASM_NOFP
+			wmsg_set(err, errsz, NOFP_MSG);
+			return -1;
+#endif
 			if (w_skip_bytes(&c, 4))
 				return -1;
 			got = WT_F32;
 			break;
 		case WOP_F64_CONST:
+#ifdef MOOSK_WASM_NOFP
+			wmsg_set(err, errsz, NOFP_MSG);
+			return -1;
+#endif
 			if (w_skip_bytes(&c, 8))
 				return -1;
 			got = WT_F64;
@@ -284,6 +304,10 @@ static int rd_blocktype(vst *v, wcur *c, vts *start, vts *end)
 		return 0;
 	}
 	if (wt_is_num(*c->p) || wt_is_ref(*c->p)) {
+#ifdef MOOSK_WASM_NOFP
+		if (nofp_type(*c->p))
+			VERR(NOFP_MSG);
+#endif
 		vts_one_set(end, *c->p);
 		c->p++;
 		*start = vts_empty();
@@ -905,6 +929,10 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
 		uint8_t t;
 		if (w_u32(&lc, &cnt) || w_valtype(&lc, &t))
 			VERR("unexpected end");
+#ifdef MOOSK_WASM_NOFP
+		if (nofp_type(t))
+			VERR(NOFP_MSG);
+#endif
 		if (pos + cnt > v->nlocals_cap)
 			VERR("too many locals");
 		for (uint32_t i = 0; i < cnt; i++)
@@ -924,11 +952,27 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
 			return -1;
 		}
 		op = *c.p;
+#ifdef MOOSK_WASM_NOFP
+		if (op == WOP_F32_LOAD || op == WOP_F64_LOAD ||
+		    op == WOP_F32_STORE || op == WOP_F64_STORE ||
+		    op == WOP_F32_CONST || op == WOP_F64_CONST ||
+		    (op >= WOP_F32_EQ && op <= WOP_F64_GE) ||
+		    (op >= WOP_F32_ABS && op <= WOP_F64_COPYSIGN) ||
+		    (op >= WOP_I32_TRUNC_F32_S &&
+		     op <= WOP_F64_PROMOTE_F32) ||
+		    (op >= WOP_I32_REINTERPRET_F32 &&
+		     op <= WOP_F64_REINTERPRET_I64))
+			VERR(NOFP_MSG);
+#endif
 		if (op == WOP_PREFIX_FC) {
 			uint32_t sub;
 			c.p++;
 			if (w_u32(&c, &sub))
 				VERR("unexpected end");
+#ifdef MOOSK_WASM_NOFP
+			if (sub <= WFC_I64_TRUNC_SAT_F64_U)
+				VERR(NOFP_MSG);
+#endif
 			if (validate_insn_fc(v, &c, sub))
 				return -1;
 			continue;
@@ -995,6 +1039,21 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 	if (!v.vals || !v.locals)
 		goto oom;
 
+#ifdef MOOSK_WASM_NOFP
+	for (i = 0; i < m->ntypes; i++) {
+		const wfunctype *ft = &m->types[i];
+		for (uint32_t j = 0; j < ft->nparams; j++)
+			if (nofp_type(ft->params[j])) {
+				wmsg_set(err, errsz, NOFP_MSG);
+				goto bad;
+			}
+		for (uint32_t j = 0; j < ft->nresults; j++)
+			if (nofp_type(ft->results[j])) {
+				wmsg_set(err, errsz, NOFP_MSG);
+				goto bad;
+			}
+	}
+#endif
 	/* imports */
 	for (i = 0; i < m->nimports; i++) {
 		const wimport *im = &m->imports[i];
@@ -1013,6 +1072,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 			}
 			break;
 		case WK_GLOBAL:
+#ifdef MOOSK_WASM_NOFP
+			if (nofp_type(im->gt)) {
+				wmsg_set(err, errsz, NOFP_MSG);
+				goto bad;
+			}
+#endif
 			if (im->mut != 0 && im->mut != 1) {
 				wmsg_set(err, errsz, "malformed mutability");
 				goto bad;
@@ -1032,6 +1097,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz)
 	/* globals */
 	for (i = 0; i < m->nglobals; i++) {
 		const wglobal *g = &m->globals[i];
+#ifdef MOOSK_WASM_NOFP
+		if (nofp_type(g->type)) {
+			wmsg_set(err, errsz, NOFP_MSG);
+			goto bad;
+		}
+#endif
 		if (g->mut != 0 && g->mut != 1) {
 			wmsg_set(err, errsz, "malformed mutability");
 			goto bad;

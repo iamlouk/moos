@@ -11,6 +11,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* memory helpers: the host build uses libc; the moosk kernel build uses
+ * the shared freestanding moosk/string.h (the mem and str helpers
+ * compiled into the kernel). MOOSK_WASM_HOST is defined by the wasm
+ * Makefile only. */
+#ifdef MOOSK_WASM_HOST
+#include <string.h>
+#else
+#include "moosk/string.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

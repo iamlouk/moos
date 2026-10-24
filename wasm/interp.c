@@ -14,7 +14,6 @@
  */
 #include "wasm.h"
 
-#include <string.h>
 
 /* ------------------------------------------------------------- slot IR */
 
@@ -101,8 +100,27 @@ static const wslot finish_slot = { .fn = op_finish, .next = NULL,
 				   .aux = NULL, .a = 0, .b = 0, .c = 0,
 				   .d = 0 };
 
+#ifdef MOOSK_WASM_NOFP
+/* unreachable in practice: the validator rejects fp modules in NOFP
+ * builds; kept as a belt-and-suspenders trap */
+HANDLER(op_float_stub)
+{
+	(void)pc;
+	TRAP(t, WTRAP_INTERNAL);
+}
+#endif
+
 /* ------------------------------------------------------ value conversions */
 
+#ifndef MOOSK_WASM_NOFP
+/* NOTE: the whole fp path is compiled out under MOOSK_WASM_NOFP.
+ * TODO(fp): enable hardware FP in the moosk kernel — rv64: set
+ * mstatus.FS in mach_init and build these objects -mabi=lp64d;
+ * arm64: drop -mgeneral-regs-only (FPEN is already on); x86_64:
+ * set CR4.OSFXSR and drop -mno-sse — plus f/fcsr (q/fpcr, fxsave)
+ * save/restore in each arch's task_switch, and fp enabled kernel-
+ * wide, not just for wasm. Then remove MOOSK_WASM_NOFP (the
+ * validator stops rejecting fp modules with it gone). */
 static inline float f32_of(uint64_t s)
 {
 	float f;
@@ -148,6 +166,8 @@ static inline double f64_canon(double r)
 	}
 	return r;
 }
+
+#endif
 
 static uint64_t val_to_slot(uint8_t type, const wasm_val *v)
 {
@@ -222,6 +242,7 @@ static inline void st64(uint8_t *p, uint64_t v)
 
 /* ----------------------------------------------------------- fp helpers */
 
+#ifndef MOOSK_WASM_NOFP
 static float w_minf(float a, float b)
 {
 	if (a != a || b != b)
@@ -283,6 +304,8 @@ static double w_neard(double x)
 	return t2;
 }
 
+#endif
+
 /* ------------------------------------------------------------- handlers */
 
 #define NEXT GO(t, pc->next)
@@ -339,6 +362,14 @@ static double w_neard(double x)
 		t->sp[-1] = (uint64_t)(expr);                                   \
 		NEXT;                                                           \
 	}
+#ifdef MOOSK_WASM_NOFP
+#define F32BINH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F32BINH(nm, expr)                                                     \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -348,6 +379,15 @@ static double w_neard(double x)
 		t->sp[-1] = f32_bits(f32_canon(expr));                         \
 		NEXT;                                                           \
 	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F32UNH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F32UNH(nm, expr)                                                      \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -356,6 +396,15 @@ static double w_neard(double x)
 		t->sp[-1] = f32_bits(f32_canon(expr));                         \
 		NEXT;                                                           \
 	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F32CMPH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F32CMPH(nm, expr)                                                     \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -365,6 +414,15 @@ static double w_neard(double x)
 		t->sp[-1] = (expr) ? 1 : 0;                                     \
 		NEXT;                                                           \
 	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F64BINH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F64BINH(nm, expr)                                                     \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -374,6 +432,15 @@ static double w_neard(double x)
 		t->sp[-1] = f64_bits(f64_canon(expr));                         \
 		NEXT;                                                           \
 	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F64UNH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F64UNH(nm, expr)                                                      \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -382,6 +449,15 @@ static double w_neard(double x)
 		t->sp[-1] = f64_bits(f64_canon(expr));                         \
 		NEXT;                                                           \
 	}
+#endif
+#ifdef MOOSK_WASM_NOFP
+#define F64CMPH(nm, expr) \
+	HANDLER(nm)\
+	{\
+		(void)pc;\
+		TRAP(t, WTRAP_INTERNAL);\
+	}
+#else
 #define F64CMPH(nm, expr)                                                     \
 	HANDLER(nm)                                                            \
 	{                                                                      \
@@ -391,6 +467,7 @@ static double w_neard(double x)
 		t->sp[-1] = (expr) ? 1 : 0;                                     \
 		NEXT;                                                           \
 	}
+#endif
 
 HANDLER(op_unreachable)
 {
@@ -960,6 +1037,7 @@ HANDLER(op_i32_wrap_i64)
 	t->sp[-1] = (uint32_t)t->sp[-1];
 	NEXT;
 }
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
@@ -969,6 +1047,11 @@ HANDLER(op_i32_trunc_f32_s)
 	t->sp[-1] = (uint32_t)(int32_t)x;
 	NEXT;
 }
+#else
+#define op_i32_trunc_f32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
@@ -978,6 +1061,11 @@ HANDLER(op_i32_trunc_f32_u)
 	t->sp[-1] = (uint32_t)x;
 	NEXT;
 }
+#else
+#define op_i32_trunc_f32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
@@ -987,6 +1075,11 @@ HANDLER(op_i32_trunc_f64_s)
 	t->sp[-1] = (uint32_t)(int32_t)x;
 	NEXT;
 }
+#else
+#define op_i32_trunc_f64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
@@ -996,6 +1089,10 @@ HANDLER(op_i32_trunc_f64_u)
 	t->sp[-1] = (uint32_t)x;
 	NEXT;
 }
+#else
+#define op_i32_trunc_f64_u op_float_stub
+#endif
+
 HANDLER(op_i64_extend_i32_s)
 {
 	(void)pc;
@@ -1008,6 +1105,7 @@ HANDLER(op_i64_extend_i32_u)
 	t->sp[-1] = (uint64_t)(uint32_t)t->sp[-1];
 	NEXT;
 }
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1017,6 +1115,11 @@ HANDLER(op_i64_trunc_f32_s)
 	t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_f32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1030,6 +1133,11 @@ HANDLER(op_i64_trunc_f32_u)
 		t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_f32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1039,6 +1147,11 @@ HANDLER(op_i64_trunc_f64_s)
 	t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_f64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1052,66 +1165,120 @@ HANDLER(op_i64_trunc_f64_u)
 		t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_f64_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f32_convert_i32_s)
 {
 	(void)pc;
 	t->sp[-1] = f32_bits(f32_canon((float)(int32_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f32_convert_i32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f32_convert_i32_u)
 {
 	(void)pc;
 	t->sp[-1] = f32_bits(f32_canon((float)(uint32_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f32_convert_i32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f32_convert_i64_s)
 {
 	(void)pc;
 	t->sp[-1] = f32_bits(f32_canon((float)(int64_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f32_convert_i64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f32_convert_i64_u)
 {
 	(void)pc;
 	t->sp[-1] = f32_bits(f32_canon((float)(uint64_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f32_convert_i64_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f32_demote_f64)
 {
 	(void)pc;
 	t->sp[-1] = f32_bits(f32_canon((float)f64_of(t->sp[-1])));
 	NEXT;
 }
+#else
+#define op_f32_demote_f64 op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f64_convert_i32_s)
 {
 	(void)pc;
 	t->sp[-1] = f64_bits(f64_canon((double)(int32_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f64_convert_i32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f64_convert_i32_u)
 {
 	(void)pc;
 	t->sp[-1] = f64_bits(f64_canon((double)(uint32_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f64_convert_i32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f64_convert_i64_s)
 {
 	(void)pc;
 	t->sp[-1] = f64_bits(f64_canon((double)(int64_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f64_convert_i64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f64_convert_i64_u)
 {
 	(void)pc;
 	t->sp[-1] = f64_bits(f64_canon((double)(uint64_t)t->sp[-1]));
 	NEXT;
 }
+#else
+#define op_f64_convert_i64_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_f64_promote_f32)
 {
 	(void)pc;
 	t->sp[-1] = f64_bits(f64_canon((double)f32_of(t->sp[-1])));
 	NEXT;
 }
+#else
+#define op_f64_promote_f32 op_float_stub
+#endif
+
 I32UNH(op_i32_extend8_s, (uint32_t)(int32_t)(int8_t)a)
 I32UNH(op_i32_extend16_s, (uint32_t)(int32_t)(int16_t)a)
 I64UNH(op_i64_extend8_s, (uint64_t)(int64_t)(int8_t)a)
@@ -1119,6 +1286,7 @@ I64UNH(op_i64_extend16_s, (uint64_t)(int64_t)(int16_t)a)
 I64UNH(op_i64_extend32_s, (uint64_t)(int64_t)(int32_t)a)
 
 /* saturating truncations: NaN -> 0, clamp on overflow */
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_sat_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1128,6 +1296,11 @@ HANDLER(op_i32_trunc_sat_f32_s)
 			      x >= 2147483648.0f ? INT32_MAX : (int32_t)x);
 	NEXT;
 }
+#else
+#define op_i32_trunc_sat_f32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_sat_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1136,6 +1309,11 @@ HANDLER(op_i32_trunc_sat_f32_u)
 			      x >= 4294967296.0f ? UINT32_MAX : (uint32_t)x);
 	NEXT;
 }
+#else
+#define op_i32_trunc_sat_f32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_sat_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1145,6 +1323,11 @@ HANDLER(op_i32_trunc_sat_f64_s)
 			      x >= 2147483648.0 ? INT32_MAX : (int32_t)x);
 	NEXT;
 }
+#else
+#define op_i32_trunc_sat_f64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i32_trunc_sat_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1153,6 +1336,11 @@ HANDLER(op_i32_trunc_sat_f64_u)
 			      x >= 4294967296.0 ? UINT32_MAX : (uint32_t)x);
 	NEXT;
 }
+#else
+#define op_i32_trunc_sat_f64_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_sat_f32_s)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1163,6 +1351,11 @@ HANDLER(op_i64_trunc_sat_f32_s)
 			      (int64_t)x);
 	NEXT;
 }
+#else
+#define op_i64_trunc_sat_f32_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_sat_f32_u)
 {
 	float x = f32_of(t->sp[-1]);
@@ -1180,6 +1373,11 @@ HANDLER(op_i64_trunc_sat_f32_u)
 		t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_sat_f32_u op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_sat_f64_s)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1190,6 +1388,11 @@ HANDLER(op_i64_trunc_sat_f64_s)
 			      (int64_t)x);
 	NEXT;
 }
+#else
+#define op_i64_trunc_sat_f64_s op_float_stub
+#endif
+
+#ifndef MOOSK_WASM_NOFP
 HANDLER(op_i64_trunc_sat_f64_u)
 {
 	double x = f64_of(t->sp[-1]);
@@ -1207,6 +1410,10 @@ HANDLER(op_i64_trunc_sat_f64_u)
 		t->sp[-1] = (uint64_t)(int64_t)x;
 	NEXT;
 }
+#else
+#define op_i64_trunc_sat_f64_u op_float_stub
+#endif
+
 /* NOTE: WOP_*_REINTERPRET ops need no handler: i32/f32 (and i64/f64) share
  * the slot representation; the compiler emits nothing for them. */
 

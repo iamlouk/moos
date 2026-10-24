@@ -3,7 +3,6 @@
  */
 #include "wasm.h"
 
-#include <string.h>
 
 wasm_alloc wasm_alloc_libc; /* zeroed = "libc"; the tool sets up real fns */
 

@@ -5,7 +5,6 @@
  */
 #include "wasm.h"
 
-#include <string.h>
 
 #define P1_MOD "wasi_snapshot_preview1"
 
