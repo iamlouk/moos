@@ -23,9 +23,6 @@ task_switch:
      * aspace, so ttbr0 must move before the load. All aspaces share
      * ASID 0 for now, so the whole EL1 TLB must go too. */
     msr     ttbr0_el1, x2
-    dsb     sy
-    tlbi    vmalle1
-    dsb     sy
     isb
     mov     sp, x1
     ldp     x19, x20, [sp, #80]

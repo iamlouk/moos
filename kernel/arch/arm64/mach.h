@@ -2,6 +2,11 @@
 #ifndef MACH_H
 #define MACH_H
 
+/* arch page geometry (the only place the size is defined) */
+#define MACH_PAGE_SHIFT 12
+#define MACH_PAGE_SIZE (1UL << MACH_PAGE_SHIFT)
+#define MACH_PAGE_MASK (MACH_PAGE_SIZE - 1)
+
 #include <stdint.h>
 
 #include "dtb.h"
@@ -12,7 +17,8 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
 /* per-task user address spaces (kernel 1:1 map always shared, EL1-only) */
 struct trapframe;
 void *mach_aspace_create(void);
-int mach_aspace_map(void *as, uintptr_t va, uintptr_t pa); /* 4 KiB EL0 RWX */
+int mach_aspace_map(void *as, uintptr_t va, uintptr_t pa,
+                    unsigned prot); /* 4 KiB, prot per kernel/mm.h */
 void mach_aspace_switch(void *as);    /* NULL = kernel root */
 uintptr_t mach_aspace_root(void *as); /* root table ptr for task_switch */
 void mach_aspace_destroy(void *as);
@@ -30,5 +36,6 @@ uint32_t mach_timer_freq(void);
 void mach_timer_arm(uint64_t delta_ticks); /* schedule a timer irq */
 void mach_timer_irq_enable(void);          /* unmask timer irqs */
 void mach_poweroff(void);
+
 
 #endif /* MACH_H */

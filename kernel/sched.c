@@ -13,6 +13,7 @@
 #include "sched.h"
 #include "shell.h"
 #include "syscall.h"
+#include "trapframe.h"
 #include "util.h"
 #include "vfs.h"
 

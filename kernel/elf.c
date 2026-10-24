@@ -21,6 +21,9 @@
 #endif
 
 #define PT_LOAD 1
+#define PF_X 1u
+#define PF_W 2u
+#define PF_R 4u
 #define E_TYPE_EXEC 2
 
 struct elf64_ehdr {
@@ -66,8 +69,8 @@ struct lpage {
 
 /* map one user page: allocate + zero + map (cached per VA) */
 static int map_page(void *as, struct lpage *cache, unsigned *ncache,
-                    uintptr_t va, void **pa_out) {
-  va &= ~0xfffUL;
+                    uintptr_t va, unsigned prot, void **pa_out) {
+  va &= ~MACH_PAGE_MASK;
   for (unsigned i = 0; i < *ncache; i++)
     if (cache[i].va == va) {
       *pa_out = cache[i].pa;
@@ -76,8 +79,8 @@ static int map_page(void *as, struct lpage *cache, unsigned *ncache,
   void *p = mm_page_alloc();
   if (!p)
     return -12;
-  memset(p, 0, 0x1000);
-  int rc = mach_aspace_map(as, va, (uintptr_t)p);
+  memset(p, 0, MACH_PAGE_SIZE);
+  int rc = mach_aspace_map(as, va, (uintptr_t)p, prot);
   if (rc) {
     mm_page_free(p);
     return rc;
@@ -97,7 +100,7 @@ static char *ustack_kptr(uintptr_t top, size_t npages, void **pas,
   if (!npages)
     return NULL;
   unsigned pg = (unsigned)((top - uva - 1) >> 12) % npages;
-  return (char *)pas[pg] + (uva & 0xfff);
+  return (char *)pas[pg] + (uva & MACH_PAGE_MASK);
 }
 
 static void ustack_copy(uintptr_t top, size_t npages, void **pas, uintptr_t uva,
@@ -155,25 +158,32 @@ int elf_run(const char *path, int argc, char **argv) {
       continue;
 
     /* file and vaddr offsets must match in-page (simple loader) */
-    if ((ph.p_offset & 0xfff) != (ph.p_vaddr & 0xfff)) {
+    if ((ph.p_offset & MACH_PAGE_MASK) != (ph.p_vaddr & MACH_PAGE_MASK)) {
       rc = -8;
       break;
     }
-    uintptr_t vbase = ph.p_vaddr & ~0xfffUL;
-    size_t inoff = ph.p_vaddr & 0xfff;
-    size_t npages = (inoff + ph.p_memsz + 0xfff) >> 12;
+    uintptr_t vbase = ph.p_vaddr & ~MACH_PAGE_MASK;
+    size_t inoff = ph.p_vaddr & MACH_PAGE_MASK;
+    size_t npages = (inoff + ph.p_memsz + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
+    unsigned prot = MMU_PROT_R | MMU_PROT_USER;
+    if (ph.p_flags & PF_W)
+      prot |= MMU_PROT_W;
+    if (ph.p_flags & PF_X)
+      prot |= MMU_PROT_X;
 
     /* pages are pre-zeroed: p_memsz > p_filesz tails come out zero */
     size_t copied = 0;
     for (size_t pg = 0; pg < npages && !rc; pg++) {
       void *pa;
-      rc = map_page(as, lpages, &nlp, vbase + pg * 0x1000, &pa);
+      rc = map_page(as, lpages, &nlp,
+                   vbase + pg * MACH_PAGE_SIZE, prot, &pa);
       if (rc) {
-        pr_dbg("ld: map va=%p rc=%d\n", (void *)(vbase + pg * 0x1000), rc);
+        pr_dbg("ld: map va=%p rc=%d\n",
+               (void *)(vbase + pg * MACH_PAGE_SIZE), rc);
         break;
       }
       size_t off = pg ? 0 : inoff;
-      size_t cap = 0x1000 - off;
+      size_t cap = MACH_PAGE_SIZE - off;
       size_t want = (size_t)ph.p_filesz - copied;
       if (want > cap)
         want = cap;
@@ -194,7 +204,8 @@ int elf_run(const char *path, int argc, char **argv) {
   size_t npages = task_ustack_pages();
   void *pas[8];
   for (size_t pg = 0; pg < npages; pg++) {
-    rc = map_page(as, lpages, &nlp, top - (pg + 1) * 0x1000, &pas[pg]);
+    rc = map_page(as, lpages, &nlp, top - (pg + 1) * MACH_PAGE_SIZE,
+                 MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
     if (rc) {
       pr_dbg("ld: stack map rc=%d\n", rc);
       load_fail(as);
@@ -210,7 +221,7 @@ int elf_run(const char *path, int argc, char **argv) {
   for (int i = narg - 1; i >= 0; i--) {
     size_t len = strlen(argv[i]) + 1;
     cursor -= len;
-    if (top - cursor > npages * 0x1000 - 0x400) {
+    if (top - cursor > npages * MACH_PAGE_SIZE - 0x400) {
       rc = -7; /* -E2BIG */
       break;
     }

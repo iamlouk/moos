@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "moosk.h"
+
 /* register a physical range the page allocator must never hand out
  * (e.g. the boot dtb); call before mm_page_init */
 void mm_add_reserved(uintptr_t start, size_t len);
@@ -12,7 +14,7 @@ void mm_add_reserved(uintptr_t start, size_t len);
 /* build the free-page list from RAM above the kernel image */
 void mm_page_init(uintptr_t ram_base, size_t ram_size);
 
-/* 4 KiB page alloc/free; NULL when out */
+/* arch-page alloc/free (MACH_PAGE_SIZE); NULL when out */
 void *mm_page_alloc(void);
 void mm_page_free(void *page);
 
@@ -25,4 +27,23 @@ unsigned long mm_free_pages(void);
 void *mm_alloc(size_t size, size_t align);
 void mm_free(void *p);
 
+
+/* ---- shared page-permission layer ----
+ * Arch-agnostic prot flags passed to mach_aspace_map(); the arch
+ * backends translate them to PTE bits. Combine MMU_PROT_R with any of
+ * W/X; USER selects EL0/U-mode access. W^X callers: text is R|X,
+ * data/stack/heap are R|W — never W|X. */
+#define MMU_PROT_R 0x1u    /* readable */
+#define MMU_PROT_W 0x2u    /* writable */
+#define MMU_PROT_X 0x4u    /* executable */
+#define MMU_PROT_USER 0x8u /* user mode may access */
+
+/* common validation; returns MOOSK_OK or MOOSK_EINVAL */
+static inline int mmu_prot_valid(unsigned prot) {
+  if (!(prot & MMU_PROT_R))
+    return MOOSK_EINVAL;
+  if ((prot & MMU_PROT_W) && (prot & MMU_PROT_X))
+    return MOOSK_EINVAL; /* no W^X pages */
+  return MOOSK_OK;
+}
 #endif /* MM_H */

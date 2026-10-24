@@ -1,0 +1,35 @@
+/* moosk.h — shared kernel-wide types + error codes.
+ * Kernel-internal code uses these instead of magic constants; the
+ * values are linux-ish negative errno (moos has no errno globals). */
+#ifndef MOOSK_H
+#define MOOSK_H
+
+#include <stdint.h>
+
+/* fixed-width helper types (use these over uintN_t in new code) */
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef int64_t s64;
+
+/* moosk error codes (negative, linux-ish; returned directly) */
+#define MOOSK_OK 0
+#define MOOSK_EPERM (-1)
+#define MOOSK_ENOENT (-2)
+#define MOOSK_EIO (-5)
+#define MOOSK_EBADF (-9)
+#define MOOSK_EAGAIN (-11)
+#define MOOSK_ENOMEM (-12)
+#define MOOSK_EACCES (-13)
+#define MOOSK_EEXIST (-17)
+#define MOOSK_EISDIR (-21)
+#define MOOSK_EINVAL (-22)
+#define MOOSK_ENOSPC (-28)
+#define MOOSK_ENOSYS (-38)
+#define MOOSK_ENOTEMPTY (-39)
+
+#endif /* MOOSK_H */

@@ -22,8 +22,10 @@ void trap_sync_dispatch(struct trapframe *tf) {
   uint64_t esr = hal_sysreg_read(ESR_EL1);
   uint32_t ec = (uint32_t)(esr >> 26);
 
-  if (ec == EC_SVC64) { /* moosk syscall: x8 = nr, x0..x3 = args */
-    tf->elr += 4;
+  if (ec == EC_SVC64) { /* moosk syscall: x8 = nr, x0..x3 = args.
+                         * arm64 ELR on SVC already holds the return
+                         * address — do NOT skip an extra instruction
+                         * (rv64 ecall semantics differ). */
     long ret = sys_call((long)tf->regs[8], (long)tf->regs[0], (long)tf->regs[1],
                         (long)tf->regs[2], (long)tf->regs[3]);
     tf->regs[0] = (unsigned long)ret;

@@ -18,8 +18,14 @@ static uintptr_t gicr_base = 0x080a0000;
 #define MMU_ATTR_DEVICE 0x04UL /* MAIR attr0: device-nGnRE */
 #define MMU_ATTR_NORMAL 0xFFUL /* MAIR attr1: normal WBWA */
 #define MMU_AF (1UL << 10)     /* access flag (must be set) */
+#define MMU_SH (3UL << 8)      /* shareable: inner (must match TCR.SH0) */
 #define MMU_DESC_VALID 0x1UL
 #define MMU_DESC_TABLE 0x3UL
+#define MMU_AP_USER (1UL << 6) /* AP[1]: EL0 access */
+#define MMU_AP_RO (1UL << 7)   /* AP[2]: read-only */
+#define MMU_PXN (1UL << 53)    /* privileged execute-never */
+#define MMU_UXN (1UL << 54)    /* user execute-never */
+#define MMU_PA_MASK 0x0000FFFFFFFFF000UL /* leaf PA field: bits [47:12] */
 
 static uint64_t l0pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
@@ -29,12 +35,23 @@ static uint64_t l2pt[512] __attribute__((aligned(4096)));
  * blocks (l2[0..63] are shared S-mode; user lives at l2[64..511]) */
 #define UAREA_BASE 0x40000000UL
 #define UAREA_SIZE 0x40000000UL
-#define AP_EL0 (1UL << 6) /* AP[2:1]=01: RW at EL0 and EL1 */
 
 /* ---- per-task stage-1 spaces ----
  * task L0[0]->task L1; L1[0] device block shared; L1[1]->task L2 whose
  * first 64 entries are the kernel RAM blocks (S-mode); user maps get
- * level-3 tables in the 0x40000000..0x80000000 window. */
+ * level-3 tables in the 0x40000000..0x80000000 window.
+ *
+ * QEMU hvf on Apple silicon only walks the boot-time TTBR0 root: a
+ * fresh, provably-valid chain under a later-written root still faults
+ * exactly as if the boot root walked (verified via chain dumps and
+ * AT S1E0R). Until that is understood, MOOSK_SHARED_ASPACE runs every
+ * task inside the kernel tables: user mappings are installed into the
+ * global l0pt/l1pt/l2pt. User/kernel isolation and page permissions
+ * are unchanged; user-user isolation is lost on this target (TODO). */
+#ifndef MOOSK_SHARED_ASPACE
+#define MOOSK_SHARED_ASPACE 0
+#endif
+
 struct arm64_as {
   uint64_t *l0, *l1, *l2;
 };
@@ -42,14 +59,49 @@ struct arm64_as {
 static uint64_t *pt_alloc(void) {
   uint64_t *p = mm_page_alloc();
   if (p)
-    memset(p, 0, 4096);
+    memset(p, 0, MACH_PAGE_SIZE);
   return p;
+}
+
+/* Apple silicon's PTW (QEMU hvf on this Mac) does not observe table pages
+ * that are still dirty in the data caches, even with WBWA walk attrs and
+ * inner-shareable descriptors (verified empirically; Linux's combo was
+ * already in place when the fault persisted). Clean each table page to
+ * the point of coherency after writing it. */
+static void mmu_clean_page(const void *va) {
+  uintptr_t a = (uintptr_t)va;
+  for (unsigned o = 0; o < 4096; o += 64)
+    __asm__ volatile("dc civac, %0" : : "r"(a + o) : "memory");
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+
+/* arch-agnostic prot flags (kernel/mmu.h) -> L3 leaf descriptor bits.
+ * Encodings follow Linux arm64 (pgtable-prot.h): user text AP=11 with
+ * PXN, user data AP=01 with UXN|PXN, kernel text AP=10 with UXN. */
+static uint64_t leaf_bits(unsigned prot) {
+  uint64_t e = (1UL << 2) /* attr1: normal */ | MMU_SH | MMU_AF |
+               MMU_DESC_TABLE;
+  if (prot & MMU_PROT_USER)
+    e |= MMU_AP_USER;
+  if (!(prot & MMU_PROT_W))
+    e |= MMU_AP_RO;
+  if (prot & MMU_PROT_X)
+    e |= (prot & MMU_PROT_USER) ? MMU_PXN : MMU_UXN;
+  else
+    e |= MMU_PXN | MMU_UXN;
+  return e;
 }
 
 void *mach_aspace_create(void) {
   struct arm64_as *as = mm_alloc(sizeof(*as), 16);
   if (!as)
     return NULL;
+#if MOOSK_SHARED_ASPACE
+  as->l0 = l0pt;
+  as->l1 = l1pt;
+  as->l2 = l2pt;
+  return as;
+#else
   as->l0 = pt_alloc();
   as->l1 = pt_alloc();
   as->l2 = pt_alloc();
@@ -66,15 +118,22 @@ void *mach_aspace_create(void) {
   as->l0[0] = (uintptr_t)as->l1 | MMU_DESC_TABLE;
   as->l1[0] = l1pt[0]; /* shared 1 GiB device block */
   as->l1[1] = (uintptr_t)as->l2 | MMU_DESC_TABLE;
-  for (unsigned i = 0; i < 512; i++)
+  for (unsigned i = 0; i < 64; i++)
     if (l2pt[i] & MMU_DESC_VALID) /* copy kernel RAM blocks, S-mode */
       as->l2[i] = l2pt[i];
+  mmu_clean_page(as->l0);
+  mmu_clean_page(as->l1);
+  mmu_clean_page(as->l2);
   return as;
+#endif /* MOOSK_SHARED_ASPACE */
 }
 
-/* map one 4 KiB user page (EL0 RWX, normal memory) at va */
-int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
+/* map one 4 KiB page at va */
+int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   struct arm64_as *as = h;
+  int rc = mmu_prot_valid(prot);
+  if (rc)
+    return rc;
   if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
     return -22;
   if ((va | pa) & 0xfff)
@@ -90,6 +149,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
     if (!l3)
       return -12;
     as->l2[l2i] = (uintptr_t)l3 | MMU_DESC_TABLE;
+    mmu_clean_page(as->l2);
   } else {
     l3 = (uint64_t *)(e & ~0xfffUL);
   }
@@ -97,9 +157,10 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
   unsigned l3i = (va >> 12) & 0x1ff;
   if (l3[l3i] & MMU_DESC_VALID)
     return -17; /* -EEXIST */
-  l3[l3i] =
-      pa | (1UL << 2) /* attr1: normal */ | MMU_AF | MMU_DESC_VALID | AP_EL0;
-  __asm__ volatile("dsb sy" ::: "memory");
+  /* L3 page descriptors are type 0b11 (0b01 at L3 is a block descriptor,
+   * invalid at this level for 4 KiB granules — verified on hvf + TCG) */
+  l3[l3i] = pa | leaf_bits(prot);
+  mmu_clean_page(l3);
   return 0;
 }
 
@@ -127,8 +188,9 @@ void mach_aspace_destroy(void *h) {
       continue;
     uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
     for (unsigned l3i = 0; l3i < 512; l3i++)
-      if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & AP_EL0))
-        mm_page_free((void *)(l3[l3i] & ~0xfffUL));
+      if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & MMU_AP_USER)) {
+            mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
+      }
     mm_page_free(l3);
   }
   mm_page_free(as->l2);
@@ -152,8 +214,14 @@ void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* device attr 0, normal cacheable attr 1 */
   hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
-  /* IPS=40-bit PA, EPD1 (no TTBR1 walks), TG0=4 KiB, T0SZ=16 (48-bit VA) */
-  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | 16UL);
+  /* IPS=40-bit PA, EPD1 (no TTBR1 walks), TG0=4 KiB, T0SZ=16 (48-bit VA).
+   * PTW memory attrs must match the tables' cacheability (WBWA normal,
+   * attr1) — with IRGN0/ORGN0=NC the hardware walker reads DRAM directly
+   * and misses freshly written, still-dirty table lines (hvf/Apple). */
+  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | (1UL << 8) /* IRGN0 */
+                   | (1UL << 10)             /* ORGN0 */
+                   | (3UL << 12)             /* SH0: inner */
+                   | 16UL);
   __asm__ volatile("tlbi vmalle1");
   hal_fence_i();
 
@@ -162,7 +230,8 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   l1pt[ram_base >> 30] = (uintptr_t)l2pt | MMU_DESC_TABLE;
   for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
-    l2pt[i] = (ram_base + (i << 21)) | (1UL << 2) | MMU_AF | MMU_DESC_VALID;
+    l2pt[i] = (ram_base + (i << 21)) | (1UL << 2) | MMU_SH | MMU_AF |
+               MMU_DESC_VALID;
 
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();

@@ -21,7 +21,6 @@ static uint32_t timebase_hz = 10000000;
 #define PTE_A (1UL << 6)
 #define PTE_D (1UL << 7)
 #define PTE_LEAF (PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
-#define PTE_USER_LEAF (PTE_LEAF | PTE_U)
 
 /* per-task user VA window (root[1]): code, stack, mmap */
 #define UAREA_BASE 0x40000000UL
@@ -80,8 +79,11 @@ void *mach_aspace_create(void) {
 }
 
 /* map one 4 KiB user page (U RWX) at va */
-int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
+int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   struct rv64_as *as = h;
+  int rc = mmu_prot_valid(prot);
+  if (rc)
+    return rc;
   if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
     return -22;
   if ((va | pa) & 0xfff)
@@ -103,7 +105,16 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa) {
   }
   if (l0[l0i] & PTE_V)
     return -17; /* -EEXIST */
-  l0[l0i] = (pa >> 2) | PTE_USER_LEAF;
+  uint64_t pte = PTE_V | PTE_A | PTE_D;
+  if (prot & MMU_PROT_R)
+    pte |= PTE_R;
+  if (prot & MMU_PROT_W)
+    pte |= PTE_W;
+  if (prot & MMU_PROT_X)
+    pte |= PTE_X;
+  if (prot & MMU_PROT_USER)
+    pte |= PTE_U;
+  l0[l0i] = (pa >> 2) | pte;
   __asm__ volatile("sfence.vma %0, zero" : : "r"(va) : "memory");
   return 0;
 }

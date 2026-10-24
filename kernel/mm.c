@@ -10,7 +10,8 @@
 #include "sched.h"
 #include "shell.h"
 
-#define PAGE 4096UL
+#include "mach.h"
+#define PAGE MACH_PAGE_SIZE
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
 
 extern char __stack_top[]; /* end of the kernel image (linker.ld) */

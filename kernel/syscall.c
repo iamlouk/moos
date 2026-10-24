@@ -173,26 +173,28 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   if (!fs || !aspace)
     return -9; /* no user address space (kernel task) */
 
-  size_t npages = ((size_t)len + 0xfff) >> 12;
+  size_t npages = ((size_t)len + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
   /* pow2 sizes land pow2-aligned so the buddy arena can use them */
   uintptr_t base = fs->mmap_top;
   if (!(len & (len - 1)))
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
-  if (base + npages * 0x1000 > MMAP_BASE + MMAP_MAX)
+  if (base + npages * MACH_PAGE_SIZE > MMAP_BASE + MMAP_MAX)
     return -12;
 
   for (size_t i = 0; i < npages; i++) {
     void *page = mm_page_alloc();
     if (!page)
       return -12;
-    memset(page, 0, 0x1000);
-    int rc = mach_aspace_map(aspace, base + i * 0x1000, (uintptr_t)page);
+    memset(page, 0, MACH_PAGE_SIZE);
+    int rc = mach_aspace_map(aspace, base + i * MACH_PAGE_SIZE,
+                            (uintptr_t)page,
+                             MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
     if (rc) {
       mm_page_free(page);
       return rc;
     }
   }
-  fs->mmap_top = base + npages * 0x1000;
+  fs->mmap_top = base + npages * MACH_PAGE_SIZE;
   return (long)base;
 }
 
