@@ -1,4 +1,4 @@
 # hello command.
-# RUN: printf 'hello\npoweroff\n' | %{qemu} | %{FileCheck} %s
+# RUN: printf 'hello\nbye\n' | %{qemu-rv64} | %{FileCheck} %s
 # CHECK: Hello from MOOS!
 # CHECK: moosk: hello world

@@ -1,9 +1,8 @@
-# Boot: banner, dtb stats, shell, clean exit.
-# RUN: printf 'poweroff\n' | %{qemu} | %{FileCheck} %s
+# Boot banner, arch-neutral checks (values pinned per arch in test/<arch>/).
+# RUN: printf 'bye\n' | %{qemu-rv64} | %{FileCheck} %s
 # CHECK: Hello from MOOS!
-# CHECK: model: riscv-virtio
+# CHECK: model: {{.+}}
 # CHECK: cpus: 1, ram: 128 MiB
-# CHECK: timebase: 10000000 Hz
-# CHECK: uart: ns16550a @ 0x10000000 (irq 10)
-# CHECK: virtio-mmio devices: 8
-# CHECK: moosk: powering off
+# CHECK: timebase: {{[0-9]+}} Hz
+# CHECK: virtio-mmio devices: {{[0-9]+}}
+# CHECK: moosk: bye

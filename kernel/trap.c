@@ -1,6 +1,6 @@
 #include <stdint.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "platform.h"
 #include "printk.h"
 #include "shell.h"

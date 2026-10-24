@@ -1,7 +1,7 @@
 /* NS16550A UART: byte-stride regs, polling TX, rx irq into a ring. */
 #include <stdint.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "ns16550a.h"
 
 enum {

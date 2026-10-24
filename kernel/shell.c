@@ -1,6 +1,6 @@
 #include <stddef.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "console.h"
 #include "printk.h"
 #include "shell.h"

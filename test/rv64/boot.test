@@ -1,0 +1,7 @@
+# RV64-QEMU virt: arch-pinned boot values (in banner order).
+# REQUIRES: rv64
+# RUN: printf 'bye\n' | %{qemu-rv64} | %{FileCheck} %s
+# CHECK: dtb at 0x87e00000
+# CHECK: timebase: 10000000 Hz
+# CHECK: uart: ns16550a @ 0x10000000 (irq 10)
+# CHECK: virtio-mmio devices: 8

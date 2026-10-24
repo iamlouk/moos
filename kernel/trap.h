@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#include "arch/rv64/trap.h"
+#include "trapframe.h"
 
 typedef void (*trap_irq_fn)(void);
 

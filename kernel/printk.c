@@ -1,7 +1,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "console.h"
 #include "printk.h"
 
@@ -114,7 +114,7 @@ void panic(const char *fmt, ...) {
   va_end(ap);
   printk("\n");
 
-  hal_csr_clear(mstatus, MSTATUS_MIE);
+  hal_irq_disable();
   for (;;)
     hal_idle();
 }

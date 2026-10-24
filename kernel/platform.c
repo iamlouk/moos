@@ -1,6 +1,6 @@
 #include <stdint.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "drivers/uart/ns16550a/ns16550a.h"
 #include "platform.h"
 #include "printk.h"

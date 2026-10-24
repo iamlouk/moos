@@ -1,0 +1,6 @@
+# AArch64-QEMU virt: arch-pinned boot values.
+# REQUIRES: arm64
+# RUN: printf 'bye\n' | %{qemu-arm64} | %{FileCheck} %s
+# CHECK: uart: pl011 @ 0x9000000 (irq 33)
+# CHECK: timebase: {{[0-9]+}} Hz
+# CHECK: virtio-mmio devices: {{[0-9]+}}

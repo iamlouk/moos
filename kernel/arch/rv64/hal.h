@@ -48,6 +48,11 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 #define MIE_MTIE (1UL << 7)
 #define MIE_MEIE (1UL << 11)
 
+/* mask all interrupts */
+static inline void hal_irq_disable(void) {
+  hal_csr_clear(mstatus, MSTATUS_MIE);
+}
+
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 

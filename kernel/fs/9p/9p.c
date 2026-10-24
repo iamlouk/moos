@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/rv64/hal.h"
+#include "hal.h"
 #include "console.h"
 #include "drivers/virtio/virtio.h"
 #include "dtb.h"

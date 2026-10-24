@@ -1,4 +1,4 @@
-# kernel/ — builds moosk. All vars come from the root Makefile via configs/.
+# kernel/ — builds moosk. Vars come from the root Makefile via configs/.
 CC      ?= cc
 LD      ?= ld
 OBJCOPY ?= objcopy
@@ -9,19 +9,17 @@ NM      ?= nm
 STRIP   ?= strip
 BUILD   ?= ../build
 ARCH    ?= rv64
-TARGET  ?= riscv64-unknown-elf
-MARCH   ?= rv64gc
-MABI    ?= lp64d
+ARCHFLAGS    ?= --target=riscv64-unknown-elf
+LDARCHFLAGS  ?= -m elf64lriscv --no-relax
 
-LTO     ?= thin
+LTO    ?= thin
 
-ARCHFLAGS := --target=$(TARGET) -march=$(MARCH) -mabi=$(MABI) -mcmodel=medany
 CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
            -flto=$(LTO) \
            -ffreestanding -fno-builtin -fno-stack-protector \
            -MMD -MP \
-           -I. -Iarch/$(ARCH) -Iinclude
-LDFLAGS := -m elf64lriscv --no-relax -Tarch/$(ARCH)/linker.ld
+           -Iarch/$(ARCH) -I. -Iinclude
+LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
 CSRCS := $(wildcard *.c) \
          $(wildcard arch/$(ARCH)/*.c) \
