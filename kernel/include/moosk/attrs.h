@@ -45,6 +45,14 @@
 #else
 #define MOOSK_GUARDED_BY(x)
 #endif
+#if __has_attribute(counted_by)
+/* enforceable with -fbounds-safety; homebrew clang 23.1.4 does not
+ * accept the attribute yet, so annotate now and the checks turn on
+ * when the toolchain does */
+#define MOOSK_COUNTED_BY(p) __attribute__((counted_by(p)))
+#else
+#define MOOSK_COUNTED_BY(p)
+#endif
 #else
 #define MOOSK_NONNULL(...)
 #define MOOSK_RET_NONNULL

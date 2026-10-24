@@ -370,8 +370,8 @@ static int p9_clunk(uint32_t fid) {
 struct p9file {
   uint32_t fid;
   uint64_t cookie; /* readdir position */
-  uint8_t *rdbuf;  /* readdir batch cache (records survive rpcs) */
-  uint32_t rdlen;  /* valid bytes in rdbuf */
+  uint32_t rdlen; /* valid bytes in rdbuf (count first: counted_by refs it) */
+  uint8_t *rdbuf MOOSK_COUNTED_BY(rdlen); /* readdir batch cache */
   uint32_t rdpos;  /* parse offset in rdbuf */
 };
 
