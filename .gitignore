@@ -3,3 +3,4 @@ test/fixture/bin/
 test/fixture/tmpdir*/
 test/.lit_test_times.txt
 compile_commands.json
+test/Output/
