@@ -98,6 +98,8 @@ static int getc_nb(void) {
   return (unsigned char)c;
 }
 
+static bool rx_pending(void) { return rx_tail != rx_head; }
+
 const struct uart_ops ns16550a_uart_ops = {
     .name = "ns16550a",
     .init = init,
@@ -106,4 +108,5 @@ const struct uart_ops ns16550a_uart_ops = {
     .irq_enable = irq_enable,
     .rx_isr = rx_isr,
     .getc_nb = getc_nb,
+    .rx_pending = rx_pending,
 };

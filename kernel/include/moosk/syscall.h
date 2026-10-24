@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "moosk/moosk.h" /* error codes shared with kernel + guest apps */
+
 /* syscall numbers, shared across all moos arches */
 #define MOOSK_SYS_WRITE 1
 #define MOOSK_SYS_EXIT 2
@@ -21,6 +23,8 @@
 #define MOOSK_SYS_GETCWD 9
 #define MOOSK_SYS_FSTAT 10
 #define MOOSK_SYS_STAT 11
+#define MOOSK_SYS_POLL 12
+#define MOOSK_SYS_TIME 13
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -122,6 +126,17 @@ static inline long moosk_fstat(long fd, struct moosk_stat *st) {
 static inline long moosk_stat(const char *path, struct moosk_stat *st) {
   return moosk_syscall4(MOOSK_SYS_STAT, (long)(uintptr_t)path,
                         (long)(uintptr_t)st, 0, 0);
+}
+
+/* poll(2)-ish, single fd: 1 = readable, 0 = timeout. timeout < 0 =
+ * wait forever; only console stdin (fd 0) is pollable for now. */
+static inline long moosk_poll(long fd, long timeout_ms) {
+  return moosk_syscall4(MOOSK_SYS_POLL, fd, timeout_ms, 0, 0);
+}
+
+/* monotonic ms since boot */
+static inline long moosk_now_ms(void) {
+  return moosk_syscall4(MOOSK_SYS_TIME, 0, 0, 0, 0);
 }
 
 static inline void moosk_exit(long code) {

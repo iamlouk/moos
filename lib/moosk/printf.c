@@ -5,6 +5,29 @@
 
 #include "moosk/printf.h"
 
+struct sbuf {
+  char *p;
+  char *end; /* cap-1: room for the NUL is kept in reserve */
+};
+
+static void sb_emit(void *arg, char c) {
+  struct sbuf *sb = arg;
+  if (sb->p < sb->end)
+    *sb->p++ = c;
+}
+
+int moosk_snprintf(char *buf, size_t cap, const char *fmt, ...) {
+  if (!cap)
+    return 0;
+  struct sbuf sb = {.p = buf, .end = buf + cap - 1};
+  va_list ap;
+  va_start(ap, fmt);
+  moosk_vprintf(sb_emit, &sb, fmt, ap);
+  va_end(ap);
+  *sb.p = 0;
+  return (int)(sb.p - buf);
+}
+
 static void emit_str(void (*out)(void *arg, char c), void *oarg,
                      const char *s) {
   for (const char *p = s ? s : "(null)"; *p; p++)
@@ -30,8 +53,8 @@ static void putnum(void (*out)(void *arg, char c), void *oarg,
     out(oarg, buf[--n]);
 }
 
-void moosk_vprintf(void (*out)(void *arg, char c), void *oarg,
-                   const char *fmt, va_list ap) {
+void moosk_vprintf(void (*out)(void *arg, char c), void *oarg, const char *fmt,
+                   va_list ap) {
   while (*fmt) {
     if (*fmt != '%') {
       out(oarg, *fmt++);
@@ -81,19 +104,19 @@ void moosk_vprintf(void (*out)(void *arg, char c), void *oarg,
       break;
     }
     case 'u':
-      putnum(out, oarg, big ? va_arg(ap, unsigned long long)
-                                      : va_arg(ap, unsigned),
-             10, 0, width, pad);
+      putnum(out, oarg,
+             big ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned), 10, 0,
+             width, pad);
       break;
     case 'x':
-      putnum(out, oarg, big ? va_arg(ap, unsigned long long)
-                                      : va_arg(ap, unsigned),
-             16, 0, width, pad);
+      putnum(out, oarg,
+             big ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned), 16, 0,
+             width, pad);
       break;
     case 'X':
-      putnum(out, oarg, big ? va_arg(ap, unsigned long long)
-                                      : va_arg(ap, unsigned),
-             16, 1, width, pad);
+      putnum(out, oarg,
+             big ? va_arg(ap, unsigned long long) : va_arg(ap, unsigned), 16, 1,
+             width, pad);
       break;
     case 'p':
       emit_str(out, oarg, "0x");

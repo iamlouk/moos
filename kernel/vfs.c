@@ -112,7 +112,8 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   size_t n = strlen(base);
   if (n + 1 + strlen(name) >= cap)
     return MOOSK_ENAMETOOLONG;
-  memcpy(out, base, n); /* NOLINT(bugprone-not-null-terminated-result) terminator comes from the name copy below */
+  memcpy(out, base, n); /* NOLINT(bugprone-not-null-terminated-result)
+                           terminator comes from the name copy below */
   if (n && out[n - 1] != '/')
     out[n++] = '/';
   memcpy(out + n, name, strlen(name) + 1);

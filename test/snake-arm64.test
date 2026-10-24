@@ -1,0 +1,13 @@
+# arm64 leg of snake.test: poll-driven snake, interactive + auto.
+# REQUIRES: arm64-user
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/arm64/snake\n\033[A\n\n\n\n\n\n\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} --check-prefixes=I %s
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/arm64/snake auto\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} --check-prefixes=A %s
+# I: run: '{{[^']+}}/snake' started
+# I: GAME OVER - score: {{[0-9]+}}
+# I: moosk: bye
+# A: run: '{{[^']+}}/snake' started
+# A: GAME OVER - score: 2
+# A: run: '{{[^']+}}/snake' exited (0)
+# A: moosk: bye

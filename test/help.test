@@ -10,7 +10,7 @@
 # CHECK-DAG: mount: mount the virtio-9p share
 # CHECK-DAG: ls: list a directory
 # CHECK-DAG: cat: print a file
-# CHECK-DAG: run: run a user ELF (run <path> [args...])
+# CHECK-DAG: run: run a user ELF in the foreground (run <path> [args...])
 # CHECK-DAG: cd: change directory
 # CHECK-DAG: pwd: print working directory
 # CHECK-DAG: virtio: list virtio-mmio slots

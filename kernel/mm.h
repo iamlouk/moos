@@ -28,7 +28,6 @@ unsigned long mm_free_pages(void);
 void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC;
 void mm_free(void *p) MOOSK_TAKES(1);
 
-
 /* ---- shared page-permission layer ----
  * Arch-agnostic prot flags passed to mach_aspace_map(); the arch
  * backends translate them to PTE bits. Combine MMU_PROT_R with any of

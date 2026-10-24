@@ -5,6 +5,7 @@
  *   tests pwd             - moosk_getcwd
  *   tests stat <path>     - moosk_stat (size + dir bit)
  *   tests mm              - anonymous mmap + mmap-backed malloc
+ *   tests poll            - moosk_poll readiness + timeout (no busy wait)
  */
 #include <moosk/syscall.h>
 
@@ -101,10 +102,35 @@ static int t_mm(void) {
   return 0;
 }
 
+static int t_poll(void) {
+  /* bad fd */
+  long rc = moosk_poll(3, 0);
+  if (rc != MOOSK_EBADF) {
+    moosk_printf("poll: bad fd: %ld (want %d)\n", rc, MOOSK_EBADF);
+    return 1;
+  }
+  /* non-blocking check on a drained stdin */
+  rc = moosk_poll(0, 0);
+  if (rc != 0) {
+    moosk_printf("poll: no-input: %ld (want 0)\n", rc);
+    return 1;
+  }
+  /* bounded timeout must actually sleep (not spin, not return early) */
+  long t0 = moosk_now_ms();
+  rc = moosk_poll(0, 50);
+  long dt = moosk_now_ms() - t0;
+  if (rc != 0 || dt < 45 || dt > 5000) {
+    moosk_printf("poll: timeout: rc=%ld dt=%ld\n", rc, dt);
+    return 1;
+  }
+  moosk_puts("poll: ok\n");
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
-               "(hello|cat|mkdir|pwd|stat|mm)\n");
+               "(hello|cat|mkdir|pwd|stat|mm|poll)\n");
     return 1;
   }
   if (!strcmp(argv[1], "hello"))
@@ -119,6 +145,8 @@ int main(int argc, char **argv) {
     return t_stat(argc, argv);
   if (!strcmp(argv[1], "mm"))
     return t_mm();
+  if (!strcmp(argv[1], "poll"))
+    return t_poll();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

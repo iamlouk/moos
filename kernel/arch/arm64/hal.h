@@ -32,8 +32,8 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 /* ---- system registers ---- */
 #define hal_sysreg_read(name)                                                  \
   ({                                                                           \
-    uint64_t hal_v_;                                                              \
-    __asm__ volatile("mrs %0, " #name : "=r"(hal_v_));                            \
+    uint64_t hal_v_;                                                           \
+    __asm__ volatile("mrs %0, " #name : "=r"(hal_v_));                         \
     hal_v_;                                                                    \
   })
 #define hal_sysreg_write(name, v)                                              \
@@ -55,9 +55,7 @@ static inline uint64_t hal_irq_save(void) {
   __asm__ volatile("msr daifset, #0xf" ::: "memory");
   return d;
 }
-static inline void hal_irq_restore(uint64_t d) {
-  hal_sysreg_write(daif, d);
-}
+static inline void hal_irq_restore(uint64_t d) { hal_sysreg_write(daif, d); }
 
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }

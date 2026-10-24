@@ -6,9 +6,9 @@
 #include <stdint.h>
 
 #include "console.h"
-#include "moosk.h"
 #include "hal.h"
 #include "mach.h"
+#include "moosk.h"
 #include "moosk/alloc.h"
 #include "printk.h"
 #include "sched.h"
@@ -47,6 +47,10 @@ struct task {
   char init_cwd[VFS_PATH]; /* cwd inherited by spawned tasks */
   uint8_t *stack;          /* heap block of STACK_SIZE */
   enum tstate state;
+  struct waitq exit_wq; /* parent blocked in sched_wait_task */
+  int exit_code;
+  bool hold;    /* reaper keeps the struct until it is waited on */
+  bool exited;  /* ran task_die; exit_wq has been kicked */
   struct waitq *wq;     /* set while T_WAIT */
   struct task *next;    /* ready / wq / sleeper / dead list link */
   struct task *allnext; /* all-tasks list link */
@@ -162,6 +166,8 @@ static void switch_away(void) {
 static void task_die(void) {
   pr_dbg("task_die: %s sp=%p\n", current_task->name, current_task->sp);
   current_task->state = T_DEAD; /* never resumes */
+  current_task->exited = true;
+  sched_wake_all(&current_task->exit_wq); /* unblock a waiting parent */
   current_task->next = dead;
   dead = current_task;
   switch_away();
@@ -170,10 +176,22 @@ static void task_die(void) {
 /* current task ends (syscall exit / user fault kill); never resumes */
 void sched_task_exit(int code) __attribute__((noreturn));
 void sched_task_exit(int code) {
-  (void)code; /* TODO: exit code collection (waitpid-ish) */
+  current_task->exit_code = code;
   hal_irq_disable();
   task_die();
   __builtin_unreachable();
+}
+
+/* block the current task until t exits; returns t's exit code. Only
+ * the spawner may call this, exactly once. */
+int sched_wait_task(struct task *t) {
+  hal_irq_disable();
+  while (!t->exited)
+    sched_wait(&t->exit_wq);
+  int code = t->exit_code;
+  t->hold = false; /* reaper may free t from here on */
+  hal_irq_enable();
+  return code;
 }
 
 /* first entry of a fresh task: current_task is us */
@@ -185,11 +203,17 @@ void task_trampoline(void) {
   __builtin_unreachable();
 }
 
-/* free graveyard memory; must run in ANOTHER task's context */
+/* free graveyard memory; must run in ANOTHER task's context. Held
+ * tasks (a parent still in sched_wait_task) stay until unheld. */
 static void reap_dead(void) {
-  while (dead) {
-    struct task *t = dead;
-    dead = t->next;
+  struct task **pp = &dead;
+  while (*pp) {
+    struct task *t = *pp;
+    if (t->hold) { /* zombie: released by the waiter */
+      pp = &t->next;
+      continue;
+    }
+    *pp = t->next;
     t->next = NULL;
     pr_dbg("reap: %s\n", t->name);
     if (tasks_all == t) {
@@ -217,11 +241,13 @@ static void user_trampoline(void *arg) {
   __builtin_unreachable();
 }
 
-int task_create_user(const char *name, void *aspace, uintptr_t entry,
-                     uintptr_t usp, int argc, char **argv) {
+struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
+                              uintptr_t usp, int argc, char **argv,
+                              bool wait) {
   struct task *t = task_new(name);
   if (!t)
-    return MOOSK_ENOMEM;
+    return NULL;
+  t->hold = wait; /* reaper holds it for sched_wait_task */
   t->aspace = aspace;
   t->con = sched_con(); /* inherit the spawning shell's console */
   /* the spawned task inherits the spawning task's cwd (unix style) */
@@ -237,7 +263,7 @@ int task_create_user(const char *name, void *aspace, uintptr_t entry,
   t->state = T_READY;
   t->sp = task_sp_init(t->userframe, user_trampoline);
   ready_push_tail(t);
-  return 0;
+  return t;
 }
 
 static void idle(void *arg) {

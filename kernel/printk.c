@@ -3,9 +3,9 @@
 
 #include "console.h"
 #include "hal.h"
-#include "sched.h"
 #include "moosk/printf.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 #include "util.h"
 

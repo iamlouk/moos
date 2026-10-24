@@ -6,8 +6,8 @@
 
 #include "elf.h"
 #include "mach.h"
-#include "moosk.h"
 #include "mm.h"
+#include "moosk.h"
 #include "printk.h"
 #include "sched.h"
 #include "shell.h"
@@ -117,7 +117,7 @@ static void load_fail(void *as) {
   mach_aspace_destroy(as);
 }
 
-int elf_run(const char *path, int argc, char **argv) {
+int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
   if (rc)
@@ -177,11 +177,10 @@ int elf_run(const char *path, int argc, char **argv) {
     size_t copied = 0;
     for (size_t pg = 0; pg < npages && !rc; pg++) {
       void *pa;
-      rc = map_page(as, lpages, &nlp,
-                   vbase + pg * MACH_PAGE_SIZE, prot, &pa);
+      rc = map_page(as, lpages, &nlp, vbase + pg * MACH_PAGE_SIZE, prot, &pa);
       if (rc) {
-        pr_dbg("ld: map va=%p rc=%d\n",
-               (void *)(vbase + pg * MACH_PAGE_SIZE), rc);
+        pr_dbg("ld: map va=%p rc=%d\n", (void *)(vbase + pg * MACH_PAGE_SIZE),
+               rc);
         break;
       }
       size_t off = pg ? 0 : inoff;
@@ -207,7 +206,7 @@ int elf_run(const char *path, int argc, char **argv) {
   void *pas[8];
   for (size_t pg = 0; pg < npages; pg++) {
     rc = map_page(as, lpages, &nlp, top - (pg + 1) * MACH_PAGE_SIZE,
-                 MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
+                  MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
     if (rc) {
       pr_dbg("ld: stack map rc=%d\n", rc);
       load_fail(as);
@@ -250,8 +249,11 @@ int elf_run(const char *path, int argc, char **argv) {
     w = 0;
     ustack_copy(top, npages, pas, arr + (uintptr_t)narg * 8, &w, 8);
 
-    if (task_create_user(argv[0], as, eh.e_entry, sp, narg, (char **)(arr)) ==
-        0) {
+    struct task *t =
+        task_create_user(argv[0], as, eh.e_entry, sp, narg, (char **)(arr),
+                         true);
+    if (t) {
+      *task_out = t;
       sh_printf("run: '%s' started\n", argv[0]);
       vfs_close(&f);
       return 0;
@@ -270,9 +272,16 @@ static int cmd_run(int argc, char **argv) {
     sh_printf("run: need a path\n");
     return -1;
   }
-  int rc = elf_run(argv[1], argc - 1, argv + 1);
-  if (rc)
+  struct task *t = NULL;
+  int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
+  if (rc) {
     sh_printf("run: '%s' failed: %d\n", argv[1], rc);
-  return rc;
+    return rc;
+  }
+  /* foreground: the child owns the console stdin until it exits */
+  int code = sched_wait_task(t);
+  sh_printf("run: '%s' exited (%d)\n", argv[1], code);
+  return code;
 }
-SHELL_CMD("run", "run a user ELF (run <path> [args...])", cmd_run);
+SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",
+          cmd_run);

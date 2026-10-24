@@ -76,6 +76,10 @@ void con_tx_unlock(struct console *c) {
 
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
 
+bool con_rx_pending(struct console *c) {
+  return c->ops && c->ops->rx_pending ? c->ops->rx_pending() : false;
+}
+
 /* blocking read: sleeps the task until the channel has a byte */
 int con_getc(struct console *c) {
   if (!c->ops)

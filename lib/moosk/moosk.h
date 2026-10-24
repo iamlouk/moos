@@ -13,6 +13,9 @@ void moosk_puts(const char *s);
 void moosk_puti(long v);
 void moosk_printf(const char *fmt, ...);
 
+/* bounded sprintf (shared kernel/user, printf.c) */
+#include <moosk/printf.h>
+
 /* pow-2 buddy allocator (shared kernel/user, see moosk/alloc.h) */
 #include <moosk/alloc.h>
 

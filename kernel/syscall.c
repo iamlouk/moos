@@ -12,6 +12,7 @@
 #include "printk.h"
 #include "sched.h"
 #include "syscall.h"
+#include "time.h"
 #include "util.h"
 #include "vfs.h"
 
@@ -72,7 +73,7 @@ static long fd_alloc(struct task_fs *fs) {
       fs->fd[i].pos = 0;
       return i;
     }
-  return MOOSK_EMFILE; 
+  return MOOSK_EMFILE;
 }
 
 static struct ufd *fd_get(struct task_fs *fs, long fd) {
@@ -95,7 +96,7 @@ static long sys_write(long fd, const char *buf, size_t len) {
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
-    return MOOSK_EBADF; 
+    return MOOSK_EBADF;
   long n = vfs_write(&ufd->f, buf, len, ufd->pos);
   if (n > 0)
     ufd->pos += (uint64_t)n;
@@ -110,7 +111,7 @@ static long sys_read(long fd, char *buf, size_t len) {
     return (long)len;
   }
   if (fd == 1 || fd == 2)
-    return MOOSK_EBADF; 
+    return MOOSK_EBADF;
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
@@ -166,7 +167,7 @@ static long sys_mkdir(const char *path) {
 static long sys_mmap(long addr, long len, long prot, long flags) {
   (void)addr; /* hint ignored for now; the kernel picks */
   if (!(flags & MOOSK_MAP_ANON))
-    return MOOSK_EINVAL; 
+    return MOOSK_EINVAL;
   if (len <= 0 || len > (long)MMAP_MAX)
     return MOOSK_ENOMEM;
   if ((prot & ~(MOOSK_PROT_READ | MOOSK_PROT_WRITE)))
@@ -190,8 +191,7 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
     if (!page)
       return MOOSK_ENOMEM;
     memset(page, 0, MACH_PAGE_SIZE);
-    int rc = mach_aspace_map(aspace, base + i * MACH_PAGE_SIZE,
-                            (uintptr_t)page,
+    int rc = mach_aspace_map(aspace, base + i * MACH_PAGE_SIZE, (uintptr_t)page,
                              MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
     if (rc) {
       mm_page_free(page);
@@ -227,7 +227,7 @@ static long sys_getcwd(char *buf, size_t len) {
     return MOOSK_EINVAL;
   size_t n = strlen(fs->cwd);
   if (n + 1 > len)
-    return MOOSK_ERANGE; 
+    return MOOSK_ERANGE;
   memcpy(buf, fs->cwd, n + 1);
   return (long)n;
 }
@@ -267,6 +267,30 @@ static long sys_stat(const char *path, struct moosk_stat *ust) {
   return stat_copy(&st, ust);
 }
 
+/* poll(2)-ish on console stdin: 1 = readable, 0 = timeout. The check
+ * PEEKS (rx_pending) — popping here would eat bytes meant for another
+ * reader (the shell) sharing the console. No timed waitq yet, so a
+ * pending char may linger one 1ms sleep before it is noticed. */
+static long sys_poll(long fd, long timeout_ms) {
+  if (fd != 0)
+    return MOOSK_EBADF;
+  struct console *con = sched_con();
+  if (timeout_ms == 0)
+    return con_rx_pending(con) ? 1 : 0;
+  uint64_t deadline = 0;
+  if (timeout_ms > 0)
+    deadline = time_uptime_ms() + (uint64_t)timeout_ms;
+  for (;;) {
+    if (con_rx_pending(con))
+      return 1;
+    if (timeout_ms > 0 && time_uptime_ms() >= deadline)
+      return 0;
+    sched_sleep_ms(1);
+  }
+}
+
+static long sys_time(void) { return (long)time_uptime_ms(); }
+
 /* ---- dispatch ---- */
 
 long sys_call(long nr, long a0, long a1, long a2, long a3) {
@@ -295,9 +319,13 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return sys_fstat(a0, (struct moosk_stat *)a1);
   case MOOSK_SYS_STAT:
     return sys_stat((const char *)a0, (struct moosk_stat *)a1);
+  case MOOSK_SYS_POLL:
+    return sys_poll(a0, a1);
+  case MOOSK_SYS_TIME:
+    return sys_time();
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
-    return MOOSK_ENOSYS; 
+    return MOOSK_ENOSYS;
   }
 }
 

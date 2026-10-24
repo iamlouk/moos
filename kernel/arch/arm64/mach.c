@@ -2,9 +2,9 @@
 
 #include "dtb.h"
 #include "hal.h"
-#include "moosk/alloc.h"
 #include "mach.h"
 #include "mm.h"
+#include "moosk/alloc.h"
 #include "printk.h"
 #include "sched.h"
 #include "trap.h"
@@ -27,10 +27,10 @@ uintptr_t mach_kva_hi;
 #define MMU_SH (3UL << 8)      /* shareable: inner (must match TCR.SH0) */
 #define MMU_DESC_VALID 0x1UL
 #define MMU_DESC_TABLE 0x3UL
-#define MMU_AP_USER (1UL << 6) /* AP[1]: EL0 access */
-#define MMU_AP_RO (1UL << 7)   /* AP[2]: read-only */
-#define MMU_PXN (1UL << 53)    /* privileged execute-never */
-#define MMU_UXN (1UL << 54)    /* user execute-never */
+#define MMU_AP_USER (1UL << 6)           /* AP[1]: EL0 access */
+#define MMU_AP_RO (1UL << 7)             /* AP[2]: read-only */
+#define MMU_PXN (1UL << 53)              /* privileged execute-never */
+#define MMU_UXN (1UL << 54)              /* user execute-never */
 #define MMU_PA_MASK 0x0000FFFFFFFFF000UL /* leaf PA field: bits [47:12] */
 
 static uint64_t l0pt[512] __attribute__((aligned(4096)));
@@ -85,8 +85,8 @@ static void mmu_clean_page(const void *va) {
  * Encodings follow Linux arm64 (pgtable-prot.h): user text AP=11 with
  * PXN, user data AP=01 with UXN|PXN, kernel text AP=10 with UXN. */
 static uint64_t leaf_bits(unsigned prot) {
-  uint64_t e = (1UL << 2) /* attr1: normal */ | MMU_SH | MMU_AF |
-               MMU_DESC_TABLE;
+  uint64_t e =
+      (1UL << 2) /* attr1: normal */ | MMU_SH | MMU_AF | MMU_DESC_TABLE;
   if (prot & MMU_PROT_USER)
     e |= MMU_AP_USER;
   if (!(prot & MMU_PROT_W))
@@ -162,7 +162,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 
   unsigned l3i = (va >> 12) & 0x1ff;
   if (l3[l3i] & MMU_DESC_VALID)
-    return MOOSK_EEXIST; 
+    return MOOSK_EEXIST;
   /* L3 page descriptors are type 0b11 (0b01 at L3 is a block descriptor,
    * invalid at this level for 4 KiB granules — verified on hvf + TCG) */
   l3[l3i] = pa | leaf_bits(prot);
@@ -204,7 +204,7 @@ void mach_aspace_destroy(void *h) {
     uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
     for (unsigned l3i = 0; l3i < 512; l3i++)
       if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & MMU_AP_USER)) {
-            mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
+        mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
       }
     mm_page_free(l3);
     as->l2[l2i] = 0;
@@ -220,7 +220,7 @@ void mach_aspace_destroy(void *h) {
     uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
     for (unsigned l3i = 0; l3i < 512; l3i++)
       if ((l3[l3i] & MMU_DESC_VALID) && (l3[l3i] & MMU_AP_USER)) {
-            mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
+        mm_page_free((void *)(l3[l3i] & MMU_PA_MASK));
       }
     mm_page_free(l3);
   }
@@ -256,9 +256,9 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
    * attr1) — with IRGN0/ORGN0=NC the hardware walker reads DRAM directly
    * and misses freshly written, still-dirty table lines (hvf/Apple). */
   hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | (1UL << 8) /* IRGN0 */
-                   | (1UL << 10)             /* ORGN0 */
-                   | (3UL << 12)             /* SH0: inner */
-                   | 16UL);
+                                | (1UL << 10)                      /* ORGN0 */
+                                | (3UL << 12) /* SH0: inner */
+                                | 16UL);
   __asm__ volatile("tlbi vmalle1");
   hal_fence_i();
 
@@ -267,8 +267,8 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   l1pt[ram_base >> 30] = (uintptr_t)l2pt | MMU_DESC_TABLE;
   for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
-    l2pt[i] = (ram_base + (i << 21)) | (1UL << 2) | MMU_SH | MMU_AF |
-               MMU_DESC_VALID;
+    l2pt[i] =
+        (ram_base + (i << 21)) | (1UL << 2) | MMU_SH | MMU_AF | MMU_DESC_VALID;
 
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();

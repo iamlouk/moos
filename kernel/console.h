@@ -16,14 +16,15 @@ struct uart_ops {
   void (*puts)(uintptr_t base, const char *s);
   void (*irq_enable)(uintptr_t base); /* enable rx irq -> ring */
   void (*rx_isr)(void);
-  int (*getc_nb)(void); /* ring pop, -1 if empty */
+  int (*getc_nb)(void);     /* ring pop, -1 if empty */
+  bool (*rx_pending)(void); /* ring non-empty, does NOT pop */
 };
 
 /* console channel: driver vtable + instance state */
 struct console {
   const struct uart_ops *ops;
   uintptr_t base;
-  struct waitq rx_wq;  /* blocked con_getc() readers */
+  struct waitq rx_wq; /* blocked con_getc() readers */
   bool tx_busy;       /* tx region held (sleeping lock, see below) */
   struct waitq tx_wq; /* tasks waiting for the tx region */
 };
@@ -38,8 +39,9 @@ const char *console_name(void);
 /* per-channel API */
 void con_putc(struct console *c, char ch);
 void con_puts(struct console *c, const char *s);
-int con_getc(struct console *c);    /* blocking (task ctx) */
-int con_getc_nb(struct console *c); /* ring pop, -1 if empty */
+int con_getc(struct console *c);        /* blocking (task ctx) */
+int con_getc_nb(struct console *c);     /* ring pop, -1 if empty */
+bool con_rx_pending(struct console *c); /* readable?, does NOT pop */
 
 /* tx atomicity for a multi-char print region (a whole line): printers
  * SLEEP inside the region (vserial waits per char for tx completion),

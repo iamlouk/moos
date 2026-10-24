@@ -82,11 +82,14 @@ compile-commands:
 	compiledb -n make -B all-aarch64-qemu user-aarch64-qemu \
 	  all-rv64-qemu user-rv64-qemu
 
-# clang-tidy over everything in compile_commands.json (kernel + user)
+# clang-tidy over everything in compile_commands.json (kernel + user).
+# One invocation PER FILE: batching all files into a single clang-tidy
+# process mis-handles same-named headers across different include
+# roots (kernel/moosk.h vs lib/moosk/moosk.h).
 TIDY := /opt/homebrew/opt/llvm/bin/clang-tidy
 TIDY_FILES := $(shell python3 -c "import json,os;d=json.load(open('compile_commands.json'));files=[os.path.normpath(os.path.join(e['directory'],e['file'])) for e in d];print(' '.join(sorted(set(f for f in files if not f.endswith('.S')))))")
 tidy: compile-commands
-	$(TIDY) -p . --quiet $(TIDY_FILES)
+	printf '%s\n' $(TIDY_FILES) | xargs -P 8 -n 1 $(TIDY) -p . --quiet
 
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb

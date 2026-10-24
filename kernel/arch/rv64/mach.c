@@ -2,9 +2,9 @@
 
 #include "dtb.h"
 #include "hal.h"
-#include "moosk/alloc.h"
 #include "mach.h"
 #include "mm.h"
+#include "moosk/alloc.h"
 #include "printk.h"
 #include "trapframe.h"
 #include "util.h"
@@ -101,11 +101,11 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
     as->l1[l1i] = ((uintptr_t)l0 >> 2) | PTE_V;
   } else {
     if (e & (PTE_R | PTE_W | PTE_X))
-      return MOOSK_EEXIST; 
+      return MOOSK_EEXIST;
     l0 = (uint64_t *)((e >> 10) << 12);
   }
   if (l0[l0i] & PTE_V)
-    return MOOSK_EEXIST; 
+    return MOOSK_EEXIST;
   uint64_t pte = PTE_V | PTE_A | PTE_D;
   if (prot & MMU_PROT_R)
     pte |= PTE_R;

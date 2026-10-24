@@ -24,9 +24,11 @@ struct waitq {
 void sched_init(void);
 int task_create(const char *name, void (*fn)(void *), void *arg)
     MOOSK_NONNULL(2);
-int task_create_user(const char *name, void *aspace, uintptr_t entry,
-                     uintptr_t usp, int argc, char **argv);
+struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
+                              uintptr_t usp, int argc, char **argv, bool wait);
 void sched_task_exit(int code) __attribute__((noreturn));
+/* block until t exits (foreground children); returns t's exit code */
+int sched_wait_task(struct task *t) MOOSK_NONNULL(1);
 void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w. Call with irqs disabled; returns with irqs

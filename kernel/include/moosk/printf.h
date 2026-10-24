@@ -5,8 +5,12 @@
 #define MOOSK_PRINTF_H
 
 #include <stdarg.h>
+#include <stddef.h>
 
 void moosk_vprintf(void (*emit)(void *arg, char c), void *arg, const char *fmt,
                    va_list ap);
+
+/* bounded sprintf: always NUL-terminates, returns chars written */
+int moosk_snprintf(char *buf, size_t cap, const char *fmt, ...);
 
 #endif /* MOOSK_PRINTF_H */
