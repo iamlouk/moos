@@ -28,8 +28,11 @@ CSRCS := $(wildcard *.c) \
          $(wildcard drivers/*/*.c drivers/*/*/*.c) \
          $(wildcard fs/*/*.c fs/*/*/*.c)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
+# shared kernel/user source (moosk allocator)
+SHARED := ../lib/moosk/alloc.c
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
-         $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o))
+         $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
+         $(BUILD)/obj/shared/alloc.o
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 
@@ -48,6 +51,10 @@ $(BUILD)/obj/%.o: %.c
 $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCHFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/obj/shared/alloc.o: ../lib/moosk/alloc.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)

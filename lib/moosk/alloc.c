@@ -1,73 +1,127 @@
-/* Pow-2 buddy allocator over a static pool.
- * Blocks are power-of-two sized, 16 B .. 64 KiB; the order of each
- * allocation is tracked in a per-min-block map for O(1) free(). */
+/* Pow-2 buddy allocator, shared by kernel and userspace.
+ * Blocks are power-of-two sized, 32 B .. arena size. Every allocation
+ * carries a small header holding the block's order and base (offsets
+ * stay recoverable when the user pointer is aligned up). */
 #include <stdint.h>
 
-#include "moosk.h"
+#include "moosk/alloc.h"
 
-#define POOL_MAX 16 /* top order: 64 KiB block */
-#define POOL_MIN 4  /* min order: 16 B block */
-#define POOL_SIZE (1u << POOL_MAX)
+#define BUDDY_MIN 5 /* 32 B smallest block (16 B header + payload) */
+#define HDR 16
+#define ORDER_CAP 32
+
+struct bhdr {
+  uint32_t order;
+  uint32_t pad;
+  uint64_t block; /* arena-relative block base */
+};
 
 struct blk {
   struct blk *next;
 };
 
-static uint8_t pool[POOL_SIZE] __attribute__((aligned(64)));
-static struct blk *freelist[POOL_MAX + 1];
-/* order of the allocation covering each min-sized slot */
-static uint8_t bmap[1u << (POOL_MAX - POOL_MIN)];
-static int inited;
+static struct {
+  uint8_t *base;
+  int max_order;
+  struct blk *free[ORDER_CAP + 1];
+  int state; /* 0 = fresh, 1 = ready, -1 = no arena */
+} buddy;
 
-static void buddy_init(void) {
-  struct blk *top = (struct blk *)pool;
+void moosk_alloc_init(void *base, size_t size) {
+  buddy.base = base;
+  buddy.max_order = 0;
+  while ((size_t)1 << buddy.max_order < size)
+    buddy.max_order++;
+  for (int i = 0; i <= ORDER_CAP; i++)
+    buddy.free[i] = 0;
+  struct blk *top = (struct blk *)base;
   top->next = 0;
-  freelist[POOL_MAX] = top;
-  inited = 1;
+  buddy.free[buddy.max_order] = top;
+  buddy.state = 1;
+}
+
+static void ensure_init(void) {
+  if (buddy.state)
+    return;
+  struct moosk_arena *a = moosk_arena_provider();
+  if (a)
+    moosk_alloc_init(a->base, a->size);
+  else
+    buddy.state = -1;
 }
 
 static int order_for(size_t n) {
-  int o = POOL_MIN;
-  while ((size_t)1 << o < n && o < POOL_MAX)
+  int o = BUDDY_MIN;
+  while ((size_t)1 << o < n && o < ORDER_CAP)
     o++;
   return o;
 }
 
-void *malloc(size_t n) {
-  if (!inited)
-    buddy_init();
+static void *alloc_order(int o) {
+  if (buddy.state != 1 || o > buddy.max_order)
+    return 0;
 
-  int o = order_for(n);
   int k = o;
-  while (k <= POOL_MAX && !freelist[k])
+  while (k <= buddy.max_order && !buddy.free[k])
     k++;
-  if (k > POOL_MAX)
+  if (k > buddy.max_order)
     return 0; /* out of memory */
 
-  struct blk *b = freelist[k];
-  freelist[k] = b->next;
+  struct blk *b = buddy.free[k];
+  buddy.free[k] = b->next;
   while (k > o) { /* split down to the requested order */
     k--;
     struct blk *half = (struct blk *)((uint8_t *)b + (1u << k));
-    half->next = freelist[k];
-    freelist[k] = half;
+    half->next = buddy.free[k];
+    buddy.free[k] = half;
   }
-  bmap[((uint8_t *)b - pool) >> POOL_MIN] = (uint8_t)o;
   return b;
 }
 
+void *moosk_alloc_aligned(size_t n, size_t align) {
+  ensure_init();
+  if (buddy.state != 1)
+    return 0;
+
+  if (align <= 16) { /* header keeps small aligns for free */
+    int o = order_for(n + HDR);
+    struct bhdr *h = alloc_order(o);
+    if (!h)
+      return 0;
+    h->order = (uint32_t)o;
+    h->block = (uint64_t)((uint8_t *)h - buddy.base);
+    return (uint8_t *)h + HDR;
+  }
+
+  /* big align: reserve slack so the aligned pointer stays in-block */
+  int o = order_for(n + HDR + align);
+  while ((size_t)1 << o < align)
+    o++;
+  uint8_t *block = alloc_order(o);
+  if (!block)
+    return 0;
+  uint8_t *ptr = (uint8_t *)(((uintptr_t)(block + HDR) + align - 1) &
+                             ~(uintptr_t)(align - 1));
+  struct bhdr *h = (struct bhdr *)(ptr - HDR);
+  h->order = (uint32_t)o;
+  h->block = (uint64_t)(block - buddy.base);
+  return ptr;
+}
+
+void *malloc(size_t n) { return moosk_alloc_aligned(n, 1); }
+
 void free(void *p) {
-  if (!p || !inited)
+  if (!p || buddy.state != 1)
     return;
 
-  size_t off = (uint8_t *)p - pool;
-  int o = bmap[off >> POOL_MIN];
-  bmap[off >> POOL_MIN] = 0;
+  struct bhdr *h = (struct bhdr *)((uint8_t *)p - HDR);
+  int o = (int)h->order;
+  size_t off = (size_t)h->block;
 
-  while (o < POOL_MAX) { /* merge with free buddy */
+  while (o < buddy.max_order) { /* merge with free buddy */
     size_t buddy_off = off ^ (1u << o);
-    struct blk **pp = &freelist[o];
-    while (*pp && (size_t)((uint8_t *)*pp - pool) != buddy_off)
+    struct blk **pp = &buddy.free[o];
+    while (*pp && (size_t)((uint8_t *)*pp - buddy.base) != buddy_off)
       pp = &(*pp)->next;
     if (!*pp)
       break; /* buddy not free */
@@ -75,7 +129,7 @@ void free(void *p) {
     off &= ~(1u << o); /* merged base = lower buddy */
     o++;
   }
-  struct blk *b = (struct blk *)(pool + off);
-  b->next = freelist[o];
-  freelist[o] = b;
+  struct blk *b = (struct blk *)(buddy.base + off);
+  b->next = buddy.free[o];
+  buddy.free[o] = b;
 }

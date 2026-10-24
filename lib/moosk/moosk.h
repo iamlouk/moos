@@ -15,8 +15,7 @@ size_t strnlen(const char *s, size_t max);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
 
-/* pow-2 buddy allocator over a static pool */
-void *malloc(size_t n);
-void free(void *p);
+/* pow-2 buddy allocator (shared kernel/user, see moosk/alloc.h) */
+#include <moosk/alloc.h>
 
 #endif /* MOOSK_USERLIB_H */
