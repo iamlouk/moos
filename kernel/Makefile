@@ -29,7 +29,7 @@ CSRCS := $(wildcard *.c) \
          $(wildcard fs/*/*.c fs/*/*/*.c)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
-SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c
+SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c ../lib/moosk/string.c
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
          $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))

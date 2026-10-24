@@ -8,7 +8,7 @@ CFLAGS := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -Og -g \
           -I../../kernel/include \
           -ffreestanding -fno-builtin
 
-OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/alloc.o \
+OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \
          $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o
 
 all: $(BUILD)/lib/libmoosk.a
