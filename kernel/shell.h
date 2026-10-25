@@ -7,6 +7,11 @@
 struct shell_cmd {
   const char *name;
   const char *help;
+
+  // FIXME: Instead of sh_printf, here this should pass a console ops table in,
+  // and there should be a sh_printf helper that is based on the console ops.
+  // Also I want strict consistent use of `const` everywhere where possible,
+  // so e.g. here argv should be const.
   int (*fn)(int argc, char **argv);
 };
 

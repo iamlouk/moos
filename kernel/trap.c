@@ -37,6 +37,7 @@ static int cmd_crash(int argc, char **argv) {
   volatile int *p = NULL;
   (void)argc;
   (void)argv;
-  return *p; /* access fault -> big fat dump */
+  // TODO: Suppress the `make analyze` warning here.
+  return *p;
 }
 SHELL_CMD("crash", "force a trap (deref NULL)", cmd_crash);

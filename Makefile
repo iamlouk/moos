@@ -124,7 +124,7 @@ envline:
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
 test: wasm-tool build/testenv user
-	$(LLVM_BUILD)/bin/llvm-lit -q test/
+	$(LLVM_BUILD)/bin/llvm-lit -v test/
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
@@ -140,6 +140,16 @@ clean:
 clean-all:
 	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
 
+# Lists numbers of lines of code
+loc:
+	tokei \
+		--exclude wasm/wasi \
+		--exclude wasm/wasmspec \
+		--exclude test \
+		--exclude build \
+		--compact \
+		--sort code
+
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 compile-commands analyze \
-          tidy gdb lldb size disasm headers symbols test fmt clean clean-all
+          tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc

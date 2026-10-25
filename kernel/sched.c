@@ -35,15 +35,19 @@ enum tstate {
 
 struct task {
   const char *name;
+  // FIXME: The task type can be in a header I think and (at least forward
+  // declared) and should be passed as argument inro `fn`.
   void (*fn)(void *);
   void *arg;
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
-  uint32_t trap_depth;     /* traps pending in THIS task's context */
-  struct console *con;     /* interactive console (shell tasks) */
-  void *aspace;            /* user page tables; NULL = kernel map */
-  void *userframe;         /* first-entry trapframe (user tasks) */
-  void *ctx;               /* per-task private data (syscall fs ctx) */
+  uint32_t trap_depth; /* traps pending in THIS task's context */
+  struct console *con; /* interactive console (shell tasks) */
+  void *aspace;        /* user page tables; NULL = kernel map */
+  // FIXME:
+  void *userframe; /* first-entry trapframe (user tasks) */
+  void *ctx;       /* per-task private data (syscall fs ctx) */
+  // FIXME: Just use a heap allocated path here.
   char init_cwd[VFS_PATH]; /* cwd inherited by spawned tasks */
   uint8_t *stack;          /* heap block of STACK_SIZE */
   enum tstate state;

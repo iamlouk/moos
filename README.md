@@ -1,0 +1,168 @@
+# MOOS(K)
+
+A semi-heavily guided mostly LLM (Mistral Devstral Medium Latest (Oct. 2026) and GLM-5.3) generated impl. of a super simple minimalistic shitty thing
+(calling it an OS would be too much) that can boot under QEMU on AArch64 (incl. under HVF virt. on Apple Silicon), RV64 and x86\_64.
+Relies a lot on VirtIO (the only drivers not VirtIO based are UARTs).
+
+The goal is to have something simple that I can play with that, even though a lot of code is from an LLM, is structured how I would have done
+it and where I can jump in and impl. features I like myself should I want to.
+I once started a from-scratch C compiler targeting RISC-V. That compiler is very very far away from being feature complete
+and was written without LLMs in Rust. Self-hosting is not really a goal but it would be cool if this project
+could be compiled (and then successfully boot) using my own compiler.
+
+Currently my end goal is to impl. the interesting/relevant parts of [_WebAssembly System Interface_](https://wasi.dev/), and being able to
+run WASM binaries (JITed) in the kernel, and simple ELF binaries against a custom syscall interface in user-space.
+In other aspects it shall be fairly Unix-like.
+
+## Quick Start
+
+```sh
+# Edit configs/common.mk and possibly also one of the target specific ones
+# to put in your toolchain etc.
+vim configs/common.mk
+
+# Should compile moosk for all architectures.
+make all
+
+# Also generates stuff like a device tree blob used by the command below.
+make build/testenv
+
+# Boots the thing in QEMU.
+make run-interactive-rv64
+
+# Play snake inside moosk (via 9p, the host directory in `test/fixture` will be mounted):
+run /bin/rv64/snake
+```
+
+## TODOs
+
+Agents may tick off TODO items in this file but not edit text.
+
+- [ ] Migration to C++ (See coding style), I started `moosk.h` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
+- [ ] Makefile cleanups
+  - [ ] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
+  - [ ] Use the root `build/` for everything, even generated testsuite stuff and the userspace testing tools for wasm.
+  - [ ] In a new `utils/` directory add helper python scripts for the more complex parts like testsuite stuff, config management,
+        and as helper scripts for stuff like the static analysis. I do not want these inline python invocations like for
+        `TIDY_FILES` in the Makefile. Whatever can be done with Dhall should be using that.
+  - [ ] Strict compile flags.
+  - [ ] Any other drive-by cleanups/deduplications/fixes
+- [ ] Addressing of `FIXME` comments I left in the sources.
+- [ ] Shell improvements
+  - [ ] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
+  - [ ] Show the CWD in the prompt.
+  - [ ] Any other drive-by cleanups/deduplications/fixes
+  - [ ] Instead of random hex escape code sequences in `user/snake`, one shared set of definitions/helpers/... for terminal interactions (including color codes).
+- [ ] General Kernel Stuff
+  - [ ] Use different addr. space identifiers on RV64 for context switches.
+  - [ ] Allow running (optionally) WASM apps in user-space (still WASI iface).
+  - [ ] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
+        The kernel include dir. can be removed completely, even the error codes and syscall IDs should be in `lib/moosk`.
+  - [ ] Add syscall function to run another task binary (no fork or exec individually, only both at once).
+  - [ ] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
+        with arch specific impls. (lowers the risk of depending on arch specific impl. details).
+- [ ] WASM JIT simplifications
+  - [ ] Less per-target functions, more tables. My ideal solution would be a table format in the generic
+        header with per-target implementations, and a minimal set of per-target encoding helpers and
+        ABI description and prologue/epilogue gen. Fewer, bigger tables would be my preference.
+  - [ ] Simple basic optimizations (target-independent table-driven),
+        e.g. selection of the "with immediate" variants of instrs. if the WASM has a instr. that pushes a constant
+        followed by a arith instr. (assoziativity aware).
+  - [ ] Any other drive-by cleanups/deduplications/fixes
+- [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
+- [ ] Testsuite improvements
+  - [ ] Slight directory restructuring:
+        A shared utils dir in the root not just for tests, but also e.g. helper scripts for the upcoming config management.
+        The testsuite shall have subdirs per area, by default every target and every thing is tested.
+        No extra second wasm-suite-jit subdir, instead just handle that via the lit extension.
+  - [ ] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
+        Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
+  - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
+
+Features still to be planned out in more detail and implemented:
+
+- [ ] A central configuration system
+  - [ ] Inspectable via shell, exposed through the syscall API a bit like sysctrl.
+  - [ ] Also for static stuff like what drivers to even link in (so basically Kconfig for the linux kernel).
+  - [ ] Also for stuff like scheduler tick rate etc.
+  - [ ] Static/Kernel-compile-time parts of this managed in Dhall, with inheritance/specialization via Dhall.
+  - [ ] Device trees also extended/generated via Dhall?
+  - [ ] Something (maybe a python helper script) generates a C header from the Dhall config.
+  - [ ] I want basically everything configurable via that!
+- [ ] SMP (multicore support, all architectures)
+  - [ ] AArch64 under Apple Silicon HVF is to be supported out of the box.
+  - [ ] The same kernel build should work under HVF and TCG.
+  - [ ] Initial design to be kept simple.
+  - [ ] A big fat kernel lock for the scheduler and any code in the kernel like interrupt handlers.
+  - [ ] Simple round-robin scheduler, with one single task queue shared for all CPUs (only the idle task being CPU specific).
+  - [ ] I would be fine with the boot hart getting all external I/O interrupts for now.
+  - [ ] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
+- [ ] Improved Tasks (slowly going in the POSIX direction)
+  - [ ] Tasks that can share a memory space (basically threads)
+  - [ ] Task "inheritance" of the default console, current working directory, etc.
+  - [ ] A basic super simple capability system
+  - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
+- [ ] More WASI, more syscalls.
+  - [ ] To be decided which WASI parts and syscalls exactly...
+- [ ] More WASM features.
+  - [ ] Whatever is still missing test-suite wise.
+  - [ ] WASM memory management related ops.
+  - [ ] Floating-Point support (via hard float): That also means saving/restoring all FP regs on traps/interrupts/task-switches.
+- [ ] VirtIO RNG and a pseudo random number generator.
+- [ ] A proper FS
+  - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...?
+  - [ ] On top of a block device layer (which itself may just be VirtIO).
+  - [ ] Unix-like mounting of FSes into a existing tree, a better VFS abstraction.
+  - [ ] TmpFS support.
+  - [ ] Don't use simple string paths, instead track something like VFS nodes.
+- [ ] VirtIO Networking (SSHing in is the goal)
+- [ ] Rust integration
+  - [ ] Rust bindings to the moosk syscall iface.
+  - [ ] Rust nostd user-space support.
+
+## Coding Style / Conventions
+
+- Fewer, bigger files.
+  As little code duplication as possible!
+  Even between kernel and user-space impls. shall be shared where possible (see e.g. allocator and string formatting).
+  Simplicity and readability is a priority.
+  Named constants, no magic numbers.
+  File names should be `snake-case`.
+- No overly long comments, no comments at all on obvious things.
+- Formatting/Style wise: LLVM style C/C++, see `.clang-format`.
+  Use `const`, clang bounds safety annotations, guarded-by annotations, etc.
+  At some point some parts may be implemented in Rust, but a JIT or OS would need so much unsafe anyways,
+  that I prefer (annotated and statically analyzed) C/C++.
+  Always explicitly (zero) initialize, use calloc instead of malloc, use designated initializers for structs where possible.
+  As little void pointers as possible, forward-declarations are fine.
+  - File suffixes `.cc` and `.hh` (use C++ everywhere, only exception: syscall interface related definitions).
+  - NO RTTI, NO EXCEPTIONS, NO C++ STDLIB, NO VIRTUAL FUNCTIONS, NO INHERITANCE, NO `class`/`private`/`public`, NO TEMPLATES (outside the moosk stdlib)!
+    I want very C like C++, the only features to use:
+    - namespaces: Everything is below `moos`, below that: `wasm` (for everything WASM related),
+      `hal` (for everything hardware specific, including the stuff currently starting with `mach_`).
+      No namespaces deeper than that. Core functionality like task management etc. can just
+      be in the `moos` namespace.
+    - Constructors (or = 0 in struct definitions) and destructors: The main reason I even want C++. Lower risk of memory leaks etc.
+      Other than using destructors in general, also use the (partly to be created) `lib/moosk`
+      types for strings (simple non-null terminated owning string type, with short string optimization),
+      string refs (akin to `string_view`), and reference counting (akin to `shared_ptr`),
+      a `slice` type (generic templated view, just a base addr. and a length), and `buf` (generic templated owning, like C++ std::vector).
+    - References and `auto` (use `auto` only for the base type: const, the reference ampersand, and the pointer star should always be used).
+    - Lambdas: To be used instead of static functions only for use in ops. tables.
+    - Non-virtual member (possibly static) functions of structs.
+- Testing via LLVM's `lit` and `FileCheck`, with test specific user-space binaries etc.
+  Most tests should always run on every target architecture.
+  For something like the WASM interpreter or JIT, linking the same code into a user-space test binary is the recommended approach.
+- Every major kernel functionality shall be introspectable via the kernel-space built-in shell,
+  with drivers etc. registering shell commands. Those can then also be used for test sequences.
+- Simple `Makefile`s that follow the existing style: By default, everything is compiled and tested for every architecture.
+  All build artifacts land in (subdirectories of) the root `build/...`.
+  Utility targets (like running the test suite, static analysis via clang-tidy etc) in the root Makefile. 
+- Simple, no overcomplication, no unnecessary complexity where not justified.
+  Fucked-up stuff like x86 boot/startup oddities should be isolated in the `arch/` subdirs instead of needlessly complicating the main function.
+- No mixing of architecture specific and common/shared code.
+- No busy waiting or polling.
+- Flaky tests or sudden performance drops are to be treated as bugs.
+- Use vtables / ops structs to abstract away drivers/functionality.
+  In general (especially e.g. in the WASM runtime/jit) prefer tables, named constants, extensibility, swappable impl. files or vtable impls., instead of lots of `if/else`.
+- Stuff in LLM memories I yelled at about before...

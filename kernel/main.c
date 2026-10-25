@@ -68,6 +68,12 @@ void kmain(unsigned long cpu, unsigned long dtb_addr) {
 
   sched_init();
   task_create("shell", shell_task, NULL);
+
+  // FIXME: Don't do this by default. This should be a config option and
+  // flexible. Ideally I even want this to be configureable via something
+  // akin of the linux kernel command line (which I think uses the DTB /chosen
+  // bootargs node).
   task_create("shell2", vserial_task, NULL);
+
   sched_run(); /* never returns */
 }
