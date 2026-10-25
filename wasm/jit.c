@@ -693,6 +693,7 @@ static int fp_inline(wjc *c, uint8_t op) {
   case WOP_F64_NEG:
     is64 = 1, fop = WJF_NEG;
     goto un;
+#if WASM_JIT_FP_ROUND_INLINE
   case WOP_F32_CEIL:
     is64 = 0, fop = WJF_CEIL;
     goto un;
@@ -717,6 +718,10 @@ static int fp_inline(wjc *c, uint8_t op) {
   case WOP_F64_NEAREST:
     is64 = 1, fop = WJF_NEAREST;
     goto un;
+#else
+    /* backends without a hardware fp->fp rounding insn (rv64) have no
+     * inline lowering; fall through to the interpreter wrapper */
+#endif
   case WOP_F32_COPYSIGN:
   case WOP_F64_COPYSIGN: {
     is64 = (op == WOP_F64_COPYSIGN);

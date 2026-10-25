@@ -119,7 +119,7 @@ int w_s64(wcur *c, int64_t *out) {
       if (i == 9 && (b & LEB_S64_EXT) != ((b & LEB_S64_SIGN) ? LEB_S64_EXT : 0))
         return -1;
       if (shift < 64 && (b & WOP_MEMORY_GROW))
-        v |= ~(int64_t)0 << shift;
+        v |= ~0ull << shift;
       *out = v;
       return 0;
     }

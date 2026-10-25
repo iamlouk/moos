@@ -57,6 +57,16 @@ enum { WJ_NROP = 5, WJ_NLOC = 5 };
 /* fp scratch vector regs (transient within one translated op) */
 enum { WJ_V0, WJ_V1, WJ_V2, WJ_V3, WJ_NVREG = 4 };
 
+/* backend capability: 1 = the backend implements WJF_CEIL / FLOOR /
+ * TRUNC / NEAREST inline (arm64: frint*). 0 = rv64 (no fp->fp
+ * rounding instruction): those four ops go through the wrapper
+ * (interpreter handler) instead of wja_fun. */
+#ifdef WASM_JIT_ARCH_RV64
+#define WASM_JIT_FP_ROUND_INLINE 0
+#else
+#define WASM_JIT_FP_ROUND_INLINE 1
+#endif
+
 enum wjw { WJW_32, WJW_64 };
 
 enum wjcc {

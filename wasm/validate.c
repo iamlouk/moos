@@ -254,7 +254,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
       if (idx >= glimit)
         return -1;
       if (idx < nimp) {
-        const wimport *gi;
+        const wimport *gi = NULL;
         global_import_by_idx(m, idx, &gi);
         if (gi->mut) {
           wmsg_set(err, errsz,
@@ -1208,7 +1208,8 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
         op == WOP_F64_STORE || op == WOP_F32_CONST || op == WOP_F64_CONST ||
         (op >= WOP_F32_EQ && op <= WOP_F64_GE) ||
         (op >= WOP_F32_ABS && op <= WOP_F64_COPYSIGN) ||
-        (op >= WOP_I32_TRUNC_F32_S && op <= WOP_F64_PROMOTE_F32) ||
+        (op >= WOP_I32_TRUNC_F32_S && op <= WOP_I32_TRUNC_F64_U) ||
+        (op >= WOP_I64_TRUNC_F32_S && op <= WOP_F64_PROMOTE_F32) ||
         (op >= WOP_I32_REINTERPRET_F32 && op <= WOP_F64_REINTERPRET_I64))
       VERR(NOFP_MSG);
 #endif
@@ -1501,7 +1502,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
           goto bad;
         }
         if (en->idx < nimp) {
-          const wimport *gi;
+          const wimport *gi = NULL;
           global_import_by_idx(m, en->idx, &gi);
           if (gi->mut || gi->gt != WT_FUNCREF) {
             wmsg_set(err, errsz, "type mismatch");

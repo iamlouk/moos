@@ -32,13 +32,28 @@ ASSRC := $(wildcard arch/$(ARCH)/*.S)
 SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c ../lib/moosk/string.c
 # wasm runtime (validated, bounds-checked; fp modules rejected: the
 # kernel has no fp support yet — TODO(fp), see wasm/interp.c).
-# jitstub.c: no-backend stubs — interp.c references the jit driver api
+# interp.c references the jit driver api: rv64 links the shared
+# compiler + the rv64 backend (run-wasm --jit); every other arch
+# links the no-backend stubs (jitstub.c).
 WASMSRC := ../wasm/decode.c ../wasm/validate.c ../wasm/interp.c \
-           ../wasm/wasi.c ../wasm/jitstub.c
+           ../wasm/wasi.c
+WASMJITOBJS :=
+ifeq ($(ARCH),rv64)
+WASMSRC += ../wasm/jit.c
+WASMJITOBJS := $(BUILD)/obj/wasm/arch-rv64-jit.o
+WASMJITCFLAGS := -DWASM_JIT_ARCH_RV64
+else ifeq ($(ARCH),arm64)
+WASMSRC += ../wasm/jit.c
+WASMJITOBJS := $(BUILD)/obj/wasm/arch-arm64-jit.o
+WASMJITCFLAGS := -DWASM_JIT_ARCH_ARM64
+else
+WASMSRC += ../wasm/jitstub.c
+endif
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
          $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
-         $(patsubst %.c,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC)))
+         $(patsubst %.c,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC))) \
+         $(WASMJITOBJS)
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 # x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's
@@ -78,6 +93,15 @@ WASMCFLAGS := $(filter-out -flto=%,$(CFLAGS)) -I../wasm -DMOOSK_WASM_NOFP
 $(BUILD)/obj/wasm/%.o: ../wasm/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(WASMCFLAGS) -c $< -o $@
+
+# the arch backend shares the wasm flags plus its arch define
+$(BUILD)/obj/wasm/arch-rv64-jit.o: ../wasm/arch/rv64/jit.c
+	@mkdir -p $(dir $@)
+	$(CC) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
+
+$(BUILD)/obj/wasm/arch-arm64-jit.o: ../wasm/arch/arm64/jit.c
+	@mkdir -p $(dir $@)
+	$(CC) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)

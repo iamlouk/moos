@@ -3018,7 +3018,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
                       uint64_t *out, char *err, size_t errsz) {
   wcur c = {p, p + len};
   uint64_t stack[16];
-  uint8_t stype[16];
   int depth = 0;
 
   while (1) {
@@ -3035,7 +3034,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
       if (w_s32(&c, &x))
         return -1;
       stack[depth] = (uint32_t)x;
-      stype[depth] = WT_I32;
       depth++;
       break;
     }
@@ -3044,7 +3042,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
       if (w_s64(&c, &x))
         return -1;
       stack[depth] = (uint64_t)x;
-      stype[depth] = WT_I64;
       depth++;
       break;
     }
@@ -3052,7 +3049,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
       if (c.p + 4 > c.end)
         return -1;
       stack[depth] = ld32(c.p);
-      stype[depth] = WT_F32;
       depth++;
       c.p += 4;
       break;
@@ -3061,7 +3057,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
       if (c.p + 8 > c.end)
         return -1;
       stack[depth] = ld64(c.p);
-      stype[depth] = WT_F64;
       depth++;
       c.p += 8;
       break;
@@ -3078,7 +3073,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
         return -1;
       }
       stack[depth] = in->globals[gi];
-      stype[depth] = global_type_of(in->m, gi);
       depth++;
       break;
     }
@@ -3087,7 +3081,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
         return -1;
       c.p++;
       stack[depth] = 0;
-      stype[depth] = WT_FUNCREF;
       depth++;
       break;
     case WOP_REF_FUNC: {
@@ -3095,7 +3088,6 @@ static int eval_const(wasm_instance *in, const uint8_t *p, size_t len,
       if (w_u32(&c, &fi) || fi >= w_total_funcs(in->m))
         return -1;
       stack[depth] = (uint64_t)(uintptr_t)&in->cbs[fi];
-      stype[depth] = WT_FUNCREF;
       depth++;
       break;
     }

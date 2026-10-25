@@ -36,6 +36,23 @@ static void *wa_calloc(void *ctx, size_t n, size_t m) {
 static wasm_alloc wasm_kalloc = {
     .alloc = wa_alloc, .free = wa_free, .calloc = wa_calloc, .ctx = NULL};
 
+/* jit exec-page hook: the kernel maps all RAM 1:1 RWX (Sv39 leaves,
+ * see arch/rv64/mach.c), so publishing is a heap copy + icache sync.
+ * TODO(w^x): carve jit pages out of a dedicated non-W exec pool and
+ * flip PTE permissions around the copy instead. */
+void *wjit_publish(const void *code, size_t len) {
+  void *p = malloc(len);
+  if (!p)
+    return NULL;
+  memcpy(p, code, len);
+#if defined(__riscv)
+  __asm__ volatile("fence.i" ::: "memory");
+#elif defined(__aarch64__)
+  __asm__ volatile("ic iallu\ndsb ish\nisb" ::: "memory");
+#endif
+  return p;
+}
+
 /* ------------------------------------------------- wasi preview1 backend */
 
 static uint32_t k_write(void *ctx, uint32_t fd, const uint8_t *buf,
@@ -132,9 +149,22 @@ static int cmd_run_wasm(int argc, char **argv) {
   uint64_t off = 0;
   size_t total = 0;
   int rc = 1;
+  int use_jit = 0;
 
   if (argc < 2) {
-    sh_printf("usage: run-wasm <path.wasm>\n");
+    sh_printf("usage: run-wasm <path.wasm> [--jit]\n");
+    return 1;
+  }
+  for (int i = 2; i < argc; i++) {
+    if (strcmp(argv[i], "--jit") == 0)
+      use_jit = 1;
+    else {
+      sh_printf("run-wasm: unknown option '%s'\n", argv[i]);
+      return 1;
+    }
+  }
+  if (use_jit && !wasm_jit_available()) {
+    sh_printf("run-wasm: no jit backend in this build\n");
     return 1;
   }
   if (task_path(abs, sizeof(abs), argv[1])) {
@@ -195,11 +225,15 @@ static int cmd_run_wasm(int argc, char **argv) {
       if (!fns[i])
         fns[i] = hf_unsupported;
 
-    /* kernel-side guest resource limits */
+    /* kernel-side guest resource limits. jit mode nests native
+     * frames (~250 bytes/call) on the 16 KiB task stack, so the
+     * call depth is much lower than the interpreter's tail-call
+     * chain; deeper guest recursion traps "call stack exhausted" */
     wasm_limits lim = {.mem_max_pages = 256, /* 16 MiB */
                        .value_stack_bytes = 128 * 1024,
-                       .call_depth = 512};
-    in = wasm_instance_new(m, &hi, &lim, &wasm_kalloc, err, sizeof(err));
+                       .call_depth = use_jit ? 32 : 512};
+    in = wasm_instance_new_backend(m, &hi, &lim, &wasm_kalloc,
+                                   use_jit ? "jit" : NULL, err, sizeof(err));
   }
   if (!in) {
     sh_printf("run-wasm: instantiate failed: %s\n", err);
