@@ -34,7 +34,10 @@ class WasmspecSuite(lit.formats.FileBasedTest):
     def execute(self, test, litConfig):
         cfg = test.config
         wast = os.path.join(cfg.suite_core_dir, test.path_in_suite[-1])
-        cmd = ["python3", cfg.suite_driver, "--tool", cfg.suite_tool, wast]
+        cmd = ["python3", cfg.suite_driver, "--tool", cfg.suite_tool]
+        if getattr(cfg, "suite_backend", None):
+            cmd += ["--backend", cfg.suite_backend]
+        cmd.append(wast)
         try:
             out, err, exitCode = lit.util.executeCommand(
                 cmd, timeout=litConfig.maxIndividualTestTime or 0,

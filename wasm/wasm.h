@@ -570,12 +570,26 @@ int wasm_instance_run_export(wasm_instance *in, const wexport *e,
                              size_t errsz);
 uint32_t wasm_instance_mem_size(wasm_instance *in); /* bytes */
 /* 0 = ok, -1 = failed (not grown) */
+int wasm_instance_mem_grow(wasm_instance *in, uint32_t pages);
+
 /* host read/write of a global (module-level gidx, imports first);
  * for tooling/wast get/set actions */
 int wasm_instance_get_global(wasm_instance *in, uint32_t gidx, wasm_val *out);
 int wasm_instance_set_global(wasm_instance *in, uint32_t gidx,
                              const wasm_val *v);
 int wasm_instance_mem_grow(wasm_instance *in, uint32_t pages);
+
+/* backend selection: "interp" (always) or "jit" (native code backend,
+ * compiled in when the build has one for the host architecture; check
+ * wasm_jit_available()). The jit compiles whole functions upfront and
+ * falls back to the interpreter per function for anything it cannot
+ * translate. */
+int wasm_jit_available(void);
+wasm_instance *wasm_instance_new_backend(const wasm_module *m,
+                                         const wasm_host_imports *hi,
+                                         const wasm_limits *lim, wasm_alloc *al,
+                                         const char *backend, char *err,
+                                         size_t errsz);
 
 /* debug dump of the compiled slot IR of one function (host tool `dump`) */
 typedef struct wdump {
@@ -632,5 +646,156 @@ int w_limits(wcur *c, wlimits *out);
 static inline uint32_t w_total_funcs(const wasm_module *m) {
   return m->nimp_funcs + m->nfuncs;
 }
+
+/* -------------------------------------------------- slot IR + instance
+ * (defined in interp.c; shared with the JIT compiler in wasm/jit.c so
+ * it can translate the interpreter's pre-resolved slot stream) */
+
+typedef struct wslot wslot;
+struct wslot {
+  void (*fn)(wctx *t, const wslot *pc);
+  const wslot *next;
+  const void *aux; /* br target / br_table base / wcallobj* / whost* */
+  uint32_t a, b, c, d;
+};
+
+typedef struct wtarget { /* br_table entry */
+  const wslot *pc;
+  uint32_t height;
+  uint32_t arity;
+  uint32_t keep; /* func-level target: jump, stack untouched */
+} wtarget;
+
+struct wjfunc; /* JIT-compiled function entry (wasm/jit.c) */
+
+typedef struct wcallobj {
+  const wslot *entry;
+  uint32_t ns; /* slot stream length (jit) */
+  uint32_t typeidx;
+  uint32_t nparams, nresults;
+  uint32_t nlocals_extra; /* beyond params */
+  uint32_t maxstack;      /* operand slots */
+  const uint8_t *ops;     /* wasm opcode per slot (dump + jit dispatch) */
+  uint32_t *heights;      /* operand height at each slot (jit only) */
+  uint8_t *reach;         /* slot reachable (jit skips dead code) */
+  struct wjfunc *jit;     /* NULL = run the slot stream (interpreter) */
+  wslot *pool;            /* allocation base (slots+targets+ops+heights) */
+} wcallobj;
+
+typedef struct whost {
+  wasm_hostfn fn;
+  void *ctx;
+  uint32_t typeidx;
+} whost;
+
+struct wtab {
+  wcallobj **slots;
+  uint32_t len;
+};
+
+struct wjit; /* per-instance JIT state (wasm/jit.c) */
+
+typedef struct wasm_instance {
+  const wasm_module *m;
+  wasm_alloc *al;
+  wasm_limits lim;
+  uint32_t ncb;      /* nimp_funcs + nfuncs */
+  wcallobj *cbs;     /* by module funcidx (imports first) */
+  whost *hosts;      /* [nimp_funcs] */
+  struct wtab *tabs; /* [ntables] funcref tables */
+  uint8_t *elem_dropped;
+  uint8_t *mem; /* NULL if no memory */
+  uint32_t mem_pages;
+  uint64_t *globals; /* flat slots */
+  uint32_t nglobals;
+  uint8_t *data_dropped;
+  struct wjit *jit; /* NULL = interpreter only */
+  wctx t;           /* single engine thread */
+  uint64_t *vstack;
+  struct wframe *frames;
+} wasm_instance;
+
+/* ------------------------------------------------- engine hooks (interp.c)
+ * Shared with the JIT (wasm/jit.c) so no semantics are duplicated:
+ * the handlers below all end in GO(pc->next) or a plain-return trap,
+ * so a C caller may invoke one directly with a slot whose ->next is
+ * the resume slot (see wj_slotop in jit.c): the musttail GO lands on
+ * the resume slot, which plain-returns to the C caller. */
+void op_jit_enter(wctx *t, const wslot *pc);
+void op_if(wctx *t, const wslot *pc);
+void op_br(wctx *t, const wslot *pc);
+void op_br_if(wctx *t, const wslot *pc);
+void op_br_ret(wctx *t, const wslot *pc);
+void op_br_if_ret(wctx *t, const wslot *pc);
+void op_br_table(wctx *t, const wslot *pc);
+void op_ret(wctx *t, const wslot *pc);
+void op_call(wctx *t, const wslot *pc);
+void op_call_indirect(wctx *t, const wslot *pc);
+/* wrapper-callable ops (no control flow; end NEXT or trap) */
+void op_i32_trunc_f32_s(wctx *t, const wslot *pc);
+void op_i32_trunc_f32_u(wctx *t, const wslot *pc);
+void op_i32_trunc_f64_s(wctx *t, const wslot *pc);
+void op_i32_trunc_f64_u(wctx *t, const wslot *pc);
+void op_i64_trunc_f32_s(wctx *t, const wslot *pc);
+void op_i64_trunc_f32_u(wctx *t, const wslot *pc);
+void op_i64_trunc_f64_s(wctx *t, const wslot *pc);
+void op_i64_trunc_f64_u(wctx *t, const wslot *pc);
+void op_f32_convert_i32_s(wctx *t, const wslot *pc);
+void op_f32_convert_i32_u(wctx *t, const wslot *pc);
+void op_f32_convert_i64_s(wctx *t, const wslot *pc);
+void op_f32_convert_i64_u(wctx *t, const wslot *pc);
+void op_f32_demote_f64(wctx *t, const wslot *pc);
+void op_f64_convert_i32_s(wctx *t, const wslot *pc);
+void op_f64_convert_i32_u(wctx *t, const wslot *pc);
+void op_f64_convert_i64_s(wctx *t, const wslot *pc);
+void op_f64_convert_i64_u(wctx *t, const wslot *pc);
+void op_f64_promote_f32(wctx *t, const wslot *pc);
+void op_i32_trunc_sat_f32_s(wctx *t, const wslot *pc);
+void op_i32_trunc_sat_f32_u(wctx *t, const wslot *pc);
+void op_i32_trunc_sat_f64_s(wctx *t, const wslot *pc);
+void op_i32_trunc_sat_f64_u(wctx *t, const wslot *pc);
+void op_i64_trunc_sat_f32_s(wctx *t, const wslot *pc);
+void op_i64_trunc_sat_f32_u(wctx *t, const wslot *pc);
+void op_i64_trunc_sat_f64_s(wctx *t, const wslot *pc);
+void op_i64_trunc_sat_f64_u(wctx *t, const wslot *pc);
+void op_f32_min(wctx *t, const wslot *pc);
+void op_f32_max(wctx *t, const wslot *pc);
+void op_f64_min(wctx *t, const wslot *pc);
+void op_f64_max(wctx *t, const wslot *pc);
+void op_i32_popcnt(wctx *t, const wslot *pc);
+void op_i64_popcnt(wctx *t, const wslot *pc);
+void op_memory_size(wctx *t, const wslot *pc);
+void op_memory_grow(wctx *t, const wslot *pc);
+void op_memory_init(wctx *t, const wslot *pc);
+void op_memory_copy(wctx *t, const wslot *pc);
+void op_memory_fill(wctx *t, const wslot *pc);
+void op_data_drop(wctx *t, const wslot *pc);
+void op_table_get(wctx *t, const wslot *pc);
+void op_table_set(wctx *t, const wslot *pc);
+void op_table_grow(wctx *t, const wslot *pc);
+void op_table_fill(wctx *t, const wslot *pc);
+void op_table_copy(wctx *t, const wslot *pc);
+void op_table_init(wctx *t, const wslot *pc);
+void op_table_size(wctx *t, const wslot *pc);
+void op_elem_drop(wctx *t, const wslot *pc);
+void op_ref_func(wctx *t, const wslot *pc);
+void op_global_get(wctx *t, const wslot *pc);
+void op_global_set(wctx *t, const wslot *pc);
+
+/* factored engine pieces shared by handlers and the JIT (no
+ * duplicated semantics between interpreter and JIT) */
+void wasm_br_move(wctx *t, uint32_t abs_height, uint32_t n);
+const wtarget *wasm_br_table_pick(wctx *t, const wslot *pc);
+const wcallobj *
+wasm_call_indirect_resolve(wctx *t, uint32_t tableidx,
+                           uint32_t typeidx); /* NULL=trap set */
+int wasm_frame_push(wctx *t, const wcallobj *f, const wslot *ret_pc);
+void wasm_ret_move(wctx *t, uint32_t n); /* moves results + pops frame */
+const wslot *wasm_jit_resume_slot(void);
+
+/* JIT driver hooks (wasm/jit.c, or wasm/jitstub.c in no-backend builds) */
+int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz);
+void wasm_jit_free(wasm_instance *in);
+void wj_run(wctx *t, const wcallobj *cb); /* execute a jit-compiled function */
 
 #endif /* MOOSK_WASM_H */

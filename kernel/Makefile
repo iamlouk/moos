@@ -31,9 +31,10 @@ ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
 SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c ../lib/moosk/string.c
 # wasm runtime (validated, bounds-checked; fp modules rejected: the
-# kernel has no fp support yet — TODO(fp), see wasm/interp.c)
+# kernel has no fp support yet — TODO(fp), see wasm/interp.c).
+# jitstub.c: no-backend stubs — interp.c references the jit driver api
 WASMSRC := ../wasm/decode.c ../wasm/validate.c ../wasm/interp.c \
-           ../wasm/wasi.c
+           ../wasm/wasi.c ../wasm/jitstub.c
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
          $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \

@@ -15,61 +15,9 @@
 #include "wasm.h"
 
 /* ------------------------------------------------------------- slot IR */
-
-typedef struct wslot wslot;
-struct wslot {
-  void (*fn)(wctx *t, const wslot *pc);
-  const wslot *next;
-  const void *aux; /* br target / br_table base / wcallobj* / whost* */
-  uint32_t a, b, c, d;
-};
-
-typedef struct wtarget { /* br_table entry */
-  const wslot *pc;
-  uint32_t height;
-  uint32_t arity;
-  uint32_t keep; /* func-level target: jump, stack untouched */
-} wtarget;
-
-typedef struct wcallobj {
-  const wslot *entry;
-  uint32_t typeidx;
-  uint32_t nparams, nresults;
-  uint32_t nlocals_extra; /* beyond params */
-  uint32_t maxstack;      /* operand slots */
-  const uint8_t *ops;     /* wasm opcode per slot (dump only) */
-  wslot *pool;            /* allocation base (slots+targets+ops) */
-} wcallobj;
-
-typedef struct whost {
-  wasm_hostfn fn;
-  void *ctx;
-  uint32_t typeidx;
-} whost;
-
-struct wtab {
-  wcallobj **slots;
-  uint32_t len;
-};
-
-typedef struct wasm_instance {
-  const wasm_module *m;
-  wasm_alloc *al;
-  wasm_limits lim;
-  uint32_t ncb;          /* nimp_funcs + nfuncs */
-  wcallobj *cbs;         /* by module funcidx (imports first) */
-  whost *hosts;          /* [nimp_funcs] */
-  struct wtab *tabs;     /* [ntables] funcref tables */
-  uint8_t *elem_dropped; /* [nelems] */
-  uint8_t *mem;          /* NULL if no memory */
-  uint32_t mem_pages;
-  uint64_t *globals; /* flat slots */
-  uint32_t nglobals;
-  uint8_t *data_dropped; /* [ndatas] */
-  wctx t;                /* single engine thread */
-  uint64_t *vstack;
-  struct wframe *frames;
-} wasm_instance;
+/* wslot/wtarget/wcallobj/whost/wtab/wasm_instance live in wasm.h
+ * (internal section): the JIT compiler (jit.c) translates the
+ * interpreter's pre-resolved slot stream and shares the engine. */
 
 /* table.grow engine cap when the table declares no maximum: the spec
  * allows growth to fail for any reason (result -1). */
@@ -88,6 +36,10 @@ typedef struct wasm_instance {
   } while (0)
 
 #define HANDLER(name) static void name(wctx *t, const wslot *pc)
+/* exported handler: callable from the JIT (declared in wasm.h; the
+ * musttail GO(pc->next) lands on the resume slot, which plain-returns
+ * to the C caller) */
+#define XHANDLER(name) void name(wctx *t, const wslot *pc)
 
 HANDLER(op_trap_end) {
   (void)t;
@@ -536,12 +488,12 @@ HANDLER(op_local_tee) {
   t->fb[pc->a] = t->sp[-1];
   NEXT;
 }
-HANDLER(op_global_get) {
+XHANDLER(op_global_get) {
   (void)pc;
   *t->sp++ = t->inst->globals[pc->a];
   NEXT;
 }
-HANDLER(op_global_set) {
+XHANDLER(op_global_set) {
   (void)pc;
   t->sp--;
   t->inst->globals[pc->a] = *t->sp;
@@ -565,7 +517,7 @@ HANDLER(op_ref_is_null) {
   t->sp[-1] = t->sp[-1] == 0;
   NEXT;
 }
-HANDLER(op_table_get) {
+XHANDLER(op_table_get) {
   const struct wtab *tb = &t->inst->tabs[pc->a];
   uint32_t idx = (uint32_t)*--t->sp;
   if (idx >= tb->len)
@@ -573,7 +525,7 @@ HANDLER(op_table_get) {
   *t->sp++ = (uint64_t)(uintptr_t)tb->slots[idx];
   NEXT;
 }
-HANDLER(op_table_set) {
+XHANDLER(op_table_set) {
   const struct wtab *tb = &t->inst->tabs[pc->a];
   uint64_t val = *--t->sp;
   uint32_t idx = (uint32_t)*--t->sp;
@@ -582,11 +534,11 @@ HANDLER(op_table_set) {
   tb->slots[idx] = (wcallobj *)(uintptr_t)val;
   NEXT;
 }
-HANDLER(op_table_size) {
+XHANDLER(op_table_size) {
   *t->sp++ = t->inst->tabs[pc->a].len;
   NEXT;
 }
-HANDLER(op_table_grow) {
+XHANDLER(op_table_grow) {
   uint64_t n = *--t->sp;   /* delta (i32) */
   uint64_t val = *--t->sp; /* init ref */
   const wasm_module *m = t->inst->m;
@@ -618,7 +570,7 @@ HANDLER(op_table_grow) {
   *t->sp++ = old;
   NEXT;
 }
-HANDLER(op_table_fill) {
+XHANDLER(op_table_fill) {
   const struct wtab *tb = &t->inst->tabs[pc->a];
   uint64_t n = *--t->sp, val = *--t->sp, i = *--t->sp;
   if (i + n > tb->len)
@@ -627,7 +579,7 @@ HANDLER(op_table_fill) {
     tb->slots[i + j] = (wcallobj *)(uintptr_t)val;
   NEXT;
 }
-HANDLER(op_table_copy) {
+XHANDLER(op_table_copy) {
   struct wtab *dst = &t->inst->tabs[pc->a];
   const struct wtab *src = &t->inst->tabs[pc->b];
   uint64_t n = *--t->sp, s = *--t->sp, d = *--t->sp;
@@ -641,7 +593,7 @@ HANDLER(op_table_copy) {
   }
   NEXT;
 }
-HANDLER(op_table_init) {
+XHANDLER(op_table_init) {
   const struct wtab *tb = &t->inst->tabs[pc->a];
   const wasm_module *m = t->inst->m;
   const welem *e = &m->elems[pc->b];
@@ -667,17 +619,17 @@ HANDLER(op_table_init) {
   }
   NEXT;
 }
-HANDLER(op_elem_drop) {
+XHANDLER(op_elem_drop) {
   t->inst->elem_dropped[pc->a] = 1;
   NEXT;
 }
-HANDLER(op_ref_func) {
+XHANDLER(op_ref_func) {
   (void)pc;
   *t->sp++ = (uint64_t)(uintptr_t)pc->aux;
   NEXT;
 }
 
-HANDLER(op_if) {
+XHANDLER(op_if) {
   (void)pc;
   uint64_t c = *--t->sp;
   if (!c)
@@ -685,7 +637,16 @@ HANDLER(op_if) {
   NEXT;
 }
 
-HANDLER(op_br) {
+/* move the top n values to fb+abs_height and set sp there — shared by
+ * op_br/op_br_if/op_br_table and the JIT's branch sequences */
+void wasm_br_move(wctx *t, uint32_t abs_height, uint32_t n) {
+  uint64_t *dst = t->fb + abs_height;
+  if (n)
+    memmove(dst, t->sp - n, n * sizeof(uint64_t));
+  t->sp = dst + n;
+}
+
+XHANDLER(op_br) {
   uint64_t *dst = t->fb + pc->a;
   uint32_t n = pc->b;
   if (n)
@@ -693,7 +654,7 @@ HANDLER(op_br) {
   t->sp = dst + n;
   GO(t, (const wslot *)pc->aux);
 }
-HANDLER(op_br_if) {
+XHANDLER(op_br_if) {
   uint64_t c = *--t->sp;
   if (!c)
     NEXT;
@@ -704,12 +665,19 @@ HANDLER(op_br_if) {
   t->sp = dst + n;
   GO(t, (const wslot *)pc->aux);
 }
-HANDLER(op_br_table) {
+
+/* pop the br_table index and resolve the chosen target (the default
+ * is entry [n]); shared with the JIT */
+const wtarget *wasm_br_table_pick(wctx *t, const wslot *pc) {
   uint32_t idx = (uint32_t)*--t->sp;
   const wtarget *tab = (const wtarget *)pc->aux;
   if (idx >= pc->a)
     idx = pc->a; /* default is entry [n] */
-  const wtarget *e = &tab[idx];
+  return &tab[idx];
+}
+
+XHANDLER(op_br_table) {
+  const wtarget *e = wasm_br_table_pick(t, pc);
   if (!e->keep) {
     uint64_t *dst = t->fb + e->height;
     uint32_t n = e->arity;
@@ -721,58 +689,70 @@ HANDLER(op_br_table) {
 }
 /* br to the function level: the results are already on the operand
  * stack; op_ret picks them up from the top. Pure jump. */
-HANDLER(op_br_ret) {
+XHANDLER(op_br_ret) {
   (void)pc;
   GO(t, (const wslot *)pc->aux);
 }
 /* br_if to function level: pop the condition; when taken the values
  * stay (op_ret reads the top n) */
-HANDLER(op_br_if_ret) {
+XHANDLER(op_br_if_ret) {
   if (!*--t->sp)
     NEXT;
   GO(t, (const wslot *)pc->aux);
 }
 
 /* ret: results at top of stack move to the frame's return slot */
-HANDLER(op_ret) {
-  uint32_t n = pc->b;
-  struct wframe *fr = &t->frames[t->fp];
+void wasm_ret_move(wctx *t, uint32_t n) {
+  const struct wframe *fr = &t->frames[t->fp];
   if (n)
     memmove(fr->ret_sp, t->sp - n, n * sizeof(uint64_t));
   t->sp = fr->ret_sp + n;
   t->fb = fr->caller_fb;
-  if (t->fp == 0)
-    GO(t, &finish_slot);
   t->fp--;
+}
+XHANDLER(op_ret) {
+  /* the continuation is the CALLEE's frame record (captured before
+   * wasm_ret_move pops it); frames[fp] after the pop is the caller's
+   * own record — a different slot with the wrong ret_pc */
+  const struct wframe *fr = &t->frames[t->fp];
+  wasm_ret_move(t, pc->b);
+  if (t->fp < 0)
+    GO(t, &finish_slot);
   GO(t, fr->ret_pc);
+}
+
+/* CALL_BODY factored so the JIT uses the same frame protocol; returns
+ * a trap code or 0 (caller decides how to unwind) */
+int wasm_frame_push(wctx *t, const wcallobj *f, const wslot *ret_pc) {
+  uint64_t *fb_ = (t)->sp - f->nparams;
+  if ((size_t)(fb_ + f->nparams + f->nlocals_extra + f->maxstack) >
+      (size_t)(t)->sp_end)
+    return WTRAP_EXHAUSTED_STACK;
+  if ((t)->fp + 1 >= (int32_t)(t)->fp_max)
+    return WTRAP_EXHAUSTED_CALLS;
+  for (uint32_t i_ = f->nparams; i_ < f->nparams + f->nlocals_extra; i_++)
+    fb_[i_] = 0;
+  (t)->fp++;
+  (t)->frames[(t)->fp].ret_pc = ret_pc;
+  (t)->frames[(t)->fp].ret_sp = fb_;
+  (t)->frames[(t)->fp].caller_fb = (t)->fb;
+  (t)->fb = fb_;
+  (t)->sp = fb_ + f->nparams + f->nlocals_extra;
+  return 0;
 }
 
 #define CALL_BODY(t, tgt)                                                      \
   do {                                                                         \
     const wcallobj *f_ = (tgt);                                                \
-    uint64_t *fb_ = (t)->sp - f_->nparams;                                     \
-    if ((size_t)(fb_ + f_->nparams + f_->nlocals_extra + f_->maxstack) >       \
-        (size_t)(t)->sp_end) {                                                 \
-      (t)->trap = WTRAP_EXHAUSTED_STACK;                                       \
+    int tr_ = wasm_frame_push((t), f_, pc->next);                              \
+    if (tr_) {                                                                 \
+      (t)->trap = tr_;                                                         \
       GO((t), &trap_slot);                                                     \
     }                                                                          \
-    if ((t)->fp + 1 >= (int32_t)(t)->fp_max) {                                 \
-      (t)->trap = WTRAP_EXHAUSTED_CALLS;                                       \
-      GO((t), &trap_slot);                                                     \
-    }                                                                          \
-    for (uint32_t i_ = f_->nparams; i_ < f_->nparams + f_->nlocals_extra;      \
-         i_++)                                                                 \
-      fb_[i_] = 0;                                                             \
-    (t)->fp++;                                                                 \
-    (t)->frames[(t)->fp].ret_pc = pc->next;                                    \
-    (t)->frames[(t)->fp].ret_sp = fb_;                                         \
-    (t)->frames[(t)->fp].caller_fb = (t)->fb;                                  \
-    (t)->fb = fb_;                                                             \
-    (t)->sp = fb_ + f_->nparams + f_->nlocals_extra;                           \
     GO((t), f_->entry);                                                        \
   } while (0)
 
-HANDLER(op_call) { CALL_BODY(t, (const wcallobj *)pc->aux); }
+XHANDLER(op_call) { CALL_BODY(t, (const wcallobj *)pc->aux); }
 
 /* call_indirect matches the callee's type STRUCTURALLY, not by typeidx:
  * modules may declare duplicate, identical func types. */
@@ -783,17 +763,33 @@ static int wfunctype_eq(const wfunctype *a, const wfunctype *b) {
          !memcmp(a->results, b->results, a->nresults);
 }
 
-HANDLER(op_call_indirect) {
-  const struct wtab *tb = &t->inst->tabs[pc->a];
+/* pop the table index and resolve/check the callee; NULL = t->trap set
+ * (shared with the JIT's call_indirect sequence) */
+const wcallobj *wasm_call_indirect_resolve(wctx *t, uint32_t tableidx,
+                                           uint32_t typeidx) {
+  const struct wtab *tb = &t->inst->tabs[tableidx];
   uint32_t idx = (uint32_t)*--t->sp;
-  if (idx >= tb->len)
-    TRAP(t, WTRAP_OOB_TABLE);
+  if (idx >= tb->len) {
+    t->trap = WTRAP_OOB_TABLE;
+    return NULL;
+  }
   const wcallobj *tgt = tb->slots[idx];
-  if (!tgt)
-    TRAP(t, WTRAP_UNINIT_ELEM);
+  if (!tgt) {
+    t->trap = WTRAP_UNINIT_ELEM;
+    return NULL;
+  }
   if (!wfunctype_eq(&t->inst->m->types[tgt->typeidx],
-                    &t->inst->m->types[pc->c]))
-    TRAP(t, WTRAP_BAD_TYPE);
+                    &t->inst->m->types[typeidx])) {
+    t->trap = WTRAP_BAD_TYPE;
+    return NULL;
+  }
+  return tgt;
+}
+
+XHANDLER(op_call_indirect) {
+  const wcallobj *tgt = wasm_call_indirect_resolve(t, pc->a, pc->c);
+  if (!tgt)
+    GO(t, &trap_slot);
   CALL_BODY(t, tgt);
 }
 
@@ -819,6 +815,39 @@ HANDLER(op_host_thunk) {
   t->fp--;
   GO(t, fr->ret_pc);
 }
+
+/* ------------------------------------------------- JIT interop (see jit.c)
+ * A jit-compiled function is entered through a thunk slot exactly
+ * like an interpreted one: CALL_BODY pushes the frame and GOes here.
+ * op_jit_enter runs the compiled code in nested C frames (the
+ * interpreter's musttail chain above stays intact); the callee's
+ * epilogue restores the frame state via wasm_ret_move, so the caller
+ * just continues at its ret_pc. Traps/stops unwind with a plain
+ * return through the remaining chain. */
+XHANDLER(op_jit_enter) {
+  const wcallobj *cb = (const wcallobj *)pc->aux;
+  const struct wframe *fr = &t->frames[t->fp];
+  wj_run(t, cb); /* returns with results placed + frame popped */
+  if (t->trap || t->stop)
+    GO(t, t->trap ? &trap_slot : &finish_slot);
+  GO(t, fr->ret_pc);
+}
+/* the slot a JIT-side helper call "returns" to: reached via the
+ * callee handler's GO(pc->next), its plain return unwinds the single
+ * C call frame back into the jit code. */
+XHANDLER(op_wj_resume) {
+  (void)t;
+  (void)pc;
+  return;
+}
+static const wslot wj_resume_slot = {.fn = op_wj_resume,
+                                     .next = NULL,
+                                     .aux = NULL,
+                                     .a = 0,
+                                     .b = 0,
+                                     .c = 0,
+                                     .d = 0};
+const wslot *wasm_jit_resume_slot(void) { return &wj_resume_slot; }
 
 /* load effective address: PEEK the address at sp[-1] (load handlers
  * replace it in place with the loaded value — net stack effect 0).
@@ -924,19 +953,19 @@ STOREH(op_i64_store8, 1, st8)
 STOREH(op_i64_store16, 2, st16)
 STOREH(op_i64_store32, 4, st32)
 
-HANDLER(op_memory_size) {
+XHANDLER(op_memory_size) {
   (void)pc;
   *t->sp++ = t->mem_bytes / 65536;
   NEXT;
 }
-HANDLER(op_memory_grow) {
+XHANDLER(op_memory_grow) {
   uint32_t n = (uint32_t)*--t->sp;
   uint32_t old = t->mem_bytes / 65536;
   int r = wasm_instance_mem_grow(t->inst, n);
   *t->sp++ = r ? 0xffffffffu : old;
   NEXT;
 }
-HANDLER(op_memory_copy) {
+XHANDLER(op_memory_copy) {
   uint64_t len = t->sp[-1], s = t->sp[-2], d = t->sp[-3];
   t->sp -= 3;
   if (d + len > t->mem_bytes || s + len > t->mem_bytes)
@@ -944,7 +973,7 @@ HANDLER(op_memory_copy) {
   memmove(t->mem + d, t->mem + s, len);
   NEXT;
 }
-HANDLER(op_memory_fill) {
+XHANDLER(op_memory_fill) {
   uint64_t len = t->sp[-1];
   uint64_t v = t->sp[-2], d = t->sp[-3];
   t->sp -= 3;
@@ -953,7 +982,7 @@ HANDLER(op_memory_fill) {
   memset(t->mem + d, (int)(uint8_t)v, len);
   NEXT;
 }
-HANDLER(op_memory_init) {
+XHANDLER(op_memory_init) {
   uint64_t len = t->sp[-1], s = t->sp[-2], d = t->sp[-3];
   const wdata *seg = &t->inst->m->datas[pc->a];
   uint64_t seglen = t->inst->data_dropped[pc->a] ? 0 : seg->len;
@@ -963,7 +992,7 @@ HANDLER(op_memory_init) {
   memcpy(t->mem + d, seg->data + s, len);
   NEXT;
 }
-HANDLER(op_data_drop) {
+XHANDLER(op_data_drop) {
   t->inst->data_dropped[pc->a] = 1;
   NEXT;
 }
@@ -1009,7 +1038,11 @@ F64CMPH(op_f64_ge, a >= b)
 
 I32UNH(op_i32_clz, a ? (uint32_t)__builtin_clz(a) : 32)
 I32UNH(op_i32_ctz, a ? (uint32_t)__builtin_ctz(a) : 32)
+#undef HANDLER
+#define HANDLER XHANDLER
 I32UNH(op_i32_popcnt, (uint32_t)__builtin_popcount(a))
+#undef HANDLER
+#define HANDLER(name) static void name(wctx *t, const wslot *pc)
 I32BINH(op_i32_add, a + b)
 I32BINH(op_i32_sub, a - b)
 I32BINH(op_i32_mul, a *b)
@@ -1060,7 +1093,11 @@ I32BINH(op_i32_rotr, (a >> (b & 31)) | (a << ((32 - b) & 31)))
 
 I64UNH(op_i64_clz, a ? (uint64_t)__builtin_clzll(a) : 64)
 I64UNH(op_i64_ctz, a ? (uint64_t)__builtin_ctzll(a) : 64)
+#undef HANDLER
+#define HANDLER XHANDLER
 I64UNH(op_i64_popcnt, (uint64_t)__builtin_popcountll(a))
+#undef HANDLER
+#define HANDLER(name) static void name(wctx *t, const wslot *pc)
 I64BINH(op_i64_add, a + b)
 I64BINH(op_i64_sub, a - b)
 I64BINH(op_i64_mul, a *b)
@@ -1120,8 +1157,12 @@ F32BINH(op_f32_add, a + b)
 F32BINH(op_f32_sub, a - b)
 F32BINH(op_f32_mul, a *b)
 F32BINH(op_f32_div, a / b)
+#undef HANDLER
+#define HANDLER XHANDLER
 F32BINH(op_f32_min, w_minf(a, b))
 F32BINH(op_f32_max, w_maxf(a, b))
+#undef HANDLER
+#define HANDLER(name) static void name(wctx *t, const wslot *pc)
 F32SIGNH2(op_f32_copysign, __builtin_copysignf(a, b))
 F64SIGNH(op_f64_abs, __builtin_fabs(a))
 F64SIGNH(op_f64_neg, -a)
@@ -1134,8 +1175,12 @@ F64BINH(op_f64_add, a + b)
 F64BINH(op_f64_sub, a - b)
 F64BINH(op_f64_mul, a *b)
 F64BINH(op_f64_div, a / b)
+#undef HANDLER
+#define HANDLER XHANDLER
 F64BINH(op_f64_min, w_mind(a, b))
 F64BINH(op_f64_max, w_maxd(a, b))
+#undef HANDLER
+#define HANDLER(name) static void name(wctx *t, const wslot *pc)
 F64SIGNH2(op_f64_copysign, __builtin_copysign(a, b))
 
 HANDLER(op_i32_wrap_i64) {
@@ -1144,7 +1189,7 @@ HANDLER(op_i32_wrap_i64) {
   NEXT;
 }
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_f32_s) {
+XHANDLER(op_i32_trunc_f32_s) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1159,7 +1204,7 @@ HANDLER(op_i32_trunc_f32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_f32_u) {
+XHANDLER(op_i32_trunc_f32_u) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1174,7 +1219,7 @@ HANDLER(op_i32_trunc_f32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_f64_s) {
+XHANDLER(op_i32_trunc_f64_s) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1190,7 +1235,7 @@ HANDLER(op_i32_trunc_f64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_f64_u) {
+XHANDLER(op_i32_trunc_f64_u) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1215,7 +1260,7 @@ HANDLER(op_i64_extend_i32_u) {
   NEXT;
 }
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_f32_s) {
+XHANDLER(op_i64_trunc_f32_s) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1230,7 +1275,7 @@ HANDLER(op_i64_trunc_f32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_f32_u) {
+XHANDLER(op_i64_trunc_f32_u) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1249,7 +1294,7 @@ HANDLER(op_i64_trunc_f32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_f64_s) {
+XHANDLER(op_i64_trunc_f64_s) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1264,7 +1309,7 @@ HANDLER(op_i64_trunc_f64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_f64_u) {
+XHANDLER(op_i64_trunc_f64_u) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1283,7 +1328,7 @@ HANDLER(op_i64_trunc_f64_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f32_convert_i32_s) {
+XHANDLER(op_f32_convert_i32_s) {
   (void)pc;
   t->sp[-1] = f32_bits(f32_canon((float)(int32_t)t->sp[-1]));
   NEXT;
@@ -1293,7 +1338,7 @@ HANDLER(op_f32_convert_i32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f32_convert_i32_u) {
+XHANDLER(op_f32_convert_i32_u) {
   (void)pc;
   t->sp[-1] = f32_bits(f32_canon((float)(uint32_t)t->sp[-1]));
   NEXT;
@@ -1303,7 +1348,7 @@ HANDLER(op_f32_convert_i32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f32_convert_i64_s) {
+XHANDLER(op_f32_convert_i64_s) {
   (void)pc;
   t->sp[-1] = f32_bits(f32_canon((float)(int64_t)t->sp[-1]));
   NEXT;
@@ -1313,7 +1358,7 @@ HANDLER(op_f32_convert_i64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f32_convert_i64_u) {
+XHANDLER(op_f32_convert_i64_u) {
   (void)pc;
   t->sp[-1] = f32_bits(f32_canon((float)(uint64_t)t->sp[-1]));
   NEXT;
@@ -1323,7 +1368,7 @@ HANDLER(op_f32_convert_i64_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f32_demote_f64) {
+XHANDLER(op_f32_demote_f64) {
   (void)pc;
   t->sp[-1] = f32_bits(f32_canon((float)f64_of(t->sp[-1])));
   NEXT;
@@ -1333,7 +1378,7 @@ HANDLER(op_f32_demote_f64) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f64_convert_i32_s) {
+XHANDLER(op_f64_convert_i32_s) {
   (void)pc;
   t->sp[-1] = f64_bits(f64_canon((double)(int32_t)t->sp[-1]));
   NEXT;
@@ -1343,7 +1388,7 @@ HANDLER(op_f64_convert_i32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f64_convert_i32_u) {
+XHANDLER(op_f64_convert_i32_u) {
   (void)pc;
   t->sp[-1] = f64_bits(f64_canon((double)(uint32_t)t->sp[-1]));
   NEXT;
@@ -1353,7 +1398,7 @@ HANDLER(op_f64_convert_i32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f64_convert_i64_s) {
+XHANDLER(op_f64_convert_i64_s) {
   (void)pc;
   t->sp[-1] = f64_bits(f64_canon((double)(int64_t)t->sp[-1]));
   NEXT;
@@ -1363,7 +1408,7 @@ HANDLER(op_f64_convert_i64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f64_convert_i64_u) {
+XHANDLER(op_f64_convert_i64_u) {
   (void)pc;
   t->sp[-1] = f64_bits(f64_canon((double)(uint64_t)t->sp[-1]));
   NEXT;
@@ -1373,7 +1418,7 @@ HANDLER(op_f64_convert_i64_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_f64_promote_f32) {
+XHANDLER(op_f64_promote_f32) {
   (void)pc;
   t->sp[-1] = f64_bits(f64_canon((double)f32_of(t->sp[-1])));
   NEXT;
@@ -1390,7 +1435,7 @@ I64UNH(op_i64_extend32_s, (uint64_t)(int64_t)(int32_t)a)
 
 /* saturating truncations: NaN -> 0, clamp on overflow */
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_sat_f32_s) {
+XHANDLER(op_i32_trunc_sat_f32_s) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint32_t)(x != x               ? 0
@@ -1404,7 +1449,7 @@ HANDLER(op_i32_trunc_sat_f32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_sat_f32_u) {
+XHANDLER(op_i32_trunc_sat_f32_u) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint32_t)(x != x               ? 0
@@ -1418,7 +1463,7 @@ HANDLER(op_i32_trunc_sat_f32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_sat_f64_s) {
+XHANDLER(op_i32_trunc_sat_f64_s) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint32_t)(x != x              ? 0
@@ -1432,7 +1477,7 @@ HANDLER(op_i32_trunc_sat_f64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i32_trunc_sat_f64_u) {
+XHANDLER(op_i32_trunc_sat_f64_u) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint32_t)(x != x              ? 0
@@ -1446,7 +1491,7 @@ HANDLER(op_i32_trunc_sat_f64_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_sat_f32_s) {
+XHANDLER(op_i64_trunc_sat_f32_s) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint64_t)(x != x                        ? 0
@@ -1460,7 +1505,7 @@ HANDLER(op_i64_trunc_sat_f32_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_sat_f32_u) {
+XHANDLER(op_i64_trunc_sat_f32_u) {
   float x = f32_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1481,7 +1526,7 @@ HANDLER(op_i64_trunc_sat_f32_u) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_sat_f64_s) {
+XHANDLER(op_i64_trunc_sat_f64_s) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   t->sp[-1] = (uint64_t)(x != x                       ? 0
@@ -1495,7 +1540,7 @@ HANDLER(op_i64_trunc_sat_f64_s) {
 #endif
 
 #ifndef MOOSK_WASM_NOFP
-HANDLER(op_i64_trunc_sat_f64_u) {
+XHANDLER(op_i64_trunc_sat_f64_u) {
   double x = f64_of(t->sp[-1]);
   (void)pc;
   if (x != x)
@@ -1555,6 +1600,8 @@ typedef struct {
   uint32_t *tlink;
   uint32_t nt;
   uint8_t *ops;
+  uint32_t *heights; /* operand height at each slot (jit) */
+  uint8_t *reach;    /* slot reachable? (jit skips dead code) */
   uint32_t h, maxh;
   int live;
   cblk *blk; /* heap: 256 frames are too big for 16 KiB kernel stacks */
@@ -1585,6 +1632,8 @@ static wslot *cemit(cstate *cs, void (*fn)(wctx *, const wslot *), uint8_t op) {
     cserr(cs, "function too large");
     return NULL;
   }
+  cs->heights[cs->ns] = cs->h; /* execution-time operand height */
+  cs->reach[cs->ns] = (uint8_t)!!cs->live;
   s = &cs->slots[cs->ns];
   *s = (wslot){
       .fn = fn, .next = s + 1, .aux = NULL, .a = 0, .b = 0, .c = 0, .d = 0};
@@ -1915,8 +1964,9 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
       wslot *s;
       if (rd_bt(cs, &c, &np, &nr))
         return -1;
+      s = cemit(cs, op_if, op); /* height still includes the condition:
+                                 * op_if pops it at execution time */
       cs->h -= 1;
-      s = cemit(cs, op_if, op);
       if (cs->nblk == 256) {
         cserr(cs, "too many blocks");
         return -1;
@@ -1997,9 +2047,11 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
         cserr(cs, "unknown label");
         return -1;
       }
+      s = cemit(cs, op == WOP_BR ? op_br : op_br_if, op); /* height
+                               still includes the condition: op_br_if
+                               pops it at execution time */
       if (op == WOP_BR_IF)
         cs->h -= 1;
-      s = cemit(cs, op == WOP_BR ? op_br : op_br_if, op);
       if (set_br_target(cs, &cs->blk[cs->nblk - 1 - depth], s, NULL))
         return -1;
       if (op == WOP_BR)
@@ -2379,9 +2431,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
       if (s)
         s->a = tbl;
       if (op == WOP_TABLE_GET) {
-        cs->h += 1;
-        if (cs->live && cs->h > cs->maxh)
-          cs->maxh = cs->h;
+        /* peek-replace: pops the index, pushes the value — net 0 */
       } else {
         cs->h -= 2;
       }
@@ -3147,7 +3197,8 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz) {
     }
     pool_sz = (size_t)cs.ns * sizeof(wslot) +
               (size_t)(cs.nt ? cs.nt : 1) * sizeof(wtarget) +
-              (size_t)(cs.nt ? cs.nt : 1) * sizeof(uint32_t) + (size_t)cs.ns;
+              (size_t)(cs.nt ? cs.nt : 1) * sizeof(uint32_t) +
+              (size_t)cs.ns * (2 * sizeof(uint8_t) + sizeof(uint32_t));
     pool = in->al->alloc(in->al->ctx, pool_sz);
     if (!pool) {
       snprintf_mini(err, errsz, "out of memory");
@@ -3159,6 +3210,8 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz) {
     cs.targets = (wtarget *)(pool + cs.ns);
     cs.tlink = (uint32_t *)(cs.targets + (cs.nt ? cs.nt : 1));
     cs.ops = (uint8_t *)(cs.tlink + (cs.nt ? cs.nt : 1));
+    cs.heights = (uint32_t *)(cs.ops + cs.ns);
+    cs.reach = (uint8_t *)(cs.heights + cs.ns);
     if (compile_walk(&cs, &m->funcs[i], typeidx, &extra)) {
       in->al->free(in->al->ctx, cs.blk);
       return -1;
@@ -3170,7 +3223,10 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz) {
     cb->nresults = m->types[typeidx].nresults;
     cb->nlocals_extra = extra;
     cb->maxstack = cs.maxh;
+    cb->ns = cs.ns;
     cb->ops = cs.ops;
+    cb->heights = cs.heights;
+    cb->reach = cs.reach;
     cb->pool = pool;
   }
   in->al->free(in->al->ctx, cs.blk);
@@ -3224,10 +3280,11 @@ static int run_cb(wasm_instance *in, const wcallobj *cb, const wasm_val *params,
 
 static void *walloc_zero(wasm_alloc *al, uint64_t n);
 
-wasm_instance *wasm_instance_new(const wasm_module *m,
-                                 const wasm_host_imports *hi,
-                                 const wasm_limits *lim, wasm_alloc *al,
-                                 char *err, size_t errsz) {
+static wasm_instance *instance_new_common(const wasm_module *m,
+                                          const wasm_host_imports *hi,
+                                          const wasm_limits *lim,
+                                          wasm_alloc *al, const char *backend,
+                                          char *err, size_t errsz) {
   wasm_instance *in;
   uint32_t i;
   char ebuf[128];
@@ -3392,9 +3449,13 @@ wasm_instance *wasm_instance_new(const wasm_module *m,
   in->t.fp = -1;
   in->t.fp_max = lim->call_depth;
 
-  /* compile local functions */
+  /* compile local functions (slot IR; the jit, if selected,
+   * translates it afterwards and falls back per function) */
   if (compile_funcs(in, err, errsz))
     goto fail;
+  if (backend)
+    if (wasm_jit_compile_all(in, err, errsz))
+      goto fail;
 
   /* table inline initializers (function-references 0x40 form): the
    * same const expr initializes every element slot */
@@ -3489,9 +3550,36 @@ fail:
   return NULL;
 }
 
+wasm_instance *wasm_instance_new(const wasm_module *m,
+                                 const wasm_host_imports *hi,
+                                 const wasm_limits *lim, wasm_alloc *al,
+                                 char *err, size_t errsz) {
+  return instance_new_common(m, hi, lim, al, NULL, err, errsz);
+}
+
+wasm_instance *wasm_instance_new_backend(const wasm_module *m,
+                                         const wasm_host_imports *hi,
+                                         const wasm_limits *lim, wasm_alloc *al,
+                                         const char *backend, char *err,
+                                         size_t errsz) {
+  if (backend && strcmp(backend, "interp") != 0) {
+    if (strcmp(backend, "jit") != 0) {
+      snprintf_mini(err, errsz, "unknown backend");
+      return NULL;
+    }
+    if (!wasm_jit_available()) {
+      snprintf_mini(err, errsz, "no jit backend on this host");
+      return NULL;
+    }
+    return instance_new_common(m, hi, lim, al, "jit", err, errsz);
+  }
+  return instance_new_common(m, hi, lim, al, NULL, err, errsz);
+}
+
 void wasm_instance_free(wasm_instance *in) {
   if (!in)
     return;
+  wasm_jit_free(in);
   for (uint32_t i = 0; i < in->ncb; i++)
     if (in->cbs[i].pool)
       in->al->free(in->al->ctx, in->cbs[i].pool);

@@ -35,6 +35,44 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
+#include <sys/mman.h>
+
+#include "jit.h"
+
+/* host exec-page hook for the JIT: copy the emitted code to an
+ * executable page (W^X: write under protection toggle, then execute).
+ * darwin: MAP_JIT + pthread_jit_write_protect_np; POSIX fallback:
+ * RW map, copy, mprotect RX. */
+void *wjit_publish(const void *code, size_t len) {
+  void *p;
+#ifdef __APPLE__
+  p = mmap(NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC,
+           MAP_ANON | MAP_PRIVATE | MAP_JIT, -1, 0);
+  if (p == MAP_FAILED)
+    return NULL;
+  pthread_jit_write_protect_np(0);
+  memcpy(p, code, len);
+  pthread_jit_write_protect_np(1);
+#else
+  p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+  if (p == MAP_FAILED)
+    return NULL;
+  memcpy(p, code, len);
+  if (mprotect(p, len, PROT_READ | PROT_EXEC)) {
+    munmap(p, len);
+    return NULL;
+  }
+#endif
+  __builtin___clear_cache((char *)p, (char *)p + len);
+  return p;
+}
+
+/* backend selection for every instantiation in this process */
+static const char *g_backend;
+
 /* ------------------------------------------------------- libc allocator */
 
 static void *la_alloc(void *ctx, size_t n) {
@@ -484,7 +522,7 @@ static int load_instance(const char *id, const char *path, char *err,
   wasm_host_imports hi;
   host_imports_new(m, &hi);
   fill_host_imports(m, &hi);
-  in = wasm_instance_new(m, &hi, NULL, &libcal, err, errsz);
+  in = wasm_instance_new_backend(m, &hi, NULL, &libcal, g_backend, err, errsz);
   host_imports_free(&hi);
   if (!in) {
     wasm_module_free(m);
@@ -572,7 +610,7 @@ static int do_invoke(const char *id, const uint8_t *field, uint32_t field_len,
 
 /* -------------------------------------------------------------- serve */
 
-static int cmd_serve(void) {
+static int cmd_serve(void) { /* g_backend already parsed */
   char line[4096];
   char err[256];
   char vbuf[64];
@@ -804,8 +842,8 @@ static int cmd_dump(const char *path) {
   wasm_host_imports hi;
   host_imports_new(m, &hi);
   fill_host_imports(m, &hi);
-  wasm_instance *in =
-      wasm_instance_new(m, &hi, NULL, &libcal, err, sizeof(err));
+  wasm_instance *in = wasm_instance_new_backend(m, &hi, NULL, &libcal,
+                                                g_backend, err, sizeof(err));
   host_imports_free(&hi);
   if (!in) {
     printf("instantiate failed: %s\n", err);
@@ -860,7 +898,8 @@ static int cmd_run(const char *path, int argc, char **argv) {
   host_imports_new(m, &hi);
   wasi_p1_install(m, &hi, &be);
   fill_host_imports(m, &hi);
-  in = wasm_instance_new(m, &hi, NULL, &libcal, err, sizeof(err));
+  in = wasm_instance_new_backend(m, &hi, NULL, &libcal, g_backend, err,
+                                 sizeof(err));
   host_imports_free(&hi);
   if (!in) {
     fprintf(stderr, "instantiate failed: %s\n", err);
@@ -883,8 +922,22 @@ static int cmd_run(const char *path, int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-  if (argc >= 2 && strcmp(argv[1], "serve") == 0)
+  if (argc >= 2 && strcmp(argv[1], "serve") == 0) {
+    int i = 2;
+    if (i + 1 < argc && strcmp(argv[i], "--backend") == 0) {
+      g_backend = argv[i + 1];
+      i += 2;
+    }
+    if (i != argc) {
+      fprintf(stderr, "usage: %s serve [--backend interp|jit]\n", argv[0]);
+      return 2;
+    }
+    if (g_backend && strcmp(g_backend, "jit") == 0 && !wasm_jit_available()) {
+      fprintf(stderr, "no jit backend on this host\n");
+      return 2;
+    }
     return cmd_serve();
+  }
   if (argc < 3) {
     fprintf(stderr,
             "usage: %s {validate|dump|run} FILE [args...]\n"

@@ -28,14 +28,18 @@ WAST2JSON_FLAGS = ["--enable-function-references"]
 class Tool:
     """One resident `serve` process per wast file."""
 
-    def __init__(self, path):
+    def __init__(self, path, backend=None):
         self.path = path
+        self.backend = backend
         self.proc = None
 
     def start(self):
         self.stop()
+        cmd = [self.path, "serve"]
+        if self.backend:
+            cmd += ["--backend", self.backend]
         self.proc = subprocess.Popen(
-            [self.path, "serve"], stdin=subprocess.PIPE,
+            cmd, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, text=True, bufsize=1)
 
     def stop(self):
@@ -366,13 +370,15 @@ def main():
     ap.add_argument("--tool", default=os.path.join(
         os.path.dirname(__file__), "..", "..", "build",
         "test-moosk-wasm"))
+    ap.add_argument("--backend", default=None,
+                    help="interp (default) or jit")
     args = ap.parse_args()
     if not os.path.exists(args.tool):
         print(f"tool not found: {args.tool} (make wasm-tool)",
               file=sys.stderr)
         return 2
 
-    tool = Tool(args.tool)
+    tool = Tool(args.tool, args.backend)
     runner = Runner(tool)
     all_ok = True
     for wast in args.wast:
