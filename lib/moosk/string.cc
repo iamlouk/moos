@@ -2,23 +2,23 @@
 #include <moosk/string.h>
 
 void *memset(void *dst, int c, size_t n) {
-  unsigned char *d = dst;
+  unsigned char *d = (unsigned char *)dst;
   while (n--)
     *d++ = (unsigned char)c;
   return dst;
 }
 
 void *memcpy(void *dst, const void *src, size_t n) {
-  unsigned char *d = dst;
-  const unsigned char *s = src;
+  unsigned char *d = (unsigned char *)dst;
+  const unsigned char *s = (const unsigned char *)src;
   while (n--)
     *d++ = *s++;
   return dst;
 }
 
 void *memmove(void *dst, const void *src, size_t n) {
-  unsigned char *d = dst;
-  const unsigned char *s = src;
+  unsigned char *d = (unsigned char *)dst;
+  const unsigned char *s = (const unsigned char *)src;
   if (d < s) {
     while (n--)
       *d++ = *s++;
@@ -32,11 +32,11 @@ void *memmove(void *dst, const void *src, size_t n) {
 }
 
 int memcmp(const void *a, const void *b, size_t n) {
-  const unsigned char *x = a, *y = b;
-  for (size_t i = 0; i < n; i++) {
+  const unsigned char *x = (const unsigned char *)a,
+                      *y = (const unsigned char *)b;
+  for (size_t i = 0; i < n; i++)
     if (x[i] != y[i])
       return (int)x[i] - (int)y[i];
-  }
   return 0;
 }
 

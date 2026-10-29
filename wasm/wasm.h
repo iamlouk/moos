@@ -712,7 +712,7 @@ typedef struct wasm_instance {
   struct wjit *jit; /* NULL = interpreter only */
   wctx t;           /* single engine thread */
   uint64_t *vstack;
-  struct wframe *frames;
+  struct wctx::wframe *frames;
 } wasm_instance;
 
 /* ------------------------------------------------- engine hooks (interp.c)

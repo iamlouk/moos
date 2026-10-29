@@ -31,7 +31,7 @@ static void vserial_task(void *arg) {
   shell_run(con);
 }
 
-void kmain(unsigned long cpu, unsigned long dtb_addr) {
+extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   /* OpenSBI/QEMU hands cpu/hartid and a dtb pointer at entry. */
   const struct dtb_node *dtb = dtb_parse((const void *)dtb_addr);
   earlycon_init(dtb);

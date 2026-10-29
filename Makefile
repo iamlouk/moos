@@ -16,7 +16,7 @@ BUILD := $(CURDIR)/build/$(CONFIG)
 include configs/$(CONFIG).mk
 
 
-KERNELARGS := CC='$(CC)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
+KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
               ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
               LDARCHFLAGS='$(LDARCHFLAGS)' MOOSK_DEBUG='$(MOOSK_DEBUG)' \

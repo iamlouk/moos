@@ -44,7 +44,7 @@ struct find_arg {
 };
 
 static void find_cb(const struct dtb_node *n, void *arg) {
-  struct find_arg *a = arg;
+  struct find_arg *a = (struct find_arg *)arg;
   if (a->loc.base)
     return;
   const struct dtb_prop *reg = dtb_get_prop(n, "reg");
@@ -116,9 +116,9 @@ static int mmio_queue_init(struct virtio_dev *d, unsigned idx,
   q->idx = (uint16_t)idx;
   q->size = qsize;
   q->last_used = 0;
-  q->desc = mm_alloc(qsize * sizeof(*q->desc), 4096);
-  q->avail = mm_alloc(4 + 2 * qsize + 2, 4096);
-  q->used = mm_alloc(4 + 8 * qsize + 2, 4096);
+  q->desc = (struct virtq_desc *)mm_alloc(qsize * sizeof(*q->desc), 4096);
+  q->avail = (volatile struct virtq_avail *)mm_alloc(4 + 2 * qsize + 2, 4096);
+  q->used = (volatile struct virtq_used *)mm_alloc(4 + 8 * qsize + 2, 4096);
   if (!q->desc || !q->avail || !q->used)
     return MOOSK_EIO;
   memset((void *)q->desc, 0, qsize * sizeof(*q->desc));
@@ -149,7 +149,7 @@ static uint32_t mmio_int_ack(struct virtio_dev *d, uint32_t mask) {
 
 static void mmio_config_read(const struct virtio_dev *d, unsigned off,
                              void *buf, unsigned len) {
-  uint8_t *p = buf;
+  uint8_t *p = (uint8_t *)buf;
   for (unsigned i = 0; i < len; i++)
     p[i] = hal_read8(d->base + VMM_CONFIG + off + i);
 }

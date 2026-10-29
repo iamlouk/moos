@@ -195,7 +195,7 @@ int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
       continue;
     if (next_vec > 0xF0)
       return MOOSK_ENODEV; /* vectors exhausted */
-    struct pci_state *st = calloc(1, sizeof(*st));
+    struct pci_state *st = (struct pci_state *)calloc(1, sizeof(*st));
     if (!st)
       return MOOSK_ENOMEM;
     st->msix_vec = next_vec++;
@@ -219,7 +219,7 @@ static volatile struct vpc_common *cmm(const struct virtio_dev *d) {
 
 static int pci_dev_init(struct virtio_dev *d, uint64_t feats) {
   volatile struct vpc_common *c = cmm(d);
-  struct pci_state *st = d->priv;
+  struct pci_state *st = (struct pci_state *)d->priv;
   d->devid = (uint32_t)(pci_read16(st->bdf, PCI_DEVICE) - 0x1040);
 
   c->status = 0; /* reset */
@@ -238,7 +238,7 @@ static int pci_dev_init(struct virtio_dev *d, uint64_t feats) {
 static int pci_queue_init(struct virtio_dev *d, unsigned idx,
                           struct virtqueue *q, uint16_t qsize) {
   volatile struct vpc_common *c = cmm(d);
-  struct pci_state *st = d->priv;
+  struct pci_state *st = (struct pci_state *)d->priv;
 
   c->queue_select = (uint16_t)idx;
   uint16_t size = c->queue_size; /* RO on pci: use the device's size */
@@ -251,9 +251,9 @@ static int pci_queue_init(struct virtio_dev *d, unsigned idx,
   q->size = size;
   q->last_used = 0;
   q->notify_addr = st->notify + st->notify_mult * c->queue_notify_off;
-  q->desc = mm_alloc(size * sizeof(*q->desc), 4096);
-  q->avail = mm_alloc(4 + 2 * size + 2, 4096);
-  q->used = mm_alloc(4 + 8 * size + 2, 4096);
+  q->desc = (volatile struct virtq_desc *)mm_alloc(size * sizeof(*q->desc), 4096);
+  q->avail = (volatile struct virtq_avail *)mm_alloc(4 + 2 * size + 2, 4096);
+  q->used = (volatile struct virtq_used *)mm_alloc(4 + 8 * size + 2, 4096);
   if (!q->desc || !q->avail || !q->used)
     return MOOSK_EIO;
   memset((void *)q->desc, 0, size * sizeof(*q->desc));
@@ -275,14 +275,14 @@ static void pci_notify(const struct virtqueue *q) {
 
 static uint32_t pci_int_ack(struct virtio_dev *d, uint32_t mask) {
   (void)mask;
-  struct pci_state *st = d->priv;
+  struct pci_state *st = (struct pci_state *)d->priv;
   return hal_read8(st->isr) & 1; /* reading acks the interrupt */
 }
 
 static void pci_config_read(const struct virtio_dev *d, unsigned off, void *buf,
                             unsigned len) {
-  struct pci_state *st = d->priv;
-  uint8_t *p = buf;
+  struct pci_state *st = (struct pci_state *)d->priv;
+  uint8_t *p = (uint8_t *)buf;
   for (unsigned i = 0; i < len; i++)
     p[i] = hal_read8(st->devcfg + off + i);
 }

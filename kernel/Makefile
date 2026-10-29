@@ -1,5 +1,6 @@
 # kernel/ — builds moosk. Vars come from the root Makefile via configs/.
 CC      ?= cc
+CXX     ?= clang
 LD      ?= ld
 OBJCOPY ?= objcopy
 OBJDUMP ?= objdump
@@ -21,38 +22,46 @@ CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
            -MMD -MP \
            -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
            -Iarch/$(ARCH) -I. -Iinclude -I../wasm
+CXXFLAGS := $(ARCHFLAGS) -std=c++23 -Wall -Wextra -Werror -O2 -g \
+           -flto=$(LTO) \
+           -ffreestanding -fno-builtin -fno-stack-protector \
+           -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+           -nostdinc++ \
+           -MMD -MP \
+           -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
+           -Iarch/$(ARCH) -I. -Iinclude -I../wasm
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
-CSRCS := $(wildcard *.c) \
-         $(wildcard arch/$(ARCH)/*.c) \
-         $(wildcard drivers/*/*.c drivers/*/*/*.c) \
-         $(wildcard fs/*/*.c fs/*/*/*.c)
+CSRCS := $(wildcard *.cc) \
+         $(wildcard arch/$(ARCH)/*.cc) \
+         $(wildcard drivers/*/*.cc drivers/*/*/*.cc) \
+         $(wildcard fs/*/*.cc fs/*/*/*.cc)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
-SHARED := ../lib/moosk/alloc.c ../lib/moosk/printf.c ../lib/moosk/string.c
+SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc
 # wasm runtime (validated, bounds-checked; fp modules rejected: the
 # kernel has no fp support yet — TODO(fp), see wasm/interp.c).
 # interp.c references the jit driver api: rv64 links the shared
 # compiler + the rv64 backend (run-wasm --jit); every other arch
-# links the no-backend stubs (jitstub.c).
-WASMSRC := ../wasm/decode.c ../wasm/validate.c ../wasm/interp.c \
-           ../wasm/wasi.c
+# links the no-backend stubs (jitstub.cc).
+WASMSRC := ../wasm/decode.cc ../wasm/validate.cc ../wasm/interp.cc \
+           ../wasm/wasi.cc
 WASMJITOBJS :=
 ifeq ($(ARCH),rv64)
-WASMSRC += ../wasm/jit.c
+WASMSRC += ../wasm/jit.cc
 WASMJITOBJS := $(BUILD)/obj/wasm/arch-rv64-jit.o
 WASMJITCFLAGS := -DWASM_JIT_ARCH_RV64
 else ifeq ($(ARCH),arm64)
-WASMSRC += ../wasm/jit.c
+WASMSRC += ../wasm/jit.cc
 WASMJITOBJS := $(BUILD)/obj/wasm/arch-arm64-jit.o
 WASMJITCFLAGS := -DWASM_JIT_ARCH_ARM64
 else
-WASMSRC += ../wasm/jitstub.c
+WASMSRC += ../wasm/jitstub.cc
 endif
-OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.c=.o)) \
+OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
-         $(patsubst %.c,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
-         $(patsubst %.c,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC))) \
+         $(patsubst %.cc,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
+         $(patsubst %.cc,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC))) \
          $(WASMJITOBJS)
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
@@ -75,33 +84,33 @@ $(ELF): $(OBJS) arch/$(ARCH)/linker.ld
 $(BUILD)/moosk.bin: $(ELF)
 	$(OBJCOPY) -O binary $(ELF) $@
 
-$(BUILD)/obj/%.o: %.c
+$(BUILD)/obj/%.o: %.cc
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCHFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/obj/shared/%.o: ../lib/moosk/%.c
+$(BUILD)/obj/shared/%.o: ../lib/moosk/%.cc
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # wasm runtime: no LTO (mixed-ABI trouble down that road), kernel mode
 # (MOOSK_WASM_NOFP — validator rejects fp modules in this build)
-WASMCFLAGS := $(filter-out -flto=%,$(CFLAGS)) -I../wasm -DMOOSK_WASM_NOFP
-$(BUILD)/obj/wasm/%.o: ../wasm/%.c
+WASMCFLAGS := $(filter-out -flto% -Werror,$(CXXFLAGS)) -I../wasm -DMOOSK_WASM_NOFP
+$(BUILD)/obj/wasm/%.o: ../wasm/%.cc
 	@mkdir -p $(dir $@)
-	$(CC) $(WASMCFLAGS) -c $< -o $@
+	$(CXX) $(WASMCFLAGS) -c $< -o $@
 
 # the arch backend shares the wasm flags plus its arch define
-$(BUILD)/obj/wasm/arch-rv64-jit.o: ../wasm/arch/rv64/jit.c
+$(BUILD)/obj/wasm/arch-rv64-jit.o: ../wasm/arch/rv64/jit.cc
 	@mkdir -p $(dir $@)
-	$(CC) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
+	$(CXX) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
 
-$(BUILD)/obj/wasm/arch-arm64-jit.o: ../wasm/arch/arm64/jit.c
+$(BUILD)/obj/wasm/arch-arm64-jit.o: ../wasm/arch/arm64/jit.cc
 	@mkdir -p $(dir $@)
-	$(CC) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
+	$(CXX) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)

@@ -46,7 +46,7 @@ struct elf64_phdr {
 
 /* read exactly len bytes at file offset off (vfs backends cap reads) */
 static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
-  uint8_t *p = buf;
+  uint8_t *p = (uint8_t *)buf;
   while (len) {
     size_t chunk = len > 1024 ? 1024 : len;
     long n = vfs_read(f, p, chunk, off);
@@ -108,7 +108,7 @@ static char *ustack_kptr(uintptr_t top, size_t npages, void **pas,
 
 static void ustack_copy(uintptr_t top, size_t npages, void **pas, uintptr_t uva,
                         const void *src, size_t len) {
-  const uint8_t *s = src;
+  const uint8_t *s = (const uint8_t *)src;
   for (size_t i = 0; i < len; i++)
     *ustack_kptr(top, npages, pas, uva + i) = s[i];
 }
@@ -232,19 +232,22 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
     return rc;
 
   struct elf64_ehdr eh;
+  void *as;
+  struct lpage lpages[LPAGES];
+  unsigned nlp;
+
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
     rc = elf_check(&eh);
   if (rc)
     goto out;
 
-  void *as = mach_aspace_create();
+  as = mach_aspace_create();
   if (!as) {
     rc = MOOSK_ENOMEM;
     goto out;
   }
-  struct lpage lpages[LPAGES];
-  unsigned nlp = 0;
+  nlp = 0;
 
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++) {
     struct elf64_phdr ph;
@@ -255,21 +258,25 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
   if (rc)
     goto fail;
 
-  uintptr_t top = task_ustack_top();
-  size_t npages = task_ustack_pages();
+  uintptr_t top;
+  size_t npages;
   void *pas[8];
+  uintptr_t sp;
+  int narg;
+  struct task *t;
+
+  top = task_ustack_top();
+  npages = task_ustack_pages();
   rc = map_stack(as, lpages, &nlp, top, npages, pas);
   if (rc)
     goto fail;
 
-  uintptr_t sp;
-  int narg;
   rc = build_argv(top, npages, pas, argc, argv, &sp, &narg);
   if (rc)
     goto fail;
 
-  struct task *t = task_create_user(argv[0], as, eh.e_entry, sp, narg,
-                                    (char **)(sp + 8), true);
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg,
+                       (char **)(sp + 8), true);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;

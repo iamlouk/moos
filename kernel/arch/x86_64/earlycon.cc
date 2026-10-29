@@ -4,4 +4,4 @@
  * property is simply never matched on this arch. */
 #include "earlycon.h"
 
-void arch_earlycon_puts(const char *s) { (void)s; }
+extern "C" void arch_earlycon_puts(const char *s) { (void)s; }

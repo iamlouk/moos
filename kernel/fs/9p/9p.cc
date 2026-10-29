@@ -74,7 +74,8 @@ static uint8_t rbuf[P9_MSIZE] __attribute__((aligned(8)));
 /* negotiated msize (Rversion): the bound for ALL later messages */
 static uint32_t p9_msize = P9_MSIZE;
 
-static const struct vfs_ops p9_ops;
+/* forward declaration for p9_ops */
+extern const struct vfs_ops p9_ops;
 
 /* ---- client lock: one rpc in flight at a time ---- */
 static bool p9_locked;
@@ -283,7 +284,7 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
   w64(off);
   w32(count);
   volatile uint8_t *d = tcur();
-  const uint8_t *s = buf;
+  const uint8_t *s = (const uint8_t *)buf;
   for (uint32_t i = 0; i < count; i++)
     d[i] = s[i];
   toff += count;
@@ -374,7 +375,7 @@ struct p9file {
   uint32_t fid;
   uint64_t cookie; /* readdir position */
   uint32_t rdlen;  /* valid bytes in rdbuf (count first: counted_by refs it) */
-  uint8_t *rdbuf MOOSK_COUNTED_BY(rdlen); /* readdir batch cache */
+  uint8_t *rdbuf; /* readdir batch cache */
   uint32_t rdpos;                         /* parse offset in rdbuf */
 };
 
@@ -383,7 +384,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
   if (!fid)
     return MOOSK_EMFILE;
 
-  struct p9file *f = calloc(1, sizeof(*f) + P9_CHUNK);
+  struct p9file *f = (struct p9file *)calloc(1, sizeof(*f) + P9_CHUNK);
   if (!f) {
     fid_free(fid);
     return MOOSK_ENOMEM;
@@ -446,7 +447,7 @@ err:
 
 static long p9_vfs_read(struct vfs_file *vf, void *buf, size_t len,
                         uint64_t off) {
-  struct p9file *f = vf->priv;
+  struct p9file *f = (struct p9file *)vf->priv;
   if (len > P9_CHUNK)
     len = P9_CHUNK;
   p9_lock();
@@ -461,7 +462,7 @@ static long p9_vfs_read(struct vfs_file *vf, void *buf, size_t len,
 
 static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
                          uint64_t off) {
-  struct p9file *f = vf->priv;
+  struct p9file *f = (struct p9file *)vf->priv;
   if (len > P9_CHUNK)
     len = P9_CHUNK;
   p9_lock();
@@ -472,7 +473,7 @@ static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
 
 static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
                           size_t cap) {
-  struct p9file *f = vf->priv;
+  struct p9file *f = (struct p9file *)vf->priv;
 
   /* refill the per-file batch cache when exhausted */
   if (f->rdpos >= f->rdlen) {
@@ -510,7 +511,7 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
 }
 
 static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
-  struct p9file *f = vf->priv;
+  struct p9file *f = (struct p9file *)vf->priv;
   p9_lock();
   int rc = p9_getattr(f->fid, &st->mode, &st->size);
   p9_unlock();
@@ -518,7 +519,7 @@ static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
 }
 
 static int p9_vfs_close(struct vfs_file *vf) {
-  struct p9file *f = vf->priv;
+  struct p9file *f = (struct p9file *)vf->priv;
   p9_lock();
   int rc = p9_clunk(f->fid);
   p9_unlock();
@@ -547,18 +548,6 @@ static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
   fid_free(fid);
   return rc;
 }
-
-static const struct vfs_ops p9_ops = {
-    .name = "9p",
-    .open = p9_open,
-    .mkdir = p9_vfs_mkdir,
-    .stat = p9_vfs_stat,
-    .read = p9_vfs_read,
-    .write = p9_vfs_write,
-    .readdir = p9_vfs_readdir,
-    .fstat = p9_vfs_fstat,
-    .close = p9_vfs_close,
-};
 
 /* ---- mount ---- */
 static struct virtio_loc loc;
@@ -708,4 +697,17 @@ static int cmd_cat(int argc, char **argv) {
   vfs_close(&f);
   return rc;
 }
+
+const struct vfs_ops p9_ops = {
+    .name = "9p",
+    .open = p9_open,
+    .mkdir = p9_vfs_mkdir,
+    .stat = p9_vfs_stat,
+    .read = p9_vfs_read,
+    .write = p9_vfs_write,
+    .readdir = p9_vfs_readdir,
+    .fstat = p9_vfs_fstat,
+    .close = p9_vfs_close,
+};
+
 SHELL_CMD("cat", "print a file", cmd_cat);

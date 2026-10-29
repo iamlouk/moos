@@ -18,14 +18,14 @@ enum {
 struct wctx;
 
 static uint32_t rd_u32(wasm_instance *in, uint32_t addr) {
-  uint8_t *p = wasm_mem_ptr(in, addr, 4);
+  uint8_t *p = (uint8_t *)wasm_mem_ptr(in, addr, 4);
   if (!p)
     return 0;
   return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
          (uint32_t)p[3] << 24;
 }
 static int wr_u32(wasm_instance *in, uint32_t addr, uint32_t v) {
-  uint8_t *p = wasm_mem_ptr(in, addr, 4);
+  uint8_t *p = (uint8_t *)wasm_mem_ptr(in, addr, 4);
   if (!p)
     return -1;
   p[0] = (uint8_t)v;
@@ -35,7 +35,7 @@ static int wr_u32(wasm_instance *in, uint32_t addr, uint32_t v) {
   return 0;
 }
 static int wr_u64(wasm_instance *in, uint32_t addr, uint64_t v) {
-  uint8_t *p = wasm_mem_ptr(in, addr, 8);
+  uint8_t *p = (uint8_t *)wasm_mem_ptr(in, addr, 8);
   if (!p)
     return -1;
   for (int i = 0; i < 8; i++)
@@ -52,7 +52,7 @@ static void ret_errno(wasm_val *r, uint32_t e) {
 
 static void hf_proc_exit(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                          wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   (void)p;
   (void)np;
   (void)r;
@@ -65,7 +65,7 @@ static void hf_proc_exit(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_fd_write(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                         wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t fd = p[0].u.i32, iovs = p[1].u.i32, niov = p[2].u.i32;
   uint32_t outp = p[3].u.i32;
@@ -76,7 +76,7 @@ static void hf_fd_write(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
   for (uint32_t i = 0; i < niov; i++) {
     uint32_t base = rd_u32(in, iovs + i * 8);
     uint32_t len = rd_u32(in, iovs + i * 8 + 4);
-    uint8_t *buf = wasm_mem_ptr(in, base, len ? len : 1);
+    uint8_t *buf = (uint8_t *)wasm_mem_ptr(in, base, len ? len : 1);
     if (len && !buf) {
       ret_errno(r, WP1_FAULT);
       return;
@@ -99,7 +99,7 @@ static void hf_fd_write(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_fd_read(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                        wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t fd = p[0].u.i32, iovs = p[1].u.i32, niov = p[2].u.i32;
   uint32_t outp = p[3].u.i32;
@@ -110,7 +110,7 @@ static void hf_fd_read(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
   for (uint32_t i = 0; i < niov; i++) {
     uint32_t base = rd_u32(in, iovs + i * 8);
     uint32_t len = rd_u32(in, iovs + i * 8 + 4);
-    uint8_t *buf = wasm_mem_ptr(in, base, len ? len : 1);
+    uint8_t *buf = (uint8_t *)wasm_mem_ptr(in, base, len ? len : 1);
     if (len && !buf) {
       ret_errno(r, WP1_FAULT);
       return;
@@ -133,7 +133,7 @@ static void hf_fd_read(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_fd_close(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                         wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   (void)t;
   (void)np;
   (void)nr;
@@ -152,7 +152,7 @@ static void hf_fd_seek(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_clock_time_get(void *ctx, wctx *t, const wasm_val *p,
                               uint32_t np, wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t outp = p[2].u.i32;
   (void)np;
@@ -166,10 +166,10 @@ static void hf_clock_time_get(void *ctx, wctx *t, const wasm_val *p,
 
 static void hf_random_get(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                           wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t buf = p[0].u.i32, len = p[1].u.i32;
-  uint8_t *ptr = wasm_mem_ptr(in, buf, len ? len : 1);
+  uint8_t *ptr = (uint8_t *)wasm_mem_ptr(in, buf, len ? len : 1);
   (void)np;
   (void)nr;
   if (len && !ptr) {
@@ -183,7 +183,7 @@ static void hf_random_get(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_args_sizes_get(void *ctx, wctx *t, const wasm_val *p,
                               uint32_t np, wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t argc = be->nargs, bytes = 0;
   (void)np;
@@ -199,14 +199,14 @@ static void hf_args_sizes_get(void *ctx, wctx *t, const wasm_val *p,
 
 static void hf_args_get(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                         wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t argv = p[0].u.i32, bufp = p[1].u.i32;
   (void)np;
   (void)nr;
   for (uint32_t i = 0; i < be->nargs; i++) {
     size_t len = strlen(be->args[i]);
-    uint8_t *dst = wasm_mem_ptr(in, bufp, len + 1);
+    uint8_t *dst = (uint8_t *)wasm_mem_ptr(in, bufp, len + 1);
     if (!dst || wr_u32(in, argv + i * 4, bufp)) {
       ret_errno(r, WP1_FAULT);
       return;
@@ -220,7 +220,7 @@ static void hf_args_get(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
 
 static void hf_environ_sizes_get(void *ctx, wctx *t, const wasm_val *p,
                                  uint32_t np, wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t n = be->nenvs, bytes = 0;
   (void)np;
@@ -236,14 +236,14 @@ static void hf_environ_sizes_get(void *ctx, wctx *t, const wasm_val *p,
 
 static void hf_environ_get(void *ctx, wctx *t, const wasm_val *p, uint32_t np,
                            wasm_val *r, uint32_t nr) {
-  const wasi_backend *be = ctx;
+  const wasi_backend *be = (const wasi_backend *)ctx;
   wasm_instance *in = t->inst;
   uint32_t envp = p[0].u.i32, bufp = p[1].u.i32;
   (void)np;
   (void)nr;
   for (uint32_t i = 0; i < be->nenvs; i++) {
     size_t len = strlen(be->envs[i]);
-    uint8_t *dst = wasm_mem_ptr(in, bufp, len + 1);
+    uint8_t *dst = (uint8_t *)wasm_mem_ptr(in, bufp, len + 1);
     if (!dst || wr_u32(in, envp + i * 4, bufp)) {
       ret_errno(r, WP1_FAULT);
       return;

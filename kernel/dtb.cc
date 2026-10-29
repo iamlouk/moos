@@ -29,7 +29,7 @@ static const char *strings;
 static struct dtb_node *root_node;
 
 static uint32_t rd32(const void *p) {
-  const uint8_t *b = p;
+  const uint8_t *b = (const uint8_t *)p;
   return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
          ((uint32_t)b[2] << 8) | (uint32_t)b[3];
 }
@@ -71,7 +71,7 @@ const struct dtb_node *dtb_parse(const void *fdt) {
   if (!fdt)
     return NULL;
 
-  const struct fdt_header *h = fdt;
+  const struct fdt_header *h = (const struct fdt_header *)fdt;
   if (rd32(&h->magic) != FDT_MAGIC)
     return NULL;
 
@@ -131,7 +131,7 @@ const struct dtb_node *dtb_parse(const void *fdt) {
 const struct dtb_node *dtb_root(void) { return root_node; }
 
 size_t dtb_blob_size(const void *fdt) {
-  const struct fdt_header *h = fdt;
+  const struct fdt_header *h = (const struct fdt_header *)fdt;
   if (rd32(&h->magic) != FDT_MAGIC)
     return 0;
   return rd32(&h->totalsize);

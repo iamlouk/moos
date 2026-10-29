@@ -136,7 +136,7 @@ static int pop_vals_keep(vst *v, vts ts) {
   uint8_t *actual;
   if (!ts.n)
     return 0;
-  actual = v->m->al->alloc(v->m->al->ctx, ts.n);
+  actual = (uint8_t *)v->m->al->alloc(v->m->al->ctx, ts.n);
   if (!actual)
     return -1;
   for (uint32_t i = ts.n; i > 0; i--)
@@ -1286,10 +1286,10 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   v.errsz = errsz;
   v.nlocals_cap = VCAP_LOCALS;
   v.cap = VCAP_VALS;
-  v.vals = m->al->alloc(m->al->ctx, VCAP_VALS);
-  v.locals = m->al->alloc(m->al->ctx, VCAP_LOCALS);
-  v.ctrl = m->al->alloc(m->al->ctx, (size_t)VCAP_CTRL * sizeof(vctrl));
-  v.decl = m->al->alloc(m->al->ctx, w_total_funcs(m));
+  v.vals = (uint8_t *)m->al->alloc(m->al->ctx, VCAP_VALS);
+  v.locals = (uint8_t *)m->al->alloc(m->al->ctx, VCAP_LOCALS);
+  v.ctrl = (vctrl *)m->al->alloc(m->al->ctx, (size_t)VCAP_CTRL * sizeof(vctrl));
+  v.decl = (uint8_t *)m->al->alloc(m->al->ctx, w_total_funcs(m));
   if (!v.vals || !v.locals || !v.ctrl || !v.decl)
     goto oom;
   memset(v.decl, 0, w_total_funcs(m));

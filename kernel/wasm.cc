@@ -179,7 +179,7 @@ static int cmd_run_wasm(int argc, char **argv) {
     sh_printf("run-wasm: bad file size\n");
     goto out;
   }
-  buf = malloc((size_t)st.size);
+  buf = (uint8_t *)malloc((size_t)st.size);
   if (!buf) {
     sh_printf("run-wasm: out of memory\n");
     goto out;
@@ -211,14 +211,14 @@ static int cmd_run_wasm(int argc, char **argv) {
     sh_printf("run-wasm: invalid: %s\n", err);
     goto out;
   }
-  fns = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm_hostfn));
-  ctxs = calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
+  fns = (wasm_hostfn *)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm_hostfn));
+  ctxs = (void **)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
   if (!fns || !ctxs) {
     sh_printf("run-wasm: out of memory\n");
     goto out;
   }
   {
-    wasm_host_imports hi = {.fns = fns, .ctxs = ctxs};
+    wasm_host_imports hi = {fns, ctxs, NULL, 0};
 
     wasi_p1_install(m, &hi, &wasm_kbe);
     for (uint32_t i = 0; i < m->nimp_funcs; i++)
@@ -229,9 +229,9 @@ static int cmd_run_wasm(int argc, char **argv) {
      * frames (~250 bytes/call) on the 16 KiB task stack, so the
      * call depth is much lower than the interpreter's tail-call
      * chain; deeper guest recursion traps "call stack exhausted" */
-    wasm_limits lim = {.mem_max_pages = 256, /* 16 MiB */
-                       .value_stack_bytes = 128 * 1024,
-                       .call_depth = use_jit ? 32 : 512};
+    wasm_limits lim = {256u, /* 16 MiB */
+                       128u * 1024,
+                       use_jit ? 32u : 512u};
     in = wasm_instance_new_backend(m, &hi, &lim, &wasm_kalloc,
                                    use_jit ? "jit" : NULL, err, sizeof(err));
   }

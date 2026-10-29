@@ -63,7 +63,7 @@ struct arm64_as {
 };
 
 static uint64_t *pt_alloc(void) {
-  uint64_t *p = mm_page_alloc();
+  uint64_t *p = (uint64_t *)mm_page_alloc();
   if (p)
     memset(p, 0, MACH_PAGE_SIZE);
   return p;
@@ -99,7 +99,7 @@ static uint64_t leaf_bits(unsigned prot) {
 }
 
 void *mach_aspace_create(void) {
-  struct arm64_as *as = calloc(1, sizeof(*as));
+  struct arm64_as *as = (struct arm64_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
 #if MOOSK_SHARED_ASPACE
@@ -108,9 +108,9 @@ void *mach_aspace_create(void) {
   as->l2 = l2pt;
   return as;
 #else
-  as->l0 = pt_alloc();
-  as->l1 = pt_alloc();
-  as->l2 = pt_alloc();
+  as->l0 = (uint64_t *)pt_alloc();
+  as->l1 = (uint64_t *)pt_alloc();
+  as->l2 = (uint64_t *)pt_alloc();
   if (!as->l0 || !as->l1 || !as->l2) {
     if (as->l0)
       mm_page_free(as->l0);
@@ -136,7 +136,7 @@ void *mach_aspace_create(void) {
 
 /* map one 4 KiB page at va */
 int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
-  struct arm64_as *as = h;
+  struct arm64_as *as = (struct arm64_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
     return rc;
@@ -151,7 +151,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   if (!(e & MMU_DESC_TABLE)) { /* fresh level-3 table */
     if (e & MMU_DESC_VALID)
       return MOOSK_EEXIST; /* S-mode block occupies this region */
-    l3 = pt_alloc();
+    l3 = (uint64_t *)pt_alloc();
     if (!l3)
       return MOOSK_ENOMEM;
     as->l2[l2i] = (uintptr_t)l3 | MMU_DESC_TABLE;
@@ -171,7 +171,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 }
 
 void mach_aspace_switch(void *h) {
-  struct arm64_as *as = h;
+  struct arm64_as *as = (struct arm64_as *)h;
   uintptr_t l0 = as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
   if ((uintptr_t)hal_sysreg_read(ttbr0_el1) == l0)
     return; /* same root: TLB entries stay valid */
@@ -184,13 +184,13 @@ void mach_aspace_switch(void *h) {
 
 /* root-table pointer for task_switch's inline aspace switch */
 uintptr_t mach_aspace_root(void *h) {
-  struct arm64_as *as = h;
+  struct arm64_as *as = (struct arm64_as *)h;
   return as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
 }
 
 /* free user data pages (EL0-accessible leaves), l3 tables, then space */
 void mach_aspace_destroy(void *h) {
-  struct arm64_as *as = h;
+  struct arm64_as *as = (struct arm64_as *)h;
   if (!as)
     return;
 #if MOOSK_SHARED_ASPACE

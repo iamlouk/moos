@@ -28,7 +28,7 @@ static struct {
 } buddy;
 
 void moosk_alloc_init(void *base, size_t size) {
-  buddy.base = base;
+  buddy.base = (uint8_t *)base;
   buddy.max_order = 0;
   while ((size_t)1 << buddy.max_order < size)
     buddy.max_order++;
@@ -85,7 +85,7 @@ void *moosk_alloc_aligned(size_t n, size_t align) {
 
   if (align <= 16) { /* header keeps small aligns for free */
     int o = order_for(n + HDR);
-    struct bhdr *h = alloc_order(o);
+    struct bhdr *h = (struct bhdr *)alloc_order(o);
     if (!h)
       return 0;
     h->order = (uint32_t)o;
@@ -97,7 +97,7 @@ void *moosk_alloc_aligned(size_t n, size_t align) {
   int o = order_for(n + HDR + align);
   while ((size_t)1 << o < align)
     o++;
-  uint8_t *block = alloc_order(o);
+  uint8_t *block = (uint8_t *)alloc_order(o);
   if (!block)
     return 0;
   uint8_t *ptr = (uint8_t *)(((uintptr_t)(block + HDR) + align - 1) &
@@ -144,7 +144,7 @@ void *calloc(size_t n, size_t m) {
   size_t tot = n * m;
   if (!tot)
     return NULL;
-  uint8_t *p = malloc(tot);
+  uint8_t *p = (uint8_t *)malloc(tot);
   if (p)
     for (size_t i = 0; i < tot; i++)
       p[i] = 0;

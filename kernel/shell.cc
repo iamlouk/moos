@@ -9,7 +9,7 @@
 #include "util.h"
 
 /* shell printf: formatted output to this shell's console channel */
-static void con_emit(void *oarg, char c) { con_putc(oarg, c); }
+static void con_emit(void *oarg, char c) { con_putc((struct console *)oarg, c); }
 
 static void con_printf(struct console *con, const char *fmt, ...) {
   va_list ap;

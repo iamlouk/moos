@@ -68,6 +68,13 @@ static struct task *sleepers;
 static struct task *current_task; /* TODO(SMP): per-cpu */
 static struct task *idle_task;    /* TODO(SMP): one per cpu */
 /* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
+ * task_switch and task_sp_init are defined in arch/$(ARCH)/switch.S */
+extern "C" void *task_sp_init(void *stack_top, void *entry);
+extern "C" void task_switch(void **old_sp, void *new_sp, uintptr_t new_root,
+                 void *new_kstack_top);
+
+static void task_trampoline(void);
+/* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
  * it against sscratch so U-mode traps run on the kernel stack; the
  * sret paths and every task_switch re-arm it. */
 void *sched_kstack_top;
@@ -80,13 +87,6 @@ static void *boot_sp;
  * its aspace is still active, THEN switches to the incoming root table,
  * THEN loads the incoming context — the incoming stack may be a user
  * stack mapped only in the incoming aspace. */
-void *task_sp_init(void *stack_top, void *entry);
-void task_switch(void **old_sp, void *new_sp, uintptr_t new_root,
-                 void *new_kstack_top);
-void task_trampoline(void);
-void mach_user_ret(struct trapframe *tf) __attribute__((noreturn));
-void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
-                       unsigned long a0, unsigned long a1);
 
 /* ---- ready list ---- */
 
@@ -116,10 +116,10 @@ static struct task *ready_pop_head(void) {
 
 /* heap-allocated task with its own stack block; NULL if OOM */
 static struct task *task_new(const char *name) {
-  struct task *t = calloc(1, sizeof(*t));
+  struct task *t = (struct task *)calloc(1, sizeof(*t));
   if (!t)
     return NULL;
-  t->stack = moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
+  t->stack = (uint8_t *)moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
   if (!t->stack) {
     free(t);
     return NULL;
@@ -139,7 +139,7 @@ static void task_start(struct task *t, void (*fn)(void *), void *arg) {
   t->fn = fn;
   t->arg = arg;
   t->state = T_READY;
-  t->sp = task_sp_init(t->stack + STACK_USABLE, task_trampoline);
+  t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
   ready_push_tail(t);
 }
 
@@ -241,7 +241,7 @@ static void reap_dead(void) {
 static void user_trampoline(void *arg) {
   (void)arg;
   hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
-  mach_user_ret(current_task->userframe);
+  mach_user_ret((struct trapframe *)current_task->userframe);
   __builtin_unreachable();
 }
 
@@ -262,9 +262,9 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   t->init_cwd[n] = 0;
   t->fn = user_trampoline;
   t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
-  mach_user_tf_init(t->userframe, entry, usp, argc, (unsigned long)argv);
+  mach_user_tf_init((struct trapframe *)t->userframe, entry, usp, argc, (unsigned long)argv);
   t->state = T_READY;
-  t->sp = task_sp_init(t->userframe, user_trampoline);
+  t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
   ready_push_tail(t);
   return t;
 }

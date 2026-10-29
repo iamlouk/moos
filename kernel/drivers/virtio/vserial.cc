@@ -60,7 +60,10 @@ static void vserial_isr(void) {
     rxq.last_used++;
     /* repost the buffer for the next host write */
     rxq.avail->ring[rxq.avail->idx % rxq.size] = 0;
-    rxq.avail->idx++;
+    {
+      volatile uint16_t *idx = &rxq.avail->idx;
+      *idx = *idx + 1;
+    }
     virtio_notify(&rxq);
   }
   sched_wake_all(&con->rx_wq);
@@ -80,7 +83,10 @@ static int vserial_tx(const char *buf, uint32_t len) {
 
   hal_fence_io();
   txq.avail->ring[txq.avail->idx % txq.size] = 0;
-  txq.avail->idx++;
+  {
+    volatile uint16_t *idx = &txq.avail->idx;
+    *idx = *idx + 1;
+  }
   hal_fence_io();
   virtio_notify(&txq);
   tx_posted++;
@@ -140,6 +146,10 @@ static int vs_getc_nb(void) {
   return (unsigned char)c;
 }
 
+static bool vs_rx_pending(void) {
+  return rx_tail != rx_head;
+}
+
 const struct uart_ops vserial_uart_ops = {
     .name = "virtio-console",
     .init = vs_init,
@@ -148,6 +158,7 @@ const struct uart_ops vserial_uart_ops = {
     .irq_enable = vs_irq_enable,
     .rx_isr = vs_rx_isr,
     .getc_nb = vs_getc_nb,
+    .rx_pending = vs_rx_pending,
 };
 
 /* probe + bring up the port; returns the console channel, NULL if the

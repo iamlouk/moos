@@ -553,7 +553,7 @@ XHANDLER(op_table_grow) {
     *t->sp++ = ~(uint64_t)0; /* -1: growth refused */
     NEXT;
   }
-  wcallobj **ns = t->inst->al->alloc(t->inst->al->ctx, (newlen ? newlen : 1) *
+  wcallobj **ns = (wcallobj **)t->inst->al->alloc(t->inst->al->ctx, (newlen ? newlen : 1) *
                                                            sizeof(wcallobj *));
   if (!ns) {
     *t->sp++ = ~(uint64_t)0;
@@ -703,7 +703,7 @@ XHANDLER(op_br_if_ret) {
 
 /* ret: results at top of stack move to the frame's return slot */
 void wasm_ret_move(wctx *t, uint32_t n) {
-  const struct wframe *fr = &t->frames[t->fp];
+  const struct wctx::wframe *fr = &t->frames[t->fp];
   if (n)
     memmove(fr->ret_sp, t->sp - n, n * sizeof(uint64_t));
   t->sp = fr->ret_sp + n;
@@ -714,7 +714,7 @@ XHANDLER(op_ret) {
   /* the continuation is the CALLEE's frame record (captured before
    * wasm_ret_move pops it); frames[fp] after the pop is the caller's
    * own record — a different slot with the wrong ret_pc */
-  const struct wframe *fr = &t->frames[t->fp];
+  const struct wctx::wframe *fr = &t->frames[t->fp];
   wasm_ret_move(t, pc->b);
   if (t->fp < 0)
     GO(t, &finish_slot);
@@ -805,7 +805,7 @@ HANDLER(op_host_thunk) {
   h->fn(h->ctx, t, pv, ft->nparams, rv, ft->nresults);
   if (t->stop)
     GO(t, &finish_slot);
-  struct wframe *fr = &t->frames[t->fp];
+  struct wctx::wframe *fr = &t->frames[t->fp];
   for (uint32_t i = 0; i < ft->nresults; i++)
     fr->ret_sp[i] = val_to_slot(ft->results[i], &rv[i]);
   t->sp = fr->ret_sp + ft->nresults;
@@ -826,7 +826,7 @@ HANDLER(op_host_thunk) {
  * return through the remaining chain. */
 XHANDLER(op_jit_enter) {
   const wcallobj *cb = (const wcallobj *)pc->aux;
-  const struct wframe *fr = &t->frames[t->fp];
+  const struct wctx::wframe *fr = &t->frames[t->fp];
   wj_run(t, cb); /* returns with results placed + frame popped */
   if (t->trap || t->stop)
     GO(t, t->trap ? &trap_slot : &finish_slot);
@@ -3164,7 +3164,7 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz) {
   cs.in = in;
   cs.err = err;
   cs.errsz = errsz;
-  cs.blk = in->al->alloc(in->al->ctx, 256 * sizeof(cblk));
+  cs.blk = (cblk *)in->al->alloc(in->al->ctx, 256 * sizeof(cblk));
   if (!cs.blk) {
     snprintf_mini(err, errsz, "out of memory");
     return -1;
@@ -3191,7 +3191,7 @@ static int compile_funcs(wasm_instance *in, char *err, size_t errsz) {
               (size_t)(cs.nt ? cs.nt : 1) * sizeof(wtarget) +
               (size_t)(cs.nt ? cs.nt : 1) * sizeof(uint32_t) +
               (size_t)cs.ns * (2 * sizeof(uint8_t) + sizeof(uint32_t));
-    pool = in->al->alloc(in->al->ctx, pool_sz);
+    pool = (wslot *)in->al->alloc(in->al->ctx, pool_sz);
     if (!pool) {
       snprintf_mini(err, errsz, "out of memory");
       return -1;
@@ -3317,7 +3317,7 @@ static wasm_instance *instance_new_common(const wasm_module *m,
     return NULL;
   }
 
-  in = al->alloc(al->ctx, sizeof(*in));
+  in = (wasm_instance *)al->alloc(al->ctx, sizeof(*in));
   if (!in)
     goto oom;
   memset(in, 0, sizeof(*in));
@@ -3327,16 +3327,16 @@ static wasm_instance *instance_new_common(const wasm_module *m,
   in->ncb = w_total_funcs(m);
 
   /* call objects + host entries */
-  in->cbs = al->alloc(al->ctx, (in->ncb ? in->ncb : 1) * sizeof(wcallobj));
-  in->hosts =
-      al->alloc(al->ctx, (m->nimp_funcs ? m->nimp_funcs : 1) * sizeof(whost));
+  in->cbs = (wcallobj *)al->alloc(al->ctx, (in->ncb ? in->ncb : 1) * sizeof(wcallobj));
+  in->hosts = (whost *)al->alloc(
+      al->ctx, (m->nimp_funcs ? m->nimp_funcs : 1) * sizeof(whost));
   if (!in->cbs || !in->hosts)
     goto oom;
   memset(in->cbs, 0, (in->ncb ? in->ncb : 1) * sizeof(wcallobj));
   memset(in->hosts, 0, (m->nimp_funcs ? m->nimp_funcs : 1) * sizeof(whost));
   for (i = 0; i < m->nimp_funcs; i++) {
     const wfunctype *ft = &m->types[m->func_types[i]];
-    wslot *thunk = al->alloc(al->ctx, sizeof(wslot));
+    wslot *thunk = (wslot *)al->alloc(al->ctx, sizeof(wslot));
     if (!thunk)
       goto oom;
     *thunk = (wslot){.fn = op_host_thunk,
@@ -3370,20 +3370,20 @@ static wasm_instance *instance_new_common(const wasm_module *m,
      * declared minimum (spectest exports 1 page) */
     if (m->nimp_mems && hi && hi->mem_min_pages > in->mem_pages)
       in->mem_pages = hi->mem_min_pages;
-    in->mem = walloc_zero(al, (uint64_t)in->mem_pages * 65536);
+    in->mem = (uint8_t *)walloc_zero(al, (uint64_t)in->mem_pages * 65536);
     if (!in->mem)
       goto oom;
   }
 
   /* tables (all of them: multi-table modules are supported) */
   if (m->ntables) {
-    in->tabs = walloc_zero(al, m->ntables * sizeof(struct wtab));
+    in->tabs = (struct wtab *)walloc_zero(al, m->ntables * sizeof(struct wtab));
     if (!in->tabs)
       goto oom;
     for (i = 0; i < m->ntables; i++) {
       in->tabs[i].len = m->tables[i].lim.min;
       in->tabs[i].slots =
-          al->alloc(al->ctx, (in->tabs[i].len ? in->tabs[i].len : 1) *
+          (wcallobj **)al->alloc(al->ctx, (in->tabs[i].len ? in->tabs[i].len : 1) *
                                  sizeof(wcallobj *));
       if (!in->tabs[i].slots)
         goto oom;
@@ -3392,7 +3392,7 @@ static wasm_instance *instance_new_common(const wasm_module *m,
     }
   }
   if (m->nelems) {
-    in->elem_dropped = walloc_zero(al, m->nelems);
+    in->elem_dropped = (uint8_t *)walloc_zero(al, m->nelems);
     if (!in->elem_dropped)
       goto oom;
   }
@@ -3402,7 +3402,7 @@ static wasm_instance *instance_new_common(const wasm_module *m,
    * global.get the imported ones, so imports are set up first) */
   in->nglobals = m->nimp_globals + m->nglobals;
   if (in->nglobals) {
-    in->globals = al->alloc(al->ctx, in->nglobals * sizeof(uint64_t));
+    in->globals = (uint64_t *)al->alloc(al->ctx, in->nglobals * sizeof(uint64_t));
     if (!in->globals)
       goto oom;
     memset(in->globals, 0, in->nglobals * sizeof(uint64_t));
@@ -3421,15 +3421,15 @@ static wasm_instance *instance_new_common(const wasm_module *m,
 
   /* data drop flags */
   if (m->ndatas) {
-    in->data_dropped = al->alloc(al->ctx, m->ndatas);
+    in->data_dropped = (uint8_t *)al->alloc(al->ctx, m->ndatas);
     if (!in->data_dropped)
       goto oom;
     memset(in->data_dropped, 0, m->ndatas);
   }
 
   /* engine thread */
-  in->vstack = al->alloc(al->ctx, lim->value_stack_bytes);
-  in->frames = al->alloc(al->ctx, lim->call_depth * sizeof(struct wframe));
+  in->vstack = (uint64_t *)al->alloc(al->ctx, lim->value_stack_bytes);
+  in->frames = (struct wctx::wframe *)al->alloc(al->ctx, lim->call_depth * sizeof(struct wctx::wframe));
   if (!in->vstack || !in->frames)
     goto oom;
   in->t.inst = in;
@@ -3641,7 +3641,7 @@ int wasm_instance_mem_grow(wasm_instance *in, uint32_t pages) {
     cap = ml->max;
   if (want > cap)
     return -1;
-  nm = walloc_zero(in->al, want * 65536);
+  nm = (uint8_t *)walloc_zero(in->al, want * 65536);
   if (!nm)
     return -1;
   if (in->mem) {

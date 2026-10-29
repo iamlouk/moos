@@ -37,7 +37,7 @@ enum { WJ_BRT_INLINE = 4 };
 
 static int jgrow(struct wjit *j) {
   uint32_t ncap = j->cap ? j->cap * 2 : 1024;
-  uint32_t *nb = j->al->alloc(j->al->ctx, ncap * sizeof(uint32_t));
+  uint32_t *nb = (uint32_t *)j->al->alloc(j->al->ctx, ncap * sizeof(uint32_t));
   if (!nb)
     return -1;
   if (j->buf) {
@@ -61,7 +61,7 @@ void wj_put32(struct wjit *j, uint32_t insn) {
 uint32_t wj_label_new(struct wjit *j) {
   if (j->nlab == j->labcap) {
     uint32_t nc = j->labcap ? j->labcap * 2 : 256;
-    uint32_t *nb = j->al->alloc(j->al->ctx, nc * sizeof(uint32_t));
+    uint32_t *nb = (uint32_t *)j->al->alloc(j->al->ctx, nc * sizeof(uint32_t));
     if (!nb)
       return 0;
     if (j->lab_at) {
@@ -81,7 +81,7 @@ void wj_bind(struct wjit *j, uint32_t label) { j->lab_at[label - 1] = j->len; }
 void wj_fixup(struct wjit *j, enum wjfix kind, uint32_t at, uint32_t label) {
   if (j->nfixups == j->fixcap) {
     uint32_t nc = j->fixcap ? j->fixcap * 2 : 256;
-    struct wjfixup *nb = j->al->alloc(j->al->ctx, nc * sizeof(struct wjfixup));
+    struct wjit::wjfixup *nb = (struct wjit::wjfixup *)j->al->alloc(j->al->ctx, nc * sizeof(*nb));
     if (!nb) {
       j->oom = 1;
       return;
@@ -809,7 +809,7 @@ un:
 
 /* guest load/store with inline bounds check */
 static int mem_inline(wjc *c, uint8_t op, uint32_t off) {
-  enum wjmem mop = 0;
+  enum wjmem mop = (enum wjmem)0;
   uint32_t size = 0;
   int is_store = 0;
   switch (op) {
@@ -1227,15 +1227,15 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
   wjc c;
   uint32_t fi;
 
-  j = jalloc(in->al, sizeof(*j));
+  j = (struct wjit *)jalloc(in->al, sizeof(*j));
   if (!j)
     goto oom;
   memset(j, 0, sizeof(*j));
   j->al = in->al;
   in->jit = j;
 
-  j->fns = jalloc(in->al, (m->nfuncs ? m->nfuncs : 1) * sizeof(*j->fns));
-  j->thunks = jalloc(in->al, (m->nfuncs ? m->nfuncs : 1) * sizeof(wslot));
+  j->fns = (struct wjfunc *)jalloc(in->al, (m->nfuncs ? m->nfuncs : 1) * sizeof(*j->fns));
+  j->thunks = (wslot *)jalloc(in->al, (m->nfuncs ? m->nfuncs : 1) * sizeof(wslot));
   if (!j->fns || !j->thunks)
     goto oom;
   memset(j->fns, 0, (m->nfuncs ? m->nfuncs : 1) * sizeof(*j->fns));
@@ -1264,11 +1264,11 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
     for (int k = 0; k < WJ_NROP; k++)
       c.freeops[c.nfree++] = WJ_ROP0 + k;
 
-    c.regof =
-        jalloc(in->al, (cb->maxstack ? cb->maxstack : 1) * sizeof(*c.regof));
-    c.dirty = jalloc(in->al, (cb->maxstack ? cb->maxstack : 1));
-    c.slot_label = jalloc(in->al, (c.ns ? c.ns : 1) * sizeof(uint32_t));
-    c.localtype = jalloc(in->al, (c.lo ? c.lo : 1));
+    c.regof = (int32_t *)jalloc(
+        in->al, (cb->maxstack ? cb->maxstack : 1) * sizeof(*c.regof));
+    c.dirty = (uint8_t *)jalloc(in->al, (cb->maxstack ? cb->maxstack : 1));
+    c.slot_label = (uint32_t *)jalloc(in->al, (c.ns ? c.ns : 1) * sizeof(uint32_t));
+    c.localtype = (uint8_t *)jalloc(in->al, (c.lo ? c.lo : 1));
     if (!c.regof || !c.dirty || !c.slot_label || !c.localtype)
       goto oom_fn;
     memset(c.regof, 0xff,

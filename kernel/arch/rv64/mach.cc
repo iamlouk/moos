@@ -53,14 +53,14 @@ struct rv64_as {
 };
 
 static uint64_t *pt_alloc(void) {
-  uint64_t *p = mm_page_alloc();
+  uint64_t *p = (uint64_t *)mm_page_alloc();
   if (p)
     memset(p, 0, 4096);
   return p;
 }
 
 void *mach_aspace_create(void) {
-  struct rv64_as *as = calloc(1, sizeof(*as));
+  struct rv64_as *as = (struct rv64_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
   as->root = pt_alloc();
@@ -81,7 +81,7 @@ void *mach_aspace_create(void) {
 
 /* map one 4 KiB user page (U RWX) at va */
 int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
-  struct rv64_as *as = h;
+  struct rv64_as *as = (struct rv64_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
     return rc;
@@ -121,7 +121,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 }
 
 void mach_aspace_switch(void *h) {
-  struct rv64_as *as = h;
+  struct rv64_as *as = (struct rv64_as *)h;
   uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
   hal_csr_write(satp, (8UL << 60) | (root >> 12));
   __asm__ volatile("sfence.vma zero, zero" ::: "memory");
@@ -129,13 +129,13 @@ void mach_aspace_switch(void *h) {
 
 /* root-table pointer for task_switch's inline aspace switch */
 uintptr_t mach_aspace_root(void *h) {
-  struct rv64_as *as = h;
+  struct rv64_as *as = (struct rv64_as *)h;
   return as ? (uintptr_t)as->root : (uintptr_t)l2pt;
 }
 
 /* free user data pages (U leaves), level-0 tables, then the space */
 void mach_aspace_destroy(void *h) {
-  struct rv64_as *as = h;
+  struct rv64_as *as = (struct rv64_as *)h;
   if (!as)
     return;
   for (unsigned l1i = 0; l1i < 512; l1i++) {

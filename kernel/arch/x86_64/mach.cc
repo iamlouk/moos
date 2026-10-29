@@ -130,7 +130,7 @@ static void idt_load(void) {
         .lo = (uint16_t)h,
         .sel = SEL_KCODE,
         .ist = 0,
-        .flags = 0x8E | (i == MACH_VEC_SYSCALL ? 0x60 : 0),
+        .flags = (uint8_t)(0x8E | (i == MACH_VEC_SYSCALL ? 0x60 : 0)),
         .mid = (uint16_t)(h >> 16),
         .hi = 0,
         .rsvd = 0,
@@ -258,18 +258,18 @@ struct x86_as {
 };
 
 static uint64_t *pt_alloc(void) {
-  uint64_t *p = mm_page_alloc();
+  uint64_t *p = (uint64_t *)mm_page_alloc();
   if (p)
     memset(p, 0, 4096);
   return p;
 }
 
 void *mach_aspace_create(void) {
-  struct x86_as *as = calloc(1, sizeof(*as));
+  struct x86_as *as = (struct x86_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
-  as->pml4 = pt_alloc();
-  as->pdpt = pt_alloc();
+  as->pml4 = (uint64_t *)pt_alloc();
+  as->pdpt = (uint64_t *)pt_alloc();
   if (!as->pml4 || !as->pdpt) {
     if (as->pml4)
       mm_page_free(as->pml4);
@@ -288,7 +288,7 @@ void *mach_aspace_create(void) {
 }
 
 int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
-  struct x86_as *as = h;
+  struct x86_as *as = (struct x86_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
     return rc;
@@ -298,7 +298,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
     return MOOSK_EINVAL;
 
   if (!as->pd) {
-    as->pd = pt_alloc();
+    as->pd = (uint64_t *)pt_alloc();
     if (!as->pd)
       return MOOSK_ENOMEM;
     as->pdpt[1] = ((uintptr_t)as->pd & MMU_PA_MASK) | PTE_P | PTE_RW | PTE_US;
@@ -308,7 +308,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   uint64_t e = as->pd[pdi];
   uint64_t *pt;
   if (!(e & PTE_P)) {
-    pt = pt_alloc();
+    pt = (uint64_t *)pt_alloc();
     if (!pt)
       return MOOSK_ENOMEM;
     as->pd[pdi] = ((uintptr_t)pt & MMU_PA_MASK) | PTE_P | PTE_RW | PTE_US;
@@ -332,18 +332,18 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
 }
 
 void mach_aspace_switch(void *h) {
-  struct x86_as *as = h;
+  struct x86_as *as = (struct x86_as *)h;
   uintptr_t root = as ? (uintptr_t)as->pml4 : (uintptr_t)boot_pml4;
   __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
 }
 
 uintptr_t mach_aspace_root(void *h) {
-  struct x86_as *as = h;
+  struct x86_as *as = (struct x86_as *)h;
   return as ? (uintptr_t)as->pml4 : (uintptr_t)boot_pml4;
 }
 
 void mach_aspace_destroy(void *h) {
-  struct x86_as *as = h;
+  struct x86_as *as = (struct x86_as *)h;
   if (!as)
     return;
   if (as->pd) {

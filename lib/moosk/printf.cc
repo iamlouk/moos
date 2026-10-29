@@ -11,7 +11,7 @@ struct sbuf {
 };
 
 static void sb_emit(void *arg, char c) {
-  struct sbuf *sb = arg;
+  struct sbuf *sb = (struct sbuf *)arg;
   if (sb->p < sb->end)
     *sb->p++ = c;
 }

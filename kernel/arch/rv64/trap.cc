@@ -10,12 +10,12 @@
 
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's
  * epc is inside the trap-entry code itself — the handler is faulting */
-void trap_loop_panic(void) {
+extern "C" void trap_loop_panic(void) {
   panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx", hal_csr_read(scause),
         hal_csr_read(sepc), hal_csr_read(stval));
 }
 
-void trap_dispatch(struct trapframe *tf) {
+extern "C" void trap_dispatch(struct trapframe *tf) {
   sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
 

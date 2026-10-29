@@ -14,13 +14,13 @@
  * fault's elr is inside the trap-handler code itself — the handler is
  * faulting (often a corrupt sp: the first stp of SAVE_REGS). arg is
  * the trapping sp; we run on the dedicated panic stack by then. */
-void trap_loop_panic(unsigned long trapping_sp) {
+extern "C" void trap_loop_panic(unsigned long trapping_sp) {
   panic("trap loop: esr 0x%lx, elr 0x%lx, far 0x%lx, sp 0x%lx",
         hal_sysreg_read(esr_el1), hal_sysreg_read(elr_el1),
         hal_sysreg_read(far_el1), trapping_sp);
 }
 
-void trap_sync_dispatch(struct trapframe *tf) {
+extern "C" void trap_sync_dispatch(struct trapframe *tf) {
   sched_trap_begin();
   uint64_t esr = hal_sysreg_read(ESR_EL1);
   uint32_t ec = (uint32_t)(esr >> 26);
@@ -54,7 +54,7 @@ void trap_sync_dispatch(struct trapframe *tf) {
   panic("halt");
 }
 
-void trap_irq_dispatch(struct trapframe *tf) {
+extern "C" void trap_irq_dispatch(struct trapframe *tf) {
   (void)tf;
   sched_trap_begin();
   /* routine irqs are not logged: tick D: lines interleave with shell

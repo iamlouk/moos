@@ -37,10 +37,10 @@ struct task_fs {
 
 /* per-task fs context, lazily heap-allocated: inherited cwd, no fds */
 static struct task_fs *fs_init(void) {
-  struct task_fs *fs = sched_ctx();
+  struct task_fs *fs = (struct task_fs *)sched_ctx();
   if (fs)
     return fs;
-  fs = calloc(1, sizeof(*fs));
+  fs = (struct task_fs *)calloc(1, sizeof(*fs));
   if (!fs)
     return NULL;
   const char *cwd = sched_init_cwd();
@@ -332,7 +332,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
 /* ---- task exit / fault kill ---- */
 
 void task_do_exit(int code) {
-  struct task_fs *fs = sched_ctx();
+  struct task_fs *fs = (struct task_fs *)sched_ctx();
   if (fs) {
     for (long i = 0; i < VFS_NOFILE; i++) /* may sleep (9p clunk) */
       if (fs->fd[i].inuse) {

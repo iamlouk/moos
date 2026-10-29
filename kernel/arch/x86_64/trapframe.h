@@ -18,6 +18,13 @@ struct trapframe {
   unsigned long errcode;  /* copy, offset 168 */
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 void trap_entry(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* X86_TRAPFRAME_H */

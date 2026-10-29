@@ -4,6 +4,7 @@ LLVM_BINDIR := $(LLVM_PREFIX)/bin
 
 # LLVM toolchain
 CC      := $(LLVM_BINDIR)/clang
+CXX     := $(LLVM_BINDIR)/clang
 LD      := /opt/homebrew/opt/lld/bin/ld.lld
 AR      := $(LLVM_BINDIR)/llvm-ar
 OBJCOPY := $(LLVM_BINDIR)/llvm-objcopy

@@ -57,7 +57,10 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
 
   hal_fence_i();
   q->avail->ring[q->avail->idx % q->size] = 0;
-  q->avail->idx++;
+  {
+    volatile uint16_t *idx = &q->avail->idx;
+    *idx = *idx + 1;
+  }
   hal_fence_i();
   virtio_notify(q);
   pr_dbg("virtio: notify req=%u\n", req_len);

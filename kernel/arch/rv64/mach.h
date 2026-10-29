@@ -12,6 +12,10 @@
 #include "dtb.h"
 #include "moosk/attrs.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void mach_init(void);
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
 
@@ -37,5 +41,9 @@ uint32_t mach_timer_freq(void);
 void mach_timer_arm(uint64_t delta_tb); /* schedule a timer irq */
 void mach_timer_irq_enable(void);       /* unmask timer irqs */
 void mach_poweroff(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* MACH_H */

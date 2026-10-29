@@ -96,7 +96,7 @@ void *mm_pages_alloc_contig(size_t n) {
 void mm_page_free(void *page) {
   if (!page)
     return;
-  struct pg *pg = page;
+  struct pg *pg = (struct pg *)page;
   pg->next = freelist;
   freelist = pg;
   npages_free++;

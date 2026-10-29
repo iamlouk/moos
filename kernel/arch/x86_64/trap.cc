@@ -21,7 +21,7 @@ static const char *regname(unsigned i) {
   return names[i];
 }
 
-void trap_dispatch(struct trapframe *tf) {
+extern "C" void trap_dispatch(struct trapframe *tf) {
   sched_trap_begin();
   unsigned long v = tf->vector;
 

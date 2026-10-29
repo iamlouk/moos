@@ -28,7 +28,7 @@ static void wmsg(char *dst, size_t cap, const char *fmt, const char *s) {
     return NULL;                                                               \
   } while (0)
 
-#define ALLOC(al, n, T) al_zero(al, (n) ? (size_t)(n) : 1, sizeof(T))
+#define ALLOC(al, n, T) ((T *)al_zero(al, (n) ? (size_t)(n) : 1, sizeof(T)))
 #define ALLOC_RAW(al, n) al_alloc(al, (n) ? (size_t)(n) : 1)
 
 static void *al_alloc(wasm_alloc *al, size_t n) {
@@ -331,7 +331,7 @@ static int scan_const_expr(wcur *b, const uint8_t **start, size_t *len) {
 static int rd_elem_funcs(wasm_alloc *al, wcur *b, welem *e) {
   if (rd_count(b, &e->nfuncs, 10000000))
     return -1;
-  e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(welem_entry));
+  e->funcs = (welem_entry *)al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(welem_entry));
   if (!e->funcs)
     return -1;
   for (uint32_t j = 0; j < e->nfuncs; j++) {
@@ -348,7 +348,7 @@ static int rd_elem_funcs(wasm_alloc *al, wcur *b, welem *e) {
 static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e) {
   if (rd_count(b, &e->nfuncs, 10000000))
     return -1;
-  e->funcs = al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(welem_entry));
+  e->funcs = (welem_entry *)al_zero(al, e->nfuncs ? e->nfuncs : 1, sizeof(welem_entry));
   if (!e->funcs)
     return -1;
   for (uint32_t j = 0; j < e->nfuncs; j++) {
@@ -402,11 +402,11 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
   if (memcmp(buf + 4, "\1\0\0\0", 4) != 0)
     FAIL("unknown binary version");
 
-  m = al_zero(al, 1, sizeof(*m));
+  m = (wasm_module *)al_zero(al, 1, sizeof(*m));
   if (!m)
     FAIL("out of memory");
   m->al = al;
-  m->bytes = al_alloc(al, len);
+  m->bytes = (uint8_t *)al_alloc(al, len);
   if (!m->bytes)
     FAIL("out of memory");
   m->len = len;
@@ -445,7 +445,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
           FAIL("malformed functype");
         if (rd_count(&b, &ft->nparams, 1000))
           FAIL("too many parameters");
-        ft->params = al_alloc(al, ft->nparams ? ft->nparams : 1);
+        ft->params = (uint8_t *)al_alloc(al, ft->nparams ? ft->nparams : 1);
         if (!ft->params)
           FAIL("out of memory");
         for (uint32_t j = 0; j < ft->nparams; j++)
@@ -453,7 +453,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
             FAIL("unexpected end");
         if (rd_count(&b, &ft->nresults, 1000))
           FAIL("too many results");
-        ft->results = al_alloc(al, ft->nresults ? ft->nresults : 1);
+        ft->results = (uint8_t *)al_alloc(al, ft->nresults ? ft->nresults : 1);
         if (!ft->results)
           FAIL("out of memory");
         for (uint32_t j = 0; j < ft->nresults; j++)
@@ -516,7 +516,7 @@ wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
     case WSEC_TABLE: /* table */
       if (rd_count(&b, &m->ntables, 100))
         FAIL("too many tables");
-      m->tables = ALLOC(al, m->ntables, *m->tables);
+      m->tables = (decltype(m->tables))al_zero(al, m->ntables ? m->ntables : 1, sizeof(*m->tables));
       if (!m->tables)
         FAIL("out of memory");
       for (i = 0; i < m->ntables; i++) {
