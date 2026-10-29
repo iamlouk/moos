@@ -1,10 +1,10 @@
 /* Minimal VFS: mount table, longest-prefix resolution. */
 #include <stdint.h>
 
-#include "moosk/moosk.h"
-#include "printk.h"
-#include "util.h"
-#include "vfs.h"
+#include "moosk/moosk.hh"
+#include "printk.hh"
+#include "util.hh"
+#include "vfs.hh"
 namespace moos {
 
 #define NMOUNTS 4

@@ -1,4 +1,4 @@
-#include "hal_arch.h"
+#include "hal_arch.hh"
 /* fw_cfg DTB loader (x86): QEMU x86 machines have no -dtb, so the boot
  * dtb rides in as a fw_cfg file:
  *   -fw_cfg name=opt/moos-dtb,file=<...>/moos.dtb
@@ -8,9 +8,9 @@
  * buffer holding the dtb (parses in place), or 0 if absent/too big. */
 #include <stdint.h>
 
-#include "fwcfg.h"
-#include "hal_arch.h"
-#include "moosk/string.h"
+#include "fwcfg.hh"
+#include "hal_arch.hh"
+#include "moosk/string.hh"
 
 #define FWCFG_PORT_SEL 0x510
 #define FWCFG_PORT_DATA 0x511

@@ -1,15 +1,15 @@
 #include <stdint.h>
 
-#include "dtb.h"
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "sched.h"
-#include "trap.h"
-#include "trapframe.h"
-#include "util.h"
+#include "dtb.hh"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "trap.hh"
+#include "trapframe.hh"
+#include "util.hh"
 
 /* QEMU aarch64 virt defaults (GICv3), overridden by dtb when present */
 static uintptr_t gicd_base = 0x08000000;

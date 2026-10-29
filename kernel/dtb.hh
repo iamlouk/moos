@@ -4,7 +4,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#ifdef __cplusplus
 namespace moos {
 
 struct dtb_prop {
@@ -37,6 +36,5 @@ uint32_t dtb_prop_u32(const struct dtb_prop *p, unsigned idx);
 uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx);
 
 } /* namespace moos */
-#endif
 
 #endif /* DTB_H */

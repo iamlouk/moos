@@ -1,9 +1,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "dtb.h"
-#include "printk.h"
-#include "util.h"
+#include "dtb.hh"
+#include "printk.hh"
+#include "util.hh"
 namespace moos {
 
 #define FDT_MAGIC 0xd00dfeedu

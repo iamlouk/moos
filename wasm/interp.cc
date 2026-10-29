@@ -12,7 +12,7 @@
  * zero — every producer masks); i64/f64 occupy the full slot; funcref
  * values are (u64)(uintptr_t)wcallobj*, NULL = ref.null.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

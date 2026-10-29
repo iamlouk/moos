@@ -6,16 +6,16 @@
  * vectors -> 0x81+. The handler table (trap.c) is keyed by vector. */
 #include <stdint.h>
 
-#include "dtb.h"
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "mm.h"
-#include "moosk/moosk.h"
-#include "moosk/alloc.h"
-#include "moosk/string.h"
-#include "printk.h"
-#include "trap.h"
-#include "trapframe.h"
+#include "dtb.hh"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "mm.hh"
+#include "moosk/moosk.hh"
+#include "moosk/alloc.hh"
+#include "moosk/string.hh"
+#include "printk.hh"
+#include "trap.hh"
+#include "trapframe.hh"
 
 /* ---- selectors (match the stub's bootstrap GDT layout) ---- */
 #define SEL_CODE32 0x08 /* unused in long mode, placeholder */

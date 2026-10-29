@@ -3,14 +3,14 @@
  * faults kill the task, kernel faults are kernel bugs). */
 #include <stdint.h>
 
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "moosk/moosk.h"
-#include "printk.h"
-#include "sched.h"
-#include "syscall.h"
-#include "trap.h"
-#include "trapframe.h"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "moosk/moosk.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "syscall.hh"
+#include "trap.hh"
+#include "trapframe.hh"
 
 extern char trap_all[], trap_all_end[], panic_stack_top[];
 

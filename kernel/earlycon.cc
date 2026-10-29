@@ -1,8 +1,8 @@
 #include <stdbool.h>
 
-#include "dtb.h"
-#include "earlycon.h"
-#include "util.h"
+#include "dtb.hh"
+#include "earlycon.hh"
+#include "util.hh"
 namespace moos {
 
 /* arch backend, arch/$(ARCH)/earlycon.c */

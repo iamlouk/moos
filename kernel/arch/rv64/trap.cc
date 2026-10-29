@@ -1,12 +1,12 @@
 #include <stdint.h>
 
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "printk.h"
-#include "sched.h"
-#include "syscall.h"
-#include "trap.h"
-#include "trapframe.h"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "syscall.hh"
+#include "trap.hh"
+#include "trapframe.hh"
 
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's
  * epc is inside the trap-entry code itself — the handler is faulting */

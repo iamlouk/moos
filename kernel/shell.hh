@@ -2,8 +2,7 @@
 #ifndef SHELL_H
 #define SHELL_H
 
-#include "console.h"
-#ifdef __cplusplus
+#include "console.hh"
 namespace moos {
 
 struct shell_cmd {
@@ -28,6 +27,5 @@ void shell_run(struct console *con);
 void sh_printf(struct console *con, const char *fmt, ...);
 
 } /* namespace moos */
-#endif
 
 #endif /* SHELL_H */

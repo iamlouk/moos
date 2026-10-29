@@ -3,7 +3,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-#include "moosk/printf.h"
+#include "moosk/printf.hh"
 
 struct sbuf {
   char *p;

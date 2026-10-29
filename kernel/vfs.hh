@@ -6,8 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/attrs.h"
-#ifdef __cplusplus
+#include "moosk/attrs.hh"
 namespace moos {
 
 #define VFS_NOFILE 8
@@ -74,6 +73,5 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name)
     MOOSK_NONNULL(1, 3, 4);
 
 } /* namespace moos */
-#endif
 
 #endif /* VFS_H */

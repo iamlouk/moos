@@ -5,11 +5,10 @@
 
 #include <stdint.h>
 
-#include "moosk/attrs.h"
+#include "moosk/attrs.hh"
 
-#include "sched.h"
+#include "sched.hh"
 
-#ifdef __cplusplus
 namespace moos {
 
 /* Driver vtable, one instance per console channel. */
@@ -66,6 +65,5 @@ void console_irq_enable(void);
 void console_rx_isr(void);
 
 } /* namespace moos */
-#endif
 
 #endif /* CONSOLE_H */

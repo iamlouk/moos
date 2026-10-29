@@ -4,13 +4,13 @@
  * context. One instance (the boot console). */
 #include <stdint.h>
 
-#include "console.h"
-#include "sched.h"
+#include "console.hh"
+#include "sched.hh"
 
 #if defined(__x86_64__)
 
-#include "hal.h"
-#include "ns16550a_pio.h"
+#include "hal.hh"
+#include "ns16550a_pio.hh"
 namespace moos {
 namespace hal {
 namespace ns16550a_pio {

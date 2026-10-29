@@ -1,16 +1,16 @@
 #include <stdint.h>
 
-#include "drivers/uart/ns16550a/ns16550a.h"
+#include "drivers/uart/ns16550a/ns16550a.hh"
 #if defined(__x86_64__)
-#include "drivers/uart/ns16550a_pio/ns16550a_pio.h"
+#include "drivers/uart/ns16550a_pio/ns16550a_pio.hh"
 #endif
-#include "drivers/uart/pl011/pl011.h"
-#include "drivers/virtio/virtio.h"
-#include "hal.h"
-#include "platform.h"
-#include "printk.h"
-#include "shell.h"
-#include "util.h"
+#include "drivers/uart/pl011/pl011.hh"
+#include "drivers/virtio/virtio.hh"
+#include "hal.hh"
+#include "platform.hh"
+#include "printk.hh"
+#include "shell.hh"
+#include "util.hh"
 #if defined(__x86_64__)
 #endif
 namespace moos {

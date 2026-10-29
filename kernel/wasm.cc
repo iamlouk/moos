@@ -8,16 +8,16 @@
  * + fp save/restore in task_switch) and drop the define; see
  * wasm/interp.c.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
-#include "console.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "syscall.h"
-#include "time.h"
-#include "vfs.h"
+#include "console.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "syscall.hh"
+#include "time.hh"
+#include "vfs.hh"
 namespace moos {
 
 

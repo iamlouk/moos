@@ -4,17 +4,17 @@
  * every task space. */
 #include <stdint.h>
 
-#include "console.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "moosk/syscall.h"
-#include "printk.h"
-#include "sched.h"
-#include "syscall.h"
-#include "time.h"
-#include "util.h"
-#include "vfs.h"
+#include "console.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "moosk/syscall.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "syscall.hh"
+#include "time.hh"
+#include "util.hh"
+#include "vfs.hh"
 namespace moos {
 
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top

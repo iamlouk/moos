@@ -4,14 +4,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "console.h"
-#include "drivers/virtio/virtio.h"
-#include "hal.h"
-#include "printk.h"
-#include "sched.h"
-#include "trap.h"
-#include "util.h"
-#include "vserial.h"
+#include "console.hh"
+#include "drivers/virtio/virtio.hh"
+#include "hal.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "trap.hh"
+#include "util.hh"
+#include "vserial.hh"
 namespace moos {
 namespace hal {
 namespace virtio_serial {

@@ -5,9 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "console.h"
-#include "dtb.h"
-#ifdef __cplusplus
+#include "console.hh"
+#include "dtb.hh"
 namespace moos {
 
 extern const struct uart_ops *platform_uart_ops;
@@ -23,6 +22,5 @@ extern const char *platform_model;
 void platform_init(const struct dtb_node *root);
 
 } /* namespace moos */
-#endif
 
 #endif /* PLATFORM_H */

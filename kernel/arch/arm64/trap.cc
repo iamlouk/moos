@@ -1,12 +1,12 @@
 #include <stdint.h>
 
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "printk.h"
-#include "sched.h"
-#include "syscall.h"
-#include "trap.h"
-#include "trapframe.h"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "syscall.hh"
+#include "trap.hh"
+#include "trapframe.hh"
 
 #define EC_SVC64 0x15 /* SVC instruction execution, AArch64 state */
 

@@ -17,7 +17,7 @@
  * x19..x28 are saved/restored by the generated prologue/epilogue, so
  * nested C calls (wj_run, helpers, interpreter) are safe.
  */
-#include "../../jit.h"
+#include "../../jit.hh"
 
 #include <stddef.h>
 

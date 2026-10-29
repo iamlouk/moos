@@ -5,17 +5,17 @@
  */
 #include <stdint.h>
 
-#include "console.h"
-#include "hal.h"
-#include "moosk/moosk.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "syscall.h"
-#include "trapframe.h"
-#include "util.h"
-#include "vfs.h"
+#include "console.hh"
+#include "hal.hh"
+#include "moosk/moosk.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "syscall.hh"
+#include "trapframe.hh"
+#include "util.hh"
+#include "vfs.hh"
 namespace moos {
 
 #define STACK_K 16

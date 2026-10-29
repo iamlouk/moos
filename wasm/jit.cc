@@ -22,7 +22,7 @@
  * range, out of memory) fall back to the interpreter (cb->jit stays
  * NULL and the slot stream runs as before).
  */
-#include "jit.h"
+#include "jit.hh"
 
 #include <stddef.h>
 

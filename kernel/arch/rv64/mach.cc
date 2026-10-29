@@ -1,13 +1,13 @@
 #include <stdint.h>
 
-#include "dtb.h"
-#include "hal_arch.h"
-#include "../../hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "trapframe.h"
-#include "util.h"
+#include "dtb.hh"
+#include "hal_arch.hh"
+#include "../../hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "trapframe.hh"
+#include "util.hh"
 
 namespace moos {
 namespace hal {

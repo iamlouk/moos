@@ -4,7 +4,7 @@
  * fixed-capacity and allocated from the module's allocator (no realloc;
  * kernel-safe). Implementation limits: 100k operand height, 200k locals.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

@@ -1,19 +1,19 @@
 /* moosk kernel entry. */
 #include <stdint.h>
 
-#include "console.h"
-#include "drivers/virtio/vserial.h"
-#include "dtb.h"
-#include "earlycon.h"
-#include "fs/9p/9p.h"
-#include "hal.h"
-#include "mm.h"
-#include "platform.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "time.h"
-#include "trap.h"
+#include "console.hh"
+#include "drivers/virtio/vserial.hh"
+#include "dtb.hh"
+#include "earlycon.hh"
+#include "fs/9p/9p.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "platform.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "time.hh"
+#include "trap.hh"
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(struct moos::task *t) {

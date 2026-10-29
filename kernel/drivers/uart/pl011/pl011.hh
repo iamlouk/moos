@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#include "console.h"
+#include "console.hh"
 namespace moos {
 namespace hal {
 namespace pl011 {

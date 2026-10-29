@@ -2,9 +2,9 @@
  * and polls in boot/irq context. */
 #include <stdint.h>
 
-#include "hal.h"
-#include "pl011.h"
-#include "sched.h"
+#include "hal.hh"
+#include "pl011.hh"
+#include "sched.hh"
 namespace moos {
 namespace hal {
 namespace pl011 {

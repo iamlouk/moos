@@ -1,5 +1,5 @@
 /* Freestanding string/mem helpers, shared by kernel and userspace. */
-#include <moosk/string.h>
+#include "moosk/string.hh"
 
 void *memset(void *dst, int c, size_t n) {
   unsigned char *d = (unsigned char *)dst;

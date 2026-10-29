@@ -1,7 +1,7 @@
 #include <stdint.h>
 
-#include "hal.h"
-#include "time.h"
+#include "hal.hh"
+#include "time.hh"
 namespace moos {
 
 static uint64_t boot_ticks;

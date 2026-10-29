@@ -8,8 +8,8 @@
 
 #include <stdint.h>
 
-#include "dtb.h"
-#include "moosk/attrs.h"
+#include "dtb.hh"
+#include "moosk/attrs.hh"
 
 struct trapframe;
 
@@ -81,6 +81,6 @@ void poweroff(void);
 
 /* arch-specific inline primitives: hal_irq_disable/enable/save/restore,
  * hal_idle, hal_fence_i/io, arch register access (same moos::hal ns) */
-#include "hal_arch.h"
+#include "hal_arch.hh"
 
 #endif /* HAL_H */

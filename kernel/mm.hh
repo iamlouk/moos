@@ -5,9 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/moosk.h"
-#include "moosk/attrs.h"
-#ifdef __cplusplus
+#include "moosk/moosk.hh"
+#include "moosk/attrs.hh"
 namespace moos {
 
 /* register a physical range the page allocator must never hand out
@@ -49,6 +48,5 @@ static inline int mmu_prot_valid(unsigned prot) {
   return MOOSK_OK;
 }
 } /* namespace moos */
-#endif
 
 #endif /* MM_H */

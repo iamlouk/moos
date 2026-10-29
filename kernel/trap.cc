@@ -1,11 +1,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "hal.h"
-#include "printk.h"
-#include "shell.h"
-#include "trap.h"
-#include "trapframe.h"
+#include "hal.hh"
+#include "printk.hh"
+#include "shell.hh"
+#include "trap.hh"
+#include "trapframe.hh"
 namespace moos {
 
 #define MAX_IRQ 256 /* x86 keys handlers by IDT vector */

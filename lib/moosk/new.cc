@@ -1,7 +1,7 @@
 /* Global C++ operator new/delete, routed to the buddy allocator.
  * Freestanding (-fno-exceptions): OOM returns NULL, and the compiler
  * is told these never return via the sized/unsized split below. */
-#include <moosk/alloc.h>
+#include "moosk/alloc.hh"
 #include <stddef.h>
 
 /* std::align_val_t equivalent (no C++ stdlib available): must live in

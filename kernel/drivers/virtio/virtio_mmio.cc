@@ -2,14 +2,14 @@
  * nodes, registers at dev->base (see virtio.h for the vmm offsets). */
 #include <stdint.h>
 
-#include "drivers/virtio/virtio.h"
-#include "dtb.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/moosk.h"
-#include "printk.h"
-#include "shell.h"
-#include "util.h"
+#include "drivers/virtio/virtio.hh"
+#include "dtb.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/moosk.hh"
+#include "printk.hh"
+#include "shell.hh"
+#include "util.hh"
 namespace moos {
 namespace hal {
 namespace virtio {

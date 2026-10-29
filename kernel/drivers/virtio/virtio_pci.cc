@@ -3,14 +3,14 @@
  * There is no virtio-mmio on x86 QEMU machines — everything is PCI. */
 #include <stdint.h>
 
-#include "drivers/virtio/virtio.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "moosk/moosk.h"
-#include "moosk/string.h"
-#include "printk.h"
-#include "shell.h"
+#include "drivers/virtio/virtio.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "moosk/moosk.hh"
+#include "moosk/string.hh"
+#include "printk.hh"
+#include "shell.hh"
 namespace moos {
 namespace hal {
 namespace virtio {

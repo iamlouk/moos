@@ -1,7 +1,7 @@
 /* wasm binary-format decoder (structural; wasm_module_validate does typing).
  * Reference: wasm/wasmspec document/core/binary.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

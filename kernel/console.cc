@@ -1,8 +1,8 @@
 /* Console channels: boot uart (0) + extra registered channels. */
 #include <stddef.h>
 
-#include "console.h"
-#include "hal.h"
+#include "console.hh"
+#include "hal.hh"
 namespace moos {
 
 #define NCONSOLES 2

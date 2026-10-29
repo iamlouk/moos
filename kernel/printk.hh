@@ -4,7 +4,6 @@
 
 #include <stdarg.h>
 #include <stdbool.h>
-#ifdef __cplusplus
 namespace moos {
 
 /* format to an emit callback (console channels other than the boot one) */
@@ -28,6 +27,5 @@ extern bool moosk_debug;
   } while (0)
 
 } /* namespace moos */
-#endif
 
 #endif /* PRINTK_H */

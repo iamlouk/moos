@@ -7,14 +7,12 @@
 #ifndef EARLYCON_H
 #define EARLYCON_H
 
-#include "dtb.h"
-#ifdef __cplusplus
+#include "dtb.hh"
 namespace moos {
 
 void earlycon_init(const struct dtb_node *root);
 void earlycon_puts(const char *s);
 
 } /* namespace moos */
-#endif
 
 #endif /* EARLYCON_H */

@@ -27,7 +27,7 @@
 #ifndef MOOSK_WASM_JIT_H
 #define MOOSK_WASM_JIT_H
 
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

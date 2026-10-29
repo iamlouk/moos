@@ -5,14 +5,12 @@
 
 #include <stdint.h>
 
-#include <moosk/string.h>
-#ifdef __cplusplus
+#include <moosk/string.hh>
 namespace moos {
 
 /* decimal parse, 0 on success */
 int u32_parse(const char *s, uint32_t *out);
 
 } /* namespace moos */
-#endif
 
 #endif /* UTIL_H */

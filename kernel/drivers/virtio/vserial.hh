@@ -2,7 +2,7 @@
 #ifndef VSERIAL_H
 #define VSERIAL_H
 
-#include "console.h"
+#include "console.hh"
 namespace moos {
 namespace hal {
 namespace virtio_serial {

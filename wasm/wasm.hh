@@ -18,16 +18,14 @@
 #ifdef MOOSK_WASM_HOST
 #include <string.h>
 #else
-#include "moosk/string.h"
+#include "moosk/string.hh"
 
 #endif
 
 namespace moos {
 namespace wasm {
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /* ---------------------------------------------------------------- values */
 
@@ -625,9 +623,7 @@ typedef struct wasi_backend {
 int wasi_p1_install(const wasm_module *m, wasm_host_imports *hi,
                     const wasi_backend *be);
 
-#ifdef __cplusplus
 }
-#endif
 
 /* ------------------------------------------------------------ internal --
  * Shared cursor/LEB helpers (decode.c) used by validate.c and interp.c. */

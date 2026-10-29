@@ -4,10 +4,10 @@
  * (wasd/hjkl + arrow keys). */
 #include <stdbool.h>
 
-#include <moosk/syscall.h>
-#include <moosk/tty.h>
+#include <moosk/syscall.hh>
+#include <moosk/tty.hh>
 
-#include "moosk.h"
+#include "userlib.hh"
 
 #define W 32
 #define H 12

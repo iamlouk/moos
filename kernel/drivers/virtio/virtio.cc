@@ -2,17 +2,17 @@
  * Transport specifics live in virtio_mmio.c / virtio_pci.c. */
 #include <stdint.h>
 
-#include "drivers/virtio/virtio.h"
-#include "dtb.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/moosk.h"
-#include "moosk/string.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "trap.h"
-#include "util.h"
+#include "drivers/virtio/virtio.hh"
+#include "dtb.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/moosk.hh"
+#include "moosk/string.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "trap.hh"
+#include "util.hh"
 namespace moos {
 namespace hal {
 namespace virtio {

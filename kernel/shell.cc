@@ -1,13 +1,13 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#include "console.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "syscall.h"
-#include "time.h"
-#include "util.h"
+#include "console.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "syscall.hh"
+#include "time.hh"
+#include "util.hh"
 namespace moos {
 
 static void con_emit(void *oarg, char c) { con_putc((struct console *)oarg, c); }

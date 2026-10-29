@@ -7,9 +7,9 @@
  *   tests mm              - anonymous mmap + mmap-backed malloc
  *   tests poll            - moosk_poll readiness + timeout (no busy wait)
  */
-#include <moosk/syscall.h>
+#include <moosk/syscall.hh>
 
-#include "moosk.h"
+#include "userlib.hh"
 
 static int t_hello(void) {
   moosk_puts("Hello from user!\n");

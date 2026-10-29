@@ -2,7 +2,7 @@
  * architecture (moosk kernel builds today, non-supported hosts). The
  * API surface matches wasm/jit.c; selecting backend "jit" through
  * wasm_instance_new_backend fails cleanly with "no jit backend". */
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

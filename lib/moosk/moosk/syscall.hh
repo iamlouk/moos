@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/moosk.h" /* error codes shared with kernel + guest apps */
+#include "moosk/moosk.hh" /* error codes shared with kernel + guest apps */
 
 /* syscall numbers, shared across all moos arches */
 #define MOOSK_SYS_WRITE 1
@@ -44,9 +44,7 @@ struct moosk_stat {
 };
 #define MOOSK_S_IFDIR 0040000
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 #if defined(__riscv)
 static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
@@ -92,9 +90,7 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
 #error "moos: unsupported arch"
 #endif
 
-#ifdef __cplusplus
 }
-#endif
 
 /* ---- wrappers ---- */
 

@@ -2,7 +2,7 @@
  * (moosk/string.h + lib/moosk/string.c, compiled into the kernel). */
 #include <stdint.h>
 
-#include "util.h"
+#include "util.hh"
 namespace moos {
 
 int u32_parse(const char *s, uint32_t *out) {

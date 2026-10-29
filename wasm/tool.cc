@@ -28,7 +28,7 @@
  *   # comment, blank lines ignored; EOF ends the session.
  * The instance table holds 64 entries; the oldest is evicted.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +40,7 @@
 #endif
 #include <sys/mman.h>
 
-#include "jit.h"
+#include "jit.hh"
 
 
 namespace moos {

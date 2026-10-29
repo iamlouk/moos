@@ -3,8 +3,8 @@
  * pow2-aligned so the buddy allocator can use it directly). */
 #include <stdint.h>
 
-#include "moosk/alloc.h"
-#include "moosk/syscall.h"
+#include "moosk/alloc.hh"
+#include "moosk/syscall.hh"
 
 #define UARENA_ORDER 20 /* 1 MiB */
 

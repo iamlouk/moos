@@ -9,12 +9,8 @@ struct trapframe {
   unsigned long sstatus;  /* offset 256 */
 };
 
-#ifdef __cplusplus
 extern "C" {
-#endif
 void trap_entry(void);
-#ifdef __cplusplus
 }
-#endif
 
 #endif /* RV64_TRAPFRAME_H */

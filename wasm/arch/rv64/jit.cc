@@ -35,7 +35,7 @@
  *   - no flags: wja_cmp materializes comparison predicates into
  *     scratch regs (see the contract at the branch section).
  */
-#include "../../jit.h"
+#include "../../jit.hh"
 
 #include <stddef.h>
 

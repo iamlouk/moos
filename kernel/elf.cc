@@ -4,16 +4,16 @@
  * (sp points at argc, then argv[] pointers, then NULL). */
 #include <stdint.h>
 
-#include "elf.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/moosk.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "syscall.h"
-#include "util.h"
-#include "vfs.h"
+#include "elf.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/moosk.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "syscall.hh"
+#include "util.hh"
+#include "vfs.hh"
 namespace moos {
 
 #if defined(__riscv)

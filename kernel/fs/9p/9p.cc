@@ -9,17 +9,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "console.h"
-#include "drivers/virtio/virtio.h"
-#include "dtb.h"
-#include "hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "util.h"
-#include "vfs.h"
+#include "console.hh"
+#include "drivers/virtio/virtio.hh"
+#include "dtb.hh"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "util.hh"
+#include "vfs.hh"
 namespace moos {
 
 /* requested msize; the server may lower it (QEMU local caps at 500K,

@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/attrs.h"
+#include "moosk/attrs.hh"
 
 /* provider hook: returns the backing arena, NULL if none */
 struct moosk_arena {

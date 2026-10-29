@@ -3,7 +3,7 @@
  * code serves the host tool (POSIX) and, later, moosk (console/VFS).
  * All guest pointers are bounds-checked through wasm_mem_ptr.
  */
-#include "wasm.h"
+#include "wasm.hh"
 
 namespace moos {
 namespace wasm {

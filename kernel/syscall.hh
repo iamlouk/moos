@@ -5,7 +5,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#ifdef __cplusplus
 namespace moos {
 
 /* arch trap dispatch calls this; returns the syscall return value */
@@ -27,6 +26,5 @@ uintptr_t task_ustack_top(void);
 size_t task_ustack_pages(void);
 
 } /* namespace moos */
-#endif
 
 #endif /* SYSCALL_H */

@@ -2,9 +2,9 @@
  * task context (THRE irq) and polls in boot/irq context. */
 #include <stdint.h>
 
-#include "hal.h"
-#include "ns16550a.h"
-#include "sched.h"
+#include "hal.hh"
+#include "ns16550a.hh"
+#include "sched.hh"
 namespace moos {
 namespace hal {
 namespace ns16550a {

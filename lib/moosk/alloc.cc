@@ -4,7 +4,7 @@
  * stay recoverable when the user pointer is aligned up). */
 #include <stdint.h>
 
-#include "moosk/alloc.h"
+#include "moosk/alloc.hh"
 
 #define BUDDY_MIN 5 /* 32 B smallest block (16 B header + payload) */
 #define HDR 16

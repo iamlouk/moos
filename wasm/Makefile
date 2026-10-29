@@ -9,7 +9,7 @@ TOOL := $(BUILD)/test-moosk-wasm
 
 CXXFLAGS ?= -std=c++23 -O2 -g -Wall -Wextra -Werror
 CXXFLAGS += -Wno-c99-designator -Wno-missing-designated-field-initializers
-CXXFLAGS += -DMOOSK_WASM_HOST
+CXXFLAGS += -DMOOSK_WASM_HOST -I../lib/moosk -I../lib/moosk/moosk
 
 # JIT backend: the shared compiler (jit.cc) plus ONE arch encoder
 # selected by the host architecture (link-time table/helper set);
@@ -26,7 +26,7 @@ OBJS := $(patsubst %.cc,$(BUILD)/%.o,$(CORE)) $(BUILD)/tool.o
 
 all: $(TOOL)
 
-$(BUILD)/%.o: %.cc wasm.h jit.h
+$(BUILD)/%.o: %.cc wasm.hh jit.hh
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

@@ -3,12 +3,12 @@
  * (lib/moosk/alloc.c) and hands out pages for page tables etc. */
 #include <stdint.h>
 
-#include "hal.h"
-#include "mm.h"
-#include "moosk/alloc.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
+#include "hal.hh"
+#include "mm.hh"
+#include "moosk/alloc.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
 
 namespace moos {
 #define PAGE hal::page_size

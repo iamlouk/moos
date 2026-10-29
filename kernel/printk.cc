@@ -1,13 +1,13 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-#include "console.h"
-#include "hal.h"
-#include "moosk/printf.h"
-#include "printk.h"
-#include "sched.h"
-#include "shell.h"
-#include "util.h"
+#include "console.hh"
+#include "hal.hh"
+#include "moosk/printf.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "util.hh"
 namespace moos {
 
 #ifndef MOOSK_DEBUG

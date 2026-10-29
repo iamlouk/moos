@@ -2,9 +2,9 @@
  * they write through the moosk syscall ABI). */
 #include <stdarg.h>
 
-#include "moosk.h"
-#include "moosk/printf.h"
-#include "moosk/syscall.h"
+#include "userlib.hh"
+#include "moosk/printf.hh"
+#include "moosk/syscall.hh"
 
 void moosk_puts(const char *s) { moosk_write(1, s, strlen(s)); }
 

@@ -6,10 +6,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "moosk/attrs.h"
+#include "moosk/attrs.hh"
 #include "moosk.hh"
-#include "vfs.h"
-#ifdef __cplusplus
+#include "vfs.hh"
 namespace moos {
 
 struct console; /* fwd: console.h includes us */
@@ -91,6 +90,5 @@ void sched_set_ctx(void *ctx);
 const char *sched_init_cwd(void); /* cwd this task was spawned with */
 
 } /* namespace moos */
-#endif
 
 #endif /* SCHED_H */
