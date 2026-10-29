@@ -5,6 +5,7 @@
 #include <stdbool.h>
 
 #include <moosk/syscall.h>
+#include <moosk/tty.h>
 
 #include "moosk.h"
 
@@ -123,7 +124,7 @@ static void handle_key(int c) {
 
 static void draw(void) {
   char *p = frame;
-  p += moosk_snprintf(p, (size_t)(frame + sizeof(frame) - p), "\x1b[H");
+  p += moosk_snprintf(p, (size_t)(frame + sizeof(frame) - p), TTY_CURSOR_HOME);
   for (int y = 0; y < H + 2; y++) {
     for (int x = 0; x < W + 2; x++) {
       char c = ' ';
@@ -159,7 +160,8 @@ extern "C" int main(int argc, char **argv) {
   dir = (struct pt){.x = 1, .y = 0};
   place_food();
 
-  moosk_write(1, "\x1b[2J\x1b[?25l", 10);
+  moosk_write(1, TTY_CLEAR_SCREEN TTY_CURSOR_HIDE,
+              sizeof(TTY_CLEAR_SCREEN TTY_CURSOR_HIDE) - 1);
 
   bool over = false;
   while (!over) {
@@ -193,7 +195,7 @@ extern "C" int main(int argc, char **argv) {
     }
   }
 
-  moosk_write(1, "\x1b[?25h", 6);
+  moosk_write(1, TTY_CURSOR_SHOW, sizeof(TTY_CURSOR_SHOW) - 1);
   moosk_printf("GAME OVER - score: %d\n", score);
   return 0;
 }

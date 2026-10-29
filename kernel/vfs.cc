@@ -101,23 +101,63 @@ int vfs_close(struct vfs_file *f) {
   return f->ops->close(f);
 }
 
+/* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
+ * at the root stays at the root), duplicate slashes collapsed */
 int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   if (!name || !*name)
     return MOOSK_EINVAL;
+
+  size_t starts[VFS_PATH / 2 + 1]; /* offsets of each written segment */
+  size_t nseg = 0, n = 1;
+  out[0] = '/';
+  out[1] = 0;
+
+  /* relative names resolve their segments against base's */
+  const char *parts[2];
+  int nparts;
   if (*name == '/') {
-    if (strlen(name) >= cap)
-      return MOOSK_ENAMETOOLONG;
-    memcpy(out, name, strlen(name) + 1);
-    return 0;
+    parts[0] = name;
+    nparts = 1;
+  } else {
+    if (!base || !*base)
+      return MOOSK_EINVAL;
+    parts[0] = base;
+    parts[1] = name;
+    nparts = 2;
   }
-  size_t n = strlen(base);
-  if (n + 1 + strlen(name) >= cap)
-    return MOOSK_ENAMETOOLONG;
-  memcpy(out, base, n); /* NOLINT(bugprone-not-null-terminated-result)
-                           terminator comes from the name copy below */
-  if (n && out[n - 1] != '/')
-    out[n++] = '/';
-  memcpy(out + n, name, strlen(name) + 1);
+
+  for (int i = 0; i < nparts; i++) {
+    const char *p = parts[i];
+    while (*p) {
+      while (*p == '/')
+        p++;
+      const char *seg = p;
+      while (*p && *p != '/')
+        p++;
+      size_t len = (size_t)(p - seg);
+      if (!len)
+        break;
+      if (len == 1 && seg[0] == '.')
+        continue;
+      if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+        if (nseg) {
+          n = starts[--nseg]; /* pop: truncate back before the segment */
+          out[n] = 0;
+        }
+        continue;
+      }
+      if (nseg >= sizeof(starts) / sizeof(*starts))
+        return MOOSK_ENAMETOOLONG;
+      if (n + 1 + len >= cap)
+        return MOOSK_ENAMETOOLONG;
+      starts[nseg++] = n;
+      if (n > 1) /* no separator right after the root '/' */
+        out[n++] = '/';
+      memcpy(out + n, seg, len);
+      n += len;
+      out[n] = 0;
+    }
+  }
   return 0;
 }
 } /* namespace moos */

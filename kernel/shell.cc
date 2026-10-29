@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "printk.h"
+#include "sched.h"
 #include "shell.h"
 #include "syscall.h"
 #include "time.h"
@@ -72,11 +73,10 @@ SHELL_CMD("help", "list commands", cmd_help);
 /* cwd is per-task: these builtins change the shell task's cwd only,
  * never a user task's (a process can only chdir itself via the syscall) */
 static int cmd_cd(int argc, char **argv) {
-  if (argc < 2)
-    return -1;
-  int rc = task_chdir(argv[1]);
+  const char *dir = argc > 1 ? argv[1] : "/"; /* bare cd -> root */
+  int rc = task_chdir(dir);
   if (rc)
-    sh_printf("cd: '%s' failed: %d\n", argv[1], rc);
+    sh_printf("cd: '%s' failed: %d\n", dir, rc);
   return rc;
 }
 SHELL_CMD("cd", "change directory", cmd_cd);
@@ -105,6 +105,13 @@ static void read_line(struct console *con, char *buf, size_t cap) {
       }
       continue;
     }
+    if (c == 0x1b) { /* escape sequence (arrow keys etc.): swallow it */
+      int e = con_getc(con);
+      if (e == '[') /* CSI: consume up to the final byte (0x40..0x7e) */
+        while ((e = con_getc(con)) >= 0 && !(e >= 0x40 && e <= 0x7e)) {
+        }
+      continue;
+    }
     if (n + 1 < cap) {
       buf[n++] = (char)c;
       con_putc(con, (char)c);
@@ -120,7 +127,8 @@ void shell_run(struct console *con) {
   sched_set_con(con);
   con_printf(con, "moosk: shell, 'help' lists commands\n");
   for (;;) {
-    con_printf(con, "moosk> ");
+    const char *cwd = task_cwd();
+    con_printf(con, "moosk:%s> ", cwd ? cwd : "/");
     read_line(con, line, sizeof(line));
 
     /* tokenize in place */
