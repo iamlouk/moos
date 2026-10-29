@@ -190,7 +190,8 @@ static int map_stack(void *as, struct lpage *cache, unsigned *ncache,
  * 16-aligned — realignment is safe because arr is derived from the
  * FINAL sp, not from an intermediate cursor). */
 static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
-                      char **argv, uintptr_t *sp_out, int *narg_out) {
+                      const char *const *argv, uintptr_t *sp_out,
+                      int *narg_out) {
   uintptr_t cursor = top;
   uintptr_t strva[32];
   int narg = argc > 32 ? 32 : argc;
@@ -220,7 +221,8 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
   return 0;
 }
 
-int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
+int elf_run(const char *path, int argc, const char *const *argv,
+            struct task **task_out) {
   char abs[VFS_PATH];
   int rc = task_path(abs, sizeof(abs), path);
   if (rc)
@@ -283,7 +285,6 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
     goto fail;
   }
   *task_out = t;
-  sh_printf("run: '%s' started\n", argv[0]);
   vfs_close(&f);
   return 0;
 
@@ -294,20 +295,22 @@ out:
   return rc;
 }
 
-static int cmd_run(int argc, char **argv) {
+static int cmd_run(struct console *con, int argc, const char *const *argv) {
   if (argc < 2) {
-    sh_printf("run: need a path\n");
+    sh_printf(con, "run: need a path\n");
     return -1;
   }
   struct task *t = NULL;
   int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
+  if (!rc)
+    sh_printf(con, "run: '%s' started\n", argv[1]);
   if (rc) {
-    sh_printf("run: '%s' failed: %d\n", argv[1], rc);
+    sh_printf(con, "run: '%s' failed: %d\n", argv[1], rc);
     return rc;
   }
   /* foreground: the child owns the console stdin until it exits */
   int code = sched_wait_task(t);
-  sh_printf("run: '%s' exited (%d)\n", argv[1], code);
+  sh_printf(con, "run: '%s' exited (%d)\n", argv[1], code);
   return code;
 }
 SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",

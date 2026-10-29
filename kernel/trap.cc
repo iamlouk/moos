@@ -34,8 +34,9 @@ void trap_irq_run(uint32_t key) {
     pr_err("trap: unhandled irq %u\n", key);
 }
 
-static int cmd_crash(int argc, char **argv) {
+static int cmd_crash(struct console *con, int argc, const char *const *argv) {
   volatile int *p = NULL;
+  (void)con;
   (void)argc;
   (void)argv;
   // TODO: Suppress the `make analyze` warning here.

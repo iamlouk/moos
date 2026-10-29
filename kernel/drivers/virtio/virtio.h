@@ -3,7 +3,10 @@
 #define VIRTIO_H
 
 #include <stdint.h>
+
 namespace moos {
+
+struct console;
 namespace hal {
 namespace virtio {
 
@@ -100,8 +103,8 @@ unsigned virtio_pci_count(void); /* virtio-pci devices (0 off x86) */
 /* per-transport backends */
 int virtio_mmio_find(uint32_t devid, struct virtio_loc *loc);
 int virtio_pci_find(uint32_t devid, struct virtio_loc *loc);
-void virtio_mmio_dump(void);
-void virtio_pci_dump(void);
+void virtio_mmio_dump(struct console *con);
+void virtio_pci_dump(struct console *con);
 
 /* synchronous two-descriptor chain: req -> resp, waits for completion */
 int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,

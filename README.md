@@ -49,10 +49,10 @@ Agents may tick off TODO items in this file but not edit text.
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Addressing of `FIXME` comments I left in the sources.
 - [ ] Shell improvements
-  - [ ] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
-  - [ ] Show the CWD in the prompt.
-  - [ ] Any other drive-by cleanups/deduplications/fixes
-  - [ ] Instead of random hex escape code sequences in `user/snake`, one shared set of definitions/helpers/... for terminal interactions (including color codes).
+  - [x] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
+  - [x] Show the CWD in the prompt.
+  - [x] Any other drive-by cleanups/deduplications/fixes
+  - [x] Instead of random hex escape code sequences in `user/snake`, one shared set of definitions/helpers/... for terminal interactions (including color codes).
 - [ ] General Kernel Stuff
   - [ ] Use different addr. space identifiers on RV64 for context switches.
   - [ ] Allow running (optionally) WASM apps in user-space (still WASI iface).

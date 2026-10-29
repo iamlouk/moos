@@ -158,7 +158,7 @@ static void mmio_config_read(const struct virtio_dev *d, unsigned off,
 }
 
 static void dump_cb(const struct dtb_node *n, void *arg) {
-  (void)arg;
+  struct console *con = (struct console *)arg;
   const struct dtb_prop *reg = dtb_get_prop(n, "reg");
   if (!reg)
     return;
@@ -167,12 +167,12 @@ static void dump_cb(const struct dtb_node *n, void *arg) {
   uint32_t ver = hal_read32(base + VMM_VERSION);
   uint32_t devid =
       magic == VIRTIO_MMIO_MAGIC ? hal_read32(base + VMM_DEVID) : 0;
-  sh_printf("virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
+  sh_printf(con, "virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
             devid);
 }
 
-void virtio_mmio_dump(void) {
-  dtb_for_each_compatible(dtb_root(), "virtio,mmio", dump_cb, NULL);
+void virtio_mmio_dump(struct console *con) {
+  dtb_for_each_compatible(dtb_root(), "virtio,mmio", dump_cb, con);
 }
 
 const struct virtio_trans virtio_mmio_trans = {

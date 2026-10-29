@@ -164,16 +164,16 @@ void mm_free(void *p) {
   mm_unlock();
 }
 
-static int cmd_mem(int argc, char **argv) {
+static int cmd_mem(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
   struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
   if (a)
-    sh_printf("moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
+    sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
               (unsigned long)a->base);
   else
-    sh_printf("moosk: arena none\n");
-  sh_printf("moosk: free pages %lu (%lu MiB)\n", npages_free,
+    sh_printf(con, "moosk: arena none\n");
+  sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", npages_free,
             npages_free * PAGE >> 20);
   return 0;
 }

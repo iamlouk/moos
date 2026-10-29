@@ -613,11 +613,11 @@ static int p9_mount(void) {
   return 0;
 }
 
-static int cmd_mount(int argc, char **argv) {
+static int cmd_mount(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
   if (mounted) {
-    sh_printf("mount: already mounted as '%s'\n", mount_tag);
+    sh_printf(con, "mount: already mounted as '%s'\n", mount_tag);
     return 0;
   }
   return p9_mount() < 0 ? -1 : 0;
@@ -638,7 +638,7 @@ void fs9p_auto_mount(const struct dtb_node *root) {
 /* resolve argv path against the calling task's cwd (syscall.c) */
 int task_path(char *out, size_t cap, const char *name);
 
-static int cmd_ls(int argc, char **argv) {
+static int cmd_ls(struct console *con, int argc, const char *const *argv) {
   char path[VFS_PATH];
   if (argc < 2 || task_path(path, sizeof(path), argv[1]))
     memcpy(path, "/", 2);
@@ -656,14 +656,14 @@ static int cmd_ls(int argc, char **argv) {
     rc = vfs_readdir(&f, &cookie, name, sizeof(name));
     if (rc <= 0)
       break;
-    sh_printf("%s\n", name);
+    sh_printf(con, "%s\n", name);
   }
   vfs_close(&f);
   return rc < 0 ? rc : 0;
 }
 SHELL_CMD("ls", "list a directory", cmd_ls);
 
-static int cmd_cat(int argc, char **argv) {
+static int cmd_cat(struct console *con, int argc, const char *const *argv) {
   if (argc < 2) {
     pr_err("cat: need a path\n");
     return -1;
@@ -692,7 +692,7 @@ static int cmd_cat(int argc, char **argv) {
     if (!n)
       break;
     for (long i = 0; i < n; i++)
-      console_putc(buf[i]);
+      con_putc(con, buf[i]);
     off += (uint64_t)n;
   }
   vfs_close(&f);

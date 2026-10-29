@@ -7,11 +7,12 @@
 #include <stdint.h>
 
 #include "moosk/attrs.h"
+#include "vfs.h"
 #ifdef __cplusplus
 namespace moos {
 
-struct task;
 struct console; /* fwd: console.h includes us */
+struct task;
 
 /* Interactive console of the current task (its shell), for sh_printf. */
 struct console *sched_con(void);
@@ -23,11 +24,44 @@ struct waitq {
   struct task *head;
 };
 
+enum tstate {
+  T_READY,
+  T_RUNNING,
+  T_WAIT,
+  T_SLEEP,
+  T_DEAD, /* on the graveyard list, reaped by the next runner */
+};
+
+/* A task: kernel task (fn) or user task (aspace + userframe). */
+struct task {
+  const char *name;
+  void (*fn)(struct task *t, void *arg);
+  void *arg;
+  void *sp; /* saved stack pointer, arch switch frame */
+  uint64_t wake_tick;
+  uint32_t trap_depth; /* traps pending in THIS task's context */
+  struct console *con; /* interactive console (shell tasks) */
+  void *aspace;        /* user page tables; NULL = kernel map */
+  void *userframe;     /* first-entry trapframe (user tasks) */
+  void *ctx;           /* per-task private data (syscall fs ctx) */
+  char *init_cwd;      /* heap cwd inherited by spawned user tasks */
+  uint8_t *stack;      /* heap block of STACK_SIZE */
+  enum tstate state;
+  struct waitq exit_wq; /* parent blocked in sched_wait_task */
+  int exit_code;
+  bool hold;   /* reaper keeps the struct until it is waited on */
+  bool exited; /* ran task_die; exit_wq has been kicked */
+  struct waitq *wq;     /* set while T_WAIT */
+  struct task *next;    /* ready / wq / sleeper / dead list link */
+  struct task *allnext; /* all-tasks list link */
+};
+
 void sched_init(void);
-int task_create(const char *name, void (*fn)(void *), void *arg)
-    MOOSK_NONNULL(2);
+int task_create(const char *name, void (*fn)(struct task *t, void *arg),
+                void *arg) MOOSK_NONNULL(2);
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
-                              uintptr_t usp, int argc, char **argv, bool wait);
+                              uintptr_t usp, int argc,
+                              const char *const *argv, bool wait);
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1);

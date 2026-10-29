@@ -140,7 +140,7 @@ static void hf_unsupported(void *ctx, wasm::wctx *t, const wasm::wasm_val *param
 
 /* ------------------------------------------------------------ the command */
 
-static int cmd_run_wasm(int argc, char **argv) {
+static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
   char abs[VFS_PATH];
   char err[256] = {0};
   struct vfs_file f;
@@ -156,36 +156,36 @@ static int cmd_run_wasm(int argc, char **argv) {
   int use_jit = 0;
 
   if (argc < 2) {
-    sh_printf("usage: run-wasm <path.wasm> [--jit]\n");
+    sh_printf(con, "usage: run-wasm <path.wasm> [--jit]\n");
     return 1;
   }
   for (int i = 2; i < argc; i++) {
     if (strcmp(argv[i], "--jit") == 0)
       use_jit = 1;
     else {
-      sh_printf("run-wasm: unknown option '%s'\n", argv[i]);
+      sh_printf(con, "run-wasm: unknown option '%s'\n", argv[i]);
       return 1;
     }
   }
   if (use_jit && !wasm::wasm_jit_available()) {
-    sh_printf("run-wasm: no jit backend in this build\n");
+    sh_printf(con, "run-wasm: no jit backend in this build\n");
     return 1;
   }
   if (task_path(abs, sizeof(abs), argv[1])) {
-    sh_printf("run-wasm: bad path\n");
+    sh_printf(con, "run-wasm: bad path\n");
     return 1;
   }
   if (vfs_open(abs, VFS_O_RDONLY, &f)) {
-    sh_printf("run-wasm: cannot open '%s'\n", abs);
+    sh_printf(con, "run-wasm: cannot open '%s'\n", abs);
     return 1;
   }
   if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
-    sh_printf("run-wasm: bad file size\n");
+    sh_printf(con, "run-wasm: bad file size\n");
     goto out;
   }
   buf = (uint8_t *)malloc((size_t)st.size);
   if (!buf) {
-    sh_printf("run-wasm: out of memory\n");
+    sh_printf(con, "run-wasm: out of memory\n");
     goto out;
   }
   /* 9p caps reads at P9_CHUNK; read in 1 KiB pieces */
@@ -202,23 +202,23 @@ static int cmd_run_wasm(int argc, char **argv) {
   }
   vfs_close(&f);
   if (total != st.size) {
-    sh_printf("run-wasm: short read\n");
+    sh_printf(con, "run-wasm: short read\n");
     goto out;
   }
 
   m = wasm::wasm_module_decode(buf, total, &wasm_kalloc, err, sizeof(err));
   if (!m) {
-    sh_printf("run-wasm: malformed: %s\n", err);
+    sh_printf(con, "run-wasm: malformed: %s\n", err);
     goto out;
   }
   if (wasm::wasm_module_validate(m, err, sizeof(err))) {
-    sh_printf("run-wasm: invalid: %s\n", err);
+    sh_printf(con, "run-wasm: invalid: %s\n", err);
     goto out;
   }
   fns = (wasm::wasm_hostfn *)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm::wasm_hostfn));
   ctxs = (void **)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
   if (!fns || !ctxs) {
-    sh_printf("run-wasm: out of memory\n");
+    sh_printf(con, "run-wasm: out of memory\n");
     goto out;
   }
   {
@@ -240,7 +240,7 @@ static int cmd_run_wasm(int argc, char **argv) {
                                    use_jit ? "jit" : NULL, err, sizeof(err));
   }
   if (!in) {
-    sh_printf("run-wasm: instantiate failed: %s\n", err);
+    sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
     goto out;
   }
 
@@ -252,11 +252,11 @@ static int cmd_run_wasm(int argc, char **argv) {
     uint32_t code = wasm::wasm_instance_exit_code(in, &stopped);
 
     if (r == 0 && stopped)
-      sh_printf("run-wasm: exited (%u)\n", code);
+      sh_printf(con, "run-wasm: exited (%u)\n", code);
     else if (r == 0)
-      sh_printf("run-wasm: _start returned\n");
+      sh_printf(con, "run-wasm: _start returned\n");
     else {
-      sh_printf("run-wasm: trap: %s\n", err);
+      sh_printf(con, "run-wasm: trap: %s\n", err);
       rc = 1;
       goto out;
     }

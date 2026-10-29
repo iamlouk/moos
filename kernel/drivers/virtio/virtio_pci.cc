@@ -306,10 +306,10 @@ static bool is_virtio(uint16_t bdf) {
          dev <= 0x107F;
 }
 
-void virtio_pci_dump(void) {
+void virtio_pci_dump(struct console *con) {
   for (uint16_t bdf = 0; bdf < 256; bdf++)
     if (is_virtio(bdf))
-      sh_printf("virtio: pci %02x:%02x.%u devid %u\n", bdf >> 11,
+      sh_printf(con, "virtio: pci %02x:%02x.%u devid %u\n", bdf >> 11,
                 (bdf >> 3) & 7, bdf & 7,
                 (uint32_t)(pci_read16(bdf, PCI_DEVICE) - 0x1040));
 }
@@ -330,7 +330,7 @@ int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
   return MOOSK_ENODEV;
 }
 
-void virtio_pci_dump(void) {}
+void virtio_pci_dump(struct console *con) { (void)con; }
 
 unsigned virtio_pci_count(void) { return 0; }
 

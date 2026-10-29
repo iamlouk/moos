@@ -16,14 +16,16 @@
 #include "trap.h"
 
 /* kernel task: mount the default 9p share, then run the boot shell */
-static void shell_task(void *arg) {
+static void shell_task(struct moos::task *t, void *arg) {
+  (void)t;
   (void)arg;
   moos::fs9p_auto_mount(moos::dtb_root());
   moos::shell_run(moos::console_boot());
 }
 
 /* kernel task: probe the virtconsole port, run a second shell on it */
-static void vserial_task(void *arg) {
+static void vserial_task(struct moos::task *t, void *arg) {
+  (void)t;
   (void)arg;
   struct moos::console *con = moos::hal::virtio_serial::vserial_init();
   if (!con)

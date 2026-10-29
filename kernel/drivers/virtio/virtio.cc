@@ -103,11 +103,11 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
 }
 
 /* ---- shell ---- */
-static int cmd_virtio(int argc, char **argv) {
+static int cmd_virtio(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
-  virtio_mmio_dump();
-  virtio_pci_dump();
+  virtio_mmio_dump(con);
+  virtio_pci_dump(con);
   return 0;
 }
 SHELL_CMD("virtio", "list virtio devices", cmd_virtio);

@@ -26,41 +26,6 @@ namespace moos {
 #define TICK_MS 10
 #define TRAPFRAME_MAX 288 /* biggest arch trapframe + alignment */
 
-enum tstate {
-  T_READY,
-  T_RUNNING,
-  T_WAIT,
-  T_SLEEP,
-  T_DEAD, /* on the graveyard list, reaped by the next runner */
-};
-
-struct task {
-  const char *name;
-  // FIXME: The task type can be in a header I think and (at least forward
-  // declared) and should be passed as argument inro `fn`.
-  void (*fn)(void *);
-  void *arg;
-  void *sp; /* saved stack pointer, arch switch frame */
-  uint64_t wake_tick;
-  uint32_t trap_depth; /* traps pending in THIS task's context */
-  struct console *con; /* interactive console (shell tasks) */
-  void *aspace;        /* user page tables; NULL = kernel map */
-  // FIXME:
-  void *userframe; /* first-entry trapframe (user tasks) */
-  void *ctx;       /* per-task private data (syscall fs ctx) */
-  // FIXME: Just use a heap allocated path here.
-  char init_cwd[VFS_PATH]; /* cwd inherited by spawned tasks */
-  uint8_t *stack;          /* heap block of STACK_SIZE */
-  enum tstate state;
-  struct waitq exit_wq; /* parent blocked in sched_wait_task */
-  int exit_code;
-  bool hold;            /* reaper keeps the struct until it is waited on */
-  bool exited;          /* ran task_die; exit_wq has been kicked */
-  struct waitq *wq;     /* set while T_WAIT */
-  struct task *next;    /* ready / wq / sleeper / dead list link */
-  struct task *allnext; /* all-tasks list link */
-};
-
 static struct task *tasks_all;      /* every live task, creation order */
 static struct task *tasks_all_tail; /* append end of tasks_all */
 static struct task *dead;  /* exited; memory freed by the next runner */
@@ -136,7 +101,8 @@ static struct task *task_new(const char *name) {
 }
 
 /* make a fresh task runnable from its trampoline */
-static void task_start(struct task *t, void (*fn)(void *), void *arg) {
+static void task_start(struct task *t, void (*fn)(struct task *, void *),
+                       void *arg) {
   t->fn = fn;
   t->arg = arg;
   t->state = T_READY;
@@ -144,7 +110,8 @@ static void task_start(struct task *t, void (*fn)(void *), void *arg) {
   ready_push_tail(t);
 }
 
-int task_create(const char *name, void (*fn)(void *), void *arg) {
+int task_create(const char *name, void (*fn)(struct task *, void *),
+                void *arg) {
   struct task *t = task_new(name);
   if (!t)
     return MOOSK_ENOMEM;
@@ -202,7 +169,7 @@ int sched_wait_task(struct task *t) {
 /* first entry of a fresh task: current_task is us */
 void task_trampoline(void) {
   hal::hal_irq_enable();
-  current_task->fn(current_task->arg);
+  current_task->fn(current_task, current_task->arg);
   hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
@@ -234,12 +201,14 @@ static void reap_dead(void) {
         tasks_all_tail = p;
     }
     free(t->stack);
+    free(t->init_cwd);
     free(t);
   }
 }
 
 /* user task first entry: the switch frame sits right below userframe */
-static void user_trampoline(void *arg) {
+static void user_trampoline(struct task *t, void *arg) {
+  (void)t;
   (void)arg;
   hal::hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
   hal::user_ret((struct trapframe *)current_task->userframe);
@@ -247,7 +216,8 @@ static void user_trampoline(void *arg) {
 }
 
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
-                              uintptr_t usp, int argc, char **argv, bool wait) {
+                              uintptr_t usp, int argc,
+                              const char *const *argv, bool wait) {
   struct task *t = task_new(name);
   if (!t)
     return NULL;
@@ -256,11 +226,16 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   t->con = sched_con(); /* inherit the spawning shell's console */
   /* the spawned task inherits the spawning task's cwd (unix style) */
   const char *cwd = task_cwd();
+  t->init_cwd = (char *)calloc(1, VFS_PATH);
+  if (!t->init_cwd) {
+    free(t->stack);
+    free(t);
+    return NULL;
+  }
   size_t n = strlen(cwd);
   if (n >= VFS_PATH)
     n = VFS_PATH - 1;
   memcpy(t->init_cwd, cwd, n);
-  t->init_cwd[n] = 0;
   t->fn = user_trampoline;
   t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
   hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc, (unsigned long)argv);
@@ -270,7 +245,9 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   return t;
 }
 
-static void idle(void *arg) {
+static void idle(struct task *t, void *arg) {
+  (void)t;
+  (void)arg;
   (void)arg;
   for (;;) {
     /* reaping happens in sched_yield/sched_tick (irqs off): reaping
@@ -436,8 +413,8 @@ void sched_set_ctx(void *ctx) {
 
 /* cwd this task was spawned with: fs_init seeds a fresh context */
 const char *sched_init_cwd(void) {
-  return (current_task && current_task->init_cwd[0]) ? current_task->init_cwd
-                                                     : "/";
+  return (current_task && current_task->init_cwd) ? current_task->init_cwd
+                                                  : "/";
 }
 
 struct console *sched_con(void) {
@@ -467,16 +444,17 @@ static const char *state_name(enum tstate s) {
   }
 }
 
-static int cmd_ps(int argc, char **argv) {
+static int cmd_ps(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
   for (struct task *t = tasks_all; t; t = t->allnext)
-    sh_printf("ps: %s %s\n", t->name, state_name(t->state));
+    sh_printf(con, "ps: %s %s\n", t->name, state_name(t->state));
   return 0;
 }
 SHELL_CMD("ps", "list tasks", cmd_ps);
 
-static int cmd_sleep(int argc, char **argv) {
+static int cmd_sleep(struct console *con, int argc, const char *const *argv) {
+  (void)con;
   uint32_t ms;
   if (argc < 2 || u32_parse(argv[1], &ms))
     return -1;
