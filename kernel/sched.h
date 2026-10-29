@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "moosk/attrs.h"
+#include "moosk.hh"
 #include "vfs.h"
 #ifdef __cplusplus
 namespace moos {
@@ -35,8 +36,7 @@ enum tstate {
 /* A task: kernel task (fn) or user task (aspace + userframe). */
 struct task {
   const char *name;
-  void (*fn)(struct task *t, void *arg);
-  void *arg;
+  moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
   uint32_t trap_depth; /* traps pending in THIS task's context */
@@ -57,8 +57,7 @@ struct task {
 };
 
 void sched_init(void);
-int task_create(const char *name, void (*fn)(struct task *t, void *arg),
-                void *arg) MOOSK_NONNULL(2);
+int task_create(const char *name, moosk::fn<void(struct task *)> fn);
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc,
                               const char *const *argv, bool wait);

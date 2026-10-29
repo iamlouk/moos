@@ -101,21 +101,18 @@ static struct task *task_new(const char *name) {
 }
 
 /* make a fresh task runnable from its trampoline */
-static void task_start(struct task *t, void (*fn)(struct task *, void *),
-                       void *arg) {
+static void task_start(struct task *t, moosk::fn<void(struct task *)> fn) {
   t->fn = fn;
-  t->arg = arg;
   t->state = T_READY;
   t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
   ready_push_tail(t);
 }
 
-int task_create(const char *name, void (*fn)(struct task *, void *),
-                void *arg) {
+int task_create(const char *name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_new(name);
   if (!t)
     return MOOSK_ENOMEM;
-  task_start(t, fn, arg);
+  task_start(t, fn);
   return 0;
 }
 
@@ -169,7 +166,7 @@ int sched_wait_task(struct task *t) {
 /* first entry of a fresh task: current_task is us */
 void task_trampoline(void) {
   hal::hal_irq_enable();
-  current_task->fn(current_task, current_task->arg);
+  current_task->fn(current_task);
   hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
@@ -207,9 +204,8 @@ static void reap_dead(void) {
 }
 
 /* user task first entry: the switch frame sits right below userframe */
-static void user_trampoline(struct task *t, void *arg) {
+static void user_trampoline(struct task *t) {
   (void)t;
-  (void)arg;
   hal::hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
   hal::user_ret((struct trapframe *)current_task->userframe);
   __builtin_unreachable();
@@ -245,10 +241,8 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   return t;
 }
 
-static void idle(struct task *t, void *arg) {
+static void idle(struct task *t) {
   (void)t;
-  (void)arg;
-  (void)arg;
   for (;;) {
     /* reaping happens in sched_yield/sched_tick (irqs off): reaping
      * here with irqs on would race the tick's own reap_dead */
@@ -261,7 +255,7 @@ void sched_init(void) {
   idle_task = task_new("idle0");
   if (!idle_task)
     panic("sched: no memory for idle\n");
-  task_start(idle_task, idle, NULL);
+  task_start(idle_task, idle);
 }
 
 static uint64_t tick_delta(void) {

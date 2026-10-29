@@ -39,6 +39,16 @@ constexpr T &&forward(typename remove_reference<T>::type &&arg) noexcept {
   return static_cast<T &&>(arg);
 }
 
+template <typename T>
+struct is_trivially_copyable {
+  static constexpr bool value = __is_trivially_copyable(T);
+};
+
+template <typename T>
+struct is_trivially_destructible {
+  static constexpr bool value = __is_trivially_destructible(T);
+};
+
 template <typename T> constexpr const T &min(const T &a, const T &b) {
   return (b < a) ? b : a;
 }
@@ -117,6 +127,42 @@ static inline void *memcpy(void *dest, const void *src, size_t n) {
     d[i] = s[i];
   return dest;
 }
+
+/* Fixed-storage function object: type-erased callable with inline capture
+ * storage (CAP bytes, no heap). Captures beyond CAP fail at compile time;
+ * captures must be trivially copyable/destructible (the bytes are memcpy'd
+ * around, never constructed/destroyed in place). For anything bigger use
+ * an ops table + void *arg. */
+template <typename Sig> struct fn;
+
+template <typename R, typename... Args> struct fn<R(Args...)> {
+  static constexpr size_t CAP = 3 * sizeof(void *);
+
+  R (*invoke)(void *cap, Args...) = nullptr;
+  unsigned char cap[CAP] = {};
+
+  fn() = default;
+
+  template <typename F>
+  fn(F f) { /* by value: function names decay to pointers */
+    static_assert(sizeof(F) <= CAP,
+                  "moosk::fn capture too large (max 3 pointers); use an ops "
+                  "table + void *arg instead");
+    static_assert(is_trivially_copyable<F>::value &&
+                      is_trivially_destructible<F>::value,
+                  "moosk::fn captures must be trivially copyable/destructible");
+    invoke = [](void *c, Args... a) -> R {
+      return (*reinterpret_cast<F *>(c))(forward<Args>(a)...);
+    };
+    memcpy(cap, &f, sizeof(F));
+  }
+
+  R operator()(Args... a) const {
+    return invoke((void *)cap, forward<Args>(a)...);
+  }
+
+  explicit operator bool() const noexcept { return invoke != nullptr; }
+};
 
 template <typename T> struct view;
 template <typename T> struct buf;
@@ -450,7 +496,7 @@ public:
   bool empty() const noexcept { return length == 0; }
 };
 
-strref string::slice(size_t from, size_t to) const noexcept {
+inline strref string::slice(size_t from, size_t to) const noexcept {
   size_t cur_size = size();
   if (from > cur_size)
     from = cur_size;
@@ -461,6 +507,6 @@ strref string::slice(size_t from, size_t to) const noexcept {
   return strref(data() + from, to - from);
 }
 
-strref string::slice(size_t from) const noexcept { return slice(from, size()); }
+inline strref string::slice(size_t from) const noexcept { return slice(from, size()); }
 
 } // namespace moosk
