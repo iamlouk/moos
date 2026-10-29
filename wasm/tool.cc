@@ -42,6 +42,9 @@
 
 #include "jit.h"
 
+
+namespace moos {
+namespace wasm {
 /* host exec-page hook for the JIT: copy the emitted code to an
  * executable page (W^X: write under protection toggle, then execute).
  * darwin: MAP_JIT + pthread_jit_write_protect_np; POSIX fallback:
@@ -921,7 +924,11 @@ static int cmd_run(const char *path, int argc, char **argv) {
   return 1;
 }
 
+} // namespace wasm
+} // namespace moos
+
 int main(int argc, char **argv) {
+  using namespace moos::wasm;
   if (argc >= 2 && strcmp(argv[1], "serve") == 0) {
     int i = 2;
     if (i + 1 < argc && strcmp(argv[i], "--backend") == 0) {

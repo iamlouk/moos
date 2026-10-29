@@ -21,6 +21,9 @@
 
 #include <stddef.h>
 
+namespace moos {
+namespace wasm {
+
 /* ------------------------------------------------ AArch64 encodings
  * Field layout (fixed parts of each encoding; registers/imm fields
  * are OR-ed in by the emitters): sf = bit 31 (64-bit), Rd = bits
@@ -758,3 +761,6 @@ int wja_patch(struct wjit *j, enum wjfix kind, uint32_t at, uint32_t target) {
   j->buf[at] = insn;
   return 0;
 }
+
+} // namespace wasm
+} // namespace moos

@@ -29,6 +29,9 @@
 
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 /* ------------------------------------------------- abstract registers
  * The shared compiler works with abstract registers; the backend maps
  * them to physical registers via its link-time table. */
@@ -287,4 +290,6 @@ int wja_patch(struct wjit *j, enum wjfix kind, uint32_t at, uint32_t target);
  * host (tool.c on POSIX; kernel/wasm.c later) */
 void *wjit_publish(const void *code, size_t len); /* returns RX mapping */
 
+} // namespace wasm
+} // namespace moos
 #endif /* MOOSK_WASM_JIT_H */

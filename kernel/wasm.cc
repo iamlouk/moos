@@ -19,6 +19,8 @@
 #include "time.h"
 #include "vfs.h"
 
+using namespace moos::wasm;
+
 /* --------------------------------------------------------- kernel glue */
 
 static void *wa_alloc(void *ctx, size_t n) {
@@ -40,6 +42,8 @@ static wasm_alloc wasm_kalloc = {
  * see arch/rv64/mach.c), so publishing is a heap copy + icache sync.
  * TODO(w^x): carve jit pages out of a dedicated non-W exec pool and
  * flip PTE permissions around the copy instead. */
+namespace moos {
+namespace wasm {
 void *wjit_publish(const void *code, size_t len) {
   void *p = malloc(len);
   if (!p)
@@ -52,6 +56,8 @@ void *wjit_publish(const void *code, size_t len) {
 #endif
   return p;
 }
+} // namespace wasm
+} // namespace moos
 
 /* ------------------------------------------------- wasi preview1 backend */
 

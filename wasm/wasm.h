@@ -19,7 +19,11 @@
 #include <string.h>
 #else
 #include "moosk/string.h"
+
 #endif
+
+namespace moos {
+namespace wasm {
 
 #ifdef __cplusplus
 extern "C" {
@@ -798,4 +802,6 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz);
 void wasm_jit_free(wasm_instance *in);
 void wj_run(wctx *t, const wcallobj *cb); /* execute a jit-compiled function */
 
+} // namespace wasm
+} // namespace moos
 #endif /* MOOSK_WASM_H */

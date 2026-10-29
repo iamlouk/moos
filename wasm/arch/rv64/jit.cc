@@ -39,6 +39,9 @@
 
 #include <stddef.h>
 
+namespace moos {
+namespace wasm {
+
 /* ------------------------------------------------ RV64 encodings
  * Field layouts (fixed parts; registers/immediates are OR-ed in by
  * the packs): R: f7<25 rs2<20 rs1<15 f3<12 rd<7 op<0.
@@ -929,3 +932,6 @@ int wja_patch(struct wjit *j, enum wjfix kind, uint32_t at, uint32_t target) {
   j->buf[at] = insn;
   return 0;
 }
+
+} // namespace wasm
+} // namespace moos

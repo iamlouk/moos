@@ -4,6 +4,9 @@
  * wasm_instance_new_backend fails cleanly with "no jit backend". */
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 int wasm_jit_available(void) { return 0; }
 
 static void stub_err(char *err, size_t errsz, const char *msg) {
@@ -30,3 +33,6 @@ void wj_run(wctx *t, const wcallobj *cb) {
   (void)cb;
   t->trap = WTRAP_INTERNAL;
 }
+
+} // namespace wasm
+} // namespace moos

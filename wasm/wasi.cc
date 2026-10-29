@@ -5,6 +5,9 @@
  */
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 #define P1_MOD "wasi_snapshot_preview1"
 
 /* preview1 errno values (subset we emit) */
@@ -309,3 +312,6 @@ int wasi_p1_install(const wasm_module *m, wasm_host_imports *hi,
   (void)any;
   return 0;
 }
+
+} // namespace wasm
+} // namespace moos

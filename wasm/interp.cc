@@ -14,6 +14,9 @@
  */
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 /* ------------------------------------------------------------- slot IR */
 /* wslot/wtarget/wcallobj/whost/wtab/wasm_instance live in wasm.h
  * (internal section): the JIT compiler (jit.c) translates the
@@ -3946,3 +3949,6 @@ void wasm_instance_dump_ir(wasm_instance *in, uint32_t funcidx, wdump *d) {
     s++;
   }
 }
+
+} // namespace wasm
+} // namespace moos

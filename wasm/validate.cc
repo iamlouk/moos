@@ -6,6 +6,9 @@
  */
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 #define VALUNKNOWN 0 /* 0 is not a valtype; used as Unknown */
 
 #define VCAP_VALS 100000u
@@ -1574,3 +1577,6 @@ bad:
   m->al->free(m->al->ctx, v.decl);
   return -1;
 }
+
+} // namespace wasm
+} // namespace moos

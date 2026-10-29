@@ -3,6 +3,9 @@
  */
 #include "wasm.h"
 
+namespace moos {
+namespace wasm {
+
 wasm_alloc wasm_alloc_libc; /* zeroed = "libc"; the tool sets up real fns */
 
 /* freestanding msg formatting: literal text, optional single %s */
@@ -786,3 +789,6 @@ void wasm_module_free(wasm_module *m) {
   m->al->free(m->al->ctx, m->bytes);
   m->al->free(m->al->ctx, m);
 }
+
+} // namespace wasm
+} // namespace moos

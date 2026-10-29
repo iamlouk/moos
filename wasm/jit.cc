@@ -26,6 +26,9 @@
 
 #include <stddef.h>
 
+namespace moos {
+namespace wasm {
+
 /* frame-size cap: slot addressing uses ldr/str immediates scaled by 8
  * (imm12 -> 32760 bytes); bigger frames fall back to the interpreter */
 enum { WJ_MAX_FRAME_SLOTS = 4095 };
@@ -1385,3 +1388,6 @@ void wasm_jit_free(wasm_instance *in) {
   in->al->free(in->al->ctx, j);
   in->jit = NULL;
 }
+
+} // namespace wasm
+} // namespace moos
