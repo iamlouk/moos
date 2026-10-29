@@ -59,7 +59,7 @@ Agents may tick off TODO items in this file but not edit text.
   - [x] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
         The kernel include dir. can be removed completely, even the error codes and syscall IDs should be in `lib/moosk`.
   - [ ] Add syscall function to run another task binary (no fork or exec individually, only both at once).
-  - [ ] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
+  - [x] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
         with arch specific impls. (lowers the risk of depending on arch specific impl. details).
 - [ ] WASM JIT simplifications
   - [ ] Less per-target functions, more tables. My ideal solution would be a table format in the generic
