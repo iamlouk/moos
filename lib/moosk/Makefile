@@ -6,7 +6,7 @@ BUILD  ?= ../build
 ARCHFLAGS ?= --target=riscv64-unknown-elf
 
 COMMON_LIB := $(ARCHFLAGS) -Og \
-              -I../../kernel/include
+              -I..
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \

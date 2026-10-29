@@ -14,7 +14,7 @@ LDARCHFLAGS ?= -m elf64lriscv --no-relax
 FIXTURE    ?= ../test/fixture
 
 COMMON_USER := $(ARCHFLAGS) \
-               -I../kernel/include -I../lib/moosk
+               -I../lib/moosk
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_USER)
 
 LIB := $(BUILD)/lib/libmoosk.a
