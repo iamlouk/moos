@@ -1,9 +1,4 @@
--- mk.dhall — render a target config record as a make fragment
--- (configs/<target>.mk). Invoked by the root Makefile via `dhall text`,
--- no python involved:
---   printf './configs/mk.dhall ./configs/<target>.dhall\n' | dhall text
 let Schema = ./schema.dhall
-
 in
   λ(cfg : Schema) ->
     let t = cfg.toolchain

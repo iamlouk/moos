@@ -16,12 +16,13 @@ endif
 BUILD := $(CURDIR)/build/$(CONFIG)
 .DEFAULT_GOAL := all
 
-# per-target make vars: configs/$(CONFIG).mk is GENERATED from the dhall
+# per-target make vars: $(BUILD)/config.mk is GENERATED from the dhall
 # config by `dhall text` (see configs/mk.dhall; make re-execs after
 # rebuilding an included makefile)
-include configs/$(CONFIG).mk
-configs/%.mk: configs/%.dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
-	printf './configs/mk.dhall ./configs/$*.dhall\n' | dhall text > $@
+include $(BUILD)/config.mk
+$(BUILD)/config.mk: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
+	@mkdir -p $(BUILD)
+	printf './configs/mk.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
 
 # generated kernel config macros from the same dhall config (`dhall text`)
 $(BUILD)/config.def: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall

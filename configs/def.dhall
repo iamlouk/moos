@@ -1,9 +1,4 @@
--- def.dhall — render a target config record as a C macro .def fragment
--- (build/<target>/config.def), included by kernel/config.hh.
--- Invoked by the root Makefile via `dhall text`, no python involved:
---   printf './configs/def.dhall ./configs/<target>.dhall\n' | dhall text
 let Schema = ./schema.dhall
-
 in
   λ(cfg : Schema) ->
     let b = cfg.build

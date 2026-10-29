@@ -13,6 +13,3 @@ __pycache__/
 
 # editor/tool caches
 .cache/
-
-# generated make fragments (from configs/*.dhall via `dhall text`)
-configs/*.mk
