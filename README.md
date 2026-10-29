@@ -45,7 +45,7 @@ Agents may tick off TODO items in this file but not edit text.
   - [ ] In a new `utils/` directory add helper python scripts for the more complex parts like testsuite stuff, config management,
         and as helper scripts for stuff like the static analysis. I do not want these inline python invocations like for
         `TIDY_FILES` in the Makefile. Whatever can be done with Dhall should be using that.
-  - [ ] Strict compile flags.
+  - [x] Strict compile flags.
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Addressing of `FIXME` comments I left in the sources.
 - [ ] Shell improvements
@@ -75,7 +75,7 @@ Agents may tick off TODO items in this file but not edit text.
         A shared utils dir in the root not just for tests, but also e.g. helper scripts for the upcoming config management.
         The testsuite shall have subdirs per area, by default every target and every thing is tested.
         No extra second wasm-suite-jit subdir, instead just handle that via the lit extension.
-  - [ ] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
+  - [x] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
 

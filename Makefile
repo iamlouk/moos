@@ -114,8 +114,8 @@ size disasm headers symbols: build
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
 # ---- test harness ----
-# testenv: one line per target: arch|qemu|flags|dtb (read by test/run.sh)
-build/testenv: $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS))
+# testenv: one JSON line per target (read by test/lit.cfg.py + utils/ runners)
+build/testenv.json: $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS))
 	@mkdir -p $(dir $@)
 	@: > $@
 	@for t in $(TARGETS); do \
@@ -123,10 +123,10 @@ build/testenv: $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS))
 	done
 
 envline:
-	@printf '%s|%s|%s|%s\n' '$(ARCH)' '$(QEMU)' '$(QEMUFLAGS)' '$(BUILD)/moos.dtb'
+	@python3 utils/testenv.py '$(ARCH)' '$(QEMU)' '$(QEMUFLAGS)' '$(BUILD)/moos.dtb'
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
-test: wasm-tool build/testenv user
+test: wasm-tool build/testenv.json user
 	$(LLVM_BUILD)/bin/llvm-lit -v test/
 
 analyze:

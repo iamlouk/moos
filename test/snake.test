@@ -8,7 +8,7 @@
 # 1) interactive: an arrow-up escape sequence (\033[A) reaches the
 #    game through poll+read (the shell is blocked in sched_wait_task,
 #    so the child owns console stdin); the snake turns up and dies at
-#    the wall (~0.7 s after the arrow). The empty lines pace run.sh
+#    the wall (~0.7 s after the arrow). The empty lines pace run_qemu.py
 #    (0.2 s each) so 'bye' arrives after the child is gone — it would
 #    otherwise be eaten as a game key. Score is a regex: the seed is
 #    time-based.
