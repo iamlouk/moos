@@ -1,0 +1,35 @@
+/* Global C++ operator new/delete, routed to the buddy allocator.
+ * Freestanding (-fno-exceptions): OOM returns NULL, and the compiler
+ * is told these never return via the sized/unsized split below. */
+#include <moosk/alloc.h>
+#include <stddef.h>
+
+/* std::align_val_t equivalent (no C++ stdlib available): must live in
+ * namespace std with the same underlying type so compiler-emitted
+ * aligned-new calls mangle to this symbol. */
+namespace std {
+enum class align_val_t : size_t;
+}
+
+/* plain new/delete (non-sized, non-aligned) */
+void *operator new(size_t n) { return malloc(n); }
+void *operator new[](size_t n) { return malloc(n); }
+void operator delete(void *p) noexcept { free(p); }
+void operator delete[](void *p) noexcept { free(p); }
+
+/* sized delete: same allocator, size is ignored (buddy headers) */
+void operator delete(void *p, size_t) noexcept { free(p); }
+void operator delete[](void *p, size_t) noexcept { free(p); }
+
+/* aligned new: buddy blocks are naturally aligned; round the order up
+ * via moosk_alloc_aligned for over-aligned types */
+void *operator new(size_t n, align_val_t a) {
+  return moosk_alloc_aligned(n, (size_t)a);
+}
+void *operator new[](size_t n, align_val_t a) {
+  return moosk_alloc_aligned(n, (size_t)a);
+}
+void operator delete(void *p, align_val_t) noexcept { free(p); }
+void operator delete[](void *p, align_val_t) noexcept { free(p); }
+void operator delete(void *p, size_t, align_val_t) noexcept { free(p); }
+void operator delete[](void *p, size_t, align_val_t) noexcept { free(p); }
