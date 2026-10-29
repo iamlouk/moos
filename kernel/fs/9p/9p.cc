@@ -20,9 +20,7 @@
 #include "shell.h"
 #include "util.h"
 #include "vfs.h"
-using namespace moos::hal::virtio;
 namespace moos {
-using namespace moos::hal;
 
 /* requested msize; the server may lower it (QEMU local caps at 500K,
  * and warns "degraded performance" when the client asks for <= 8K) */
@@ -66,8 +64,8 @@ enum {
 #define P9_STATS_MODE 0x001u
 #define P9_STATS_SIZE 0x200u
 
-static struct virtio_dev dev;
-static struct virtqueue vq;
+static struct hal::virtio::virtio_dev dev;
+static struct hal::virtio::virtqueue vq;
 static bool mounted;
 static char mount_tag[32];
 
@@ -89,11 +87,11 @@ static void p9_lock(void) {
     p9_locked = true;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   while (p9_locked)
     sched_wait(&p9_lock_wq);
   p9_locked = true;
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 static void p9_unlock(void) {
@@ -101,10 +99,10 @@ static void p9_unlock(void) {
     p9_locked = false;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   p9_locked = false;
   sched_wake_all(&p9_lock_wq);
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
@@ -553,36 +551,36 @@ static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
 }
 
 /* ---- mount ---- */
-static struct virtio_loc loc;
+static struct hal::virtio::virtio_loc loc;
 
 static int p9_mount(void) {
   if (mounted)
     return 0;
-  if (virtio_find(VIRTIO_DEVID_9P, &loc)) {
+  if (hal::virtio::virtio_find(VIRTIO_DEVID_9P, &loc)) {
     pr_err("mount: no virtio-9p device\n");
     return MOOSK_ENODEV;
   }
-  if (virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
+  if (hal::virtio::virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
     return MOOSK_ENODEV;
   }
-  if (virtio_irq_init(&dev, loc.irq)) {
+  if (hal::virtio::virtio_irq_init(&dev, loc.irq)) {
     pr_err("mount: irq init failed\n");
     return MOOSK_ENODEV;
   }
-  if (virtio_queue_init(&dev, 0, &vq, 8)) {
+  if (hal::virtio::virtio_queue_init(&dev, 0, &vq, 8)) {
     pr_err("mount: queue init failed\n");
     return MOOSK_ENODEV;
   }
 
   /* mount tag from config space: u16 length, then the bytes */
   uint8_t taglen[2];
-  virtio_config_read(&dev, 0, taglen, sizeof(taglen));
+  hal::virtio::virtio_config_read(&dev, 0, taglen, sizeof(taglen));
   uint32_t tl = (uint32_t)taglen[0] | ((uint32_t)taglen[1] << 8);
   if (tl > sizeof(mount_tag) - 1)
     tl = sizeof(mount_tag) - 1;
   char tag[64];
-  virtio_config_read(&dev, 2, tag, tl);
+  hal::virtio::virtio_config_read(&dev, 2, tag, tl);
   for (uint32_t i = 0; i < tl; i++)
     mount_tag[i] = tag[i];
   mount_tag[tl] = 0;

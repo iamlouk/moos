@@ -98,7 +98,7 @@ static void virtio_isr(void) {
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
   irq_dev = dev;
   trap_irq_register(irq, virtio_isr);
-  mach_irq_enable(irq);
+  irq_enable(irq);
   return 0;
 }
 

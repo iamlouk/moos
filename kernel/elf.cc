@@ -7,7 +7,7 @@
 #include "elf.h"
 #include "mach.h"
 #include "mm.h"
-#include "moosk.h"
+#include "moosk/moosk.h"
 #include "printk.h"
 #include "sched.h"
 #include "shell.h"
@@ -15,7 +15,6 @@
 #include "util.h"
 #include "vfs.h"
 namespace moos {
-using namespace moos::hal;
 
 #if defined(__riscv)
 #define ELF_MACHINE 243 /* EM_RISCV */
@@ -75,7 +74,7 @@ struct lpage {
 /* map one user page: allocate + zero + map (cached per VA) */
 static int map_page(void *as, struct lpage *cache, unsigned *ncache,
                     uintptr_t va, unsigned prot, void **pa_out) {
-  va &= ~MACH_PAGE_MASK;
+  va &= ~hal::page_mask;
   for (unsigned i = 0; i < *ncache; i++)
     if (cache[i].va == va) {
       *pa_out = cache[i].pa;
@@ -84,8 +83,8 @@ static int map_page(void *as, struct lpage *cache, unsigned *ncache,
   void *p = mm_page_alloc();
   if (!p)
     return MOOSK_ENOMEM;
-  memset(p, 0, MACH_PAGE_SIZE);
-  int rc = mach_aspace_map(as, va, (uintptr_t)p, prot);
+  memset(p, 0, hal::page_size);
+  int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
   if (rc) {
     mm_page_free(p);
     return rc;
@@ -105,7 +104,7 @@ static char *ustack_kptr(uintptr_t top, size_t npages, void **pas,
   if (!npages)
     return NULL;
   unsigned pg = (unsigned)((top - uva - 1) >> 12) % npages;
-  return (char *)pas[pg] + (uva & MACH_PAGE_MASK);
+  return (char *)pas[pg] + (uva & hal::page_mask);
 }
 
 static void ustack_copy(uintptr_t top, size_t npages, void **pas, uintptr_t uva,
@@ -118,7 +117,7 @@ static void ustack_copy(uintptr_t top, size_t npages, void **pas, uintptr_t uva,
 static void load_fail(void *as) {
   /* loader runs on the kernel map; the fresh space is unmapped by
    * simply destroying it */
-  mach_aspace_destroy(as);
+  hal::aspace_destroy(as);
 }
 
 /* ehdr sanity: ELF64, our machine, EXEC with phdrs we can walk */
@@ -140,11 +139,11 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
   if (!ph->p_memsz)
     return 0;
   /* file and vaddr offsets must match in-page (simple loader) */
-  if ((ph->p_offset & MACH_PAGE_MASK) != (ph->p_vaddr & MACH_PAGE_MASK))
+  if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
-  uintptr_t vbase = ph->p_vaddr & ~MACH_PAGE_MASK;
-  size_t inoff = ph->p_vaddr & MACH_PAGE_MASK;
-  size_t npages = (inoff + ph->p_memsz + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
+  uintptr_t vbase = ph->p_vaddr & ~hal::page_mask;
+  size_t inoff = ph->p_vaddr & hal::page_mask;
+  size_t npages = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
   unsigned prot = MMU_PROT_R | MMU_PROT_USER;
   if (ph->p_flags & PF_W)
     prot |= MMU_PROT_W;
@@ -155,11 +154,11 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
   for (size_t pg = 0; pg < npages; pg++) {
     void *pa;
     int rc =
-        map_page(as, cache, ncache, vbase + pg * MACH_PAGE_SIZE, prot, &pa);
+        map_page(as, cache, ncache, vbase + pg * hal::page_size, prot, &pa);
     if (rc)
       return rc;
     size_t off = pg ? 0 : inoff;
-    size_t cap = MACH_PAGE_SIZE - off;
+    size_t cap = hal::page_size - off;
     size_t want = (size_t)ph->p_filesz - copied;
     if (want > cap)
       want = cap;
@@ -177,7 +176,7 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
 static int map_stack(void *as, struct lpage *cache, unsigned *ncache,
                      uintptr_t top, size_t npages, void **pas) {
   for (size_t pg = 0; pg < npages; pg++) {
-    int rc = map_page(as, cache, ncache, top - (pg + 1) * MACH_PAGE_SIZE,
+    int rc = map_page(as, cache, ncache, top - (pg + 1) * hal::page_size,
                       MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
     if (rc)
       return rc;
@@ -198,7 +197,7 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
   for (int i = narg - 1; i >= 0; i--) {
     size_t len = strlen(argv[i]) + 1;
     cursor -= len;
-    if (top - cursor > npages * MACH_PAGE_SIZE - 0x400)
+    if (top - cursor > npages * hal::page_size - 0x400)
       return MOOSK_E2BIG;
     strva[i] = cursor;
     ustack_copy(top, npages, pas, cursor, argv[i], len);
@@ -244,7 +243,7 @@ int elf_run(const char *path, int argc, char **argv, struct task **task_out) {
   if (rc)
     goto out;
 
-  as = mach_aspace_create();
+  as = hal::aspace_create();
   if (!as) {
     rc = MOOSK_ENOMEM;
     goto out;

@@ -16,7 +16,6 @@
 #include "util.h"
 #include "vfs.h"
 namespace moos {
-using namespace moos::hal;
 
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
  * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */
@@ -180,27 +179,27 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   if (!fs || !aspace)
     return MOOSK_EBADF; /* no user address space (kernel task) */
 
-  size_t npages = ((size_t)len + MACH_PAGE_MASK) >> MACH_PAGE_SHIFT;
+  size_t npages = ((size_t)len + hal::page_mask) >> hal::page_shift;
   /* pow2 sizes land pow2-aligned so the buddy arena can use them */
   uintptr_t base = fs->mmap_top;
   if (!(len & (len - 1)))
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
-  if (base + npages * MACH_PAGE_SIZE > MMAP_BASE + MMAP_MAX)
+  if (base + npages * hal::page_size > MMAP_BASE + MMAP_MAX)
     return MOOSK_ENOMEM;
 
   for (size_t i = 0; i < npages; i++) {
     void *page = mm_page_alloc();
     if (!page)
       return MOOSK_ENOMEM;
-    memset(page, 0, MACH_PAGE_SIZE);
-    int rc = mach_aspace_map(aspace, base + i * MACH_PAGE_SIZE, (uintptr_t)page,
+    memset(page, 0, hal::page_size);
+    int rc = hal::aspace_map(aspace, base + i * hal::page_size, (uintptr_t)page,
                              MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
     if (rc) {
       mm_page_free(page);
       return rc;
     }
   }
-  fs->mmap_top = base + npages * MACH_PAGE_SIZE;
+  fs->mmap_top = base + npages * hal::page_size;
   return (long)base;
 }
 
@@ -347,8 +346,8 @@ void task_do_exit(int code) {
   void *aspace = sched_aspace(); /* the task's user tables (may leak-free
                                   * only after the map is switched off) */
   if (aspace) {
-    mach_aspace_switch(NULL);
-    mach_aspace_destroy(aspace);
+    hal::aspace_switch(NULL);
+    hal::aspace_destroy(aspace);
   }
   sched_task_exit(code);
 }

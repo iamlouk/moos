@@ -61,7 +61,7 @@ static void find_cb(const struct dtb_node *n, void *arg) {
   if (hal_read32(base + VMM_DEVID) != a->devid)
     return;
   a->loc.base = base;
-  a->loc.irq = mach_irq_parse(dtb_get_prop(n, "interrupts"));
+  a->loc.irq = irq_parse(dtb_get_prop(n, "interrupts"));
 }
 
 int virtio_mmio_find(uint32_t devid, struct virtio_loc *loc) {

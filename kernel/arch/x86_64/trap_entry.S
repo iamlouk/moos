@@ -127,8 +127,8 @@ trap_all_end:
  * task kernel stack top - 288, the sched TRAPFRAME_MAX). Build the iretq
  * frame at the stack top and return into user. */
     .balign 16
-    .globl mach_user_ret
-mach_user_ret:
+    .globl user_ret
+user_ret:
     mov   %rdi, %rax
     lea   288(%rax), %rsp   /* task kernel stack top */
     pushq 152(%rax)         /* ss */

@@ -10,17 +10,15 @@
 #include "trap.h"
 #include "trapframe.h"
 #include "util.h"
-using namespace moos;
-using namespace moos::hal;
 
 /* QEMU aarch64 virt defaults (GICv3), overridden by dtb when present */
 static uintptr_t gicd_base = 0x08000000;
 static uintptr_t gicr_base = 0x080a0000;
 
-/* valid kernel-sp range for the trap-entry guard (set by mach_mmu_init);
+/* valid kernel-sp range for the trap-entry guard (set by mmu_init);
  * asm-visible, do not rename without updating trap_entry.S */
-uintptr_t mach_kva_lo;
-uintptr_t mach_kva_hi;
+uintptr_t kva_lo;
+uintptr_t kva_hi;
 
 namespace moos {
 namespace hal {
@@ -70,7 +68,7 @@ struct arm64_as {
 static uint64_t *pt_alloc(void) {
   uint64_t *p = (uint64_t *)mm_page_alloc();
   if (p)
-    memset(p, 0, MACH_PAGE_SIZE);
+    memset(p, 0, hal::page_size);
   return p;
 }
 
@@ -103,7 +101,7 @@ static uint64_t leaf_bits(unsigned prot) {
   return e;
 }
 
-void *mach_aspace_create(void) {
+void *aspace_create(void) {
   struct arm64_as *as = (struct arm64_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
@@ -140,7 +138,7 @@ void *mach_aspace_create(void) {
 }
 
 /* map one 4 KiB page at va */
-int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
+int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   struct arm64_as *as = (struct arm64_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
@@ -175,7 +173,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
-void mach_aspace_switch(void *h) {
+void aspace_switch(void *h) {
   struct arm64_as *as = (struct arm64_as *)h;
   uintptr_t l0 = as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
   if ((uintptr_t)hal_sysreg_read(ttbr0_el1) == l0)
@@ -188,13 +186,13 @@ void mach_aspace_switch(void *h) {
 }
 
 /* root-table pointer for task_switch's inline aspace switch */
-uintptr_t mach_aspace_root(void *h) {
+uintptr_t aspace_root(void *h) {
   struct arm64_as *as = (struct arm64_as *)h;
   return as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;
 }
 
 /* free user data pages (EL0-accessible leaves), l3 tables, then space */
-void mach_aspace_destroy(void *h) {
+void aspace_destroy(void *h) {
   struct arm64_as *as = (struct arm64_as *)h;
   if (!as)
     return;
@@ -236,9 +234,9 @@ void mach_aspace_destroy(void *h) {
 #endif /* MOOSK_SHARED_ASPACE */
 }
 
-void mach_user_ret(struct trapframe *tf); /* trap_entry.S */
+void user_ret(struct trapframe *tf); /* trap_entry.S */
 
-void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                        unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->regs[31] = sp; /* saved-sp slot: loaded into SP_EL0 on user_ret */
@@ -248,12 +246,12 @@ void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
   tf->spsr = 0; /* EL0t, daif unmasked */
 }
 
-void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* valid kernel-sp range for the trap-entry guard: all kernel
    * stacks (task heap blocks, boot stack) live inside the 1:1 RAM
    * map; a trapping sp outside it is corruption -> panic */
-  mach_kva_lo = ram_base;
-  mach_kva_hi = ram_base + ram_size;
+  kva_lo = ram_base;
+  kva_hi = ram_base + ram_size;
   /* device attr 0, normal cacheable attr 1 */
   hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
   /* IPS=40-bit PA, EPD1 (no TTBR1 walks), TG0=4 KiB, T0SZ=16 (48-bit VA).
@@ -301,7 +299,7 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
 /* EL1 physical timer PPI (intid 30) */
 #define IRQ_TIMER_PPI 30
 
-void mach_init(void) {
+void init(void) {
   const struct dtb_node *root = dtb_root();
   if (root) {
     const struct dtb_node *n = dtb_find_compatible(root, "arm,gic-v3");
@@ -343,11 +341,11 @@ void mach_init(void) {
     ;
 }
 
-void mach_irqs_enable(void) {
+void irqs_enable(void) {
   __asm__ volatile("msr daifclr, #2" ::: "memory"); /* unmask IRQ */
 }
 
-void mach_irq_enable(uint32_t irq) {
+void irq_enable(uint32_t irq) {
   if (irq >= 32) {
     /* SPI -> group 1 (served by ICC_IAR1_EL1), then enable */
     uintptr_t grp = gicd_base + GICD_IGROUPR + ((uintptr_t)irq / 32) * 4;
@@ -364,20 +362,20 @@ void mach_irq_enable(uint32_t irq) {
   }
 }
 
-uint32_t mach_irq_claim(void) {
+uint32_t irq_claim(void) {
   uint32_t id = (uint32_t)hal_sysreg_read(icc_iar1_el1) & 0xffffffu;
   if (id >= 1020) /* spurious */
     return 0;
   return id;
 }
 
-void mach_irq_complete(uint32_t irq) {
+void irq_complete(uint32_t irq) {
   if (irq)
     hal_sysreg_write(icc_eoir1_el1, irq);
 }
 
 /* arm64 dtb interrupts: 3 cells <type num flags>; type 0 SPI, 1 PPI */
-uint32_t mach_irq_parse(const struct dtb_prop *p) {
+uint32_t irq_parse(const struct dtb_prop *p) {
   uint32_t type = dtb_prop_u32(p, 0);
   uint32_t num = dtb_prop_u32(p, 1);
   if (type == 0)
@@ -385,20 +383,20 @@ uint32_t mach_irq_parse(const struct dtb_prop *p) {
   return 16 + num;   /* PPI */
 }
 
-uint64_t mach_timer_now(void) { return hal_sysreg_read(CNTPCT_EL0); }
+uint64_t timer_now(void) { return hal_sysreg_read(CNTPCT_EL0); }
 
-uint32_t mach_timer_freq(void) { return (uint32_t)hal_sysreg_read(CNTFRQ_EL0); }
+uint32_t timer_freq(void) { return (uint32_t)hal_sysreg_read(CNTFRQ_EL0); }
 
 /* EL1 physical timer: one-shot delta in ticks (CNTP_TVAL + enable) */
-void mach_timer_arm(uint64_t delta) {
+void timer_arm(uint64_t delta) {
   hal_sysreg_write(CNTP_CTL_EL0, 0);      /* disable, clear pending */
   hal_sysreg_write(CNTP_TVAL_EL0, delta); /* comparator = now + delta */
   hal_sysreg_write(CNTP_CTL_EL0, 1);      /* enable, unmasked */
 }
 
-void mach_timer_irq_enable(void) {
+void timer_irq_enable(void) {
   trap_irq_register(IRQ_TIMER_PPI, sched_tick);
-  mach_irq_enable(IRQ_TIMER_PPI);
+  irq_enable(IRQ_TIMER_PPI);
 }
 
 /* PSCI SYSTEM_OFF. QEMU virt with virtualization=off (no EL2) uses HVC
@@ -421,7 +419,7 @@ static void psci_system_off(void) {
                      "x18", "memory", "cc");
 }
 
-void mach_poweroff(void) {
+void poweroff(void) {
   psci_system_off();
   for (;;)
     hal_idle();

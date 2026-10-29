@@ -188,7 +188,7 @@ static int pci_probe(struct pci_state *st, uint16_t bdf) {
 }
 
 /* ---- scan ---- */
-static uint8_t next_vec = MACH_VEC_MSI;
+static uint8_t next_vec = hal::vec_msi;
 
 int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
   for (uint16_t bdf = 0; bdf < 256; bdf++) { /* bus 0, dev 0..31, fn 0 */

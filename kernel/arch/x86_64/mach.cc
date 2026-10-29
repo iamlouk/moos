@@ -10,14 +10,12 @@
 #include "hal.h"
 #include "mach.h"
 #include "mm.h"
-#include "moosk.h"
+#include "moosk/moosk.h"
 #include "moosk/alloc.h"
 #include "moosk/string.h"
 #include "printk.h"
 #include "trap.h"
 #include "trapframe.h"
-using namespace moos;
-using namespace moos::hal;
 
 /* ---- selectors (match the stub's bootstrap GDT layout) ---- */
 #define SEL_CODE32 0x08 /* unused in long mode, placeholder */
@@ -135,7 +133,7 @@ static void idt_load(void) {
         .lo = (uint16_t)h,
         .sel = SEL_KCODE,
         .ist = 0,
-        .flags = (uint8_t)(0x8E | (i == MACH_VEC_SYSCALL ? 0x60 : 0)),
+        .flags = (uint8_t)(0x8E | (i == hal::vec_syscall ? 0x60 : 0)),
         .mid = (uint16_t)(h >> 16),
         .hi = 0,
         .rsvd = 0,
@@ -193,26 +191,26 @@ static uint32_t tsc_calibrate(void) {
   return (uint32_t)((t1 - t0) * 1193182UL / count);
 }
 
-uint64_t mach_timer_now(void) { return hal_rdtsc(); }
-uint32_t mach_timer_freq(void) { return tsc_hz; }
+uint64_t timer_now(void) { return hal_rdtsc(); }
+uint32_t timer_freq(void) { return tsc_hz; }
 
 /* LAPIC timer one-shot via the initial-count register. TCG x86 has no
  * IA32_TSC_DEADLINE (KVM-only), but the classic counter is modeled at
  * 1 GHz with divide-by-1 (QEMU counts 2^count_shift ns per tick). */
-void mach_timer_arm(uint64_t delta) {
+void timer_arm(uint64_t delta) {
   uint64_t ns = delta * 1000000000UL / tsc_hz;
   lapic_write(0x3E0, 0xB);          /* divide config: divide by 1 */
   lapic_write(0x380, (uint32_t)ns); /* initial count (one-shot) */
 }
 
-void mach_timer_irq_enable(void) {
+void timer_irq_enable(void) {
   /* LVT timer: vector 0x20, one-shot mode (18:17 = 00b), unmasked */
-  lapic_write(0x320, MACH_VEC_TIMER);
+  lapic_write(0x320, hal::vec_timer);
 }
 
 /* ---- boot ---- */
 
-void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   (void)ram_base;
   (void)ram_size;
   /* the stub's static tables are the kernel root: 1 GiB global leaves
@@ -220,7 +218,7 @@ void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   printk("moosk: mmu: 4-level, 1:1 enabled\n");
 }
 
-void mach_init(void) {
+void init(void) {
   pic_mask();
   gdt_load();
   idt_load();
@@ -228,29 +226,29 @@ void mach_init(void) {
   tsc_hz = tsc_calibrate();
 }
 
-void mach_irqs_enable(void) { hal_irq_enable(); }
+void irqs_enable(void) { hal_irq_enable(); }
 
 /* vectors: IOAPIC gsis are armed here; MSI-X vectors are armed when the
  * virtio-pci device set them up (nothing to do) */
-void mach_irq_enable(uint32_t v) {
-  if (v >= MACH_VEC_EXT && v < MACH_VEC_EXT + 24) {
-    uint32_t gsi = v - MACH_VEC_EXT;
+void irq_enable(uint32_t v) {
+  if (v >= hal::vec_ext && v < hal::vec_ext + 24) {
+    uint32_t gsi = v - hal::vec_ext;
     /* fixed delivery to cpu0, edge, active-high */
     ioapic_write((uint8_t)(0x10 + 2 * gsi), v);
     ioapic_write((uint8_t)(0x11 + 2 * gsi), 0);
   }
 }
 
-uint32_t mach_irq_claim(void) { return 0; }
+uint32_t irq_claim(void) { return 0; }
 
-void mach_irq_complete(uint32_t irq) {
+void irq_complete(uint32_t irq) {
   (void)irq;
   lapic_eoi();
 }
 
 /* the dtb carries the IOAPIC gsi; the handler table is keyed by vector */
-uint32_t mach_irq_parse(const struct dtb_prop *p) {
-  return MACH_VEC_EXT + dtb_prop_u32(p, 0);
+uint32_t irq_parse(const struct dtb_prop *p) {
+  return hal::vec_ext + dtb_prop_u32(p, 0);
 }
 
 /* ---- per-task 4-level spaces ----
@@ -269,7 +267,7 @@ static uint64_t *pt_alloc(void) {
   return p;
 }
 
-void *mach_aspace_create(void) {
+void *aspace_create(void) {
   struct x86_as *as = (struct x86_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
@@ -292,14 +290,14 @@ void *mach_aspace_create(void) {
   return as;
 }
 
-int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
+int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   struct x86_as *as = (struct x86_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
     return rc;
   if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE)
     return MOOSK_EINVAL;
-  if ((va | pa) & MACH_PAGE_MASK)
+  if ((va | pa) & hal::page_mask)
     return MOOSK_EINVAL;
 
   if (!as->pd) {
@@ -336,18 +334,18 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
-void mach_aspace_switch(void *h) {
+void aspace_switch(void *h) {
   struct x86_as *as = (struct x86_as *)h;
   uintptr_t root = as ? (uintptr_t)as->pml4 : (uintptr_t)boot_pml4;
   __asm__ volatile("mov %0, %%cr3" : : "r"(root) : "memory");
 }
 
-uintptr_t mach_aspace_root(void *h) {
+uintptr_t aspace_root(void *h) {
   struct x86_as *as = (struct x86_as *)h;
   return as ? (uintptr_t)as->pml4 : (uintptr_t)boot_pml4;
 }
 
-void mach_aspace_destroy(void *h) {
+void aspace_destroy(void *h) {
   struct x86_as *as = (struct x86_as *)h;
   if (!as)
     return;
@@ -369,7 +367,7 @@ void mach_aspace_destroy(void *h) {
   mm_free(as);
 }
 
-void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                        unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->rip = entry;
@@ -383,7 +381,7 @@ void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
 
 /* ACPI S5 sleep: PM1a_CNT SLP_EN | SLP_TYP(S5=0) << 10. i440fx pm base
  * is 0xb000, q35 0x600 — write both, unmapped port writes are ignored. */
-void mach_poweroff(void) {
+void poweroff(void) {
   hal_out16(0xB004, 0x2000);
   hal_out16(0x604, 0x2000);
   for (;;)

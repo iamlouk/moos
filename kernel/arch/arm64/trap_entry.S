@@ -42,13 +42,13 @@ trap_vectors:
      * (e.g. stp to a corrupt sp) re-enters with elr inside this macro
      * and could never get past the first store — infinite trap loop.
      * Legit kernel stacks always live inside the 1:1 RAM map, so a
-     * trapping sp outside mach_kva_lo/hi is corruption: panic on the
+     * trapping sp outside kva_lo/hi is corruption: panic on the
      * dedicated stack (the trapping sp may be unusable). */
-    ldr     x18, =mach_kva_lo
+    ldr     x18, =kva_lo
     ldr     x18, [x18]
     cmp     sp, x18
     b.lo    8f
-    ldr     x18, =mach_kva_hi
+    ldr     x18, =kva_hi
     ldr     x18, [x18]
     cmp     sp, x18
     b.hs    8f
@@ -142,8 +142,8 @@ trap_irq:
 
 /* First entry to EL0: x0 = trapframe built by the loader. SP_EL0 comes
  * from the frame's saved-sp slot; ELR/SPSR from their slots. */
-    .globl mach_user_ret
-mach_user_ret:
+    .globl user_ret
+user_ret:
     mov     sp, x0
     ldr     x18, [sp, #248]
     msr     sp_el0, x18

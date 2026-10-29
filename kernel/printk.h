@@ -18,13 +18,13 @@ void panic(const char *fmt, ...) __attribute__((noreturn));
  * toggle at runtime: shell command "debug [on|off]" */
 extern bool moosk_debug;
 
-#define pr_err(fmt, ...) printk("E: " fmt, ##__VA_ARGS__)
-#define pr_warn(fmt, ...) printk("W: " fmt, ##__VA_ARGS__)
-#define pr_info(fmt, ...) printk("I: " fmt, ##__VA_ARGS__)
+#define pr_err(fmt, ...) moos::printk("E: " fmt, ##__VA_ARGS__)
+#define pr_warn(fmt, ...) moos::printk("W: " fmt, ##__VA_ARGS__)
+#define pr_info(fmt, ...) moos::printk("I: " fmt, ##__VA_ARGS__)
 #define pr_dbg(fmt, ...)                                                       \
   do {                                                                         \
     if (moosk_debug)                                                           \
-      printk("D: " fmt, ##__VA_ARGS__);                                        \
+      moos::printk("D: " fmt, ##__VA_ARGS__);                                        \
   } while (0)
 
 } /* namespace moos */

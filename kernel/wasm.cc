@@ -20,7 +20,6 @@
 #include "vfs.h"
 namespace moos {
 
-using namespace moos::wasm;
 
 /* --------------------------------------------------------- kernel glue */
 
@@ -36,7 +35,7 @@ static void *wa_calloc(void *ctx, size_t n, size_t m) {
   (void)ctx;
   return calloc(n, m);
 }
-static wasm_alloc wasm_kalloc = {
+static wasm::wasm_alloc wasm_kalloc = {
     .alloc = wa_alloc, .free = wa_free, .calloc = wa_calloc, .ctx = NULL};
 
 /* jit exec-page hook: the kernel maps all RAM 1:1 RWX (Sv39 leaves,
@@ -114,7 +113,7 @@ static void k_random(void *ctx, uint8_t *buf, uint32_t len) {
   }
 }
 
-static wasi_backend wasm_kbe = {.ctx = NULL,
+static wasm::wasi_backend wasm_kbe = {.ctx = NULL,
                                 .write = k_write,
                                 .read = k_read,
                                 .close = k_close,
@@ -128,15 +127,15 @@ static wasi_backend wasm_kbe = {.ctx = NULL,
 
 /* non-WASI imports: trap at runtime (all p1 fns we care about come from
  * wasi_p1_install; anything else the module wants is not provided) */
-static void hf_unsupported(void *ctx, wctx *t, const wasm_val *params,
-                           uint32_t nparams, wasm_val *results,
+static void hf_unsupported(void *ctx, wasm::wctx *t, const wasm::wasm_val *params,
+                           uint32_t nparams, wasm::wasm_val *results,
                            uint32_t nresults) {
   (void)ctx;
   (void)params;
   (void)nparams;
   (void)results;
   (void)nresults;
-  t->trap = WTRAP_INTERNAL;
+  t->trap = wasm::WTRAP_INTERNAL;
 }
 
 /* ------------------------------------------------------------ the command */
@@ -146,9 +145,9 @@ static int cmd_run_wasm(int argc, char **argv) {
   char err[256] = {0};
   struct vfs_file f;
   struct vfs_stat st;
-  wasm_module *m = NULL;
-  wasm_instance *in = NULL;
-  wasm_hostfn *fns = NULL;
+  wasm::wasm_module *m = NULL;
+  wasm::wasm_instance *in = NULL;
+  wasm::wasm_hostfn *fns = NULL;
   void **ctxs = NULL;
   uint8_t *buf = NULL;
   uint64_t off = 0;
@@ -168,7 +167,7 @@ static int cmd_run_wasm(int argc, char **argv) {
       return 1;
     }
   }
-  if (use_jit && !wasm_jit_available()) {
+  if (use_jit && !wasm::wasm_jit_available()) {
     sh_printf("run-wasm: no jit backend in this build\n");
     return 1;
   }
@@ -207,23 +206,23 @@ static int cmd_run_wasm(int argc, char **argv) {
     goto out;
   }
 
-  m = wasm_module_decode(buf, total, &wasm_kalloc, err, sizeof(err));
+  m = wasm::wasm_module_decode(buf, total, &wasm_kalloc, err, sizeof(err));
   if (!m) {
     sh_printf("run-wasm: malformed: %s\n", err);
     goto out;
   }
-  if (wasm_module_validate(m, err, sizeof(err))) {
+  if (wasm::wasm_module_validate(m, err, sizeof(err))) {
     sh_printf("run-wasm: invalid: %s\n", err);
     goto out;
   }
-  fns = (wasm_hostfn *)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm_hostfn));
+  fns = (wasm::wasm_hostfn *)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm::wasm_hostfn));
   ctxs = (void **)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
   if (!fns || !ctxs) {
     sh_printf("run-wasm: out of memory\n");
     goto out;
   }
   {
-    wasm_host_imports hi = {fns, ctxs, NULL, 0};
+    wasm::wasm_host_imports hi = {fns, ctxs, NULL, 0};
 
     wasi_p1_install(m, &hi, &wasm_kbe);
     for (uint32_t i = 0; i < m->nimp_funcs; i++)
@@ -234,10 +233,10 @@ static int cmd_run_wasm(int argc, char **argv) {
      * frames (~250 bytes/call) on the 16 KiB task stack, so the
      * call depth is much lower than the interpreter's tail-call
      * chain; deeper guest recursion traps "call stack exhausted" */
-    wasm_limits lim = {256u, /* 16 MiB */
+    wasm::wasm_limits lim = {256u, /* 16 MiB */
                        128u * 1024,
                        use_jit ? 32u : 512u};
-    in = wasm_instance_new_backend(m, &hi, &lim, &wasm_kalloc,
+    in = wasm::wasm_instance_new_backend(m, &hi, &lim, &wasm_kalloc,
                                    use_jit ? "jit" : NULL, err, sizeof(err));
   }
   if (!in) {
@@ -246,11 +245,11 @@ static int cmd_run_wasm(int argc, char **argv) {
   }
 
   {
-    wasm_val results[16];
+    wasm::wasm_val results[16];
     int r =
-        wasm_instance_run(in, "_start", NULL, 0, results, 0, err, sizeof(err));
+        wasm::wasm_instance_run(in, "_start", NULL, 0, results, 0, err, sizeof(err));
     int stopped = 0;
-    uint32_t code = wasm_instance_exit_code(in, &stopped);
+    uint32_t code = wasm::wasm_instance_exit_code(in, &stopped);
 
     if (r == 0 && stopped)
       sh_printf("run-wasm: exited (%u)\n", code);
@@ -266,9 +265,9 @@ static int cmd_run_wasm(int argc, char **argv) {
 
 out:
   if (in)
-    wasm_instance_free(in);
+    wasm::wasm_instance_free(in);
   if (m)
-    wasm_module_free(m);
+    wasm::wasm_module_free(m);
   free(fns);
   free(ctxs);
   free(buf);

@@ -4,7 +4,6 @@
 #include "console.h"
 #include "hal.h"
 namespace moos {
-using namespace moos::hal;
 
 #define NCONSOLES 2
 
@@ -58,11 +57,11 @@ void con_tx_lock(struct console *c) {
     c->tx_busy = true;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   while (c->tx_busy)
     sched_wait(&c->tx_wq);
   c->tx_busy = true;
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 void con_tx_unlock(struct console *c) {
@@ -70,10 +69,10 @@ void con_tx_unlock(struct console *c) {
     c->tx_busy = false;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   c->tx_busy = false;
   sched_wake_all(&c->tx_wq);
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
@@ -88,11 +87,11 @@ int con_getc(struct console *c) {
     return -1;
   if (!sched_started())
     return con_getc_nb(c); /* boot context: poll */
-  hal_irq_disable();
+  hal::hal_irq_disable();
   for (;;) {
     int ch = con_getc_nb(c);
     if (ch >= 0) {
-      hal_irq_enable();
+      hal::hal_irq_enable();
       return ch;
     }
     sched_wait(&c->rx_wq);

@@ -12,8 +12,7 @@
 
 #include "mach.h"
 namespace moos {
-using namespace moos::hal;
-#define PAGE MACH_PAGE_SIZE
+#define PAGE hal::page_size
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
 
 /* linker-provided symbol
@@ -115,11 +114,11 @@ static void mm_lock(void) {
     mlocked = true;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   while (mlocked)
     sched_wait(&mm_wq);
   mlocked = true;
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 static void mm_unlock(void) {
@@ -127,10 +126,10 @@ static void mm_unlock(void) {
     mlocked = false;
     return;
   }
-  hal_irq_disable();
+  hal::hal_irq_disable();
   mlocked = false;
   sched_wake_all(&mm_wq);
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
@@ -139,13 +138,13 @@ static void mm_unlock(void) {
 static struct moosk_arena *moosk_arena_provider_impl(void) {
   if (!arena.base) {
     /* two first-malloc tasks must not both carve an arena */
-    hal_irq_disable();
+    hal::hal_irq_disable();
     if (!arena.base) {
       arena.base = mm_pages_alloc_contig(ARENA_PAGES);
       if (arena.base)
         arena.size = ARENA_PAGES * PAGE;
     }
-    hal_irq_enable();
+    hal::hal_irq_enable();
   }
   return arena.base ? &arena : NULL;
 }

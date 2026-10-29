@@ -7,7 +7,6 @@
 #include "trap.h"
 #include "trapframe.h"
 namespace moos {
-using namespace moos::hal;
 
 #define MAX_IRQ 256 /* x86 keys handlers by IDT vector */
 
@@ -15,13 +14,13 @@ static trap_irq_fn handlers[MAX_IRQ];
 
 void trap_irq_register(uint32_t irq, trap_irq_fn fn) { handlers[irq] = fn; }
 
-void trap_irqs_enable(void) { mach_irqs_enable(); }
+void trap_irqs_enable(void) { hal::irqs_enable(); }
 
 void trap_irq_handle(void) {
-  uint32_t irq = mach_irq_claim();
+  uint32_t irq = hal::irq_claim();
   /* EOI before the handler: handlers may switch tasks (timer tick), and
    * GICv3 would mask all same-priority irqs until the EOIR write. */
-  mach_irq_complete(irq);
+  hal::irq_complete(irq);
   if (irq)
     trap_irq_run(irq);
 }

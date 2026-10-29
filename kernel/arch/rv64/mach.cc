@@ -8,8 +8,6 @@
 #include "printk.h"
 #include "trapframe.h"
 #include "util.h"
-using namespace moos;
-using namespace moos::hal;
 
 namespace moos {
 namespace hal {
@@ -35,7 +33,7 @@ static uint32_t timebase_hz = 10000000;
 static uint64_t l2pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
 
-void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size) {
+void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* root entry 0: 1 GiB leaf over low MMIO (test, plic, uart, virtio) */
   l2pt[0] = PTE_LEAF;
   /* root entry for RAM -> level-1 table, 2 MiB leaves, 1:1.
@@ -64,7 +62,7 @@ static uint64_t *pt_alloc(void) {
   return p;
 }
 
-void *mach_aspace_create(void) {
+void *aspace_create(void) {
   struct rv64_as *as = (struct rv64_as *)calloc(1, sizeof(*as));
   if (!as)
     return NULL;
@@ -85,7 +83,7 @@ void *mach_aspace_create(void) {
 }
 
 /* map one 4 KiB user page (U RWX) at va */
-int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
+int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   struct rv64_as *as = (struct rv64_as *)h;
   int rc = mmu_prot_valid(prot);
   if (rc)
@@ -125,7 +123,7 @@ int mach_aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
-void mach_aspace_switch(void *h) {
+void aspace_switch(void *h) {
   struct rv64_as *as = (struct rv64_as *)h;
   uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
   hal_csr_write(satp, (8UL << 60) | (root >> 12));
@@ -133,13 +131,13 @@ void mach_aspace_switch(void *h) {
 }
 
 /* root-table pointer for task_switch's inline aspace switch */
-uintptr_t mach_aspace_root(void *h) {
+uintptr_t aspace_root(void *h) {
   struct rv64_as *as = (struct rv64_as *)h;
   return as ? (uintptr_t)as->root : (uintptr_t)l2pt;
 }
 
 /* free user data pages (U leaves), level-0 tables, then the space */
-void mach_aspace_destroy(void *h) {
+void aspace_destroy(void *h) {
   struct rv64_as *as = (struct rv64_as *)h;
   if (!as)
     return;
@@ -159,9 +157,9 @@ void mach_aspace_destroy(void *h) {
 }
 
 /* first entry to U-mode: frame built by the loader, never returns */
-void mach_user_ret(struct trapframe *tf); /* trap_entry.S */
+void user_ret(struct trapframe *tf); /* trap_entry.S */
 
-void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                        unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->regs[1] = sp;  /* x2 */
@@ -169,13 +167,13 @@ void mach_user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
   tf->regs[10] = a1; /* x11 = argv */
   tf->sepc = entry;
   /* SPIE: irqs on after sret; SPP=0 -> U-mode. SUM must be set too:
-   * mach_user_ret loads this into sstatus, and the S-mode trap handler
+   * user_ret loads this into sstatus, and the S-mode trap handler
    * builds its trapframe on the USER stack — without SUM every store
    * to a U-page faults in trap_entry's prologue (fault loop). */
   tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
 }
 
-void mach_init(void) {
+void init(void) {
   const struct dtb_node *root = dtb_root();
   if (root) {
     const struct dtb_node *n = dtb_find_compatible(root, "riscv,plic0");
@@ -200,37 +198,37 @@ void mach_init(void) {
   hal_csr_write(stvec, (unsigned long)trap_entry);
 }
 
-void mach_irqs_enable(void) {
+void irqs_enable(void) {
   /* no STIE yet: mtimecmp is pending at boot; M3 wires SBI set_timer */
   hal_csr_set(sie, SIE_SEIE | SIE_SSIE);
   hal_csr_set(sstatus, SSTATUS_SIE);
 }
 
 /* PLIC, context 1 = hart 0 S-mode (enable stride 0x80, ctx base 0x200000) */
-void mach_irq_enable(uint32_t irq) {
+void irq_enable(uint32_t irq) {
   uintptr_t plic = plic_base;
   hal_write32(plic + (uintptr_t)irq * 4, 1); /* priority */
   uintptr_t en = plic + 0x2080 + ((uintptr_t)irq / 32) * 4;
   hal_write32(en, hal_read32(en) | (1u << (irq % 32)));
 }
 
-uint32_t mach_irq_claim(void) { return hal_read32(plic_base + 0x201004); }
+uint32_t irq_claim(void) { return hal_read32(plic_base + 0x201004); }
 
-void mach_irq_complete(uint32_t irq) {
+void irq_complete(uint32_t irq) {
   if (irq)
     hal_write32(plic_base + 0x201004, irq);
 }
 
 /* riscv dtb interrupts: single u32 cell */
-uint32_t mach_irq_parse(const struct dtb_prop *p) { return dtb_prop_u32(p, 0); }
+uint32_t irq_parse(const struct dtb_prop *p) { return dtb_prop_u32(p, 0); }
 
-uint64_t mach_timer_now(void) {
+uint64_t timer_now(void) {
   /* CLINT mtime MMIO is M-mode-only under OpenSBI PMP; read the S-mode
    * time CSR (OpenSBI sets mcounteren so rdtime does not trap). */
   return hal_csr_read(time);
 }
 
-uint32_t mach_timer_freq(void) { return timebase_hz; }
+uint32_t timer_freq(void) { return timebase_hz; }
 
 /* SBI set_timer: schedule a supervisor timer irq delta timebase units
  * from now. Takes ABSOLUTE time (Linux does now + delta too). TIME
@@ -240,7 +238,7 @@ uint32_t mach_timer_freq(void) { return timebase_hz; }
 #define SBI_ECALL_CLOBBERS                                                     \
   "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5"
 
-void mach_timer_arm(uint64_t delta) {
+void timer_arm(uint64_t delta) {
   unsigned long when = hal_csr_read(time) + delta;
   register long a0 __asm__("a0") = (long)when;
   register long a6 __asm__("a6") = 0;
@@ -260,13 +258,13 @@ void mach_timer_arm(uint64_t delta) {
   }
 }
 
-void mach_timer_irq_enable(void) {
+void timer_irq_enable(void) {
   /* pending boot STIP clears once the first set_timer re-arms mtimecmp */
   hal_csr_set(sie, SIE_STIE);
 }
 
 /* QEMU virt sifive test device: 0x5555 = clean exit */
-void mach_poweroff(void) {
+void poweroff(void) {
   hal_write32(0x100000, 0x5555);
   for (;;)
     hal_idle();

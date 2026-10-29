@@ -8,7 +8,7 @@
 #include "console.h"
 #include "hal.h"
 #include "mach.h"
-#include "moosk.h"
+#include "moosk/moosk.h"
 #include "moosk/alloc.h"
 #include "printk.h"
 #include "sched.h"
@@ -18,7 +18,6 @@
 #include "util.h"
 #include "vfs.h"
 namespace moos {
-using namespace moos::hal;
 
 #define STACK_K 16
 #define STACK_SIZE (STACK_K * 1024)
@@ -162,7 +161,7 @@ static void switch_away(void) {
   current_task = next;
   next->state = T_RUNNING;
   sched_kstack_top = next->stack + STACK_USABLE;
-  task_switch(&prev->sp, next->sp, mach_aspace_root(next->aspace),
+  task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace),
               sched_kstack_top);
   /* back in prev; whoever switched into us set current_task = prev */
 }
@@ -183,7 +182,7 @@ static void task_die(void) {
 void sched_task_exit(int code) __attribute__((noreturn));
 void sched_task_exit(int code) {
   current_task->exit_code = code;
-  hal_irq_disable();
+  hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
 }
@@ -191,20 +190,20 @@ void sched_task_exit(int code) {
 /* block the current task until t exits; returns t's exit code. Only
  * the spawner may call this, exactly once. */
 int sched_wait_task(struct task *t) {
-  hal_irq_disable();
+  hal::hal_irq_disable();
   while (!t->exited)
     sched_wait(&t->exit_wq);
   int code = t->exit_code;
   t->hold = false; /* reaper may free t from here on */
-  hal_irq_enable();
+  hal::hal_irq_enable();
   return code;
 }
 
 /* first entry of a fresh task: current_task is us */
 void task_trampoline(void) {
-  hal_irq_enable();
+  hal::hal_irq_enable();
   current_task->fn(current_task->arg);
-  hal_irq_disable();
+  hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
 }
@@ -242,8 +241,8 @@ static void reap_dead(void) {
 /* user task first entry: the switch frame sits right below userframe */
 static void user_trampoline(void *arg) {
   (void)arg;
-  hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
-  mach_user_ret((struct trapframe *)current_task->userframe);
+  hal::hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
+  hal::user_ret((struct trapframe *)current_task->userframe);
   __builtin_unreachable();
 }
 
@@ -264,7 +263,7 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   t->init_cwd[n] = 0;
   t->fn = user_trampoline;
   t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
-  mach_user_tf_init((struct trapframe *)t->userframe, entry, usp, argc, (unsigned long)argv);
+  hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc, (unsigned long)argv);
   t->state = T_READY;
   t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
   ready_push_tail(t);
@@ -276,7 +275,7 @@ static void idle(void *arg) {
   for (;;) {
     /* reaping happens in sched_yield/sched_tick (irqs off): reaping
      * here with irqs on would race the tick's own reap_dead */
-    hal_idle(); /* any irq; woken tasks get picked up below */
+    hal::hal_idle(); /* any irq; woken tasks get picked up below */
     sched_yield();
   }
 }
@@ -289,19 +288,19 @@ void sched_init(void) {
 }
 
 static uint64_t tick_delta(void) {
-  return (uint64_t)mach_timer_freq() * TICK_MS / 1000;
+  return (uint64_t)hal::timer_freq() * TICK_MS / 1000;
 }
 
 void sched_run(void) {
   started = true;
-  mach_timer_arm(tick_delta());
-  mach_timer_irq_enable();
-  hal_irq_disable();
+  hal::timer_arm(tick_delta());
+  hal::timer_irq_enable();
+  hal::hal_irq_disable();
   current_task = ready_pop_head();
   current_task->state = T_RUNNING;
   sched_kstack_top = current_task->stack + STACK_USABLE;
   task_switch(&boot_sp, current_task->sp,
-              mach_aspace_root(current_task->aspace),
+              hal::aspace_root(current_task->aspace),
               sched_kstack_top); /* boot context retired */
   __builtin_unreachable();
 }
@@ -331,18 +330,18 @@ void sched_wake_all(struct waitq *w) {
 }
 
 void sched_sleep_ms(uint32_t ms) {
-  hal_irq_disable();
+  hal::hal_irq_disable();
   struct task *prev = current_task;
   prev->state = T_SLEEP;
   prev->wake_tick = ticks + (ms + TICK_MS - 1) / TICK_MS;
   prev->next = sleepers;
   sleepers = prev;
   switch_away();
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 void sched_yield(void) {
-  hal_irq_disable();
+  hal::hal_irq_disable();
   reap_dead();
   struct task *prev = current_task;
   prev->state = T_READY;
@@ -352,20 +351,20 @@ void sched_yield(void) {
     current_task = next;
     next->state = T_RUNNING;
     sched_kstack_top = next->stack + STACK_USABLE;
-    task_switch(&prev->sp, next->sp, mach_aspace_root(next->aspace),
+    task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace),
                 sched_kstack_top);
   } else {
     current_task = prev;
     prev->state = T_RUNNING;
   }
-  hal_irq_enable();
+  hal::hal_irq_enable();
 }
 
 /* ---- tick ---- */
 
 void sched_tick(void) {
   ticks++;
-  mach_timer_arm(tick_delta()); /* one-shot re-arm first */
+  hal::timer_arm(tick_delta()); /* one-shot re-arm first */
   reap_dead();
 
   struct task **pp = &sleepers;
@@ -395,7 +394,7 @@ void sched_tick(void) {
   next->state = T_RUNNING;
   sched_kstack_top = next->stack + STACK_USABLE;
   task_switch(&prev->sp, next->sp, /* trap epilogue resumes prev later */
-              mach_aspace_root(next->aspace), sched_kstack_top);
+              hal::aspace_root(next->aspace), sched_kstack_top);
 }
 
 /* ---- introspection ---- */

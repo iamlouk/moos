@@ -16,14 +16,13 @@
 namespace moos {
 namespace hal {
 namespace virtio_serial {
-using namespace moos::hal::virtio;
 
 #define VS_BUFSZ 512
 #define RXRING 1024
 
-static struct virtio_dev dev;
-static struct virtqueue rxq, txq;
-static struct virtio_loc loc;
+static struct virtio::virtio_dev dev;
+static struct virtio::virtqueue rxq, txq;
+static struct virtio::virtio_loc loc;
 static struct console *con;
 static struct waitq tx_wq; /* tx completion waiters */
 
@@ -49,7 +48,7 @@ static void vserial_isr(void) {
   }
 
   while (rxq.used->idx != rxq.last_used) {
-    volatile struct virtq_used_elem *e =
+    volatile struct virtio::virtq_used_elem *e =
         &rxq.used->ring[rxq.last_used % rxq.size];
     uint32_t n = e->len;
     if (n > VS_BUFSZ)
@@ -68,7 +67,7 @@ static void vserial_isr(void) {
       volatile uint16_t *idx = &rxq.avail->idx;
       *idx = *idx + 1;
     }
-    virtio_notify(&rxq);
+    virtio::virtio_notify(&rxq);
   }
   sched_wake_all(&con->rx_wq);
 }
@@ -92,7 +91,7 @@ static int vserial_tx(const char *buf, uint32_t len) {
     *idx = *idx + 1;
   }
   hal_fence_io();
-  virtio_notify(&txq);
+  virtio::virtio_notify(&txq);
   tx_posted++;
 
   /* wait for OUR buffer: the isr consumes completions into
@@ -170,12 +169,12 @@ const struct uart_ops vserial_uart_ops = {
 struct console *vserial_init(void) {
   if (ready)
     return con;
-  if (virtio_find(VIRTIO_DEVID_CONSOLE, &loc))
+  if (virtio::virtio_find(VIRTIO_DEVID_CONSOLE, &loc))
     return NULL;
-  if (virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1))
+  if (virtio::virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1))
     return NULL;
-  if (virtio_queue_init(&dev, 0, &rxq, 8) ||
-      virtio_queue_init(&dev, 1, &txq, 8))
+  if (virtio::virtio_queue_init(&dev, 0, &rxq, 8) ||
+      virtio::virtio_queue_init(&dev, 1, &txq, 8))
     return NULL;
 
   con = console_register(&vserial_uart_ops, 0);
@@ -183,7 +182,7 @@ struct console *vserial_init(void) {
     return NULL;
 
   trap_irq_register(loc.irq, vserial_isr);
-  mach_irq_enable(loc.irq);
+  irq_enable(loc.irq);
 
   /* post one rx buffer for host input */
   rxq.desc[0].addr = (uintptr_t)portbuf;
@@ -193,7 +192,7 @@ struct console *vserial_init(void) {
   rxq.avail->ring[0] = 0;
   rxq.avail->idx = 1;
   hal_fence_i();
-  virtio_notify(&rxq);
+  virtio::virtio_notify(&rxq);
 
   tx_last_used = 0;
   ready = true;

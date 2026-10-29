@@ -38,10 +38,10 @@ run /bin/rv64/snake
 
 Agents may tick off TODO items in this file but not edit text.
 
-- [ ] Migration to C++ (See coding style), I started `moosk.h` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
+- [x] Migration to C++ (See coding style), I started `moosk.h` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
 - [ ] Makefile cleanups
-  - [ ] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
-  - [ ] Use the root `build/` for everything, even generated testsuite stuff and the userspace testing tools for wasm.
+  - [x] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
+  - [x] Use the root `build/` for everything, even generated testsuite stuff and the userspace testing tools for wasm.
   - [ ] In a new `utils/` directory add helper python scripts for the more complex parts like testsuite stuff, config management,
         and as helper scripts for stuff like the static analysis. I do not want these inline python invocations like for
         `TIDY_FILES` in the Makefile. Whatever can be done with Dhall should be using that.
@@ -56,7 +56,7 @@ Agents may tick off TODO items in this file but not edit text.
 - [ ] General Kernel Stuff
   - [ ] Use different addr. space identifiers on RV64 for context switches.
   - [ ] Allow running (optionally) WASM apps in user-space (still WASI iface).
-  - [ ] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
+  - [x] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
         The kernel include dir. can be removed completely, even the error codes and syscall IDs should be in `lib/moosk`.
   - [ ] Add syscall function to run another task binary (no fork or exec individually, only both at once).
   - [ ] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,

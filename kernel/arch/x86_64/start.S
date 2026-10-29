@@ -64,7 +64,7 @@ stub_start:
     ljmp  $0x10, $2f
 
     /* bootstrap GDT: 0x08 = 32-bit code, 0x10 = 64-bit code, 0x18 = data
-     * (mach_init loads the full kernel GDT + TSS) */
+     * (init loads the full kernel GDT + TSS) */
     .balign 8
 gdt32:
     .quad 0
@@ -97,7 +97,7 @@ gdt32_desc:
 
 /* boot tables: identity map 0..512 GiB with 1 GiB leaves (global, so
  * kernel translations survive per-task CR3 switches). Same tables are
- * the kernel root; mach_mmu_init just announces them. */
+ * the kernel root; mmu_init just announces them. */
     .data
     .balign 4096
     .globl boot_pdpt

@@ -1,7 +1,7 @@
 /* Minimal VFS: mount table, longest-prefix resolution. */
 #include <stdint.h>
 
-#include "moosk.h"
+#include "moosk/moosk.h"
 #include "printk.h"
 #include "util.h"
 #include "vfs.h"

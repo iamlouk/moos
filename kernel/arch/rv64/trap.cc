@@ -7,30 +7,28 @@
 #include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
-using namespace moos;
-using namespace moos::hal;
 
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's
  * epc is inside the trap-entry code itself — the handler is faulting */
 extern "C" void trap_loop_panic(void) {
-  panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx", hal_csr_read(scause),
+  moos::panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx", hal_csr_read(scause),
         hal_csr_read(sepc), hal_csr_read(stval));
 }
 
 extern "C" void trap_dispatch(struct trapframe *tf) {
-  sched_trap_begin();
+  moos::sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
 
   if (scause & (1UL << 63)) { /* async */
     unsigned long cause = scause & 0xff;
     if (cause == 9) { /* supervisor external (PLIC) */
-      trap_irq_handle();
-      sched_trap_end();
+      moos::trap_irq_handle();
+      moos::sched_trap_end();
       return;
     }
     if (cause == 5) { /* supervisor timer (SBI set_timer) */
-      sched_tick();
-      sched_trap_end();
+      moos::sched_tick();
+      moos::sched_trap_end();
       return;
     }
     /* routine ticks/irqs are not logged: 100 D: lines per second
@@ -42,10 +40,10 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
       tf->sepc += 4;
       /* regs[n] = x(n+1): a0..a3 = regs[9..12], a7 = regs[16] */
       long ret =
-          sys_call((long)tf->regs[16], (long)tf->regs[9], (long)tf->regs[10],
+          moos::sys_call((long)tf->regs[16], (long)tf->regs[9], (long)tf->regs[10],
                    (long)tf->regs[11], (long)tf->regs[12]);
       tf->regs[9] = (unsigned long)ret;
-      sched_trap_end();
+      moos::sched_trap_end();
       return;
     }
 
@@ -53,7 +51,7 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     if (!(tf->sstatus & SSTATUS_SPP)) {
       pr_err("moosk: task '%s' fault: cause %lu, epc 0x%lx, tval 0x%lx\n", "?",
              cause, tf->sepc, hal_csr_read(stval));
-      task_do_exit(139); /* SIGSEGV-ish */
+      moos::task_do_exit(139); /* SIGSEGV-ish */
     }
 
     pr_err("trap: cause %lu, epc %p, tval %p\n", cause,
@@ -64,5 +62,5 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
   for (unsigned i = 0; i < 31; i++)
     pr_err("  x%02u=%016lx%s", i + 1, tf->regs[i],
            ((i + 1) % 4 == 0) ? "\n" : " ");
-  panic("halt");
+  moos::panic("moos::halt");
 }

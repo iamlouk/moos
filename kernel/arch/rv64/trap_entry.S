@@ -123,8 +123,8 @@ trap_entry:
 
 /* First entry to U-mode: a0 = trapframe built by the loader.
  * Same restore sequence as trap_entry, then sret into user. */
-    .globl mach_user_ret
-mach_user_ret:
+    .globl user_ret
+user_ret:
     mv      sp, a0
     ld      x1, 0(sp)
     ld      x3, 16(sp)

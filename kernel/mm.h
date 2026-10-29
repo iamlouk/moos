@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk.h"
+#include "moosk/moosk.h"
 #include "moosk/attrs.h"
 #ifdef __cplusplus
 namespace moos {
@@ -17,7 +17,7 @@ void mm_add_reserved(uintptr_t start, size_t len);
 /* build the free-page list from RAM above the kernel image */
 void mm_page_init(uintptr_t ram_base, size_t ram_size);
 
-/* arch-page alloc/free (MACH_PAGE_SIZE); NULL when out */
+/* arch-page alloc/free (hal::page_size); NULL when out */
 void *mm_page_alloc(void) MOOSK_MALLOC;
 void mm_page_free(void *page) MOOSK_TAKES(1);
 
@@ -31,7 +31,7 @@ void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC;
 void mm_free(void *p) MOOSK_TAKES(1);
 
 /* ---- shared page-permission layer ----
- * Arch-agnostic prot flags passed to mach_aspace_map(); the arch
+ * Arch-agnostic prot flags passed to aspace_map(); the arch
  * backends translate them to PTE bits. Combine MMU_PROT_R with any of
  * W/X; USER selects EL0/U-mode access. W^X callers: text is R|X,
  * data/stack/heap are R|W — never W|X. */

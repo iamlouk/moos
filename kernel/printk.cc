@@ -9,7 +9,6 @@
 #include "shell.h"
 #include "util.h"
 namespace moos {
-using namespace moos::hal;
 
 #ifndef MOOSK_DEBUG
 #define MOOSK_DEBUG 0
@@ -51,9 +50,9 @@ void panic(const char *fmt, ...) {
   va_end(ap);
   printk("\n");
 
-  hal_irq_disable();
+  hal::hal_irq_disable();
   for (;;)
-    hal_idle();
+    hal::hal_idle();
 }
 
 static int cmd_debug(int argc, char **argv) {

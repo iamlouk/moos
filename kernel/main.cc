@@ -14,69 +14,66 @@
 #include "shell.h"
 #include "time.h"
 #include "trap.h"
-using namespace moos::hal::virtio_serial;
-using namespace moos;
-using namespace moos::hal;
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(void *arg) {
   (void)arg;
-  fs9p_auto_mount(dtb_root());
-  shell_run(console_boot());
+  moos::fs9p_auto_mount(moos::dtb_root());
+  moos::shell_run(moos::console_boot());
 }
 
 /* kernel task: probe the virtconsole port, run a second shell on it */
 static void vserial_task(void *arg) {
   (void)arg;
-  struct console *con = vserial_init();
+  struct moos::console *con = moos::hal::virtio_serial::vserial_init();
   if (!con)
     return; /* no virtio-serial device in the dtb */
-  shell_run(con);
+  moos::shell_run(con);
 }
 
 extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   /* OpenSBI/QEMU hands cpu/hartid and a dtb pointer at entry. */
-  const struct dtb_node *dtb = dtb_parse((const void *)dtb_addr);
-  earlycon_init(dtb);
-  earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
-  platform_init(dtb);
-  console_init(platform_uart_ops, platform_uart_base, platform_uart_clock);
+  const moos::dtb_node *dtb = moos::dtb_parse((const void *)dtb_addr);
+  moos::earlycon_init(dtb);
+  moos::earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
+  moos::platform_init(dtb);
+  moos::console_init(moos::platform_uart_ops, moos::platform_uart_base, moos::platform_uart_clock);
 
   /* free pages over RAM above the image (dtb stays reserved), then 1:1 MMU */
   if (dtb_addr)
-    mm_add_reserved(dtb_addr, dtb_blob_size((const void *)dtb_addr));
-  mm_page_init(platform_ram_base, platform_ram_size);
-  mach_mmu_init(platform_ram_base, platform_ram_size);
+    moos::mm_add_reserved(dtb_addr, moos::dtb_blob_size((const void *)dtb_addr));
+  moos::mm_page_init(moos::platform_ram_base, moos::platform_ram_size);
+  moos::hal::mmu_init(moos::platform_ram_base, moos::platform_ram_size);
 
-  mach_init(); /* trap vectors + irq controller */
-  time_init();
+  moos::hal::init(); /* trap vectors + irq controller */
+  moos::time_init();
 
-  printk("Hello from MOOS!\n");
-  printk("moosk: cpu %lu, dtb at %p\n", cpu, (const void *)dtb_addr);
+  moos::printk("Hello from MOOS!\n");
+  moos::printk("moosk: cpu %lu, dtb at %p\n", cpu, (const void *)dtb_addr);
   if (!dtb)
     pr_warn("dtb: invalid, using built-in platform map\n");
-  printk("moosk: model: %s\n", platform_model);
-  printk("moosk: cpus: %u, ram: %u MiB\n", platform_ncpus,
-         (uint32_t)(platform_ram_size >> 20));
-  printk("moosk: timebase: %u Hz\n", mach_timer_freq());
-  printk("moosk: uart: %s @ 0x%lx (irq %u)\n", console_name(),
-         platform_uart_base, platform_uart_irq);
-  printk("moosk: virtio devices: %u\n", platform_nvirtio);
-  printk("moosk: mem: %lu free pages\n", mm_free_pages());
+  moos::printk("moosk: model: %s\n", moos::platform_model);
+  moos::printk("moosk: cpus: %u, ram: %u MiB\n", moos::platform_ncpus,
+         (uint32_t)(moos::platform_ram_size >> 20));
+  moos::printk("moosk: timebase: %u Hz\n", moos::hal::timer_freq());
+  moos::printk("moosk: uart: %s @ 0x%lx (irq %u)\n", moos::console_name(),
+         moos::platform_uart_base, moos::platform_uart_irq);
+  moos::printk("moosk: virtio devices: %u\n", moos::platform_nvirtio);
+  moos::printk("moosk: mem: %lu free pages\n", moos::mm_free_pages());
 
-  trap_irq_register(platform_uart_irq, console_rx_isr);
-  mach_irq_enable(platform_uart_irq);
-  console_irq_enable();
-  trap_irqs_enable();
+  moos::trap_irq_register(moos::platform_uart_irq, moos::console_rx_isr);
+  moos::hal::irq_enable(moos::platform_uart_irq);
+  moos::console_irq_enable();
+  moos::trap_irqs_enable();
 
-  sched_init();
-  task_create("shell", shell_task, NULL);
+  moos::sched_init();
+  moos::task_create("shell", shell_task, NULL);
 
   // FIXME: Don't do this by default. This should be a config option and
   // flexible. Ideally I even want this to be configureable via something
   // akin of the linux kernel command line (which I think uses the DTB /chosen
   // bootargs node).
-  task_create("shell2", vserial_task, NULL);
+  moos::task_create("shell2", vserial_task, NULL);
 
-  sched_run(); /* never returns */
+  moos::sched_run(); /* never returns */
 }
