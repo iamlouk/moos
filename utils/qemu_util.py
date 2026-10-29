@@ -1,26 +1,14 @@
 #!/usr/bin/env python3
 """Shared helpers for the QEMU test runners in utils/."""
 
-import json
 import os
 import subprocess
 import sys
 import threading
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TESTENV = os.path.join(ROOT, "build", "testenv.json")
-
-
-def load_env(arch):
-    if not os.path.exists(TESTENV):
-        sys.exit(f"no testenv ({TESTENV}); run make test")
-    with open(TESTENV) as f:
-        for line in f:
-            e = json.loads(line)
-            if e["arch"] == arch:
-                return e
-    sys.exit(f"no testenv entry for '{arch}' (run make test)")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dhallconf import load_env  # noqa: E402,F401  (dhall-first, no testenv.json)
 
 
 def parse_args(argv):

@@ -68,6 +68,7 @@ Agents may tick off TODO items in this file but not edit text.
   - [ ] Simple basic optimizations (target-independent table-driven),
         e.g. selection of the "with immediate" variants of instrs. if the WASM has a instr. that pushes a constant
         followed by a arith instr. (assoziativity aware).
+  - [ ] Use the allowed C++ features and moosk C++ lib stuff to make code simpler and shorter.
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
 - [ ] Testsuite improvements
@@ -100,6 +101,7 @@ Features still to be planned out in more detail and implemented:
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.
+  - [ ] Tasks get/inherit env. variables.
   - [ ] A basic super simple capability system
   - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
 - [ ] More WASI, more syscalls.

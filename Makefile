@@ -5,7 +5,8 @@
 #   make CONFIG=aarch64-qemu run    single-target focus
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
-TARGETS ?= rv64-qemu aarch64-qemu x86_64-qemu
+# targets = every configs/<name>.dhall except base/schema
+TARGETS ?= $(filter-out base schema,$(basename $(notdir $(wildcard configs/*.dhall))))
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -13,7 +14,15 @@ TARGETS := $(CONFIG)
 endif
 
 BUILD := $(CURDIR)/build/$(CONFIG)
-include configs/$(CONFIG).mk
+.DEFAULT_GOAL := all
+
+# per-target make vars are generated from configs/$(CONFIG).dhall
+# (make re-execs after rebuilding an included makefile)
+-include $(BUILD)/config.mk
+$(BUILD)/config.mk: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall \
+                    utils/config_gen.py utils/dhallconf.py
+	@mkdir -p $(BUILD)
+	python3 utils/config_gen.py $(CONFIG)
 
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
@@ -114,19 +123,10 @@ size disasm headers symbols: build
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
 # ---- test harness ----
-# testenv: one JSON line per target (read by test/lit.cfg.py + utils/ runners)
-build/testenv.json: $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS))
-	@mkdir -p $(dir $@)
-	@: > $@
-	@for t in $(TARGETS); do \
-		$(MAKE) -s CONFIG=$$t envline >> $@; \
-	done
-
-envline:
-	@python3 utils/testenv.py '$(ARCH)' '$(QEMU)' '$(QEMUFLAGS)' '$(BUILD)/moos.dtb'
+# lit.cfg.py + utils/ runners load configs/*.dhall directly (utils/dhallconf.py)
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
-test: wasm-tool build/testenv.json user
+test: wasm-tool $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
 	$(LLVM_BUILD)/bin/llvm-lit -v test/
 
 analyze:
