@@ -7,7 +7,6 @@
 
 #include "console.h"
 #include "hal.h"
-#include "mach.h"
 #include "moosk/moosk.h"
 #include "moosk/alloc.h"
 #include "printk.h"

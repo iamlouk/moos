@@ -1,0 +1,86 @@
+/* HAL — common interface. One header for all architectures: shared
+ * primitives (MMIO) plus the arch-implemented kernel interface (aspace,
+ * irqs, timer, poweroff). Arch-specific inline asm lives in
+ * arch/$(ARCH)/hal_arch.h, included at the bottom; kernel code should
+ * include only this header, never arch headers directly. */
+#ifndef HAL_H
+#define HAL_H
+
+#include <stdint.h>
+
+#include "dtb.h"
+#include "moosk/attrs.h"
+
+struct trapframe;
+
+namespace moos {
+namespace hal {
+
+/* ---- MMIO (shared by all targets) ---- */
+static inline uint8_t hal_read8(uintptr_t a) { return *(volatile uint8_t *)a; }
+static inline uint16_t hal_read16(uintptr_t a) {
+  return *(volatile uint16_t *)a;
+}
+static inline uint32_t hal_read32(uintptr_t a) {
+  return *(volatile uint32_t *)a;
+}
+static inline uint64_t hal_read64(uintptr_t a) {
+  return *(volatile uint64_t *)a;
+}
+
+static inline void hal_write8(uintptr_t a, uint8_t v) {
+  *(volatile uint8_t *)a = v;
+}
+static inline void hal_write16(uintptr_t a, uint16_t v) {
+  *(volatile uint16_t *)a = v;
+}
+static inline void hal_write32(uintptr_t a, uint32_t v) {
+  *(volatile uint32_t *)a = v;
+}
+static inline void hal_write64(uintptr_t a, uint64_t v) {
+  *(volatile uint64_t *)a = v;
+}
+
+/* ---- arch page geometry (the only place the size is defined) ---- */
+inline constexpr unsigned long page_shift = 12;
+inline constexpr unsigned long page_size = 1UL << page_shift;
+inline constexpr unsigned long page_mask = page_size - 1;
+
+/* ---- arch-implemented kernel interface ---- */
+extern "C" {
+
+void init(void);
+void mmu_init(uintptr_t ram_base, unsigned long ram_size);
+
+/* per-task user address spaces (kernel 1:1 map always shared) */
+void *aspace_create(void) MOOSK_MALLOC;
+int aspace_map(void *as, uintptr_t va, uintptr_t pa,
+               unsigned prot); /* 4 KiB, prot per kernel/mm.h */
+void aspace_switch(void *as);    /* NULL = kernel root */
+uintptr_t aspace_root(void *as); /* root table ptr for task_switch */
+void aspace_destroy(void *as) MOOSK_TAKES(1);
+void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
+                  unsigned long a0, unsigned long a1);
+void user_ret(struct trapframe *tf) __attribute__((noreturn));
+
+void irqs_enable(void);
+void irq_enable(uint32_t irq);
+uint32_t irq_claim(void);
+void irq_complete(uint32_t irq);
+uint32_t irq_parse(const struct dtb_prop *p);
+uint64_t timer_now(void);
+uint32_t timer_freq(void);
+void timer_arm(uint64_t delta); /* schedule a timer irq */
+void timer_irq_enable(void);    /* unmask timer irqs */
+void poweroff(void);
+
+} /* extern "C" */
+
+} /* namespace hal */
+} /* namespace moos */
+
+/* arch-specific inline primitives: hal_irq_disable/enable/save/restore,
+ * hal_idle, hal_fence_i/io, arch register access (same moos::hal ns) */
+#include "hal_arch.h"
+
+#endif /* HAL_H */

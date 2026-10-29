@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "console.h"
-#include "mach.h"
+#include "hal.h"
 #include "mm.h"
 #include "moosk/alloc.h"
 #include "moosk/syscall.h"

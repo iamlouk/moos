@@ -1,7 +1,7 @@
 #include <stdint.h>
 
-#include "hal.h"
-#include "mach.h"
+#include "hal_arch.h"
+#include "../../hal.h"
 #include "printk.h"
 #include "sched.h"
 #include "syscall.h"

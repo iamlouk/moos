@@ -10,7 +10,6 @@
 #include "sched.h"
 #include "shell.h"
 
-#include "mach.h"
 namespace moos {
 #define PAGE hal::page_size
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */

@@ -1,36 +1,17 @@
-/* HAL — x86_64. MMIO + port I/O + CPU primitives. */
-#ifndef HAL_H
-#define HAL_H
-namespace moos {
-namespace hal {
+/* HAL — x86_64 arch primitives (included from kernel/hal.h). */
+#ifndef HAL_ARCH_H
+#define HAL_ARCH_H
 
 #include <stdint.h>
 
-/* ---- MMIO (identity-mapped RAM/MMIO regions) ---- */
-static inline uint8_t hal_read8(uintptr_t a) { return *(volatile uint8_t *)a; }
-static inline uint16_t hal_read16(uintptr_t a) {
-  return *(volatile uint16_t *)a;
-}
-static inline uint32_t hal_read32(uintptr_t a) {
-  return *(volatile uint32_t *)a;
-}
-static inline uint64_t hal_read64(uintptr_t a) {
-  return *(volatile uint64_t *)a;
-}
+namespace moos {
+namespace hal {
 
-static inline void hal_write8(uintptr_t a, uint8_t v) {
-  *(volatile uint8_t *)a = v;
-}
-static inline void hal_write16(uintptr_t a, uint16_t v) {
-  *(volatile uint16_t *)a = v;
-}
-static inline void hal_write32(uintptr_t a, uint32_t v) {
-  *(volatile uint32_t *)a = v;
-}
-static inline void hal_write64(uintptr_t a, uint64_t v) {
-  *(volatile uint64_t *)a = v;
-}
-
+/* interrupt vectors (the handler table is keyed by these) */
+inline constexpr unsigned vec_timer = 0x20;   /* LAPIC timer (TSC-deadline) */
+inline constexpr unsigned vec_ext = 0x30;     /* + gsi: IOAPIC lines 0..23 */
+inline constexpr unsigned vec_syscall = 0x80; /* int $0x80 from user (IDT dpl 3) */
+inline constexpr unsigned vec_msi = 0x81;     /* MSI-X vectors for virtio-pci */
 /* ---- port I/O ---- */
 static inline uint8_t hal_in8(uint16_t port) {
   uint8_t v;
@@ -105,4 +86,4 @@ static inline void hal_fence_io(void) {
 
 } /* namespace hal */
 } /* namespace moos */
-#endif /* HAL_H */
+#endif /* HAL_ARCH_H */

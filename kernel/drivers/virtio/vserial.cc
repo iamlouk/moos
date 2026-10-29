@@ -7,7 +7,6 @@
 #include "console.h"
 #include "drivers/virtio/virtio.h"
 #include "hal.h"
-#include "mach.h"
 #include "printk.h"
 #include "sched.h"
 #include "trap.h"

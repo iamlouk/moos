@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mach.h"
+#include "hal.h"
 #include "printk.h"
 #include "shell.h"
 #include "trap.h"

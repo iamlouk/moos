@@ -1,35 +1,16 @@
-/* HAL — AArch64 (EL1). MMIO access + system register primitives. */
-#ifndef HAL_H
-#define HAL_H
-namespace moos {
-namespace hal {
+/* HAL — AArch64 (EL1) arch primitives (included from kernel/hal.h). */
+#ifndef HAL_ARCH_H
+#define HAL_ARCH_H
+
+/* valid kernel-sp range for the trap-entry guard (set by mmu_init);
+ * asm-visible, do not rename without updating trap_entry.S. */
+extern uintptr_t kva_lo;
+extern uintptr_t kva_hi;
 
 #include <stdint.h>
 
-/* ---- MMIO ---- */
-static inline uint8_t hal_read8(uintptr_t a) { return *(volatile uint8_t *)a; }
-static inline uint16_t hal_read16(uintptr_t a) {
-  return *(volatile uint16_t *)a;
-}
-static inline uint32_t hal_read32(uintptr_t a) {
-  return *(volatile uint32_t *)a;
-}
-static inline uint64_t hal_read64(uintptr_t a) {
-  return *(volatile uint64_t *)a;
-}
-
-static inline void hal_write8(uintptr_t a, uint8_t v) {
-  *(volatile uint8_t *)a = v;
-}
-static inline void hal_write16(uintptr_t a, uint16_t v) {
-  *(volatile uint16_t *)a = v;
-}
-static inline void hal_write32(uintptr_t a, uint32_t v) {
-  *(volatile uint32_t *)a = v;
-}
-static inline void hal_write64(uintptr_t a, uint64_t v) {
-  *(volatile uint64_t *)a = v;
-}
+namespace moos {
+namespace hal {
 
 /* ---- system registers ---- */
 #define hal_sysreg_read(name)                                                  \
@@ -75,4 +56,4 @@ static inline void hal_fence_io(void) {
 
 } /* namespace hal */
 } /* namespace moos */
-#endif /* HAL_H */
+#endif /* HAL_ARCH_H */

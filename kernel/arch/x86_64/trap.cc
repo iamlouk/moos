@@ -3,8 +3,8 @@
  * faults kill the task, kernel faults are kernel bugs). */
 #include <stdint.h>
 
-#include "hal.h"
-#include "mach.h"
+#include "hal_arch.h"
+#include "../../hal.h"
 #include "moosk/moosk.h"
 #include "printk.h"
 #include "sched.h"

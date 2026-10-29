@@ -1,8 +1,8 @@
 #include <stdint.h>
 
 #include "dtb.h"
-#include "hal.h"
-#include "mach.h"
+#include "hal_arch.h"
+#include "../../hal.h"
 #include "mm.h"
 #include "moosk/alloc.h"
 #include "printk.h"

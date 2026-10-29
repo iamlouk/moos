@@ -6,7 +6,7 @@
 #include "dtb.h"
 #include "earlycon.h"
 #include "fs/9p/9p.h"
-#include "mach.h"
+#include "hal.h"
 #include "mm.h"
 #include "platform.h"
 #include "printk.h"

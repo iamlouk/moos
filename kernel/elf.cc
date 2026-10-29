@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "elf.h"
-#include "mach.h"
+#include "hal.h"
 #include "mm.h"
 #include "moosk/moosk.h"
 #include "printk.h"

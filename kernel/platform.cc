@@ -6,7 +6,7 @@
 #endif
 #include "drivers/uart/pl011/pl011.h"
 #include "drivers/virtio/virtio.h"
-#include "mach.h"
+#include "hal.h"
 #include "platform.h"
 #include "printk.h"
 #include "shell.h"

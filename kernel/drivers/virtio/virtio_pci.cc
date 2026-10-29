@@ -5,7 +5,6 @@
 
 #include "drivers/virtio/virtio.h"
 #include "hal.h"
-#include "mach.h"
 #include "mm.h"
 #include "moosk/alloc.h"
 #include "moosk/moosk.h"
