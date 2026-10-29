@@ -28,7 +28,7 @@ let base : Schema = {
     p9 = True,
   },
   sched = {
-    tick_hz = 100,
+    tick_hz = "100",
   },
   extra = [] : List { key : Text, value : Text },
 }

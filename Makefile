@@ -6,7 +6,7 @@
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
 # targets = every configs/<name>.dhall except base/schema
-TARGETS ?= $(filter-out base schema mk,$(basename $(notdir $(wildcard configs/*.dhall))))
+TARGETS ?= $(filter-out base schema mk def,$(basename $(notdir $(wildcard configs/*.dhall))))
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -23,11 +23,10 @@ include configs/$(CONFIG).mk
 configs/%.mk: configs/%.dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
 	printf './configs/mk.dhall ./configs/$*.dhall\n' | dhall text > $@
 
-# generated kernel header from the same dhall config (python codegen)
-$(BUILD)/config.hh: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall \
-                    utils/config_gen.py utils/dhallconf.py
+# generated kernel config macros from the same dhall config (`dhall text`)
+$(BUILD)/config.def: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall
 	@mkdir -p $(BUILD)
-	python3 utils/config_gen.py $(CONFIG)
+	printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
 
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \

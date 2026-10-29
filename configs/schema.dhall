@@ -32,7 +32,7 @@ in
     p9 : Bool,
   },
   sched : {
-    tick_hz : Natural,
+    tick_hz : Text,
   },
   extra : List KeyValue,
 }

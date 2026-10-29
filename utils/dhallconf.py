@@ -15,7 +15,7 @@ import dhall
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIGS = os.path.join(ROOT, "configs")
 
-NON_TARGETS = {"base", "schema", "mk"}
+NON_TARGETS = {"base", "schema", "mk", "def"}
 
 
 def target_names():
