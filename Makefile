@@ -6,7 +6,7 @@
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
 # targets = every configs/<name>.dhall except base/schema
-TARGETS ?= $(filter-out base schema,$(basename $(notdir $(wildcard configs/*.dhall))))
+TARGETS ?= $(filter-out base schema mk,$(basename $(notdir $(wildcard configs/*.dhall))))
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -16,10 +16,15 @@ endif
 BUILD := $(CURDIR)/build/$(CONFIG)
 .DEFAULT_GOAL := all
 
-# per-target make vars are generated from configs/$(CONFIG).dhall
-# (make re-execs after rebuilding an included makefile)
--include $(BUILD)/config.mk
-$(BUILD)/config.mk: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall \
+# per-target make vars: configs/$(CONFIG).mk is GENERATED from the dhall
+# config by `dhall text` (see configs/mk.dhall; make re-execs after
+# rebuilding an included makefile)
+include configs/$(CONFIG).mk
+configs/%.mk: configs/%.dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
+	printf './configs/mk.dhall ./configs/$*.dhall\n' | dhall text > $@
+
+# generated kernel header from the same dhall config (python codegen)
+$(BUILD)/config.hh: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall \
                     utils/config_gen.py utils/dhallconf.py
 	@mkdir -p $(BUILD)
 	python3 utils/config_gen.py $(CONFIG)
