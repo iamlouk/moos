@@ -5,6 +5,7 @@
 #include "hal.h"
 #include "ns16550a.h"
 #include "sched.h"
+using namespace moos::hal;
 
 enum {
   RBR = 0,

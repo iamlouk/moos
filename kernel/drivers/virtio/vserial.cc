@@ -13,6 +13,7 @@
 #include "trap.h"
 #include "util.h"
 #include "vserial.h"
+using namespace moos::hal;
 
 #define VS_BUFSZ 512
 #define RXRING 1024

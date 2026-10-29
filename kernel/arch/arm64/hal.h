@@ -1,6 +1,8 @@
 /* HAL — AArch64 (EL1). MMIO access + system register primitives. */
 #ifndef HAL_H
 #define HAL_H
+namespace moos {
+namespace hal {
 
 #include <stdint.h>
 
@@ -70,4 +72,7 @@ static inline void hal_fence_io(void) {
   __asm__ volatile("dsb sy" ::: "memory");
 }
 
+
+} /* namespace hal */
+} /* namespace moos */
 #endif /* HAL_H */

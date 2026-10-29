@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "shell.h"
 #include "util.h"
+using namespace moos::hal;
 
 #ifndef MOOSK_DEBUG
 #define MOOSK_DEBUG 0

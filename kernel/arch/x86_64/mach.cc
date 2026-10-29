@@ -70,6 +70,9 @@ struct x86_gdt {
 
 struct x86_tss tss __attribute__((aligned(8))); /* asm-visible: RSP0 @ +4 */
 
+namespace moos {
+namespace hal {
+
 static struct x86_gdt gdt = {
     .null = 0,
     .code32 = 0x00CF9A000000FFFFUL,
@@ -384,3 +387,6 @@ void mach_poweroff(void) {
   for (;;)
     hal_idle();
 }
+
+} /* namespace hal */
+} /* namespace moos */

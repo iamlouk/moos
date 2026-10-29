@@ -11,6 +11,7 @@
 
 #include "hal.h"
 #include "ns16550a_pio.h"
+using namespace moos::hal;
 
 enum {
   RBR = 0,

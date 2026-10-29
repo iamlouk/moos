@@ -7,6 +7,7 @@
 #include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
+using namespace moos::hal;
 
 #define EC_SVC64 0x15 /* SVC instruction execution, AArch64 state */
 

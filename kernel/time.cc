@@ -2,6 +2,7 @@
 
 #include "mach.h"
 #include "time.h"
+using namespace moos::hal;
 
 static uint64_t boot_ticks;
 

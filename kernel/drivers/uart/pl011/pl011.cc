@@ -5,6 +5,7 @@
 #include "hal.h"
 #include "pl011.h"
 #include "sched.h"
+using namespace moos::hal;
 
 enum {
   DR = 0x00,

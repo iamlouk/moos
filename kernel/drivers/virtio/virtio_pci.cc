@@ -12,6 +12,7 @@
 #include "moosk/string.h"
 #include "printk.h"
 #include "shell.h"
+using namespace moos::hal;
 
 #if defined(__x86_64__)
 

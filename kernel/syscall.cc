@@ -15,6 +15,7 @@
 #include "time.h"
 #include "util.h"
 #include "vfs.h"
+using namespace moos::hal;
 
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
  * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */

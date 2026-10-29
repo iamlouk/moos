@@ -11,6 +11,7 @@
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
+using namespace moos::hal;
 
 #define VIRTIO_MMIO_MAGIC 0x74726976u
 #define VIRTIO_MMIO_VER_MODERN 2

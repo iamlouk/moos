@@ -11,6 +11,7 @@
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
+using namespace moos::hal;
 
 /* Built-in defaults for QEMU virt machines, used when dtb is
    missing/incomplete. */

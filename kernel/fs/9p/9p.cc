@@ -20,6 +20,7 @@
 #include "shell.h"
 #include "util.h"
 #include "vfs.h"
+using namespace moos::hal;
 
 /* requested msize; the server may lower it (QEMU local caps at 500K,
  * and warns "degraded performance" when the client asks for <= 8K) */

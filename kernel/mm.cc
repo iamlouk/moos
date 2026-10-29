@@ -11,6 +11,7 @@
 #include "shell.h"
 
 #include "mach.h"
+using namespace moos::hal;
 #define PAGE MACH_PAGE_SIZE
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
 

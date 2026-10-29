@@ -20,6 +20,9 @@ static uintptr_t gicr_base = 0x080a0000;
 uintptr_t mach_kva_lo;
 uintptr_t mach_kva_hi;
 
+namespace moos {
+namespace hal {
+
 /* ---- stage-1 MMU: 4 KiB granule, 48-bit VA, 1:1 ---- */
 #define MMU_ATTR_DEVICE 0x04UL /* MAIR attr0: device-nGnRE */
 #define MMU_ATTR_NORMAL 0xFFUL /* MAIR attr1: normal WBWA */
@@ -421,3 +424,6 @@ void mach_poweroff(void) {
   for (;;)
     hal_idle();
 }
+
+} /* namespace hal */
+} /* namespace moos */

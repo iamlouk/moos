@@ -11,6 +11,7 @@
 #include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
+using namespace moos::hal;
 
 extern char trap_all[], trap_all_end[], panic_stack_top[];
 

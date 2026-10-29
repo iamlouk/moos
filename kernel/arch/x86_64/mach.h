@@ -12,7 +12,11 @@
 #include "dtb.h"
 #include "moosk/attrs.h"
 
+struct trapframe;
+
 #ifdef __cplusplus
+namespace moos {
+namespace hal {
 extern "C" {
 #endif
 
@@ -26,7 +30,6 @@ void mach_init(void);
 void mach_mmu_init(uintptr_t ram_base, unsigned long ram_size);
 
 /* per-task user address spaces (kernel 1:1 map always shared) */
-struct trapframe;
 void *mach_aspace_create(void) MOOSK_MALLOC;
 int mach_aspace_map(void *as, uintptr_t va, uintptr_t pa,
                     unsigned prot);   /* 4 KiB, prot per kernel/mm.h */
@@ -49,7 +52,9 @@ void mach_timer_irq_enable(void);       /* unmask timer irqs */
 void mach_poweroff(void);
 
 #ifdef __cplusplus
-}
+} /* extern "C" */
+} /* namespace hal */
+} /* namespace moos */
 #endif
 
 #endif /* MACH_H */

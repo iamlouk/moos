@@ -1,6 +1,8 @@
 /* HAL — x86_64. MMIO + port I/O + CPU primitives. */
 #ifndef HAL_H
 #define HAL_H
+namespace moos {
+namespace hal {
 
 #include <stdint.h>
 
@@ -100,4 +102,7 @@ static inline void hal_fence_io(void) {
   __asm__ volatile("mfence" ::: "memory");
 }
 
+
+} /* namespace hal */
+} /* namespace moos */
 #endif /* HAL_H */

@@ -6,6 +6,7 @@
 #include "shell.h"
 #include "trap.h"
 #include "trapframe.h"
+using namespace moos::hal;
 
 #define MAX_IRQ 256 /* x86 keys handlers by IDT vector */
 

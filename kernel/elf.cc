@@ -14,6 +14,7 @@
 #include "syscall.h"
 #include "util.h"
 #include "vfs.h"
+using namespace moos::hal;
 
 #if defined(__riscv)
 #define ELF_MACHINE 243 /* EM_RISCV */

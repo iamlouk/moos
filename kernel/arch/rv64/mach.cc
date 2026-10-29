@@ -9,6 +9,9 @@
 #include "trapframe.h"
 #include "util.h"
 
+namespace moos {
+namespace hal {
+
 /* QEMU riscv64 virt defaults, overridden by dtb when present */
 static uintptr_t plic_base = 0x0c000000;
 static uint32_t timebase_hz = 10000000;
@@ -266,3 +269,6 @@ void mach_poweroff(void) {
   for (;;)
     hal_idle();
 }
+
+} /* namespace hal */
+} /* namespace moos */

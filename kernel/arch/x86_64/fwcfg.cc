@@ -10,6 +10,7 @@
 #include "fwcfg.h"
 #include "hal.h"
 #include "moosk/string.h"
+using namespace moos::hal;
 
 #define FWCFG_PORT_SEL 0x510
 #define FWCFG_PORT_DATA 0x511

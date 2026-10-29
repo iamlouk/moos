@@ -14,6 +14,7 @@
 #include "shell.h"
 #include "time.h"
 #include "trap.h"
+using namespace moos::hal;
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(void *arg) {

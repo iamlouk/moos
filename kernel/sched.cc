@@ -17,6 +17,7 @@
 #include "trapframe.h"
 #include "util.h"
 #include "vfs.h"
+using namespace moos::hal;
 
 #define STACK_K 16
 #define STACK_SIZE (STACK_K * 1024)

@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "hal.h"
+using namespace moos::hal;
 
 #define NCONSOLES 2
 

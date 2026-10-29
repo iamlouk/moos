@@ -14,6 +14,7 @@
 #include "shell.h"
 #include "trap.h"
 #include "util.h"
+using namespace moos::hal;
 
 static struct waitq vq_wq; /* tasks waiting for queue completion */
 

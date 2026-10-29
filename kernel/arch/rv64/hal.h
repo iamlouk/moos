@@ -1,6 +1,8 @@
 /* HAL — RV64G only. MMIO access + CPU/CSR primitives. */
 #ifndef HAL_H
 #define HAL_H
+namespace moos {
+namespace hal {
 
 #include <stdint.h>
 
@@ -82,4 +84,7 @@ static inline void hal_fence_io(void) {
   __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
+
+} /* namespace hal */
+} /* namespace moos */
 #endif /* HAL_H */
