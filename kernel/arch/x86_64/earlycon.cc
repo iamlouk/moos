@@ -4,4 +4,7 @@
  * property is simply never matched on this arch. */
 #include "earlycon.h"
 
-extern "C" void arch_earlycon_puts(const char *s) { (void)s; }
+extern "C" namespace moos {
+void arch_earlycon_puts(const char *s) { (void)s; }
+
+} /* namespace moos */

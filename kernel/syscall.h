@@ -5,6 +5,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+namespace moos {
 
 /* arch trap dispatch calls this; returns the syscall return value */
 long sys_call(long nr, long a0, long a1, long a2, long a3);
@@ -23,5 +25,8 @@ const char *task_cwd(void);
 /* user VA layout constants for the loader */
 uintptr_t task_ustack_top(void);
 size_t task_ustack_pages(void);
+
+} /* namespace moos */
+#endif
 
 #endif /* SYSCALL_H */

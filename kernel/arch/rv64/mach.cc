@@ -8,6 +8,8 @@
 #include "printk.h"
 #include "trapframe.h"
 #include "util.h"
+using namespace moos;
+using namespace moos::hal;
 
 namespace moos {
 namespace hal {

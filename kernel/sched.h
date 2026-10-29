@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #include "moosk/attrs.h"
+#ifdef __cplusplus
+namespace moos {
 
 struct task;
 struct console; /* fwd: console.h includes us */
@@ -54,5 +56,8 @@ void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */
 void sched_set_ctx(void *ctx);
 const char *sched_init_cwd(void); /* cwd this task was spawned with */
+
+} /* namespace moos */
+#endif
 
 #endif /* SCHED_H */

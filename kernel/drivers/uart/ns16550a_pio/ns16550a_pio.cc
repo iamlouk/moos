@@ -11,7 +11,9 @@
 
 #include "hal.h"
 #include "ns16550a_pio.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace ns16550a_pio {
 
 enum {
   RBR = 0,
@@ -119,4 +121,7 @@ const struct uart_ops ns16550a_pio_uart_ops = {
     .rx_pending = rx_pending,
 };
 
+} /* namespace ns16550a_pio */
+} /* namespace hal */
+} /* namespace moos */
 #endif /* __x86_64__ */

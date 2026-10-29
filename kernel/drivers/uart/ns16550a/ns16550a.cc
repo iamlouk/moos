@@ -5,7 +5,9 @@
 #include "hal.h"
 #include "ns16550a.h"
 #include "sched.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace ns16550a {
 
 enum {
   RBR = 0,
@@ -111,3 +113,6 @@ const struct uart_ops ns16550a_uart_ops = {
     .getc_nb = getc_nb,
     .rx_pending = rx_pending,
 };
+} /* namespace ns16550a */
+} /* namespace hal */
+} /* namespace moos */

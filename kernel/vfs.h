@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #include "moosk/attrs.h"
+#ifdef __cplusplus
+namespace moos {
 
 #define VFS_NOFILE 8
 #define VFS_PATH 256
@@ -70,5 +72,8 @@ int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1);
 /* join base (cwd) and name into out; absolute name wins; 0 on success */
 int vfs_path_join(char *out, size_t cap, const char *base, const char *name)
     MOOSK_NONNULL(1, 3, 4);
+
+} /* namespace moos */
+#endif
 
 #endif /* VFS_H */

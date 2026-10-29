@@ -7,6 +7,7 @@
 #include "syscall.h"
 #include "time.h"
 #include "util.h"
+namespace moos {
 
 /* shell printf: formatted output to this shell's console channel */
 static void con_emit(void *oarg, char c) { con_putc((struct console *)oarg, c); }
@@ -36,8 +37,8 @@ void sh_printf(const char *fmt, ...) {
 
 /* linker-provided symbol table bounds
  * NOLINTBEGIN(bugprone-reserved-identifier) */
-extern const struct shell_cmd __shell_cmds_start[];
-extern const struct shell_cmd __shell_cmds_end[];
+extern "C" const struct shell_cmd __shell_cmds_start[];
+extern "C" const struct shell_cmd __shell_cmds_end[];
 /* NOLINTEND(bugprone-reserved-identifier) */
 
 static int cmd_hello(int argc, char **argv) {
@@ -156,3 +157,4 @@ void shell_run(struct console *con) {
       con_printf(con, "%s: rc=%d\n", found->name, rc);
   }
 }
+} /* namespace moos */

@@ -12,7 +12,9 @@
 #include "moosk/string.h"
 #include "printk.h"
 #include "shell.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace virtio {
 
 #if defined(__x86_64__)
 
@@ -333,3 +335,6 @@ void virtio_pci_dump(void) {}
 unsigned virtio_pci_count(void) { return 0; }
 
 #endif
+} /* namespace virtio */
+} /* namespace hal */
+} /* namespace moos */

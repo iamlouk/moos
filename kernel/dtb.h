@@ -4,6 +4,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+namespace moos {
 
 struct dtb_prop {
   const char *name;
@@ -33,5 +35,8 @@ void dtb_for_each_compatible(const struct dtb_node *root, const char *compat,
                              void *arg);
 uint32_t dtb_prop_u32(const struct dtb_prop *p, unsigned idx);
 uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx);
+
+} /* namespace moos */
+#endif
 
 #endif /* DTB_H */

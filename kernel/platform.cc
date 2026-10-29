@@ -11,6 +11,13 @@
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
+using namespace moos::hal::ns16550a;
+#if defined(__x86_64__)
+using namespace moos::hal::ns16550a_pio;
+#endif
+using namespace moos::hal::pl011;
+using namespace moos::hal::virtio;
+namespace moos {
 using namespace moos::hal;
 
 /* Built-in defaults for QEMU virt machines, used when dtb is
@@ -118,3 +125,4 @@ static int cmd_bye(int argc, char **argv) {
   return 0;
 }
 SHELL_CMD("bye", "power off moosk", cmd_bye);
+} /* namespace moos */

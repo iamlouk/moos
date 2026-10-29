@@ -3,6 +3,7 @@
 #include "dtb.h"
 #include "earlycon.h"
 #include "util.h"
+namespace moos {
 
 /* arch backend, arch/$(ARCH)/earlycon.c */
 void arch_earlycon_puts(const char *s);
@@ -32,3 +33,4 @@ void earlycon_puts(const char *s) {
   if (enabled)
     arch_earlycon_puts(s);
 }
+} /* namespace moos */

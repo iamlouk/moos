@@ -10,8 +10,7 @@
 #include "sched.h"
 
 #ifdef __cplusplus
-extern "C" {
-#endif
+namespace moos {
 
 /* Driver vtable, one instance per console channel. */
 struct uart_ops {
@@ -66,8 +65,7 @@ int console_getc_nb(void);
 void console_irq_enable(void);
 void console_rx_isr(void);
 
-#ifdef __cplusplus
-}
+} /* namespace moos */
 #endif
 
 #endif /* CONSOLE_H */

@@ -3,6 +3,7 @@
 
 #include "console.h"
 #include "hal.h"
+namespace moos {
 using namespace moos::hal;
 
 #define NCONSOLES 2
@@ -117,3 +118,4 @@ void console_irq_enable(void) {
 }
 
 void console_rx_isr(void) { console_rx_isr_con(console_boot()); }
+} /* namespace moos */

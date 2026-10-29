@@ -5,7 +5,13 @@
 #include <stdint.h>
 
 #include "console.h"
+namespace moos {
+namespace hal {
+namespace ns16550a {
 
 extern const struct uart_ops ns16550a_uart_ops;
 
 #endif /* NS16550A_H */
+} /* namespace ns16550a */
+} /* namespace hal */
+} /* namespace moos */

@@ -4,6 +4,7 @@
 #include "dtb.h"
 #include "printk.h"
 #include "util.h"
+namespace moos {
 
 #define FDT_MAGIC 0xd00dfeedu
 #define FDT_BEGIN_NODE 1
@@ -212,3 +213,4 @@ uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx) {
   return ((uint64_t)dtb_prop_u32(p, idx * 2) << 32) |
          dtb_prop_u32(p, idx * 2 + 1);
 }
+} /* namespace moos */

@@ -16,6 +16,8 @@
 #include "printk.h"
 #include "trap.h"
 #include "trapframe.h"
+using namespace moos;
+using namespace moos::hal;
 
 /* ---- selectors (match the stub's bootstrap GDT layout) ---- */
 #define SEL_CODE32 0x08 /* unused in long mode, placeholder */

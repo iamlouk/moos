@@ -11,13 +11,14 @@
 #include "shell.h"
 
 #include "mach.h"
+namespace moos {
 using namespace moos::hal;
 #define PAGE MACH_PAGE_SIZE
 #define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
 
 /* linker-provided symbol
  * NOLINTNEXTLINE(bugprone-reserved-identifier) */
-extern char __stack_top[]; /* end of the kernel image (linker.ld) */
+extern "C" char __stack_top[]; /* end of the kernel image (linker.ld) */
 
 struct pg {
   struct pg *next;
@@ -133,8 +134,9 @@ static void mm_unlock(void) {
 }
 
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
- * TODO: refill/chain arenas when the kernel grows; 4 MiB for now. */
-struct moosk_arena *moosk_arena_provider(void) {
+ * TODO: refill/chain arenas when the kernel grows; 4 MiB for now.
+ * Global scope: declared (C linkage) in moosk/alloc.h. */
+static struct moosk_arena *moosk_arena_provider_impl(void) {
   if (!arena.base) {
     /* two first-malloc tasks must not both carve an arena */
     hal_irq_disable();
@@ -166,7 +168,7 @@ void mm_free(void *p) {
 static int cmd_mem(int argc, char **argv) {
   (void)argc;
   (void)argv;
-  struct moosk_arena *a = moosk_arena_provider(); /* touch: arena exists */
+  struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
   if (a)
     sh_printf("moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
               (unsigned long)a->base);
@@ -177,3 +179,9 @@ static int cmd_mem(int argc, char **argv) {
   return 0;
 }
 SHELL_CMD("mem", "memory stats", cmd_mem);
+} /* namespace moos */
+
+/* C-linkage provider hook, see moosk/alloc.h */
+struct moosk_arena *moosk_arena_provider(void) {
+  return moos::moosk_arena_provider_impl();
+}

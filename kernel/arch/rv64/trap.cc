@@ -7,6 +7,7 @@
 #include "syscall.h"
 #include "trap.h"
 #include "trapframe.h"
+using namespace moos;
 using namespace moos::hal;
 
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's

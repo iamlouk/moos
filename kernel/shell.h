@@ -3,6 +3,8 @@
 #define SHELL_H
 
 #include "console.h"
+#ifdef __cplusplus
+namespace moos {
 
 struct shell_cmd {
   const char *name;
@@ -28,5 +30,8 @@ struct shell_cmd {
 void shell_run(struct console *con);
 /* printf on the current task's interactive console (shell commands) */
 void sh_printf(const char *fmt, ...);
+
+} /* namespace moos */
+#endif
 
 #endif /* SHELL_H */

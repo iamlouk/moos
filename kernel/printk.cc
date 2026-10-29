@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "shell.h"
 #include "util.h"
+namespace moos {
 using namespace moos::hal;
 
 #ifndef MOOSK_DEBUG
@@ -64,3 +65,4 @@ static int cmd_debug(int argc, char **argv) {
   return 0;
 }
 SHELL_CMD("debug", "show or set debug logs (debug [on|off])", cmd_debug);
+} /* namespace moos */

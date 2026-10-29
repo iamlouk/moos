@@ -14,7 +14,9 @@
 #include "shell.h"
 #include "trap.h"
 #include "util.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace virtio {
 
 static struct waitq vq_wq; /* tasks waiting for queue completion */
 
@@ -109,3 +111,6 @@ static int cmd_virtio(int argc, char **argv) {
   return 0;
 }
 SHELL_CMD("virtio", "list virtio devices", cmd_virtio);
+} /* namespace virtio */
+} /* namespace hal */
+} /* namespace moos */

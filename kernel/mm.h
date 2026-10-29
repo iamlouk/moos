@@ -7,6 +7,8 @@
 
 #include "moosk.h"
 #include "moosk/attrs.h"
+#ifdef __cplusplus
+namespace moos {
 
 /* register a physical range the page allocator must never hand out
  * (e.g. the boot dtb); call before mm_page_init */
@@ -46,4 +48,7 @@ static inline int mmu_prot_valid(unsigned prot) {
     return MOOSK_EINVAL; /* no W^X pages */
   return MOOSK_OK;
 }
+} /* namespace moos */
+#endif
+
 #endif /* MM_H */

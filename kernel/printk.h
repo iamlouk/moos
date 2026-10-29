@@ -4,6 +4,8 @@
 
 #include <stdarg.h>
 #include <stdbool.h>
+#ifdef __cplusplus
+namespace moos {
 
 /* format to an emit callback (console channels other than the boot one) */
 typedef void (*printk_emit_fn)(void *oarg, char c);
@@ -24,5 +26,8 @@ extern bool moosk_debug;
     if (moosk_debug)                                                           \
       printk("D: " fmt, ##__VA_ARGS__);                                        \
   } while (0)
+
+} /* namespace moos */
+#endif
 
 #endif /* PRINTK_H */

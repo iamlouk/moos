@@ -20,6 +20,8 @@
 #include "shell.h"
 #include "util.h"
 #include "vfs.h"
+using namespace moos::hal::virtio;
+namespace moos {
 using namespace moos::hal;
 
 /* requested msize; the server may lower it (QEMU local caps at 500K,
@@ -712,3 +714,4 @@ const struct vfs_ops p9_ops = {
 };
 
 SHELL_CMD("cat", "print a file", cmd_cat);
+} /* namespace moos */

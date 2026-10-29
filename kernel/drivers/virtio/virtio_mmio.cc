@@ -11,7 +11,9 @@
 #include "printk.h"
 #include "shell.h"
 #include "util.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace virtio {
 
 #define VIRTIO_MMIO_MAGIC 0x74726976u
 #define VIRTIO_MMIO_VER_MODERN 2
@@ -181,3 +183,6 @@ const struct virtio_trans virtio_mmio_trans = {
     .int_ack = mmio_int_ack,
     .config_read = mmio_config_read,
 };
+} /* namespace virtio */
+} /* namespace hal */
+} /* namespace moos */

@@ -14,6 +14,7 @@
 #include "syscall.h"
 #include "util.h"
 #include "vfs.h"
+namespace moos {
 using namespace moos::hal;
 
 #if defined(__riscv)
@@ -312,3 +313,4 @@ static int cmd_run(int argc, char **argv) {
 }
 SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",
           cmd_run);
+} /* namespace moos */

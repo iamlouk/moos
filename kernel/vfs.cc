@@ -5,6 +5,7 @@
 #include "printk.h"
 #include "util.h"
 #include "vfs.h"
+namespace moos {
 
 #define NMOUNTS 4
 
@@ -119,3 +120,4 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   memcpy(out + n, name, strlen(name) + 1);
   return 0;
 }
+} /* namespace moos */

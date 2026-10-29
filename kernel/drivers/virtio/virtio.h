@@ -3,6 +3,9 @@
 #define VIRTIO_H
 
 #include <stdint.h>
+namespace moos {
+namespace hal {
+namespace virtio {
 
 #define VIRTIO_DEVID_CONSOLE 3
 #define VIRTIO_DEVID_9P 9
@@ -105,3 +108,6 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
             uint32_t resp_cap, uint32_t *resp_len);
 
 #endif /* VIRTIO_H */
+} /* namespace virtio */
+} /* namespace hal */
+} /* namespace moos */

@@ -3,6 +3,7 @@
  * values there across the call. */
 #include <stdint.h>
 
+namespace moos {
 void arch_earlycon_puts(const char *s) {
   while (*s) {
     register unsigned long a0 __asm__("a0") = (unsigned char)*s++;
@@ -14,3 +15,5 @@ void arch_earlycon_puts(const char *s) {
                      : "memory", "a1", "a2", "a3", "a4", "a5");
   }
 }
+
+} /* namespace moos */

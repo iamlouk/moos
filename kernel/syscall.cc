@@ -15,6 +15,7 @@
 #include "time.h"
 #include "util.h"
 #include "vfs.h"
+namespace moos {
 using namespace moos::hal;
 
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
@@ -355,3 +356,4 @@ void task_do_exit(int code) {
 /* loader constants (kernel/elf.c) */
 uintptr_t task_ustack_top(void) { return USTACK_TOP; }
 size_t task_ustack_pages(void) { return USTACK_PAGES; }
+} /* namespace moos */

@@ -5,7 +5,9 @@
 #include "hal.h"
 #include "pl011.h"
 #include "sched.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace pl011 {
 
 enum {
   DR = 0x00,
@@ -109,3 +111,6 @@ const struct uart_ops pl011_uart_ops = {
     .getc_nb = getc_nb,
     .rx_pending = rx_pending,
 };
+} /* namespace pl011 */
+} /* namespace hal */
+} /* namespace moos */

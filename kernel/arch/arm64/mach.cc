@@ -10,6 +10,8 @@
 #include "trap.h"
 #include "trapframe.h"
 #include "util.h"
+using namespace moos;
+using namespace moos::hal;
 
 /* QEMU aarch64 virt defaults (GICv3), overridden by dtb when present */
 static uintptr_t gicd_base = 0x08000000;

@@ -6,6 +6,7 @@
 #include "shell.h"
 #include "trap.h"
 #include "trapframe.h"
+namespace moos {
 using namespace moos::hal;
 
 #define MAX_IRQ 256 /* x86 keys handlers by IDT vector */
@@ -42,3 +43,4 @@ static int cmd_crash(int argc, char **argv) {
   return *p;
 }
 SHELL_CMD("crash", "force a trap (deref NULL)", cmd_crash);
+} /* namespace moos */

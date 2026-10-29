@@ -17,6 +17,7 @@
 #include "trapframe.h"
 #include "util.h"
 #include "vfs.h"
+namespace moos {
 using namespace moos::hal;
 
 #define STACK_K 16
@@ -78,7 +79,7 @@ static void task_trampoline(void);
 /* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
  * it against sscratch so U-mode traps run on the kernel stack; the
  * sret paths and every task_switch re-arm it. */
-void *sched_kstack_top;
+extern "C" { void *sched_kstack_top; } /* asm-visible, switch.S/trap_entry.S */
 static uint64_t ticks;
 static bool started;
 static void *boot_sp;
@@ -484,3 +485,4 @@ static int cmd_sleep(int argc, char **argv) {
   return 0;
 }
 SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)", cmd_sleep);
+} /* namespace moos */

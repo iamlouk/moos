@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "util.h"
+namespace moos {
 
 int u32_parse(const char *s, uint32_t *out) {
   uint32_t v = 0;
@@ -19,3 +20,4 @@ int u32_parse(const char *s, uint32_t *out) {
   *out = v;
   return 0;
 }
+} /* namespace moos */

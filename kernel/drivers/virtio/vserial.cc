@@ -13,7 +13,10 @@
 #include "trap.h"
 #include "util.h"
 #include "vserial.h"
-using namespace moos::hal;
+namespace moos {
+namespace hal {
+namespace virtio_serial {
+using namespace moos::hal::virtio;
 
 #define VS_BUFSZ 512
 #define RXRING 1024
@@ -196,3 +199,6 @@ struct console *vserial_init(void) {
   ready = true;
   return con;
 }
+} /* namespace virtio_serial */
+} /* namespace hal */
+} /* namespace moos */
