@@ -1744,10 +1744,13 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
                       .height = 0,
                       .abs_height = 0,
                       .parity = 0,
-                      .end_arity = nresults,
                       .arity = nresults,
+                      .end_arity = nresults,
+                      .entry_slot = 0,
                       .brs = 0,
-                      .tbrs = 0};
+                      .tbrs = 0,
+                      .if_slot = 0,
+                      .else_patched = 0};
 
   if (w_u32(&lc, &nloc)) {
     cserr(cs, "unexpected end");
@@ -1954,7 +1957,9 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
                                    .end_arity = nr,
                                    .entry_slot = cs->ns,
                                    .brs = 0,
-                                   .tbrs = 0};
+                                   .tbrs = 0,
+                                   .if_slot = 0,
+                                   .else_patched = 0};
       if (cs->live && cs->h > cs->maxh)
         cs->maxh = cs->h;
       break;
@@ -1977,6 +1982,7 @@ static int compile_walk(cstate *cs, const wfunc *f, uint32_t typeidx,
                                    .parity = np,
                                    .arity = nr,
                                    .end_arity = nr,
+                                   .entry_slot = 0,
                                    .brs = 0,
                                    .tbrs = 0,
                                    .if_slot = s,
@@ -3350,12 +3356,16 @@ static wasm_instance *instance_new_common(const wasm_module *m,
                            .ctx = hi->ctxs ? hi->ctxs[i] : NULL,
                            .typeidx = m->func_types[i]};
     in->cbs[i] = (wcallobj){.entry = thunk,
+                            .ns = 0,
                             .typeidx = m->func_types[i],
                             .nparams = ft->nparams,
                             .nresults = ft->nresults,
                             .nlocals_extra = 0,
                             .maxstack = 0,
                             .ops = NULL,
+                            .heights = NULL,
+                            .reach = NULL,
+                            .jit = NULL,
                             .pool = thunk};
   }
 
@@ -3697,7 +3707,7 @@ int wasm_instance_run(wasm_instance *in, const char *func,
 /* ---------------------------------------------------------- dump */
 
 static const char *const wop_names[] = {
-    [WOP_UNREACHABLE] = "unreachable",
+    [(size_t)WOP_UNREACHABLE] = "unreachable",
     [WOP_NOP] = "nop",
     [WOP_BLOCK] = "block",
     [WOP_LOOP] = "loop",

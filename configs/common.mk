@@ -20,3 +20,12 @@ MOOSK_DEBUG ?= 0
 LLVM_BUILD ?= ../llvm-project/build/rel+deb
 LINUX      ?= ../linux
 DTC        ?= $(LINUX)/scripts/dtc/dtc
+
+# shared compile flags (kernel + lib/moosk + user; C++ is the one true
+# language now: C is only kept for the userspace asm/crt0 sources)
+OPT   ?= O2
+WARNFLAGS  := -Wall -Wextra -Werror
+BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
+              -fno-stack-protector
+CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++
+COMMON_CXXFLAGS := -std=c++23 $(BASEFLAGS) $(CXXSTDFLAGS)

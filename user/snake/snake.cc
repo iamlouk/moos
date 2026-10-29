@@ -148,7 +148,7 @@ static void draw(void) {
   moosk_write(1, frame, (size_t)(p - frame));
 }
 
-int main(int argc, char **argv) {
+extern "C" int main(int argc, char **argv) {
   auto_mode = argc > 1 && !strcmp(argv[1], "auto");
   rng_state = auto_mode ? 42 : (uint32_t)moosk_now_ms() | 1;
 

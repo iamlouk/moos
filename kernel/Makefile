@@ -16,20 +16,10 @@ MOOSK_DEBUG  ?= 0
 
 LTO    ?= thin
 
-CFLAGS  := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
-           -flto=$(LTO) \
-           -ffreestanding -fno-builtin -fno-stack-protector \
-           -MMD -MP \
-           -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
-           -Iarch/$(ARCH) -I. -Iinclude -I../wasm
-CXXFLAGS := $(ARCHFLAGS) -std=c++23 -Wall -Wextra -Werror -O2 -g \
-           -flto=$(LTO) \
-           -ffreestanding -fno-builtin -fno-stack-protector \
-           -fno-exceptions -fno-rtti -fno-threadsafe-statics \
-           -nostdinc++ \
-           -MMD -MP \
-           -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
-           -Iarch/$(ARCH) -I. -Iinclude -I../wasm
+COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
+                 -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
+                 -Iarch/$(ARCH) -I. -Iinclude -I../wasm
+CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
 CSRCS := $(wildcard *.cc) \
@@ -134,7 +124,7 @@ clean:
 analyze:
 	@for f in $(CSRCS) $(SHARED); do \
 	  $(CC) --analyze -Xanalyzer -analyzer-output=text \
-	    $(filter-out -flto% -Werror -MMD -MP,$(CFLAGS)) $$f 2>&1 \
+	    $(filter-out -flto% -Werror -MMD -MP,$(CXXFLAGS)) $$f 2>&1 \
 	    | grep -E "warning|error"; true; \
 	done
 	@echo "analyze: done (no output above = clean)"

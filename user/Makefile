@@ -13,12 +13,9 @@ ARCHFLAGS   ?= --target=riscv64-unknown-elf
 LDARCHFLAGS ?= -m elf64lriscv --no-relax
 FIXTURE    ?= ../test/fixture
 
-CFLAGS := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -O2 -g \
-          -ffreestanding -fno-builtin \
-          -I../kernel/include -I../lib/moosk
-CXXFLAGS := $(ARCHFLAGS) -std=c++23 -Wall -Wextra -Werror -O2 -g \
-          -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -nostdinc++ \
-          -I../kernel/include -I../lib/moosk
+COMMON_USER := $(ARCHFLAGS) \
+               -I../kernel/include -I../lib/moosk
+CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_USER)
 
 LIB := $(BUILD)/lib/libmoosk.a
 CRT := $(BUILD)/user/crt0.o

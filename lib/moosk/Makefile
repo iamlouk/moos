@@ -5,12 +5,9 @@ AR     ?= ar
 BUILD  ?= ../build
 ARCHFLAGS ?= --target=riscv64-unknown-elf
 
-CFLAGS := $(ARCHFLAGS) -std=c11 -Wall -Wextra -Werror -Og -g \
-          -I../../kernel/include \
-          -ffreestanding -fno-builtin
-CXXFLAGS := $(ARCHFLAGS) -std=c++23 -Wall -Wextra -Werror -Og -g \
-          -I../../kernel/include \
-          -ffreestanding -fno-builtin -fno-exceptions -fno-rtti -nostdinc++
+COMMON_LIB := $(ARCHFLAGS) -Og \
+              -I../../kernel/include
+CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \
          $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o

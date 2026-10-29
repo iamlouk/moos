@@ -106,7 +106,7 @@ static uint8_t *read_file(const char *path, size_t *len) {
     fclose(f);
     return NULL;
   }
-  buf = malloc((size_t)sz ? (size_t)sz : 1);
+  buf = (uint8_t *)malloc((size_t)sz ? (size_t)sz : 1);
   if (!buf || (sz && fread(buf, 1, (size_t)sz, f) != (size_t)sz)) {
     free(buf);
     fclose(f);
@@ -234,9 +234,9 @@ static void host_imports_new(const wasm_module *m, wasm_host_imports *hi) {
   memset(hi, 0, sizeof(*hi));
   /* spectest host memory: 1 page (spec-interpreter default) */
   hi->mem_min_pages = 1;
-  hi->fns = calloc(nf, sizeof(wasm_hostfn));
-  hi->ctxs = calloc(nf, sizeof(void *));
-  hi->gvals = calloc(ng, sizeof(wasm_val));
+  hi->fns = (wasm_hostfn *)calloc(nf, sizeof(wasm_hostfn));
+  hi->ctxs = (void **)calloc(nf, sizeof(void *));
+  hi->gvals = (wasm_val *)calloc(ng, sizeof(wasm_val));
   for (uint32_t i = 0, g = 0; i < m->nimports; i++) {
     const wimport *im = &m->imports[i];
     if (im->kind != WK_GLOBAL)
@@ -341,7 +341,7 @@ typedef struct {
 
 static void hostfn_link(void *hctx, wctx *t, const wasm_val *pv, uint32_t np,
                         wasm_val *rv, uint32_t nr) {
-  const xlink *l = hctx;
+  const xlink *l = (const xlink *)hctx;
   const inst_ent *src = find_inst(l->id);
   char ebuf[128];
   int r;
@@ -373,7 +373,7 @@ static int tool_functype_eq(const wfunctype *a, const wfunctype *b) {
 }
 
 static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi) {
-  wasi_backend *be = malloc(sizeof(*be));
+  wasi_backend *be = (wasi_backend *)malloc(sizeof(*be));
   *be = posix_be(); /* quiet: args/env empty */
   wasi_p1_install(m, hi, be);
   for (uint32_t k = 0, i = 0; i < m->nimports; i++) {
@@ -390,7 +390,7 @@ static void fill_host_imports(const wasm_module *m, wasm_host_imports *hi) {
       if (e && e->kind == WK_FUNC &&
           tool_functype_eq(&m->types[im->typeidx],
                            &src->mod->types[src->mod->func_types[e->idx]])) {
-        xlink *l = calloc(1, sizeof(*l));
+        xlink *l = (xlink *)calloc(1, sizeof(*l));
         snprintf(l->id, sizeof(l->id), "%s", regs[ri].id);
         l->e = e;
         hi->fns[k] = hostfn_link;
@@ -413,7 +413,7 @@ static char dummy_ref;
 
 static int parse_val(const char *type, const char *vs, wasm_val *out) {
   if (strcmp(type, "i32") == 0) {
-    *out = (wasm_val){.type = WT_I32, .u.i32 = (int32_t)strtoll(vs, NULL, 10)};
+    *out = (wasm_val){.type = WT_I32, .u.i32 = (uint32_t)(int32_t)strtoll(vs, NULL, 10)};
     return 0;
   }
   if (strcmp(type, "i64") == 0) {

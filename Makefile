@@ -20,6 +20,7 @@ KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$
               READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
               ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
               LDARCHFLAGS='$(LDARCHFLAGS)' MOOSK_DEBUG='$(MOOSK_DEBUG)' \
+              COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)' \
               BUILD='$(BUILD)'
 
 all: $(addprefix all-,$(TARGETS))
@@ -34,11 +35,13 @@ user-%:
 	$(MAKE) CONFIG=$* user-build
 
 user-build:
-	$(MAKE) -C lib/moosk CC='$(CC)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
-	  BUILD='$(BUILD)'
-	$(MAKE) -C user CC='$(CC)' LD='$(LD)' ARCH='$(ARCH)' \
+	$(MAKE) -C lib/moosk CC='$(CC)' CXX='$(CXX)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
+	  BUILD='$(BUILD)' \
+	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
+	$(MAKE) -C user CC='$(CC)' CXX='$(CXX)' LD='$(LD)' ARCH='$(ARCH)' \
 	  ARCHFLAGS='$(ARCHFLAGS)' \
-	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)'
+	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)' \
+	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
 
 build:
 	$(MAKE) -C kernel $(KERNELARGS)
@@ -95,7 +98,7 @@ compile-commands:
 # process mis-handles same-named headers across different include
 # roots (kernel/moosk.h vs lib/moosk/moosk.h).
 TIDY := /opt/homebrew/opt/llvm/bin/clang-tidy
-TIDY_FILES := $(shell python3 -c "import json,os;d=json.load(open('compile_commands.json'));files=[os.path.normpath(os.path.join(e['directory'],e['file'])) for e in d];print(' '.join(sorted(set(f for f in files if not f.endswith('.S')))))")
+TIDY_FILES := $(shell python3 utils/tidy_files.py compile_commands.json)
 tidy: compile-commands
 	printf '%s\n' $(TIDY_FILES) | xargs -P 8 -n 1 $(TIDY) -p . --quiet
 
@@ -130,7 +133,7 @@ analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
 
 fmt:
-	find kernel wasm include lib -name '*.c' -o -name '*.h' 2>/dev/null | \
+	find kernel wasm include lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
 		grep -v -E 'wasm/(wasi|wasmspec)/' | \
 		xargs $(LLVM_BINDIR)/clang-format -i
 

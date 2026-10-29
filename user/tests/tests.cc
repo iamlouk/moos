@@ -67,7 +67,7 @@ static int t_stat(int argc, char **argv) {
     moosk_puts("stat: need a path\n");
     return 1;
   }
-  struct moosk_stat st = {0};
+  struct moosk_stat st = {};
   long rc = moosk_stat(argv[2], &st);
   if (rc) {
     moosk_printf("stat: failed: %d\n", rc);
@@ -81,7 +81,7 @@ static int t_stat(int argc, char **argv) {
 }
 
 static int t_mm(void) {
-  char *p = moosk_mmap(NULL, 0x1000, MOOSK_PROT_READ | MOOSK_PROT_WRITE,
+  char *p = (char *)moosk_mmap(NULL, 0x1000, MOOSK_PROT_READ | MOOSK_PROT_WRITE,
                        MOOSK_MAP_ANON);
   if ((long)p <= 0) {
     moosk_puts("mm: mmap failed\n");
@@ -90,7 +90,7 @@ static int t_mm(void) {
   memcpy(p, "mm: mmap ok\n", 12);
   moosk_puts(p);
 
-  char *q = malloc(100); /* buddy arena -> moosk_mmap under the hood */
+  char *q = (char *)malloc(100); /* buddy arena -> moosk_mmap under the hood */
   if (!q) {
     moosk_puts("mm: malloc failed\n");
     return 1;
@@ -127,7 +127,7 @@ static int t_poll(void) {
   return 0;
 }
 
-int main(int argc, char **argv) {
+extern "C" int main(int argc, char **argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll)\n");

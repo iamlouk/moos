@@ -24,6 +24,6 @@ config.suite_core_dir = os.path.join(moos_root, "wasm", "wasmspec",
                                      "test", "core")
 config.suite_driver = os.path.join(moos_root, "wasm", "test", "wasm",
                                    "runwast.py")
-config.suite_tool = os.path.join(moos_root, "wasm", "build",
+config.suite_tool = os.path.join(moos_root, "build", "wasm-host",
                                  "test-moosk-wasm")
 config.suite_backend = "jit"
