@@ -261,7 +261,8 @@ extern const arch_ops arch;
 
 /* host exec-page hooks (NOT the backend): provided by the embedding
  * host (tool.c on POSIX; kernel/wasm.c later) */
-void *wjit_publish(const void *code, size_t len); /* returns RX mapping */
+void *jit_publish(const void *code, size_t len); /* returns RX mapping */
+void jit_unpublish(void *exec, size_t len);      /* release the RX mapping */
 
 } // namespace wasm
 } // namespace moos

@@ -49,7 +49,7 @@ namespace wasm {
  * executable page (W^X: write under protection toggle, then execute).
  * darwin: MAP_JIT + pthread_jit_write_protect_np; POSIX fallback:
  * RW map, copy, mprotect RX. */
-void *wjit_publish(const void *code, size_t len) {
+void *jit_publish(const void *code, size_t len) {
   void *p;
 #ifdef __APPLE__
   p = mmap(NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -72,6 +72,8 @@ void *wjit_publish(const void *code, size_t len) {
   __builtin___clear_cache((char *)p, (char *)p + len);
   return p;
 }
+
+void jit_unpublish(void *exec, size_t len) { munmap(exec, len); }
 
 /* backend selection for every instantiation in this process */
 static const char *g_backend;

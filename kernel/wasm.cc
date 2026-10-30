@@ -11,6 +11,8 @@
 #include "wasm.hh"
 
 #include "console.hh"
+#include "hal.hh"
+#include "mm.hh"
 #include "moosk/alloc.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -38,22 +40,44 @@ static void *wa_calloc(void *ctx, size_t n, size_t m) {
 static wasm::wasm_alloc wasm_kalloc = {
     .alloc = wa_alloc, .free = wa_free, .calloc = wa_calloc, .ctx = NULL};
 
-/* jit exec-page hook: the kernel maps all RAM 1:1 RWX (Sv39 leaves,
- * see arch/rv64/mach.c), so publishing is a heap copy + icache sync.
- * TODO(w^x): carve jit pages out of a dedicated non-W exec pool and
- * flip PTE permissions around the copy instead. */
+/* jit exec-page hook (W^X): code is copied into a dedicated 2 MiB
+ * contiguous block while it is still RW, then the kernel 1:1 leaf is
+ * flipped to R|X (never W|X). jit_unpublish flips it back and frees. */
 namespace wasm {
-void *wjit_publish(const void *code, size_t len) {
-  void *p = malloc(len);
-  if (!p)
+void *jit_publish(const void *code, size_t len) {
+  if (len > (2UL << 20))
+    return NULL; /* exec pool granularity: one 2 MiB block */
+  const size_t block = 2UL << 20;
+  const size_t npages = block >> hal::page_shift;
+  /* contig alloc is not 2 MiB-aligned: over-allocate, align, free edges */
+  char *raw = (char *)mm_pages_alloc_contig(npages + 1);
+  if (!raw)
     return NULL;
-  memcpy(p, code, len);
+  uintptr_t p = ((uintptr_t)raw + block - 1) & ~(block - 1);
+  for (char *q = raw; q < (char *)p; q += hal::page_size)
+    mm_page_free(q);
+  for (char *q = (char *)p + block; q < raw + (npages + 1) * hal::page_size;
+       q += hal::page_size)
+    mm_page_free(q);
+  memcpy((void *)p, code, len);
+  if (hal::mmu_kprotect(p, block, MMU_PROT_R | MMU_PROT_X)) {
+    for (size_t i = 0; i < npages; i++)
+      mm_page_free((char *)p + (i << hal::page_shift));
+    return NULL;
+  }
 #if defined(__riscv)
   __asm__ volatile("fence.i" ::: "memory");
 #elif defined(__aarch64__)
   __asm__ volatile("ic iallu\ndsb ish\nisb" ::: "memory");
 #endif
-  return p;
+  return (void *)p;
+}
+void jit_unpublish(void *exec, size_t len) {
+  (void)len;
+  uintptr_t pa = (uintptr_t)exec;
+  hal::mmu_kprotect(pa, 2UL << 20, MMU_PROT_R | MMU_PROT_W);
+  for (size_t i = 0; i < (2UL << 20 >> hal::page_shift); i++)
+    mm_page_free((char *)pa + (i << hal::page_shift));
 }
 } // namespace wasm
 

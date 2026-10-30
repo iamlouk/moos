@@ -56,6 +56,10 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size);
 void *aspace_create(void) MOOSK_MALLOC;
 int aspace_map(void *as, uintptr_t va, uintptr_t pa,
                unsigned prot); /* 4 KiB, prot per kernel/mm.h */
+/* change permissions of the kernel's own 1:1 RAM map for [pa, pa+len).
+ * 2 MiB granularity (the kernel RAM leaf size on rv64/arm64). Used for
+ * the W^X jit exec pool: pages are copied while RW, then flipped R|X. */
+int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot);
 void aspace_switch(void *as);    /* NULL = kernel root */
 uintptr_t aspace_root(void *as); /* root table ptr for task_switch */
 void aspace_destroy(void *as) MOOSK_TAKES(1);

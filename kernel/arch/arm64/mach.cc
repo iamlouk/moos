@@ -173,6 +173,25 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
+/* change permissions of kernel 1:1 RAM blocks (2 MiB granularity in l2pt).
+ * leaf_bits() computes the AP/PXN/UXN part; at L2 the descriptor type is
+ * block (0b01), not table (0b11). */
+int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {
+  if (mmu_prot_valid(prot) || (pa | len) & ((2UL << 20) - 1))
+    return MOOSK_EINVAL;
+  for (uintptr_t a = pa; a < pa + len; a += 2UL << 20) {
+    uint64_t *e = &l2pt[(a >> 21) & 0x1ff];
+    if (!(*e & MMU_DESC_VALID) || (*e & 0x2UL))
+      return MOOSK_EINVAL; /* not a 2 MiB block */
+    *e = (a & MMU_PA_MASK) | (leaf_bits(prot) & ~MMU_DESC_TABLE) |
+         MMU_DESC_VALID;
+  }
+  mmu_clean_page(l2pt);
+  __asm__ volatile("tlbi vmalle1\ndsb sy" ::: "memory");
+  hal_fence_i();
+  return 0;
+}
+
 void aspace_switch(void *h) {
   struct arm64_as *as = (struct arm64_as *)h;
   uintptr_t l0 = as ? (uintptr_t)as->l0 : (uintptr_t)l0pt;

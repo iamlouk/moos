@@ -1350,7 +1350,7 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
   }
 
   if (j->len) {
-    j->exec = wjit_publish(j->buf, (size_t)j->len * 4);
+    j->exec = jit_publish(j->buf, (size_t)j->len * 4);
     if (!j->exec) {
       jerr(err, errsz, "jit: publish failed");
       return -1;
@@ -1372,9 +1372,8 @@ void wasm_jit_free(wasm_instance *in) {
   struct jit *j = in->jit;
   if (!j)
     return;
-  /* NOTE(exec): the published page stays mapped for the process
-   * lifetime (hosts exit with the instance; kernel integration will
-   * add an unmap hook when exec pages come from the kernel pool) */
+  if (j->published)
+    jit_unpublish(j->exec, j->exec_len);
   if (j->buf)
     in->al->free(in->al->ctx, j->buf);
   if (j->fixups)

@@ -123,6 +123,27 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
+/* change permissions of kernel 1:1 RAM leaves (2 MiB granularity) */
+int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {
+  if (mmu_prot_valid(prot) || (pa | len) & ((2UL << 20) - 1))
+    return MOOSK_EINVAL;
+  for (uintptr_t a = pa; a < pa + len; a += 2UL << 20) {
+    uint64_t *e = &l1pt[(a >> 21) & 0x1ff];
+    if (!(*e & PTE_V) || !(*e & (PTE_R | PTE_W | PTE_X)))
+      return MOOSK_EINVAL; /* not a RAM leaf */
+    uint64_t pte = PTE_V | PTE_A | PTE_D;
+    if (prot & MMU_PROT_R)
+      pte |= PTE_R;
+    if (prot & MMU_PROT_W)
+      pte |= PTE_W;
+    if (prot & MMU_PROT_X)
+      pte |= PTE_X;
+    *e = (a >> 2) | pte;
+  }
+  __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+  return 0;
+}
+
 void aspace_switch(void *h) {
   struct rv64_as *as = (struct rv64_as *)h;
   uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
