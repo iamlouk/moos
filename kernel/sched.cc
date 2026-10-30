@@ -108,10 +108,54 @@ static void task_start(struct task *t, moosk::fn<void(struct task *)> fn) {
   ready_push_tail(t);
 }
 
+/* env-like key/value config: fixed table in struct task, inherited from
+ * the spawning (current) task. */
+int task_env_set(struct task *t, const char *key, const char *val) {
+  if (strlen(key) >= TASK_ENV_KEY_MAX)
+    return MOOSK_ENAMETOOLONG;
+  if (val && strlen(val) >= TASK_ENV_VAL_MAX)
+    return MOOSK_ENAMETOOLONG;
+  for (unsigned i = 0; i < t->env_n; i++)
+    if (!strcmp(t->env[i].key, key)) {
+      if (!val) { /* remove: shift the tail down */
+        memmove(&t->env[i], &t->env[i + 1], (t->env_n - i - 1) * sizeof(t->env[0]));
+        t->env_n--;
+        return 0;
+      }
+      memcpy(t->env[i].val, val, strlen(val) + 1);
+      return 0;
+    }
+  if (!val)
+    return MOOSK_ENOENT;
+  if (t->env_n >= TASK_ENV_MAX)
+    return MOOSK_ENOSPC;
+  memcpy(t->env[t->env_n].key, key, strlen(key) + 1);
+  memcpy(t->env[t->env_n].val, val, strlen(val) + 1);
+  t->env_n++;
+  return 0;
+}
+
+const char *task_env_get(struct task *t, const char *key) {
+  for (unsigned i = 0; i < t->env_n; i++)
+    if (!strcmp(t->env[i].key, key))
+      return t->env[i].val;
+  return NULL;
+}
+
+/* copy the current (parent) task's env into a fresh task; no parent (idle
+ * at sched_init) = empty env */
+static void task_env_inherit(struct task *t) {
+  if (!current_task)
+    return;
+  memcpy(t->env, current_task->env, current_task->env_n * sizeof(t->env[0]));
+  t->env_n = current_task->env_n;
+}
+
 int task_create(const char *name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_new(name);
   if (!t)
     return MOOSK_ENOMEM;
+  task_env_inherit(t);
   task_start(t, fn);
   return 0;
 }
@@ -220,6 +264,7 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   t->hold = wait; /* reaper holds it for sched_wait_task */
   t->aspace = aspace;
   t->con = sched_con(); /* inherit the spawning shell's console */
+  task_env_inherit(t); /* inherit the spawning task's env config */
   /* the spawned task inherits the spawning task's cwd (unix style) */
   const char *cwd = task_cwd();
   t->init_cwd = (char *)calloc(1, VFS_PATH);

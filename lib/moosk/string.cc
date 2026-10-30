@@ -77,3 +77,11 @@ char *strchr(const char *s, int c) {
       return NULL;
   }
 }
+char *strstr(const char *hay, const char *needle) {
+  if (!*needle)
+    return (char *)hay;
+  for (; *hay; hay++)
+    if (!strncmp(hay, needle, strlen(needle)))
+      return (char *)hay;
+  return NULL;
+}

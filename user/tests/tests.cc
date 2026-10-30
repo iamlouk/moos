@@ -128,6 +128,7 @@ static int t_poll(void) {
 }
 
 static int t_config(void);
+static int t_env(void);
 
 extern "C" int main(int argc, char **argv) {
   if (argc < 2) {
@@ -151,6 +152,8 @@ extern "C" int main(int argc, char **argv) {
     return t_poll();
   if (!strcmp(argv[1], "config"))
     return t_config();
+  if (!strcmp(argv[1], "env"))
+    return t_env();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
@@ -180,5 +183,31 @@ static int t_config(void) {
     return 1;
   }
   moosk_puts("config: ok\n");
+  return 0;
+}
+
+/* env: per-task key/value config. MOOSK_TEST_ENV must have been set in
+ * the shell before spawning us (inheritance check); LOCAL is set here. */
+static int t_env(void) {
+  char val[96];
+  long rc = moosk_env_get("MOOSK_TEST_ENV", val, sizeof(val));
+  if (rc || strcmp(val, "inherited-ok")) {
+    moosk_printf("env: inherit failed rc=%ld val=%s\n", rc, val);
+    return 1;
+  }
+  if (moosk_env_set("LOCAL", "42") || moosk_env_get("LOCAL", val, sizeof(val)) ||
+      strcmp(val, "42") || moosk_env_get("NOPE", val, sizeof(val)) != MOOSK_ENOENT) {
+    moosk_puts("env: set/get failed\n");
+    return 1;
+  }
+  char list[512];
+  rc = moosk_env_list(list, sizeof(list));
+  /* NUL-separated "key=value" entries, extra NUL at the end */
+  if (rc <= 0 || strcmp(list, "MOOSK_TEST_ENV=inherited-ok") ||
+      strcmp(list + strlen(list) + 1, "LOCAL=42")) {
+    moosk_printf("env: list failed rc=%ld\n", rc);
+    return 1;
+  }
+  moosk_puts("env: ok\n");
   return 0;
 }

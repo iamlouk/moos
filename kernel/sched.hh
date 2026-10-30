@@ -32,6 +32,15 @@ enum tstate {
   T_DEAD, /* on the graveyard list, reaped by the next runner */
 };
 
+/* Per-task env-like key/value config namespace (the moosk equivalent of
+ * environment variables). Fixed capacity, no heap: inherited from the
+ * parent task on spawn, mutated via the env syscalls / shell. */
+enum { TASK_ENV_MAX = 8, TASK_ENV_KEY_MAX = 32, TASK_ENV_VAL_MAX = 96 };
+struct task_env {
+  char key[TASK_ENV_KEY_MAX];
+  char val[TASK_ENV_VAL_MAX];
+};
+
 /* A task: kernel task (fn) or user task (aspace + userframe). */
 struct task {
   const char *name;
@@ -53,7 +62,15 @@ struct task {
   struct waitq *wq;     /* set while T_WAIT */
   struct task *next;    /* ready / wq / sleeper / dead list link */
   struct task *allnext; /* all-tasks list link */
+  struct task_env env[TASK_ENV_MAX]; /* inherited key/value config */
+  unsigned env_n;
 };
+
+/* env-like per-task key/value config (sched.cc). val == NULL removes.
+ * Returns 0, -MOOSK_ENOENT (get of unknown key), -MOOSK_ENAMETOOLONG,
+ * -MOOSK_ENOSPC (table full). */
+int task_env_set(struct task *t, const char *key, const char *val);
+const char *task_env_get(struct task *t, const char *key);
 
 void sched_init(void);
 int task_create(const char *name, moosk::fn<void(struct task *)> fn);

@@ -26,6 +26,9 @@
 #define MOOSK_SYS_POLL 12
 #define MOOSK_SYS_CONFIG_GET 14
 #define MOOSK_SYS_CONFIG_SET 15
+#define MOOSK_SYS_ENV_GET 16
+#define MOOSK_SYS_ENV_SET 17
+#define MOOSK_SYS_ENV_LIST 18
 #define MOOSK_SYS_TIME 13
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
@@ -161,6 +164,24 @@ static inline long moosk_config_get(const char *name, char *val, size_t cap) {
 static inline long moosk_config_set(const char *name, const char *value) {
   return moosk_syscall4(MOOSK_SYS_CONFIG_SET, (long)(uintptr_t)name,
                         (long)(uintptr_t)value, 0, 0);
+}
+
+/* per-task env-like key/value config (inherited from the parent task on
+ * spawn). env_list writes NUL-separated "key=value" entries, terminated
+ * by an extra NUL, into buf; returns the total byte count or a -MOOSK_E*. */
+static inline long moosk_env_get(const char *key, char *val, size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_ENV_GET, (long)(uintptr_t)key,
+                        (long)(uintptr_t)val, (long)cap, 0);
+}
+
+static inline long moosk_env_set(const char *key, const char *value) {
+  return moosk_syscall4(MOOSK_SYS_ENV_SET, (long)(uintptr_t)key,
+                        (long)(uintptr_t)value, 0, 0);
+}
+
+static inline long moosk_env_list(char *buf, size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_ENV_LIST, (long)(uintptr_t)buf, (long)cap,
+                        0, 0);
 }
 
 static inline void moosk_exit(long code) {

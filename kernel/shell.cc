@@ -79,6 +79,33 @@ static int cmd_config(struct console *con, int argc, const char *const *argv) {
 }
 SHELL_CMD("config", "list or set kernel tunables", cmd_config);
 
+/* env [KEY[=VAL]]: list/set the current task's env-like config (inherited
+ * by spawned tasks) */
+static int cmd_env(struct console *con, int argc, const char *const *argv) {
+  struct task *t = sched_current();
+  if (argc == 1) {
+    for (unsigned i = 0; i < t->env_n; i++)
+      sh_printf(con, "%s=%s\n", t->env[i].key, t->env[i].val);
+    return 0;
+  }
+  const char *eq = strchr(argv[1], '=');
+  if (eq) {
+    char key[TASK_ENV_KEY_MAX];
+    size_t k = (size_t)(eq - argv[1]);
+    if (k >= sizeof(key))
+      return MOOSK_ENAMETOOLONG;
+    memcpy(key, argv[1], k);
+    key[k] = '\0';
+    return task_env_set(t, key, eq + 1);
+  }
+  const char *v = task_env_get(t, argv[1]);
+  if (!v)
+    return MOOSK_ENOENT;
+  sh_printf(con, "%s=%s\n", argv[1], v);
+  return 0;
+}
+SHELL_CMD("env", "list/set this task's env config (inherited on spawn)", cmd_env);
+
 static int cmd_help(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;

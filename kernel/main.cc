@@ -22,7 +22,9 @@
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(struct moos::task *t) {
-  (void)t;
+  /* seed this task's env config from the dhall `extra` key/value list */
+  for (unsigned i = 0; i < MOOSK_CFG_EXTRA_N; i++)
+    moos::task_env_set(t, moosk_cfg_extra[i][0], moosk_cfg_extra[i][1]);
 #if MOOSK_CFG_DRIVERS_P9
   if (moos::cfg::drivers_p9)
     moos::fs9p_auto_mount(moos::dtb_root());

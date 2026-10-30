@@ -329,6 +329,39 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return cfg::rt_get((const char *)a0, (char *)a1, (size_t)a2);
   case MOOSK_SYS_CONFIG_SET:
     return cfg::rt_set((const char *)a0, (const char *)a1);
+  case MOOSK_SYS_ENV_GET: {
+    const char *v = task_env_get(sched_current(), (const char *)a0);
+    if (!v)
+      return MOOSK_ENOENT;
+    size_t n = strlen(v) + 1;
+    if (n > (size_t)a2)
+      return MOOSK_ERANGE;
+    memcpy((char *)a1, v, n);
+    return 0;
+  }
+  case MOOSK_SYS_ENV_SET:
+    return task_env_set(sched_current(), (const char *)a0, (const char *)a1);
+  case MOOSK_SYS_ENV_LIST: {
+    /* NUL-separated "key=value" entries, extra NUL at the end */
+    struct task *t = sched_current();
+    char *out = (char *)a0;
+    size_t left = (size_t)a1, used = 0;
+    for (unsigned i = 0; i < t->env_n; i++) {
+      size_t k = strlen(t->env[i].key), v = strlen(t->env[i].val);
+      size_t n = k + 1 + v + 1; /* "key=value\0" */
+      if (n + 1 > left) /* entry + final NUL must fit */
+        return MOOSK_ERANGE;
+      memcpy(out + used, t->env[i].key, k);
+      out[used + k] = '=';
+      memcpy(out + used + k + 1, t->env[i].val, v + 1);
+      used += n;
+      left -= n;
+    }
+    if (left < 1)
+      return MOOSK_ERANGE;
+    out[used] = '\0';
+    return (long)(used + 1);
+  }
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;

@@ -84,7 +84,7 @@ Features still to be planned out in more detail and implemented:
 
 - [ ] A central configuration system
   - [x] Inspectable via shell, exposed through the syscall API a bit like sysctrl.
-  - [ ] Also for static stuff like what drivers to even link in (so basically Kconfig for the linux kernel).
+  - [x] Also for static stuff like what drivers to even link in (so basically Kconfig for the linux kernel).
   - [x] Also for stuff like scheduler tick rate etc.
   - [x] Static/Kernel-compile-time parts of this managed in Dhall, with inheritance/specialization via Dhall.
   - [ ] Device trees also extended/generated via Dhall?
