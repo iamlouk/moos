@@ -3,9 +3,8 @@
 // (build/<CONFIG>/config.def, rendered by `dhall text` from configs/*.dhall).
 #pragma once
 
-#include <stddef.h>
-
 #include "config.def"
+#include "moosk.hh" /* size_t */
 
 namespace moos::cfg {
 
