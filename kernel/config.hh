@@ -20,10 +20,6 @@ inline constexpr bool drivers_virtio = MOOSK_CFG_DRIVERS_VIRTIO;
 inline constexpr bool drivers_p9 = MOOSK_CFG_DRIVERS_P9;
 inline constexpr bool drivers_uart = MOOSK_CFG_DRIVERS_UART;
 
-}  // namespace moos::cfg
-
-namespace moos {
-
 /* ---- runtime-tunable registry (kernel/config.cc) ----
  *
  * Entries reference live kernel variables ("sec.name" naming); set/get
@@ -42,9 +38,9 @@ struct rt_entry {
 
 enum { C_INT = 1, C_BOOL, C_TEXT };
 
-const struct rt_entry *cfg_rt_first(void);
-const struct rt_entry *cfg_rt_end(void);
-int cfg_rt_set(const char *sec_dot_name, const char *value);
-int cfg_rt_get(const char *sec_dot_name, char *out, size_t cap);
+const struct rt_entry *rt_first(void);
+const struct rt_entry *rt_end(void);
+int rt_set(const char *sec_dot_name, const char *value);
+int rt_get(const char *sec_dot_name, char *out, size_t cap);
 
-}  // namespace moos
+}  // namespace moos::cfg

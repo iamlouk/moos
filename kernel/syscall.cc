@@ -326,9 +326,9 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_TIME:
     return sys_time();
   case MOOSK_SYS_CONFIG_GET:
-    return cfg_rt_get((const char *)a0, (char *)a1, (size_t)a2);
+    return cfg::rt_get((const char *)a0, (char *)a1, (size_t)a2);
   case MOOSK_SYS_CONFIG_SET:
-    return cfg_rt_set((const char *)a0, (const char *)a1);
+    return cfg::rt_set((const char *)a0, (const char *)a1);
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;

@@ -10,19 +10,23 @@
 #include "util.hh"
 
 namespace moos {
+extern long sched_tick_ms; /* defined in sched.cc */
+}
+
+namespace moos::cfg {
 
 /* owned by sched.cc, tuned via the registry */
-extern long sched_tick_ms;
+
 
 static const struct rt_entry rt_table[] = {
     {"sched", "tick_ms", "scheduler tick interval (ms)", C_INT,
-     &sched_tick_ms, 1, 100, 0},
+     &(::moos::sched_tick_ms), 1, 100, 0},
 };
 static const struct rt_entry *const rt_table_end =
     &rt_table[sizeof(rt_table) / sizeof(rt_table[0])];
 
-const struct rt_entry *cfg_rt_first(void) { return rt_table; }
-const struct rt_entry *cfg_rt_end(void) { return rt_table_end; }
+const struct rt_entry *rt_first(void) { return rt_table; }
+const struct rt_entry *rt_end(void) { return rt_table_end; }
 
 /* "sec.name" -> entry, NULL if unknown (name section must match exactly,
  * the name part exactly too — no prefix matching) */
@@ -39,7 +43,7 @@ static const struct rt_entry *rt_lookup(const char *sec_dot_name) {
   return NULL;
 }
 
-int cfg_rt_set(const char *sec_dot_name, const char *value) {
+int rt_set(const char *sec_dot_name, const char *value) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e)
     return MOOSK_ENOENT;
@@ -87,7 +91,7 @@ int cfg_rt_set(const char *sec_dot_name, const char *value) {
   return MOOSK_EINVAL;
 }
 
-int cfg_rt_get(const char *sec_dot_name, char *out, size_t cap) {
+int rt_get(const char *sec_dot_name, char *out, size_t cap) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e)
     return MOOSK_ENOENT;
@@ -105,4 +109,4 @@ int cfg_rt_get(const char *sec_dot_name, char *out, size_t cap) {
   return 0;
 }
 
-}  // namespace moos
+}  // namespace moos::cfg
