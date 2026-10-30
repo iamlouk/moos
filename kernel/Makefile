@@ -28,10 +28,12 @@ COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
+# SRC_DIRS comes from the generated config.mk (drivers gated at compile
+# time via the dhall config); fall back to everything if unset.
+SRC_DIRS ?= drivers/virtio drivers/uart fs/9p
 CSRCS := $(wildcard *.cc) \
          $(wildcard arch/$(ARCH)/*.cc) \
-         $(wildcard drivers/*/*.cc drivers/*/*/*.cc) \
-         $(wildcard fs/*/*.cc fs/*/*/*.cc)
+         $(foreach d,$(SRC_DIRS),$(wildcard $(d)/*.cc $(d)/*/*.cc))
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
 SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc

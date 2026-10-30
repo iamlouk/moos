@@ -5,7 +5,10 @@
 #include "drivers/uart/ns16550a_pio/ns16550a_pio.hh"
 #endif
 #include "drivers/uart/pl011/pl011.hh"
+#include "config.hh"
+#if MOOSK_CFG_DRIVERS_VIRTIO
 #include "drivers/virtio/virtio.hh"
+#endif
 #include "hal.hh"
 #include "platform.hh"
 #include "printk.hh"
@@ -97,8 +100,10 @@ void platform_init(const struct dtb_node *root) {
       moos::platform_ncpus = n;
   }
 
-  moos::platform_nvirtio =
-      moos::dtb_count_compatible(root, "virtio,mmio") + hal::virtio::virtio_pci_count();
+  moos::platform_nvirtio = moos::dtb_count_compatible(root, "virtio,mmio");
+#if MOOSK_CFG_DRIVERS_VIRTIO
+  moos::platform_nvirtio += hal::virtio::virtio_pci_count();
+#endif
 
   probe_uart(root);
 }

@@ -4,6 +4,13 @@ in
     let t = cfg.toolchain
     let b = cfg.build
     let q = cfg.qemu
+    -- driver groups mapped to their source dirs; disabled groups are not
+    -- compiled at all (kernel/Makefile globs only the dirs listed here)
+    let d = cfg.drivers
+    let enabled_dirs =
+          (if d.virtio then "drivers/virtio " else "")
+          ++ (if d.uart then "drivers/uart " else "")
+          ++ (if d.p9 then "fs/9p " else "")
     in
       ''
       # generated from a configs/*.dhall file by `dhall text` — do not edit
@@ -38,6 +45,9 @@ in
       ARCH        := ${cfg.arch}
       ARCHFLAGS   := ${cfg.archflags}
       LDARCHFLAGS := ${cfg.ldarchflags}
+
+      # enabled driver/fs source dirs (compile-time gating)
+      SRC_DIRS    := ${enabled_dirs}
 
       QEMU         ?= ${q.binary}
       MEM          ?= ${q.mem}

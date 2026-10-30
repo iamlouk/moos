@@ -3,10 +3,8 @@
 
 #include "config.hh"
 #include "console.hh"
-#include "drivers/virtio/vserial.hh"
 #include "dtb.hh"
 #include "earlycon.hh"
-#include "fs/9p/9p.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "platform.hh"
@@ -15,15 +13,24 @@
 #include "shell.hh"
 #include "time.hh"
 #include "trap.hh"
+#if MOOSK_CFG_DRIVERS_P9
+#include "fs/9p/9p.hh"
+#endif
+#if MOOSK_CFG_DRIVERS_VIRTIO
+#include "drivers/virtio/vserial.hh"
+#endif
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(struct moos::task *t) {
   (void)t;
+#if MOOSK_CFG_DRIVERS_P9
   if (moos::cfg::drivers_p9)
     moos::fs9p_auto_mount(moos::dtb_root());
+#endif
   moos::shell_run(moos::console_boot());
 }
 
+#if MOOSK_CFG_DRIVERS_VIRTIO
 /* kernel task: probe the virtconsole port, run a second shell on it */
 static void vserial_task(struct moos::task *t) {
   (void)t;
@@ -32,6 +39,7 @@ static void vserial_task(struct moos::task *t) {
     return; /* no virtio-serial device in the dtb */
   moos::shell_run(con);
 }
+#endif
 
 extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   /* OpenSBI/QEMU hands cpu/hartid and a dtb pointer at entry. */
@@ -75,7 +83,9 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   // flexible. Ideally I even want this to be configureable via something
   // akin of the linux kernel command line (which I think uses the DTB /chosen
   // bootargs node).
+#if MOOSK_CFG_DRIVERS_VIRTIO
   moos::task_create("shell2", vserial_task);
+#endif
 
   moos::sched_run(); /* never returns */
 }
