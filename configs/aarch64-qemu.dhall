@@ -16,4 +16,51 @@ in
     flags = "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 1 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel $(BUILD)/moosk",
     vserialflags = "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0",
   },
+  dev = {
+    archdts =
+      ''
+          cpus {
+              #address-cells = <1>;
+              #size-cells = <0>;
+
+              cpu@0 {
+                  device_type = "cpu";
+                  compatible = "arm,armv8";
+                  reg = <0>;
+                  status = "okay";
+              };
+          };
+
+          gic: interrupt-controller@8000000 {
+              compatible = "arm,gic-v3";
+              #interrupt-cells = <3>;
+              interrupt-controller;
+              reg = <0x0 0x8000000 0x0 0x10000>,
+                    <0x0 0x80a0000 0x0 0x20000>;
+          };
+      ''
+    ,
+    model = "moos,virt",
+    memory_base = "40000000",
+    memory_size = "8000000",
+    uart = {
+      compatible = "arm,pl011",
+      base = "9000000",
+      size = "1000",
+      irq = "0 0x1 0x4",
+      clock = 24000000,
+    },
+    virtio = [
+      { base = "a000000", size = "200", irq = "0 0x10 0x4" },
+      { base = "a000200", size = "200", irq = "0 0x11 0x4" },
+      { base = "a000400", size = "200", irq = "0 0x12 0x4" },
+      { base = "a000600", size = "200", irq = "0 0x13 0x4" },
+      { base = "a000800", size = "200", irq = "0 0x14 0x4" },
+      { base = "a000a00", size = "200", irq = "0 0x15 0x4" },
+      { base = "a000c00", size = "200", irq = "0 0x16 0x4" },
+      { base = "a000e00", size = "200", irq = "0 0x17 0x4" },
+    ],
+    earlycon = "",
+    stdout = "/uart@9000000",
+  },
 }) : ./schema.dhall

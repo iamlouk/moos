@@ -6,7 +6,7 @@
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
 # targets = every configs/<name>.dhall except base/schema
-TARGETS ?= $(filter-out base schema mk def,$(basename $(notdir $(wildcard configs/*.dhall))))
+TARGETS ?= $(filter-out base schema mk def dts,$(basename $(notdir $(wildcard configs/*.dhall))))
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -62,8 +62,13 @@ user-build:
 build:
 	$(MAKE) -C kernel $(KERNELARGS)
 
-# boot dtb: custom per-target dts, built with Linux's dtc
-$(BUILD)/moos.dtb: test/dts/$(CONFIG).dts
+# boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),
+# then compiled with Linux's dtc
+$(BUILD)/moos.dts: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall
+	@mkdir -p $(dir $@)
+	printf './configs/dts.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+
+$(BUILD)/moos.dtb: $(BUILD)/moos.dts
 	@mkdir -p $(dir $@)
 	$(DTC) -I dts -O dtb -o $@ $<
 

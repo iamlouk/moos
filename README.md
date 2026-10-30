@@ -87,7 +87,7 @@ Features still to be planned out in more detail and implemented:
   - [x] Also for static stuff like what drivers to even link in (so basically Kconfig for the linux kernel).
   - [x] Also for stuff like scheduler tick rate etc.
   - [x] Static/Kernel-compile-time parts of this managed in Dhall, with inheritance/specialization via Dhall.
-  - [ ] Device trees also extended/generated via Dhall?
+  - [x] Device trees also extended/generated via Dhall?
   - [x] Something (maybe a python helper script) generates a C header from the Dhall config.
   - [ ] I want basically everything configurable via that!
 - [ ] SMP (multicore support, all architectures)

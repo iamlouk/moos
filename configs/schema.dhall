@@ -34,5 +34,26 @@ in
   sched : {
     tick_hz : Text,
   },
+  -- structured device tree (rendered to dts text by configs/dts.dhall);
+  -- hex numbers are bare Text ("10000000", rendered with 0x in reg), irq is the verbatim cell list body
+  dev : {
+    -- arch-specific dts scaffolding (cpus, interrupt controller), a dhall
+    -- text block in the per-target file
+    archdts : Text,
+    model : Text,
+    memory_base : Text,
+    memory_size : Text,
+    uart : {
+      compatible : Text,
+      base : Text,
+      size : Text,
+      irq : Text,
+      clock : Natural,
+    },
+    -- virtio-mmio transports (empty on x86: virtio-pci there)
+    virtio : List { base : Text, size : Text, irq : Text },
+    earlycon : Text,
+    stdout : Text,
+  },
   extra : List KeyValue,
 }

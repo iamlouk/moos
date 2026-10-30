@@ -18,4 +18,34 @@ in
     flags = "-machine pc -smp 1 -m 128M -nographic -kernel $(BUILD)/moosk.bin -fw_cfg name=opt/moos-dtb,file=$(BUILD)/moos.dtb",
     vserialflags = "-chardev socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off -device virtio-serial-pci,disable-legacy=on -device virtconsole,chardev=vs0",
   },
+  dev = {
+    archdts =
+      ''
+          cpus {
+              #address-cells = <2>;
+              #size-cells = <0>;
+
+              cpu@0 {
+                  device_type = "cpu";
+                  compatible = "x86";
+                  reg = <0x0 0x0>;
+                  status = "okay";
+              };
+          };
+      ''
+    ,
+    model = "moos,pc",
+    memory_base = "0",
+    memory_size = "8000000",
+    uart = {
+      compatible = "ns16550a-pio",
+      base = "3f8",
+      size = "8",
+      irq = "4",
+      clock = 1843200,
+    },
+    virtio = [] : List { base : Text, size : Text, irq : Text },
+    earlycon = "",
+    stdout = "/uart@3f8",
+  },
 }) : ./schema.dhall

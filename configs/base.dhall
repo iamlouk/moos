@@ -30,6 +30,22 @@ let base : Schema = {
   sched = {
     tick_hz = "100",
   },
+  dev = {
+    archdts = "",
+    model = "moos,virt",
+    memory_base = "80000000",
+    memory_size = "8000000",
+    uart = {
+      compatible = "ns16550a",
+      base = "10000000",
+      size = "100",
+      irq = "10",
+      clock = 3686400,
+    },
+    virtio = [] : List { base : Text, size : Text, irq : Text },
+    earlycon = "sbi",
+    stdout = "/uart@10000000",
+  },
   extra = [] : List { key : Text, value : Text },
 }
 
