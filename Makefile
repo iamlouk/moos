@@ -149,6 +149,7 @@ fmt:
 		grep -v -E 'wasm/(wasi|wasmspec)/' | \
 		xargs $(LLVM_BINDIR)/clang-format -i
 
+# TODO: The default clean target should, like the default all target, clean everything.
 clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 

@@ -4,3 +4,6 @@
 [submodule "wasm/wasmspec"]
 	path = wasm/wasmspec
 	url = https://github.com/WebAssembly/spec
+[submodule "deps/dhall-lang"]
+	path = deps/dhall-lang
+	url = git@github.com:dhall-lang/dhall-lang.git

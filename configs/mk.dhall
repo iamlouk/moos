@@ -1,63 +1,71 @@
 let Schema = ./schema.dhall
-in
-  λ(cfg : Schema) ->
-    let t = cfg.toolchain
-    let b = cfg.build
-    let q = cfg.qemu
-    -- fine-grained driver switches: each enabled driver maps to its source
-    -- file(s); disabled drivers are not compiled at all (kernel/Makefile
-    -- compiles only the files listed here)
-    let d = cfg.drivers
-    let src_extra =
-          (if d.uart_ns16550a then "drivers/uart/ns16550a/ns16550a.cc " else "")
-          ++ (if d.uart_ns16550a_pio then "drivers/uart/ns16550a_pio/ns16550a_pio.cc " else "")
-          ++ (if d.uart_pl011 then "drivers/uart/pl011/pl011.cc " else "")
-          ++ (if d.virtio then "drivers/virtio/virtio.cc " else "")
-          ++ (if d.virtio_mmio then "drivers/virtio/virtio_mmio.cc " else "")
-          ++ (if d.virtio_pci then "drivers/virtio/virtio_pci.cc " else "")
-          ++ (if d.vserial then "drivers/virtio/vserial.cc " else "")
-          ++ (if d.p9 then "fs/9p/9p.cc " else "")
-    let vser = merge { Some = λ(t : Text) -> t, None = "" } q.vserialflags
-    in
-      ''
-      # generated from a configs/*.dhall file by `dhall text` — do not edit
-      LLVM_PREFIX ?= ${t.llvm_prefix}
-      LLVM_BINDIR := $(LLVM_PREFIX)/bin
 
-      CC      := $(LLVM_BINDIR)/clang
-      CXX     := $(LLVM_BINDIR)/clang
-      LD      := /opt/homebrew/opt/lld/bin/ld.lld
-      AR      := $(LLVM_BINDIR)/llvm-ar
-      OBJCOPY := $(LLVM_BINDIR)/llvm-objcopy
-      OBJDUMP := $(LLVM_BINDIR)/llvm-objdump
-      READELF := $(LLVM_BINDIR)/llvm-readelf
-      SIZE    := $(LLVM_BINDIR)/llvm-size
-      NM      := $(LLVM_BINDIR)/llvm-nm
-      STRIP   := $(LLVM_BINDIR)/llvm-strip
-      LLDB    := $(LLVM_BINDIR)/lldb
+in  λ(cfg : Schema) →
+      let t = cfg.toolchain
 
-      MOOSK_DEBUG ?= ${if b.debug then "1" else "0"}
+      let b = cfg.build
 
-      LLVM_BUILD ?= ${t.llvm_build}
-      LINUX      ?= ${t.linux}
-      DTC        ?= $(LINUX)/scripts/dtc/dtc
+      let q = cfg.qemu
 
-      OPT   ?= ${b.opt}
-      WARNFLAGS  := -Wall -Wextra -Werror
-      BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
-                    -fno-stack-protector
-      CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++
-      COMMON_CXXFLAGS := -std=c++23 $(BASEFLAGS) $(CXXSTDFLAGS)
+      let d = cfg.drivers
 
-      ARCH        := ${cfg.arch}
-      ARCHFLAGS   := ${cfg.archflags}
-      LDARCHFLAGS := ${cfg.ldarchflags}
+      let src_extra =
+                ( if    d.uart_ns16550a
+                  then  "drivers/uart/ns16550a/ns16550a.cc "
+                  else  ""
+                )
+            ++  ( if    d.uart_ns16550a_pio
+                  then  "drivers/uart/ns16550a_pio/ns16550a_pio.cc "
+                  else  ""
+                )
+            ++  (if d.uart_pl011 then "drivers/uart/pl011/pl011.cc " else "")
+            ++  (if d.virtio then "drivers/virtio/virtio.cc " else "")
+            ++  (if d.virtio_mmio then "drivers/virtio/virtio_mmio.cc " else "")
+            ++  (if d.virtio_pci then "drivers/virtio/virtio_pci.cc " else "")
+            ++  (if d.vserial then "drivers/virtio/vserial.cc " else "")
+            ++  (if d.p9 then "fs/9p/9p.cc " else "")
 
-      # enabled driver/fs sources (compile-time gating)
-      SRC_EXTRA   := ${src_extra}
+      let vser = merge { Some = λ(t : Text) → t, None = "" } q.vserialflags
 
-      QEMU         ?= ${q.binary}
-      MEM          ?= ${q.mem}
-      QEMUFLAGS    := ${q.flags}
-      VSERIALFLAGS := ${vser}
-      ''
+      in  ''
+          # generated from a configs/*.dhall file by `dhall text` — do not edit
+          LLVM_PREFIX ?= ${t.llvm_prefix}
+          LLVM_BINDIR := $(LLVM_PREFIX)/bin
+
+          CC      := $(LLVM_BINDIR)/clang
+          CXX     := $(LLVM_BINDIR)/clang
+          LD      := /opt/homebrew/opt/lld/bin/ld.lld
+          AR      := $(LLVM_BINDIR)/llvm-ar
+          OBJCOPY := $(LLVM_BINDIR)/llvm-objcopy
+          OBJDUMP := $(LLVM_BINDIR)/llvm-objdump
+          READELF := $(LLVM_BINDIR)/llvm-readelf
+          SIZE    := $(LLVM_BINDIR)/llvm-size
+          NM      := $(LLVM_BINDIR)/llvm-nm
+          STRIP   := $(LLVM_BINDIR)/llvm-strip
+          LLDB    := $(LLVM_BINDIR)/lldb
+
+          MOOSK_DEBUG ?= ${if b.debug then "1" else "0"}
+
+          LLVM_BUILD ?= ${t.llvm_build}
+          LINUX      ?= ${t.linux}
+          DTC        ?= $(LINUX)/scripts/dtc/dtc
+
+          OPT   ?= ${b.opt}
+          WARNFLAGS  := -Wall -Wextra -Werror
+          BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
+                        -fno-stack-protector
+          CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++
+          COMMON_CXXFLAGS := -std=c++23 $(BASEFLAGS) $(CXXSTDFLAGS)
+
+          ARCH        := ${cfg.arch}
+          ARCHFLAGS   := ${cfg.archflags}
+          LDARCHFLAGS := ${cfg.ldarchflags}
+
+          # enabled driver/fs sources (compile-time gating)
+          SRC_EXTRA   := ${src_extra}
+
+          QEMU         ?= ${q.binary}
+          MEM          ?= ${q.mem}
+          QEMUFLAGS    := ${q.flags}
+          VSERIALFLAGS := ${vser}
+          ''

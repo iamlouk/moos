@@ -121,6 +121,8 @@ Features still to be planned out in more detail and implemented:
 - [ ] Rust integration
   - [ ] Rust bindings to the moosk syscall iface.
   - [ ] Rust nostd user-space support.
+- [ ] VirtIO GPU support
+  - [ ] Allow access to a frame buffer or whatever and have the game of life as a userspace app?
 
 ## Coding Style / Conventions
 

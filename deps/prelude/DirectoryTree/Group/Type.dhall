@@ -1,1 +1,0 @@
-< GroupId : Natural | GroupName : Text >

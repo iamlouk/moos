@@ -1,1 +1,0 @@
-< UserId : Natural | UserName : Text >
