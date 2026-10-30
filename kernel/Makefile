@@ -61,7 +61,13 @@ $(BUILD)/config.def: ../configs/def.dhall ../configs/schema.dhall \
 	@mkdir -p $(BUILD)
 	printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
 
-$(OBJS): $(BUILD)/config.def
+$(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp
+
+# rebuild everything when the compile flags change (stamp mtime only
+# moves when the flags string actually differs)
+$(BUILD)/flags.stamp: $(BUILD)/config.mk
+	@mkdir -p $(BUILD)
+	@printf '%s' '$(CXXFLAGS)' | cmp -s - $@ || printf '%s' '$(CXXFLAGS)' > $@
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 # x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's
