@@ -35,6 +35,7 @@ KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$
               ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
               LDARCHFLAGS='$(LDARCHFLAGS)' MOOSK_DEBUG='$(MOOSK_DEBUG)' \
               COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)' \
+              CONFIG='$(CONFIG)' \
               BUILD='$(BUILD)'
 
 all: $(addprefix all-,$(TARGETS))

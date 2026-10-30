@@ -1,6 +1,7 @@
 /* moosk kernel entry. */
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "drivers/virtio/vserial.hh"
 #include "dtb.hh"
@@ -18,7 +19,8 @@
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(struct moos::task *t) {
   (void)t;
-  moos::fs9p_auto_mount(moos::dtb_root());
+  if (moos::cfg::drivers_p9)
+    moos::fs9p_auto_mount(moos::dtb_root());
   moos::shell_run(moos::console_boot());
 }
 

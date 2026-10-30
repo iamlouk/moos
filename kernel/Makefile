@@ -53,6 +53,15 @@ OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(patsubst %.cc,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
          $(patsubst %.cc,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC))) \
          $(WASMJITOBJS)
+
+# generated config macros (from the target's dhall config); every object
+# that includes config.hh needs this before compiling
+$(BUILD)/config.def: ../configs/def.dhall ../configs/schema.dhall \
+                     ../configs/base.dhall ../configs/$(CONFIG).dhall
+	@mkdir -p $(BUILD)
+	printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+
+$(OBJS): $(BUILD)/config.def
 DEPS  := $(OBJS:.o=.d)
 ELF   := $(BUILD)/moosk
 # x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's

@@ -5,6 +5,7 @@
  */
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
@@ -22,7 +23,6 @@ namespace moos {
 #define STACK_SIZE (STACK_K * 1024)
 /* buddy header (16 B) stays below the block: usable = STACK_SIZE - 16 */
 #define STACK_USABLE (STACK_SIZE - 16)
-#define TICK_MS 10
 #define TRAPFRAME_MAX 288 /* biggest arch trapframe + alignment */
 
 static struct task *tasks_all;      /* every live task, creation order */
@@ -258,7 +258,7 @@ void sched_init(void) {
 }
 
 static uint64_t tick_delta(void) {
-  return (uint64_t)hal::timer_freq() * TICK_MS / 1000;
+  return (uint64_t)hal::timer_freq() * cfg::sched_tick_ms / 1000;
 }
 
 void sched_run(void) {
@@ -303,7 +303,7 @@ void sched_sleep_ms(uint32_t ms) {
   hal::hal_irq_disable();
   struct task *prev = current_task;
   prev->state = T_SLEEP;
-  prev->wake_tick = ticks + (ms + TICK_MS - 1) / TICK_MS;
+  prev->wake_tick = ticks + (ms + cfg::sched_tick_ms - 1) / cfg::sched_tick_ms;
   prev->next = sleepers;
   sleepers = prev;
   switch_away();
