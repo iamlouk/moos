@@ -666,7 +666,7 @@ typedef struct wtarget { /* br_table entry */
   uint32_t keep; /* func-level target: jump, stack untouched */
 } wtarget;
 
-struct wjfunc; /* JIT-compiled function entry (wasm/jit.c) */
+struct jfunc; /* JIT-compiled function entry (wasm/jit.cc) */
 
 typedef struct wcallobj {
   const wslot *entry;
@@ -678,7 +678,7 @@ typedef struct wcallobj {
   const uint8_t *ops;     /* wasm opcode per slot (dump + jit dispatch) */
   uint32_t *heights;      /* operand height at each slot (jit only) */
   uint8_t *reach;         /* slot reachable (jit skips dead code) */
-  struct wjfunc *jit;     /* NULL = run the slot stream (interpreter) */
+  struct jfunc *jit;     /* NULL = run the slot stream (interpreter) */
   wslot *pool;            /* allocation base (slots+targets+ops+heights) */
 } wcallobj;
 
@@ -693,7 +693,7 @@ struct wtab {
   uint32_t len;
 };
 
-struct wjit; /* per-instance JIT state (wasm/jit.c) */
+struct jit; /* per-instance JIT state (wasm/jit.cc) */
 
 typedef struct wasm_instance {
   const wasm_module *m;
@@ -709,14 +709,14 @@ typedef struct wasm_instance {
   uint64_t *globals; /* flat slots */
   uint32_t nglobals;
   uint8_t *data_dropped;
-  struct wjit *jit; /* NULL = interpreter only */
+  struct jit *jit; /* NULL = interpreter only */
   wctx t;           /* single engine thread */
   uint64_t *vstack;
   struct wctx::wframe *frames;
 } wasm_instance;
 
 /* ------------------------------------------------- engine hooks (interp.c)
- * Shared with the JIT (wasm/jit.c) so no semantics are duplicated:
+ * Shared with the JIT (wasm/jit.cc) so no semantics are duplicated:
  * the handlers below all end in GO(pc->next) or a plain-return trap,
  * so a C caller may invoke one directly with a slot whose ->next is
  * the resume slot (see wj_slotop in jit.c): the musttail GO lands on

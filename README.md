@@ -62,7 +62,7 @@ Agents may tick off TODO items in this file but not edit text.
   - [x] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
         with arch specific impls. (lowers the risk of depending on arch specific impl. details).
 - [ ] WASM JIT simplifications
-  - [ ] Less per-target functions, more tables. My ideal solution would be a table format in the generic
+  - [x] Less per-target functions, more tables. My ideal solution would be a table format in the generic
         header with per-target implementations, and a minimal set of per-target encoding helpers and
         ABI description and prologue/epilogue gen. Fewer, bigger tables would be my preference.
   - [ ] Simple basic optimizations (target-independent table-driven),
