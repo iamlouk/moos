@@ -1,0 +1,10 @@
+# config: runtime tunables via the shell `config` command and the
+# config_get/config_set syscalls (through the `tests` user binary).
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'config\nconfig sched.tick_ms\nconfig sched.tick_ms 5\nconfig sched.tick_ms\nconfig sched.tick_ms 999\nconfig nope.nada\nrun /bin/rv64/tests config\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# CHECK: sched.tick_ms - scheduler tick interval (ms)
+# CHECK: sched.tick_ms = 10
+# CHECK: sched.tick_ms = 5
+# CHECK: rc=-36
+# CHECK: config: sched.tick_ms = 5
+# CHECK: config: ok

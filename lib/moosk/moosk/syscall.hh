@@ -24,6 +24,8 @@
 #define MOOSK_SYS_FSTAT 10
 #define MOOSK_SYS_STAT 11
 #define MOOSK_SYS_POLL 12
+#define MOOSK_SYS_CONFIG_GET 14
+#define MOOSK_SYS_CONFIG_SET 15
 #define MOOSK_SYS_TIME 13
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
@@ -147,6 +149,18 @@ static inline long moosk_poll(long fd, long timeout_ms) {
 /* monotonic ms since boot */
 static inline long moosk_now_ms(void) {
   return moosk_syscall4(MOOSK_SYS_TIME, 0, 0, 0, 0);
+}
+
+/* runtime-tunable kernel config: get renders the current value into
+ * val, set parses/validates value against the entry's type and range */
+static inline long moosk_config_get(const char *name, char *val, size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_CONFIG_GET, (long)(uintptr_t)name,
+                        (long)(uintptr_t)val, (long)cap, 0);
+}
+
+static inline long moosk_config_set(const char *name, const char *value) {
+  return moosk_syscall4(MOOSK_SYS_CONFIG_SET, (long)(uintptr_t)name,
+                        (long)(uintptr_t)value, 0, 0);
 }
 
 static inline void moosk_exit(long code) {

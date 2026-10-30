@@ -8,13 +8,19 @@ READELF ?= readelf
 SIZE    ?= size
 NM      ?= nm
 STRIP   ?= strip
-BUILD   ?= ../build
+# BUILD must be the absolute per-target dir exported by the root Makefile;
+# all generated files (config.mk, config.def, flags.stamp) live under it.
+ifeq ($(BUILD),)
+$(error BUILD not set — invoke from the root Makefile)
+endif
 ARCH    ?= rv64
 ARCHFLAGS    ?= --target=riscv64-unknown-elf
 LDARCHFLAGS  ?= -m elf64lriscv --no-relax
 MOOSK_DEBUG  ?= 0
 
 LTO    ?= thin
+
+.DEFAULT_GOAL := all
 
 COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
                  -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
@@ -55,11 +61,12 @@ OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(WASMJITOBJS)
 
 # generated config macros (from the target's dhall config); every object
-# that includes config.hh needs this before compiling
-$(BUILD)/config.def: ../configs/def.dhall ../configs/schema.dhall \
-                     ../configs/base.dhall ../configs/$(CONFIG).dhall
-	@mkdir -p $(BUILD)
-	printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+# that includes config.hh needs this before compiling. dhall resolves the
+# `./configs/...` inputs relative to the repo root, so run it there.
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/../
+$(BUILD)/config.def: $(ROOT)/configs/def.dhall $(ROOT)/configs/schema.dhall \
+                     $(ROOT)/configs/base.dhall $(ROOT)/configs/$(CONFIG).dhall
+	cd $(ROOT) && printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $(BUILD)/config.def
 
 $(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp
 

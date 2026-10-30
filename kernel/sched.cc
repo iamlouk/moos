@@ -43,6 +43,7 @@ static void task_trampoline(void);
  * it against sscratch so U-mode traps run on the kernel stack; the
  * sret paths and every task_switch re-arm it. */
 extern "C" { void *sched_kstack_top; } /* asm-visible, switch.S/trap_entry.S */
+long sched_tick_ms = cfg::sched_tick_ms;
 static uint64_t ticks;
 static bool started;
 static void *boot_sp;
@@ -258,7 +259,7 @@ void sched_init(void) {
 }
 
 static uint64_t tick_delta(void) {
-  return (uint64_t)hal::timer_freq() * cfg::sched_tick_ms / 1000;
+  return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
 }
 
 void sched_run(void) {
@@ -303,7 +304,7 @@ void sched_sleep_ms(uint32_t ms) {
   hal::hal_irq_disable();
   struct task *prev = current_task;
   prev->state = T_SLEEP;
-  prev->wake_tick = ticks + (ms + cfg::sched_tick_ms - 1) / cfg::sched_tick_ms;
+  prev->wake_tick = ticks + (ms + sched_tick_ms - 1) / sched_tick_ms;
   prev->next = sleepers;
   sleepers = prev;
   switch_away();

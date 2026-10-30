@@ -3,6 +3,8 @@
 
 #include "console.hh"
 #include "printk.hh"
+#include "config.hh"
+#include "moosk/moosk.hh"
 #include "sched.hh"
 #include "shell.hh"
 #include "syscall.hh"
@@ -59,6 +61,23 @@ static int cmd_uptime(struct console *con, int argc, const char *const *argv) {
   return 0;
 }
 SHELL_CMD("uptime", "seconds since boot", cmd_uptime);
+
+/* config [name [value]]: get/set kernel tunables at runtime */
+static int cmd_config(struct console *con, int argc, const char *const *argv) {
+  if (argc == 3)
+    return cfg_rt_set(argv[1], argv[2]);
+  if (argc == 2) {
+    char val[32];
+    if (cfg_rt_get(argv[1], val, sizeof(val)))
+      return MOOSK_ENOENT;
+    sh_printf(con, "%s = %s\n", argv[1], val);
+    return 0;
+  }
+  for (const struct rt_entry *e = cfg_rt_first(); e < cfg_rt_end(); e++)
+    sh_printf(con, "%s.%s - %s\n", e->sec, e->name, e->desc);
+  return 0;
+}
+SHELL_CMD("config", "list or set kernel tunables", cmd_config);
 
 static int cmd_help(struct console *con, int argc, const char *const *argv) {
   (void)argc;

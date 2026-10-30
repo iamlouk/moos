@@ -127,6 +127,8 @@ static int t_poll(void) {
   return 0;
 }
 
+static int t_config(void);
+
 extern "C" int main(int argc, char **argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
@@ -147,6 +149,36 @@ extern "C" int main(int argc, char **argv) {
     return t_mm();
   if (!strcmp(argv[1], "poll"))
     return t_poll();
+  if (!strcmp(argv[1], "config"))
+    return t_config();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
+}
+
+static int t_config(void);
+
+static int t_config(void) {
+  char val[32];
+  long rc = moosk_config_get("sched.tick_ms", val, sizeof(val));
+  if (rc) {
+    moosk_printf("config: get failed: %ld\n", rc);
+    return 1;
+  }
+  moosk_printf("config: sched.tick_ms = %s\n", val);
+
+  /* out of range and unknown names must fail cleanly */
+  if (moosk_config_set("sched.tick_ms", "0") != MOOSK_ERANGE ||
+      moosk_config_set("sched.tick_ms", "999") != MOOSK_ERANGE ||
+      moosk_config_set("nope.nada", "1") != MOOSK_ENOENT) {
+    moosk_puts("config: validation failed\n");
+    return 1;
+  }
+  if (moosk_config_set("sched.tick_ms", "5") ||
+      moosk_config_get("sched.tick_ms", val, sizeof(val)) ||
+      val[0] != '5' || val[1]) {
+    moosk_puts("config: set failed\n");
+    return 1;
+  }
+  moosk_puts("config: ok\n");
+  return 0;
 }
