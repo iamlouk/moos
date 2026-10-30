@@ -1,11 +1,15 @@
 #include <stdint.h>
 
+#include "config.hh"
+#if MOOSK_CFG_DRIVERS_UART_NS16550A
 #include "drivers/uart/ns16550a/ns16550a.hh"
-#if defined(__x86_64__)
+#endif
+#if MOOSK_CFG_DRIVERS_UART_NS16550A_PIO
 #include "drivers/uart/ns16550a_pio/ns16550a_pio.hh"
 #endif
+#if MOOSK_CFG_DRIVERS_UART_PL011
 #include "drivers/uart/pl011/pl011.hh"
-#include "config.hh"
+#endif
 #if MOOSK_CFG_DRIVERS_VIRTIO
 #include "drivers/virtio/virtio.hh"
 #endif
@@ -20,7 +24,15 @@ namespace moos {
 
 /* Built-in defaults for QEMU virt machines, used when dtb is
    missing/incomplete. */
+#if MOOSK_CFG_DRIVERS_UART_NS16550A
 const struct uart_ops *platform_uart_ops = &hal::ns16550a::ns16550a_uart_ops;
+#elif MOOSK_CFG_DRIVERS_UART_NS16550A_PIO
+const struct uart_ops *platform_uart_ops = &hal::ns16550a_pio::ns16550a_pio_uart_ops;
+#elif MOOSK_CFG_DRIVERS_UART_PL011
+const struct uart_ops *platform_uart_ops = &hal::pl011::pl011_uart_ops;
+#else
+#error "no uart driver enabled in the dhall config"
+#endif
 uintptr_t platform_uart_base = 0x10000000;
 uint32_t platform_uart_irq = 10;
 uint32_t platform_uart_clock = 3686400;
@@ -33,23 +45,27 @@ const char *platform_model = "unknown";
 static void probe_uart(const struct dtb_node *root) {
   const struct dtb_node *n = NULL;
   const struct uart_ops *ops = NULL;
-#if defined(__x86_64__)
+#if MOOSK_CFG_DRIVERS_UART_NS16550A_PIO
   if (!ops) { /* x86 pc: port I/O at reg[0] */
     n = moos::dtb_find_compatible(root, "ns16550a-pio");
     if (n)
       ops = &hal::ns16550a_pio::ns16550a_pio_uart_ops;
   }
 #endif
+#if MOOSK_CFG_DRIVERS_UART_NS16550A
   if (!ops) {
     n = moos::dtb_find_compatible(root, "ns16550a");
     if (n)
       ops = &hal::ns16550a::ns16550a_uart_ops;
   }
+#endif
+#if MOOSK_CFG_DRIVERS_UART_PL011
   if (!ops) {
     n = moos::dtb_find_compatible(root, "arm,pl011");
     if (n)
       ops = &hal::pl011::pl011_uart_ops;
   }
+#endif
   if (!n)
     return;
 
@@ -100,8 +116,10 @@ void platform_init(const struct dtb_node *root) {
       moos::platform_ncpus = n;
   }
 
+#if MOOSK_CFG_DRIVERS_VIRTIO_MMIO
   moos::platform_nvirtio = moos::dtb_count_compatible(root, "virtio,mmio");
-#if MOOSK_CFG_DRIVERS_VIRTIO
+#endif
+#if MOOSK_CFG_DRIVERS_VIRTIO_PCI
   moos::platform_nvirtio += hal::virtio::virtio_pci_count();
 #endif
 

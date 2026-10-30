@@ -1,6 +1,11 @@
 /* Virtio-pci modern transport (x86): PCI bus scan over I/O port config
  * cycles, virtio 1.0 common-config BARs, MSI-X vectors for irqs.
- * There is no virtio-mmio on x86 QEMU machines — everything is PCI. */
+ * There is no virtio-mmio on x86 QEMU machines — everything is PCI.
+ * This driver is only ever config-enabled on x86_64 (dhall drivers.*);
+ * compiling it anywhere else is a config mistake. */
+#if !defined(__x86_64__)
+#error "virtio_pci is x86_64-only — disable drivers.virtio_pci in the dhall config"
+#endif
 #include <stdint.h>
 
 #include "drivers/virtio/virtio.hh"

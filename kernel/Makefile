@@ -28,12 +28,14 @@ COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
-# SRC_DIRS comes from the generated config.mk (drivers gated at compile
+# SRC_EXTRA comes from the generated config.mk (drivers gated at compile
 # time via the dhall config); fall back to everything if unset.
-SRC_DIRS ?= drivers/virtio drivers/uart fs/9p
+SRC_EXTRA ?= drivers/uart/ns16550a/ns16550a.cc drivers/uart/ns16550a_pio/ns16550a_pio.cc \
+            drivers/uart/pl011/pl011.cc drivers/virtio/virtio.cc drivers/virtio/virtio_mmio.cc \
+            drivers/virtio/virtio_pci.cc drivers/virtio/vserial.cc fs/9p/9p.cc
 CSRCS := $(wildcard *.cc) \
          $(wildcard arch/$(ARCH)/*.cc) \
-         $(foreach d,$(SRC_DIRS),$(wildcard $(d)/*.cc $(d)/*/*.cc))
+         $(SRC_EXTRA)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # shared kernel/user sources (moosk allocator + printf core)
 SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc
@@ -67,8 +69,8 @@ OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
 # `./configs/...` inputs relative to the repo root, so run it there.
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/../
 $(BUILD)/config.def: $(ROOT)/configs/def.dhall $(ROOT)/configs/schema.dhall \
-                     $(ROOT)/configs/base.dhall $(ROOT)/configs/$(CONFIG).dhall
-	cd $(ROOT) && printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $(BUILD)/config.def
+                     $(ROOT)/configs/base.dhall $(ROOT)/configs/targets/$(CONFIG).dhall
+	cd $(ROOT) && printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $(BUILD)/config.def
 
 $(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp
 

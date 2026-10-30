@@ -16,7 +16,7 @@
 #if MOOSK_CFG_DRIVERS_P9
 #include "fs/9p/9p.hh"
 #endif
-#if MOOSK_CFG_DRIVERS_VIRTIO
+#if MOOSK_CFG_DRIVERS_VSERIAL
 #include "drivers/virtio/vserial.hh"
 #endif
 
@@ -32,7 +32,7 @@ static void shell_task(struct moos::task *t) {
   moos::shell_run(moos::console_boot());
 }
 
-#if MOOSK_CFG_DRIVERS_VIRTIO
+#if MOOSK_CFG_DRIVERS_VSERIAL
 /* kernel task: probe the virtconsole port, run a second shell on it */
 static void vserial_task(struct moos::task *t) {
   (void)t;
@@ -85,7 +85,7 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   // flexible. Ideally I even want this to be configureable via something
   // akin of the linux kernel command line (which I think uses the DTB /chosen
   // bootargs node).
-#if MOOSK_CFG_DRIVERS_VIRTIO
+#if MOOSK_CFG_DRIVERS_VSERIAL
   moos::task_create("shell2", vserial_task);
 #endif
 

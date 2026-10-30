@@ -4,13 +4,20 @@ in
     let t = cfg.toolchain
     let b = cfg.build
     let q = cfg.qemu
-    -- driver groups mapped to their source dirs; disabled groups are not
-    -- compiled at all (kernel/Makefile globs only the dirs listed here)
+    -- fine-grained driver switches: each enabled driver maps to its source
+    -- file(s); disabled drivers are not compiled at all (kernel/Makefile
+    -- compiles only the files listed here)
     let d = cfg.drivers
-    let enabled_dirs =
-          (if d.virtio then "drivers/virtio " else "")
-          ++ (if d.uart then "drivers/uart " else "")
-          ++ (if d.p9 then "fs/9p " else "")
+    let src_extra =
+          (if d.uart_ns16550a then "drivers/uart/ns16550a/ns16550a.cc " else "")
+          ++ (if d.uart_ns16550a_pio then "drivers/uart/ns16550a_pio/ns16550a_pio.cc " else "")
+          ++ (if d.uart_pl011 then "drivers/uart/pl011/pl011.cc " else "")
+          ++ (if d.virtio then "drivers/virtio/virtio.cc " else "")
+          ++ (if d.virtio_mmio then "drivers/virtio/virtio_mmio.cc " else "")
+          ++ (if d.virtio_pci then "drivers/virtio/virtio_pci.cc " else "")
+          ++ (if d.vserial then "drivers/virtio/vserial.cc " else "")
+          ++ (if d.p9 then "fs/9p/9p.cc " else "")
+    let vser = merge { Some = λ(t : Text) -> t, None = "" } q.vserialflags
     in
       ''
       # generated from a configs/*.dhall file by `dhall text` — do not edit
@@ -46,11 +53,11 @@ in
       ARCHFLAGS   := ${cfg.archflags}
       LDARCHFLAGS := ${cfg.ldarchflags}
 
-      # enabled driver/fs source dirs (compile-time gating)
-      SRC_DIRS    := ${enabled_dirs}
+      # enabled driver/fs sources (compile-time gating)
+      SRC_EXTRA   := ${src_extra}
 
       QEMU         ?= ${q.binary}
       MEM          ?= ${q.mem}
       QEMUFLAGS    := ${q.flags}
-      VSERIALFLAGS := ${q.vserialflags}
+      VSERIALFLAGS := ${vser}
       ''

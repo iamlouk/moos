@@ -13,17 +13,14 @@ import sys
 import dhall
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIGS = os.path.join(ROOT, "configs")
-
-NON_TARGETS = {"base", "schema", "mk", "def", "dts"}
+CONFIGS = os.path.join(ROOT, "configs", "targets")
 
 
 def target_names():
     names = []
     for p in glob.glob(os.path.join(CONFIGS, "*.dhall")):
         n = os.path.splitext(os.path.basename(p))[0]
-        if n not in NON_TARGETS:
-            names.append(n)
+        names.append(n)
     return sorted(names)
 
 

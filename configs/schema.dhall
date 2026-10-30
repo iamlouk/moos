@@ -24,15 +24,21 @@ in
     mem : Text,
     smp : Natural,
     flags : Text,
-    vserialflags : Text,
+    vserialflags : Optional Text,
   },
+  -- fine-grained, per-driver link switches (each maps to specific sources)
   drivers : {
+    uart_ns16550a : Bool,
+    uart_ns16550a_pio : Bool,
+    uart_pl011 : Bool,
     virtio : Bool,
-    uart : Bool,
+    virtio_mmio : Bool,
+    virtio_pci : Bool,
+    vserial : Bool,
     p9 : Bool,
   },
   sched : {
-    tick_hz : Text,
+    tick_hz : Natural,
   },
   -- structured device tree (rendered to dts text by configs/dts.dhall);
   -- hex numbers are bare Text ("10000000", rendered with 0x in reg), irq is the verbatim cell list body
@@ -52,7 +58,7 @@ in
     },
     -- virtio-mmio transports (empty on x86: virtio-pci there)
     virtio : List { base : Text, size : Text, irq : Text },
-    earlycon : Text,
+    earlycon : Optional Text,
     stdout : Text,
   },
   extra : List KeyValue,

@@ -2,6 +2,7 @@
  * Transport specifics live in virtio_mmio.c / virtio_pci.c. */
 #include <stdint.h>
 
+#include "config.hh"
 #include "drivers/virtio/virtio.hh"
 #include "dtb.hh"
 #include "hal.hh"
@@ -20,9 +21,15 @@ namespace virtio {
 static struct waitq vq_wq; /* tasks waiting for queue completion */
 
 int virtio_find(uint32_t devid, struct virtio_loc *loc) {
+#if MOOSK_CFG_DRIVERS_VIRTIO_MMIO
   if (!virtio_mmio_find(devid, loc))
     return 0;
+#endif
+#if MOOSK_CFG_DRIVERS_VIRTIO_PCI
   return virtio_pci_find(devid, loc);
+#else
+  return 1;
+#endif
 }
 
 int virtio_dev_init(struct virtio_dev *d, const struct virtio_loc *loc,
@@ -105,8 +112,12 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
 static int cmd_virtio(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
+#if MOOSK_CFG_DRIVERS_VIRTIO_MMIO
   virtio_mmio_dump(con);
+#endif
+#if MOOSK_CFG_DRIVERS_VIRTIO_PCI
   virtio_pci_dump(con);
+#endif
   return 0;
 }
 SHELL_CMD("virtio", "list virtio devices", cmd_virtio);

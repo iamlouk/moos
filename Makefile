@@ -5,8 +5,8 @@
 #   make CONFIG=aarch64-qemu run    single-target focus
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
-# targets = every configs/<name>.dhall except base/schema
-TARGETS ?= $(filter-out base schema mk def dts,$(basename $(notdir $(wildcard configs/*.dhall))))
+# targets = every configs/targets/<name>.dhall
+TARGETS ?= $(basename $(notdir $(wildcard configs/targets/*.dhall)))
 
 # focus a single target when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
@@ -20,14 +20,14 @@ BUILD := $(CURDIR)/build/$(CONFIG)
 # config by `dhall text` (see configs/mk.dhall; make re-execs after
 # rebuilding an included makefile)
 include $(BUILD)/config.mk
-$(BUILD)/config.mk: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
+$(BUILD)/config.mk: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
 	@mkdir -p $(BUILD)
-	printf './configs/mk.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/mk.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
 
 # generated kernel config macros from the same dhall config (`dhall text`)
-$(BUILD)/config.def: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall
+$(BUILD)/config.def: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall
 	@mkdir -p $(BUILD)
-	printf './configs/def.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
 
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
@@ -37,7 +37,7 @@ KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$
               COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)' \
               CONFIG='$(CONFIG)' \
               BUILD='$(BUILD)' \
-              SRC_DIRS='$(SRC_DIRS)'
+              SRC_EXTRA='$(SRC_EXTRA)'
 
 all: $(addprefix all-,$(TARGETS))
 
@@ -64,9 +64,9 @@ build:
 
 # boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),
 # then compiled with Linux's dtc
-$(BUILD)/moos.dts: configs/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall
+$(BUILD)/moos.dts: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall
 	@mkdir -p $(dir $@)
-	printf './configs/dts.dhall ./configs/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/dts.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
 
 $(BUILD)/moos.dtb: $(BUILD)/moos.dts
 	@mkdir -p $(dir $@)

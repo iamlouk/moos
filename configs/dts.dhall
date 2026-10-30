@@ -3,6 +3,10 @@
 -- cfg.arch; devices come from the typed cfg.dev record.
 -- Usage: printf './configs/dts.dhall ./configs/<target>.dhall\n' | dhall text
 let Schema = ./schema.dhall
+-- vendored Prelude (the dhall binary here has no embedded Prelude); import
+-- concrete files — package.dhall uses `missing sha256:…` remote fallbacks
+let List/map = ../deps/prelude/List/map.dhall
+let Text/concat = ../deps/prelude/Text/concat.dhall
 
 let Virtio = { base : Text, size : Text, irq : Text }
 
@@ -11,16 +15,17 @@ in
     let d = cfg.dev
     let u = d.uart
     let virtio_nodes =
-          List/fold Virtio d.virtio Text
-            ( λ(v : Virtio) ->
-              λ(acc : Text) ->
+          Text/concat
+            (List/map Virtio Text
+              ( λ(v : Virtio) ->
                 "    virtio_mmio@${v.base} { compatible = \"virtio,mmio\"; reg = <0x0 0x${v.base} 0x0 0x${v.size}>; interrupts = <${v.irq}>; };\n"
-                ++  acc
+              )
+              d.virtio
             )
-            ""
-    -- moos,earlycon is only meaningful on rv64 ("sbi"); an empty value on
-    -- other arches simply never matches
-    let earlycon_line = "        moos,earlycon = \"${d.earlycon}\";\n"
+    -- moos,earlycon is only meaningful on rv64 ("sbi"); None on other
+    -- arches renders as an empty value that simply never matches
+    let earlycon = merge { Some = λ(t : Text) -> t, None = "" } d.earlycon
+    let earlycon_line = "        moos,earlycon = \"${earlycon}\";\n"
     in
       ''
       // moosk boot dtb (generated from a configs/*.dhall file by `dhall text` — do not edit)
