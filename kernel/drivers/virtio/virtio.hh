@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "../../sched.hh" /* moos::waitq, embedded by value in virtqueue */
+
 namespace moos {
 
 struct console;
@@ -31,6 +33,7 @@ struct virtio_dev {
   uint32_t devid;
   uintptr_t base; /* mmio reg base OR pci bdf */
   void *priv;     /* transport-private state */
+  struct virtqueue *vq_list; /* queues on this dev (isr wakes them) */
 };
 
 struct virtq_desc {
@@ -56,6 +59,7 @@ struct virtq_used {
 
 struct virtqueue {
   struct virtio_dev *dev;
+  struct waitq wq; /* per-queue completion waiters (vq_xfer) */
   volatile struct virtq_desc *desc;
   volatile struct virtq_avail *avail;
   volatile struct virtq_used *used;
@@ -63,6 +67,7 @@ struct virtqueue {
   uint16_t last_used;
   uint16_t idx;          /* queue index (notify payload) */
   uintptr_t notify_addr; /* pci: per-queue notify register */
+  struct virtqueue *next_vq; /* dev's queue list (irq wake) */
 };
 
 /* one transport = one virtio bus (virtio-mmio via dtb, virtio-pci via

@@ -2,11 +2,15 @@
 
 #include "hal_arch.hh"
 #include "../../hal.hh"
+#include "../../smp.hh"
 #include "printk.hh"
 #include "sched.hh"
 #include "syscall.hh"
 #include "trap.hh"
 #include "trapframe.hh"
+
+/* asm symbol (trap_entry.S); trap_entry itself comes from trapframe.hh */
+extern "C" void trap_handlers_end(void);
 
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's
  * epc is inside the trap-entry code itself — the handler is faulting */
@@ -16,6 +20,7 @@ extern "C" void trap_loop_panic(void) {
 }
 
 extern "C" void trap_dispatch(struct trapframe *tf) {
+  moos::trap_entry_check();
   moos::sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
   /* big kernel lock (SMP stopgap): U-mode traps take it, S-mode ones
@@ -70,6 +75,26 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
 
     pr_err("trap: cause %lu, epc %p, tval %p\n", cause,
            (void *)hal_csr_read(sepc), (void *)hal_csr_read(stval));
+    /* per-cpu + poor-man's backtrace (scan the kernel stack for text
+     * pointers). kstack_top corrupted = the cpus[] array was written
+     * through a bad pointer — say so loudly. */
+    {
+      moos::per_cpu *pc = moos::this_cpu();
+      pr_err("trap: per-cpu %p: cur %p kstack_top %p idle %p\n", (void *)pc,
+             (void *)pc->current, pc->kstack_top, (void *)pc->idle);
+      /* scan from the TRAPPING sp (in the frame), not the handler's */
+      unsigned long sp = tf->regs[1]; /* x2 slot = trapping sp */
+      unsigned long top = (unsigned long)pc->kstack_top;
+      if (sp < top && top - sp < 65536)
+        for (unsigned long a = sp; a < top; a += 8) {
+          unsigned long v = *(unsigned long *)a;
+          if (v >= (unsigned long)&trap_entry &&
+              v < (unsigned long)&trap_handlers_end)
+            pr_err("  bt: %p: %p\n", (void *)a, (void *)v);
+        }
+      else
+        pr_err("  bt: sp %lx vs kstack_top %lx: no scan\n", sp, top);
+    }
   }
 
   pr_err("regs:\n");

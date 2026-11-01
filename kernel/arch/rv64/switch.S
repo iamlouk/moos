@@ -43,6 +43,13 @@ task_switch:
     or      t0, t0, t1
     csrw    satp, t0
     sfence.vma zero, zero
+    /* TRAPWIRE (permanent): a3 must be &cpus[i] — a wrong per-cpu pointer
+     * here arms sscratch with garbage and every later trap entry runs on
+     * it (the silent SMP wedges) */
+    la      t2, cpus
+    bltu    a3, t2, 2f
+    addi    t2, t2, 128 /* SMP_MAX_CPUS * sizeof(struct per_cpu) */
+    bgeu    a3, t2, 2f
     csrw    sscratch, a3 /* &cpus[cpu] */
     mv      sp, a1
     ld      ra, 0(sp)
@@ -60,6 +67,9 @@ task_switch:
     ld      s11, 96(sp)
     addi    sp, sp, 112 /* rebalance: the saved sp was pre-decremented */
     ret
+2:  /* bad per-cpu pointer: report on the panic stack */
+    la      sp, panic_stack_top
+    call    trap_bad_percpu /* noreturn, C link */
 
 /* task_sp_init(stack_top, entry) -> fresh-task sp. Frame must match
  * task_switch: [0]=ra, [8..96]=s0..s11. */

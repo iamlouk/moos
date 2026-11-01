@@ -4,6 +4,8 @@
  * tp and resets sscratch (both hold &cpus[cpu]), so save/restore them. */
 #include <stdint.h>
 
+#include "hal_arch.hh"
+
 namespace moos {
 void arch_earlycon_puts(const char *s) {
   while (*s) {
@@ -13,13 +15,17 @@ void arch_earlycon_puts(const char *s) {
     register unsigned long a0 __asm__("a0") = (unsigned char)*s++;
     register unsigned long a6 __asm__("a6") = 0;
     register unsigned long a7 __asm__("a7") = 0x01;
+    /* irqs off: OpenSBI leaves tp/sscratch clobbered until the restore */
+    const unsigned long ie = hal::hal_irq_save();
     __asm__ volatile("ecall"
                      : "+r"(a0), "+r"(a6), "+r"(a7)
                      :
-                     : "memory", "a1", "a2", "a3", "a4", "a5");
+                     : "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1",
+                       "t2", "t3", "t4", "t5", "t6");
     __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
                      "r"(ss_save)
                      : "memory");
+    hal::hal_irq_restore(ie);
   }
 }
 

@@ -8,7 +8,10 @@ let base
 in        base
       //  { arch = "rv64"
           , archflags =
-              "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64 -mcmodel=medany"
+              "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64 -mcmodel=medany -ffixed-x4"
+              -- -ffixed-x4: x4/tp holds &cpus[cpu] (per-cpu, asm-visible);
+              -- without it the compiler treats tp as a normal register
+              -- and this_cpu() reads garbage (the SMP wedges)
           , ldarchflags = "-m elf64lriscv --no-relax"
           , qemu =
             { binary = "qemu-system-riscv64"

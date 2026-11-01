@@ -19,13 +19,15 @@ void earlycon_init(const struct dtb_node *root) {
 
   const char *name = (const char *)p->val;
 #if defined(__riscv)
-  if (!strcmp(name, "sbi"))
-    enabled = true;
+  (void)name; /* SBI console is always there under OpenSBI */
+  enabled = true;
 #elif defined(__aarch64__)
   if (!strcmp(name, "semihosting"))
     enabled = true;
 #else
-  (void)name; /* no arch earlycon (x86_64): property never matches */
+  (void)name;
+  arch_earlycon_init(); /* COM1 polling: the panic path */
+  enabled = true;
 #endif
 }
 

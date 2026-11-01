@@ -16,7 +16,7 @@ endif
 ARCH    ?= rv64
 ARCHFLAGS    ?= --target=riscv64-unknown-elf
 LDARCHFLAGS  ?= -m elf64lriscv --no-relax
-MOOSK_DEBUG  ?= 0
+MOOSK_DEBUG  ?= 1
 
 LTO    ?= thin
 

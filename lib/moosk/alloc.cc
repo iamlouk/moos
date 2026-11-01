@@ -85,7 +85,11 @@ static void *alloc_order(int o) {
  * cpu / userland. */
 static moosk::spinlock buddy_lock;
 
+/* weak no-op default: userspace has no irq/lock contexts to enforce */
+__attribute__((weak)) void moosk_alloc_may_alloc_check(void) {}
+
 void *moosk_alloc_aligned(size_t n, size_t align) {
+  moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(buddy_lock);
   ensure_init();
   if (buddy.state != 1)
@@ -125,6 +129,7 @@ void *malloc(size_t n) {
 void free(void *p) {
   if (!p || buddy.state != 1)
     return;
+  moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(buddy_lock);
 
   struct bhdr *h = (struct bhdr *)((uint8_t *)p - HDR);

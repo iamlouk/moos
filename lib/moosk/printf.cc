@@ -16,16 +16,21 @@ static void sb_emit(void *arg, char c) {
     *sb->p++ = c;
 }
 
-int moosk_snprintf(char *buf, size_t cap, const char *fmt, ...) {
+int moosk_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap) {
   if (!cap)
     return 0;
   struct sbuf sb = {.p = buf, .end = buf + cap - 1};
-  va_list ap;
-  va_start(ap, fmt);
   moosk_vprintf(sb_emit, &sb, fmt, ap);
-  va_end(ap);
   *sb.p = 0;
   return (int)(sb.p - buf);
+}
+
+int moosk_snprintf(char *buf, size_t cap, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = moosk_vsnprintf(buf, cap, fmt, ap);
+  va_end(ap);
+  return n;
 }
 
 static void emit_str(void (*out)(void *arg, char c), void *oarg,

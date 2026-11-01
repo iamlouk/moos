@@ -61,6 +61,13 @@ static inline void hal_irq_disable(void) { __asm__ volatile("cli"); }
 /* unmask interrupts */
 static inline void hal_irq_enable(void) { __asm__ volatile("sti"); }
 
+/* true if interrupts are currently unmasked (EFLAGS.IF): lock asserts */
+static inline bool hal_irqs_enabled(void) {
+  unsigned long f;
+  __asm__ volatile("pushfq; popq %0" : "=r"(f)::"memory");
+  return f & (1UL << 9);
+}
+
 /* save+mask; hal_irq_restore puts IF back as it was */
 static inline unsigned long hal_irq_save(void) {
   unsigned long f;

@@ -12,5 +12,6 @@ void moosk_vprintf(void (*emit)(void *arg, char c), void *arg, const char *fmt,
 
 /* bounded sprintf: always NUL-terminates, returns chars written */
 int moosk_snprintf(char *buf, size_t cap, const char *fmt, ...);
+int moosk_vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
 
 #endif /* MOOSK_PRINTF_H */

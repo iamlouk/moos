@@ -102,7 +102,9 @@ Features still to be planned out in more detail and implemented:
         wedges under load, needs more debugging). Boot hart may be any
         hart (SBI HSM hart_start, per-cpu boot stacks, per-hart PLIC
         S-contexts, sPI resched IPIs). OpenSBI clobbers tp/sscratch on
-        every ecall: always use the sbi_ecall wrapper.
+        every ecall: always use the sbi_ecall wrapper (which also saves
+       /restores them AND runs with irqs off — the restore window is
+        otherwise a trap entry with a garbage per-cpu pointer).
   - [x] The same kernel build should work under HVF and TCG.
   - [x] Initial design to be kept simple.
   - [x] A big fat kernel lock for the scheduler and any code in the kernel like interrupt handlers.
@@ -114,11 +116,30 @@ Features still to be planned out in more detail and implemented:
         (Pick skips tasks whose context is not yet saved: saved=false
         until task_switch stores a fresh ->sp; see sched.cc.)
   - [x] I would be fine with the boot hart getting all external I/O interrupts for now.
+  - [x] Lock discipline, enforced by permanent asserts (they panic, never
+        deadlock: panic prints via the arch earlycon only):
+        - rv64 builds with -ffixed-x4: x4/tp holds &cpus[cpu]; without it
+          the compiler treats tp as a normal register (this_cpu() garbage).
+        - trap_entry tripwires: tp must be &cpus[i] at entry (before any
+          frame store — a poisoned sscratch would build the frame on a
+          user page) and at exit (the C handler corrupted it otherwise);
+          the S-mode path must NOT reload tp from sscratch (which holds
+          the USER sp during a U-origin handler).
+        - sched_lock: never recursive, never with irqs enabled, per-cpu
+          depth tracked (sched_guard); malloc/free NEVER under sched_lock
+          or inside an irq (the buddy lock inverts against task-context
+          allocators — enforced via the moosk_alloc_may_alloc_check hook).
+        - vserial_isr acks FIRST: a level-triggered line that is not
+          acked re-raises forever (interrupt storm, total livelock).
   - [ ] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
   - [ ] arm64/x86_64 SMP (stubs only; BKL/queue no-ops at ncpus==1).
-  - [ ] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
+  - [x] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
         wakeups vs cross-hart ISRs); all waitq users must use it, never
         check-then-`sched_wait` in separate sections.
+  - [ ] Remaining SMP/rare faults: -smp 4 flaky under 9p load; rare
+        kernel jump-to-0x100 around task exit/reaping (suspect: heap
+        corruption in the buddy free list or a stale waitq entry); all
+        now LOUD (panics with per-cpu dumps) instead of silent wedges.
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.

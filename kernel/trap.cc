@@ -4,6 +4,7 @@
 #include "hal.hh"
 #include "printk.hh"
 #include "shell.hh"
+#include "smp.hh"
 #include "trap.hh"
 #include "trapframe.hh"
 namespace moos {
@@ -16,6 +17,14 @@ void trap_irq_register(uint32_t irq, trap_irq_fn fn) { handlers[irq] = fn; }
 
 void trap_irqs_enable(void) { hal::irqs_enable(); }
 
+/* irq-context depth, for the alloc guard (moosk_alloc_may_alloc_check):
+ * allocating inside an irq self-deadlocks the buddy lock against the
+ * interrupted task on this hart. PER-CPU (nested irqs counted): another
+ * hart allocating in task context must not trip the check. */
+static unsigned irq_depths[256]; /* keyed by this_cpu()->id */
+
+bool trap_in_irq(void) { return irq_depths[this_cpu()->id] != 0; }
+
 void trap_irq_handle(void) {
   uint32_t irq = hal::irq_claim();
   /* EOI before the handler: handlers may switch tasks (timer tick), and
@@ -26,12 +35,59 @@ void trap_irq_handle(void) {
 }
 
 /* claim-less dispatch: arches that know the vector at trap entry (x86)
- * call this directly with the handler-table key */
+ * call this directly with the handler-table key. The depth counter lives
+ * here so both dispatch paths mark the irq context for the alloc guard. */
 void trap_irq_run(uint32_t key) {
+  unsigned *depth = &irq_depths[this_cpu()->id];
+  (*depth)++;
   if (key && key < MAX_IRQ && handlers[key])
     handlers[key]();
   else
     pr_err("trap: unhandled irq %u\n", key);
+  (*depth)--;
+}
+
+/* trap-entry sanity (permanent tripwire): a U-mode trap entered with a
+ * poisoned sscratch runs the whole handler with tp/sscratch pointing
+ * into the user address space — per-cpu reads then corrupt user pages
+ * and every per-cpu-derived pointer lies. Catch it at the door. */
+void trap_entry_check(void) {
+  per_cpu *pc = this_cpu();
+  if (pc < &cpus[0] || pc > &cpus[SMP_MAX_CPUS - 1] || pc->id >= SMP_MAX_CPUS ||
+      cpus[pc->id].id != pc->id)
+    panic("trap: corrupt per-cpu pointer %p (poisoned sscratch/tp?)\n",
+          (void *)pc);
+}
+
+/* asm tripwire target (trap_entry EXIT): the C handler corrupted tp.
+ * sp = panic_stack_top. C link: referenced from trap_entry.S. */
+extern "C" void trap_bad_percpu_exit(void) {
+  unsigned long sepc = 0;
+  __asm__ volatile("csrr %0, sepc" : "=r"(sepc));
+  panic("trap: exit with corrupt tp %p (handler corrupted it), sepc %lx\n",
+        (void *)this_cpu(), sepc);
+}
+
+/* asm tripwire target (trap_entry): tp/sscratch point outside cpus[] —
+ * called with sp = panic_stack_top, before any frame store ran. C link:
+ * referenced from trap_entry.S. */
+extern "C" void trap_bad_percpu(void) {
+  unsigned long sepc = 0, sstat = 0, scause = 0, tp = 0;
+  __asm__ volatile("csrr %0, sepc" : "=r"(sepc));
+  __asm__ volatile("csrr %0, sstatus" : "=r"(sstat));
+  __asm__ volatile("csrr %0, scause" : "=r"(scause));
+  __asm__ volatile("mv %0, tp" : "=r"(tp));
+  /* NO this_cpu()/sched_current() here: tp/sscratch are the very thing
+   * that is poisoned — reading through them faults (the panic would
+   * trap-loop on its own load forever). Read the boot cpu's state via
+   * the cpus[] SYMBOL (safe): a corrupted cpus[0] means user code wrote
+   * kernel memory (e.g. its TLS pointer was clobbered to &cpus by the
+   * lost x4). */
+  struct task *cur = cpus[0].current;
+  panic("trap: entry with poisoned sscratch: tp %lx sepc %lx scause %lx "
+        "sstatus %lx | cpus[0]: cur %p kstack %p idle %p\n",
+        tp, sepc, scause, sstat, (void *)cur, cpus[0].kstack_top,
+        (void *)cpus[0].idle);
 }
 
 static int cmd_crash(struct console *con, int argc, const char *const *argv) {

@@ -32,6 +32,11 @@ static inline void hal_irq_enable(void) {
   __asm__ volatile("msr daifclr, #2" ::: "memory"); /* IRQ */
 }
 
+/* true if IRQs are currently unmasked (DAIF.I == 0): lock discipline asserts */
+static inline bool hal_irqs_enabled(void) {
+  return !(hal_sysreg_read(daif) & (1u << 7));
+}
+
 /* save+mask (all four bits); restore puts DAIF back exactly */
 static inline uint64_t hal_irq_save(void) {
   uint64_t d = hal_sysreg_read(daif);

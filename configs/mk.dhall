@@ -50,7 +50,7 @@ in  λ(cfg : Schema) →
           LINUX      ?= ${t.linux}
           DTC        ?= $(LINUX)/scripts/dtc/dtc
 
-          OPT   ?= ${b.opt}
+          OPT   ?= ${if b.debug then "Og" else b.opt}
           WARNFLAGS  := -Wall -Wextra -Werror
           BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
                         -fno-stack-protector

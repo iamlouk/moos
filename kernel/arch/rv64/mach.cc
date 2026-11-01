@@ -266,11 +266,15 @@ uint64_t timer_now(void) {
 uint32_t timer_freq(void) { return timebase_hz; }
 
 /* SBI ecalls return {error, value} in a0/a1 and clobber a1-a5/t0-t6 —
- * the clobber list is load-bearing. OpenSBI's M-mode handler also
- * CLOBBERS tp and resets sscratch (both hold &cpus[cpu] on this hart),
- * so every ecall must save/restore them around the call. */
+ * the clobber list is LOAD-BEARING: a missing register here lets the
+ * compiler keep a live value in it across the ecall, and OpenSBI's
+ * M-mode handler trashes it. A saved sscratch landing in t6 made the
+ * restore write OpenSBI's garbage into sscratch (the -smp wedges: the
+ * next trap entry then runs on a per-cpu pointer into the user space).
+ * OpenSBI's handler also CLOBBERS tp and resets sscratch (both hold
+ * &cpus[cpu] on this hart), so save/restore them around the call. */
 #define SBI_ECALL_CLOBBERS                                                     \
-  "memory", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5"
+  "memory", "a2", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5", "t6"
 
 static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
   unsigned long tp_save, ss_save;
@@ -278,16 +282,20 @@ static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
   __asm__ volatile("csrr %0, sscratch" : "=r"(ss_save));
   register long r0 __asm__("a0") = a0;
   register long r1 __asm__("a1") = a1;
-  register long r2 __asm__("a2") = a2;
   register long r6 __asm__("a6") = a6;
   register long r7 __asm__("a7") = a7;
+  /* IRQS OFF around the whole sequence: OpenSBI leaves tp/sscratch
+   * clobbered until our restore below — an interrupt arriving in that
+   * window would enter the trap handler with tp = garbage. */
+  const unsigned long ie = hal_irq_save();
   __asm__ volatile("ecall"
                    : "+r"(r0), "+r"(r1), "+r"(r6), "+r"(r7)
-                   : "r"(r2)
+                   : "r"(a2)
                    : SBI_ECALL_CLOBBERS);
   __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
                    "r"(ss_save)
                    : "memory");
+  hal_irq_restore(ie);
   return r0;
 }
 

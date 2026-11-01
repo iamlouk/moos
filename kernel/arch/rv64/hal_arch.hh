@@ -37,6 +37,11 @@ static inline void hal_irq_disable(void) {
 /* unmask interrupts */
 static inline void hal_irq_enable(void) { hal_csr_set(sstatus, SSTATUS_SIE); }
 
+/* true if interrupts are currently unmasked (asserts/lock discipline) */
+static inline bool hal_irqs_enabled(void) {
+  return hal_csr_read(sstatus) & SSTATUS_SIE;
+}
+
 /* save+mask; hal_irq_restore puts the SIE bit back as it was */
 static inline unsigned long hal_irq_save(void) {
   unsigned long s = hal_csr_read(sstatus);

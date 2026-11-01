@@ -9,7 +9,7 @@ let base
         , llvm_build = "../llvm-project/build/rel+deb"
         , linux = "../linux"
         }
-      , build = { opt = "O2", debug = False }
+      , build = { opt = "O2", debug = True }
       , arch = "unset"
       , archflags = ""
       , ldarchflags = ""

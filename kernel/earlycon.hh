@@ -12,6 +12,8 @@ namespace moos {
 
 void earlycon_init(const struct dtb_node *root);
 void earlycon_puts(const char *s);
+/* arch backend init (x86_64 COM1; others need none) */
+void arch_earlycon_init(void);
 
 } /* namespace moos */
 

@@ -17,10 +17,17 @@
     .globl trap_entry
 trap_entry:
     csrrw   sp, sscratch, sp /* swap: U: sp = &per_cpu, S: undone below */
-    csrr    tp, sstatus
-    andi    tp, tp, 0x100 /* SSTATUS_SPP: 0 = trapped from U-mode */
-    bnez    tp, 2f
-    /* U-mode origin: sp = &per_cpu (swapped in), sscratch = user sp */
+    /* SPP test in x1 (dead at entry): tp must SURVIVE untouched on the
+     * S-path — it already holds &cpus[cpu] (kernel code keeps it) and
+     * the S-path must not read it back from sscratch (which holds the
+     * USER sp during a U-origin handler) */
+    csrr    x1, sstatus
+    andi    x1, x1, 0x100 /* SSTATUS_SPP: 0 = trapped from U-mode */
+    bnez    x1, 2f
+    /* U-mode origin: sp = &per_cpu (swapped in), sscratch = user sp.
+     * tp must be set from sp BEFORE sp is reloaded — the per-cpu pointer
+     * only exists in the swap-in value. The user's x4 is dead here by
+     * policy (user programs are built TLS-free; x4 is not preserved). */
     mv      tp, sp       /* tp = per-cpu ptr (kernel-owned) */
     ld      sp, 8(sp)    /* sp = this task's kernel stack top */
     addi    sp, sp, -264 /* frame at the top of the kernel stack */
@@ -28,14 +35,33 @@ trap_entry:
     csrr    x1, sscratch /* the user sp stashed by the swap */
     sd      x1, 8(sp)
     j       3f
-2:  /* S-mode origin: frame on the trapping stack */
+2:  /* S-mode origin: frame on the trapping stack. tp ALREADY holds
+     * &cpus[cpu] (kernel code keeps it; -ffixed-x4). Do NOT read it from
+     * sscratch: during a U-origin handler sscratch holds the USER sp
+     * (stashed by the entry swap), and an interrupt nested in that
+     * window used to load tp with the user pointer — every per-cpu
+     * access in the nested handler then ran through user memory, and
+     * the exit's csrw sscratch, tp made the poison sticky. */
     csrrw   sp, sscratch, sp /* undo the swap */
-    csrr    tp, sscratch /* tp = per-cpu ptr (clobbered by the check) */
     addi    sp, sp, -264
     sd      x1, 0(sp)
     addi    x1, sp, 264 /* the addi clobbered x2 (== sp): record the */
     sd      x1, 8(sp)   /* TRAPPING sp */
 3:  sd      x3, 16(sp)
+    /* TRAPWIRE (permanent): tp must be &cpus[i]. A U-trap entered with
+     * a poisoned sscratch (a user pointer) reaches here with tp/sp
+     * pointing into the user address space and would build the trap
+     * frame on a user page — kernel state on a user page = the silent
+     * SMP wedges. x1 is saved (both paths), free as scratch; x4 is dead
+     * by policy. Panic BEFORE any frame store lands on a user page. */
+    la      x1, cpus
+    bltu    tp, x1, 9f /* below cpus[]: poisoned */
+    addi    x1, x1, 128 /* SMP_MAX_CPUS * sizeof(struct per_cpu) = 128 */
+    bgeu    tp, x1, 9f /* at/above the end: poisoned */
+    j       4f
+9:  la      sp, panic_stack_top
+    call    trap_bad_percpu /* noreturn */
+4:
     /* trap-loop guard: a SYNCHRONOUS fault whose epc lies inside the
      * trap-entry code itself means the handler is faulting (e.g. the
      * frame prologue storing to a user page without SUM). Panic instead
@@ -86,6 +112,21 @@ trap_entry:
     sd      t0, 256(sp)
     mv      a0, sp
     call    trap_dispatch
+    /* TRAPWIRE (exit): tp must still be &cpus[i] here — the C handler
+     * (or anything it called) corrupting tp is the root poisoning. */
+    la      x1, cpus
+    bltu    tp, x1, 8f /* below cpus[]: corrupt */
+    addi    x1, x1, 128
+    bgeu    tp, x1, 8f /* at/above the end: corrupt */
+    j       7f
+8:  la      sp, panic_stack_top
+    call    trap_bad_percpu_exit /* noreturn */
+7:  /* re-arm sscratch BEFORE x4 is restored: x4 (== tp) gets the USER
+     * value here (dead by policy) — arming sscratch from it poisons the
+     * next trap entry, whose prologue then builds its frame with tp/sp
+     * pointing into the user address space (the -smp crashes). tp is
+     * still &per_cpu here, so arm from tp, not from the frame. */
+    csrw    sscratch, tp
     ld      x1, 0(sp)
     ld      x3, 16(sp)
     ld      x4, 24(sp)
@@ -119,7 +160,6 @@ trap_entry:
     csrw    sepc, t6
     ld      t6, 256(sp)
     csrw    sstatus, t6
-    csrw    sscratch, tp /* re-arm: sscratch = &per_cpu again */
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* trapping sp; LAST: sp leaves the frame */
     sret
@@ -179,4 +219,5 @@ trap_handlers_end:
     .balign 16
 panic_stack:
     .skip 4096
+    .globl panic_stack_top /* also used by switch.S's tripwire */
 panic_stack_top:

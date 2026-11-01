@@ -38,13 +38,16 @@ static bool tx_acked(void *ctx) {
 }
 static bool ready;
 
-/* device irq: ack, collect tx completions, refill rx into the ring */
+/* device irq: ack, collect tx completions, refill rx into the ring.
+ * ACK FIRST, ALWAYS: the line is level-triggered and only deasserts on
+ * the ack — returning early (!ready, e.g. an irq racing the init tail)
+ * leaves it asserted and the PLIC re-raises forever: an interrupt storm
+ * that livelocks the cpu (no ticks, no tasks — the -smp wedges). */
 static void vserial_isr(void) {
-
-  if (!ready)
-    return;
   /* ack BOTH queues: rx q0 + tx q1 (pci: reports the pending bit) */
   if (!dev.trans->int_ack(&dev, 3))
+    return;
+  if (!ready)
     return;
 
   if (txq.used->idx != tx_last_used) {

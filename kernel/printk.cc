@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "console.hh"
+#include "earlycon.hh"
 #include "hal.hh"
 #include "moosk/printf.hh"
 #include "printk.hh"
@@ -44,16 +45,19 @@ void printk(const char *fmt, ...) {
 void panic(const char *fmt, ...) {
   va_list ap;
 
-  /* emit DIRECTLY, never through printk: panics fire from arbitrary
-   * contexts, often inside locks (sched_lock & co) whose waitq paths
-   * would self-deadlock before printing a single character — a garbled
-   * panic line beats a silent wedge */
-  for (const char *s = "PANIC: "; *s; s++)
-    con_emit(NULL, *s);
+  /* emit through the ARCH EARLY CONSOLE ONLY (SBI putchar / raw uart):
+   * the regular console path takes locks and sleeps (con_tx_lock ->
+   * sched_wait_until -> sched_lock), so a panic fired from inside ANY
+   * lock holder — its own reporter included — would deadlock silently
+   * before printing a single character. A garbled line beats a wedge. */
+  char buf[256];
   va_start(ap, fmt);
-  vprintf_out(con_emit, NULL, fmt, ap);
+  moosk_vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  con_emit(NULL, '\n');
+
+  earlycon_puts("PANIC: ");
+  earlycon_puts(buf);
+  earlycon_puts("\n");
 
   hal::hal_irq_disable();
   for (;;)

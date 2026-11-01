@@ -18,7 +18,11 @@ namespace moos {
 namespace hal {
 namespace virtio {
 
-static struct waitq vq_wq; /* tasks waiting for queue completion */
+/* SMP: completion waits are per-QUEUE (a single shared waitq would wake
+ * every device's waiters) and the device irq is registered per-DEV (one
+ * static irq_dev made the last registration win, misrouting acks).
+ * Queues carry an embedded waitq (zero-init = empty); the dev keeps the
+ * list of its queues so its isr can wake them. */
 
 /* pred for the completion wait */
 static bool vq_completed(void *ctx) {
@@ -49,7 +53,12 @@ int virtio_dev_init(struct virtio_dev *d, const struct virtio_loc *loc,
 
 int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
                       uint16_t qsize) {
-  return d->trans->queue_init(d, idx, q, qsize);
+  int rc = d->trans->queue_init(d, idx, q, qsize);
+  if (rc)
+    return rc;
+  q->next_vq = d->vq_list; /* the dev isr wakes every queue's waiters */
+  d->vq_list = q;
+  return 0;
 }
 
 void virtio_notify(const struct virtqueue *q) { q->dev->trans->notify(q); }
@@ -84,7 +93,7 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
    * trap handlers, may sleep); boot ctx idles (no scheduler yet) */
   if (sched_started()) {
     hal_irq_disable();
-    sched_wait_until(&vq_wq, vq_completed, q);
+    sched_wait_until(&q->wq, vq_completed, q);
     hal_irq_enable();
   } else {
     while (q->used->idx == q->last_used)
@@ -99,18 +108,33 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
 }
 
 /* ---- device irq ---- */
-static struct virtio_dev *irq_dev;
+/* per-dev registration: ack the DEV, then wake each of its queues'
+ * waitq (the per-queue preds filter spurious wakes) */
+#define VIRTIO_IRQ_DEVS 4
+static struct virtio_dev *irq_devs[VIRTIO_IRQ_DEVS];
 
-static void virtio_isr(void) {
-  if (irq_dev && irq_dev->trans->int_ack(irq_dev, 1))
-    sched_wake_all(&vq_wq);
+static void virtio_isr(struct virtio_dev *dev) {
+  if (dev->trans->int_ack(dev, 1))
+    for (struct virtqueue *q = dev->vq_list; q; q = q->next_vq)
+      sched_wake_all(&q->wq);
+}
+
+static void virtio_irq_dispatch(void) {
+  for (unsigned i = 0; i < VIRTIO_IRQ_DEVS; i++)
+    if (irq_devs[i])
+      virtio_isr(irq_devs[i]);
 }
 
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
-  irq_dev = dev;
-  trap_irq_register(irq, virtio_isr);
-  irq_enable(irq);
-  return 0;
+  for (unsigned i = 0; i < VIRTIO_IRQ_DEVS; i++) {
+    if (irq_devs[i] && irq_devs[i] != dev)
+      continue;
+    irq_devs[i] = dev;
+    trap_irq_register(irq, virtio_irq_dispatch);
+    irq_enable(irq);
+    return 0;
+  }
+  return -1;
 }
 
 /* ---- shell ---- */
