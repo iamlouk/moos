@@ -30,6 +30,12 @@ static volatile char rxring[RXRING];
 static volatile unsigned rx_head, rx_tail;
 static uint16_t tx_last_used; /* completions consumed by the isr */
 static uint16_t tx_posted;    /* buffers posted by the tx path */
+
+/* pred for the tx completion wait */
+static bool tx_acked(void *ctx) {
+  (void)ctx;
+  return tx_last_used == tx_posted;
+}
 static bool ready;
 
 /* device irq: ack, collect tx completions, refill rx into the ring */
@@ -99,8 +105,7 @@ static int vserial_tx(const char *buf, uint32_t len) {
    * consumes the completion before this task queues itself */
   if (sched_started()) {
     hal_irq_disable();
-    while (tx_last_used != tx_posted)
-      sched_wait(&tx_wq);
+    sched_wait_until(&tx_wq, tx_acked, nullptr);
     hal_irq_enable();
   } else {
     while (tx_last_used != tx_posted)

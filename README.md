@@ -36,9 +36,11 @@ run /bin/rv64/snake
 
 ## TODOs
 
-Agents may tick off TODO items in this file but not edit text.
+Agents may tick off TODO items in this file.
 
-- [x] Migration to C++ (See coding style), I started `moosk.h` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
+- [x] Migration to C++ (See coding style), I started `moosk.hh` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
+  - [ ] Add a semi-generic moosk specific dense hashmap impl. with closed addressing.
+  - [ ] Use C++ and `moosk.hh` types e.g. in elf.cc and sched.cc (e.g.: task name, env vars, paths like the cwd, etc should all be strref or string)...
 - [ ] Makefile cleanups
   - [x] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
   - [x] Use the root `build/` for everything, even generated testsuite stuff and the userspace testing tools for wasm.
@@ -46,8 +48,10 @@ Agents may tick off TODO items in this file but not edit text.
         and as helper scripts for stuff like the static analysis. I do not want these inline python invocations like for
         `TIDY_FILES` in the Makefile. Whatever can be done with Dhall should be using that.
   - [x] Strict compile flags.
-  - [ ] Any other drive-by cleanups/deduplications/fixes
-- [ ] Addressing of `FIXME` comments I left in the sources.
+  - [ ] Any other drive-by cleanups/deduplications/fixes.
+- [ ] Addressing of `FIXME`/`TODO` comments I left in the sources.
+- [ ] Use clang `-Wthread-safety`/`__attribute__((capability("mutex")))`/`__attribute__((acquire_capability()))`/`__attribute__((guarded_by(lock_instance)))`/...
+      (with wrapper macros) everywhere (default enabled and enforced as error).
 - [ ] Shell improvements
   - [x] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
   - [x] Show the CWD in the prompt.
@@ -61,7 +65,7 @@ Agents may tick off TODO items in this file but not edit text.
   - [ ] Add syscall function to run another task binary (no fork or exec individually, only both at once).
   - [x] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
         with arch specific impls. (lowers the risk of depending on arch specific impl. details).
-- [ ] WASM JIT simplifications
+- [ ] WASM
   - [x] Less per-target functions, more tables. My ideal solution would be a table format in the generic
         header with per-target implementations, and a minimal set of per-target encoding helpers and
         ABI description and prologue/epilogue gen. Fewer, bigger tables would be my preference.
@@ -69,6 +73,7 @@ Agents may tick off TODO items in this file but not edit text.
         e.g. selection of the "with immediate" variants of instrs. if the WASM has a instr. that pushes a constant
         followed by a arith instr. (assoziativity aware).
   - [ ] Use the allowed C++ features and moosk C++ lib stuff to make code simpler and shorter.
+  - [ ] Move to WASI Preview 2
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
 - [ ] Testsuite improvements
@@ -79,6 +84,8 @@ Agents may tick off TODO items in this file but not edit text.
   - [x] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
+- [ ] Move `../dhall` into `./dhallx`
+- [ ] Add a memory leak detection mechanism.
 
 Features still to be planned out in more detail and implemented:
 
@@ -91,13 +98,27 @@ Features still to be planned out in more detail and implemented:
   - [x] Something (maybe a python helper script) generates a C header from the Dhall config.
   - [ ] I want basically everything configurable via that!
 - [ ] SMP (multicore support, all architectures)
-  - [ ] AArch64 under Apple Silicon HVF is to be supported out of the box.
-  - [ ] The same kernel build should work under HVF and TCG.
-  - [ ] Initial design to be kept simple.
-  - [ ] A big fat kernel lock for the scheduler and any code in the kernel like interrupt handlers.
-  - [ ] Simple round-robin scheduler, with one single task queue shared for all CPUs (only the idle task being CPU specific).
-  - [ ] I would be fine with the boot hart getting all external I/O interrupts for now.
+  - [x] RV64 (QEMU virt): works at -smp 1/2/3; -smp 4 still flaky (rare
+        wedges under load, needs more debugging). Boot hart may be any
+        hart (SBI HSM hart_start, per-cpu boot stacks, per-hart PLIC
+        S-contexts, sPI resched IPIs). OpenSBI clobbers tp/sscratch on
+        every ecall: always use the sbi_ecall wrapper.
+  - [x] The same kernel build should work under HVF and TCG.
+  - [x] Initial design to be kept simple.
+  - [x] A big fat kernel lock for the scheduler and any code in the kernel like interrupt handlers.
+        (BKL: held by running kernel tasks, taken by U-mode traps,
+        dropped/re-taken across every task switch; ISRs and idle tasks
+        stay BKL-free. Idle tasks must never block on a waitq: they
+        would be woken onto the shared ready list and run elsewhere.)
+  - [x] Simple round-robin scheduler, with one single task queue shared for all CPUs (only the idle task being CPU specific).
+        (Pick skips tasks whose context is not yet saved: saved=false
+        until task_switch stores a fresh ->sp; see sched.cc.)
+  - [x] I would be fine with the boot hart getting all external I/O interrupts for now.
   - [ ] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
+  - [ ] arm64/x86_64 SMP (stubs only; BKL/queue no-ops at ncpus==1).
+  - [ ] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
+        wakeups vs cross-hart ISRs); all waitq users must use it, never
+        check-then-`sched_wait` in separate sections.
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.

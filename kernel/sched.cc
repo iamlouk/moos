@@ -1,5 +1,10 @@
-/* Round-robin scheduler. One cpu for now; idle is a real task (kept last
- * in the ready list) so SMP can later give each cpu its own idle task.
+/* Round-robin scheduler, SMP with one big lock: a single shared ready
+ * queue guarded by sched_lock, one idle task PER CPU (idles are never
+ * on the ready list; a cpu with an empty queue runs its own idle).
+ * All list manipulation happens with irqs disabled under sched_lock;
+ * the lock is NOT held across task_switch — every context releases it
+ * before switching and re-acquires as needed, so a resumed context
+ * never inherits a held lock.
  * All context switches happen with irqs disabled; every task-context
  * resume site re-enables them, trap-context resumes let sret/eret do it.
  */
@@ -8,11 +13,14 @@
 #include "config.hh"
 #include "console.hh"
 #include "hal.hh"
+#include "moosk.hh"
 #include "moosk/moosk.hh"
 #include "moosk/alloc.hh"
+#include "moosk/printf.hh"
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
+#include "smp.hh"
 #include "syscall.hh"
 #include "trapframe.hh"
 #include "util.hh"
@@ -28,25 +36,44 @@ namespace moos {
 static struct task *tasks_all;      /* every live task, creation order */
 static struct task *tasks_all_tail; /* append end of tasks_all */
 static struct task *dead;  /* exited; memory freed by the next runner */
-static struct task *ready; /* runnable, idle always last */
+static struct task *ready; /* runnable, shared by all cpus */
 static struct task *sleepers;
-static struct task *current_task; /* TODO(SMP): per-cpu */
-static struct task *idle_task;    /* TODO(SMP): one per cpu */
-/* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
- * task_switch and task_sp_init are defined in arch/$(ARCH)/switch.S */
+/* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
+ * per-cpu current/idle pick. Taken only with irqs disabled. */
+static moosk::spinlock sched_lock;
+/* BIG KERNEL LOCK (SMP stopgap): while more than one cpu is online,
+ * only ONE hart executes kernel code at a time; the others must be in
+ * user mode or idling. Idle tasks NEVER hold it (they drop it before
+ * wfi by construction), user tasks hold it only inside traps, kernel
+ * tasks hold it for their whole (running) life. It is dropped and
+ * re-taken across every task switch, so blocking while holding it is
+ * fine, and it is always the OUTERMOST lock (sched_lock/mm/p9 are only
+ * ever taken inside it; ISRs never take it). No-op on single-cpu. */
+static moosk::spinlock bkl;
+static void bkl_acquire(void) {
+  if (smp_ncpus() > 1)
+    bkl.lock();
+}
+static void bkl_release(void) {
+  if (smp_ncpus() > 1)
+    bkl.unlock();
+}
+/* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
+ * task_switch(&old_sp, new_sp, new_root, per_cpu, &old->saved): the
+ * per_cpu argument is the per_cpu of the cpu we switch on (rv64 arms
+ * sscratch from it, x86_64 loads TSS.RSP0 from its kstack_top field);
+ * saved is set true once the outgoing context is complete. */
 extern "C" void *task_sp_init(void *stack_top, void *entry);
 extern "C" void task_switch(void **old_sp, void *new_sp, uintptr_t new_root,
-                 void *new_kstack_top);
+                            struct per_cpu *pc, bool *old_saved);
 
 static void task_trampoline(void);
-/* asm-visible: kernel stack top of current_task. rv64 trap entry swaps
- * it against sscratch so U-mode traps run on the kernel stack; the
- * sret paths and every task_switch re-arm it. */
-extern "C" { void *sched_kstack_top; } /* asm-visible, switch.S/trap_entry.S */
+static void idle(struct task *t);
+static void wake_locked(struct waitq *w);
 long sched_tick_ms = cfg::sched_tick_ms;
 static uint64_t ticks;
 static bool started;
-static void *boot_sp;
+static void *boot_sp[SMP_MAX_CPUS];
 
 /* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
  * task_switch saves the outgoing context on the outgoing stack while
@@ -54,33 +81,65 @@ static void *boot_sp;
  * THEN loads the incoming context — the incoming stack may be a user
  * stack mapped only in the incoming aspace. */
 
-/* ---- ready list ---- */
+/* ---- ready list (call with sched_lock held) ---- */
 
-/* append after real tasks, before idle */
+/* saved is NOT touched here: it marks whether ->sp holds a complete,
+ * resumable snapshot (set by task_switch and for fresh tasks; cleared
+ * when a context becomes live at pick or at block-commit). A task on
+ * the ready list is only PICKED once its saved snapshot exists. */
 static void ready_push_tail(struct task *t) {
   t->next = NULL;
-  if (!ready || ready == idle_task) {
-    t->next = ready;
+  if (!ready) {
     ready = t;
     return;
   }
   struct task *p = ready;
-  while (p->next && p->next != idle_task)
+  while (p->next)
     p = p->next;
-  t->next = p->next;
   p->next = t;
 }
 
-static struct task *ready_pop_head(void) {
-  struct task *t = ready;
-  ready = t->next;
-  t->next = NULL;
+/* pick the next task for this cpu: oldest READY task with a saved
+ * context, else this cpu's idle. A task whose current context is still
+ * live (saved == false: running here, or in-flight between its block
+ * commit and its context save) stays on the list: picking it would
+ * resume a stale sp on another cpu while it still executes here. Call
+ * with sched_lock held; marks the pick running. */
+static struct task *pick_next_locked(void) {
+  per_cpu *pc = this_cpu();
+  struct task **pp = &ready;
+  struct task *t = NULL;
+  while (*pp) {
+    if ((*pp)->saved) {
+      t = *pp;
+      *pp = t->next;
+      t->next = NULL;
+      break;
+    }
+    pp = &(*pp)->next;
+  }
+  if (!t) {
+    t = pc->idle; /* never NULL once the cpu's idle exists */
+  }
+  /* corruption tripwire: a task with no entry function or no stack must
+   * never be picked (a zeroed fn made harts jump to 0) */
+  if (!t->fn || !t->stack || !t->name) {
+    pr_err("sched: corrupt task %p: name=%p fn=%p stack=%p state=%d sp=%p\n",
+           (void *)t, (const void *)t->name, (void *)t->fn.invoke,
+           (void *)t->stack, (int)t->state, t->sp);
+    panic("sched: corrupt task picked");
+  }
+  t->state = T_RUNNING;
+  t->saved = false; /* the context in ->sp is now live on this cpu */
+  pc->current = t;
+  pc->kstack_top = t->stack + STACK_USABLE;
   return t;
 }
 
 /* ---- task lifecycle ---- */
 
-/* heap-allocated task with its own stack block; NULL if OOM */
+/* heap-allocated task with its own stack block; NULL if OOM.
+ * Call with sched_lock held. */
 static struct task *task_new(const char *name) {
   struct task *t = (struct task *)calloc(1, sizeof(*t));
   if (!t)
@@ -100,12 +159,29 @@ static struct task *task_new(const char *name) {
   return t;
 }
 
-/* make a fresh task runnable from its trampoline */
+/* make a fresh task runnable from its trampoline (sched_lock held) */
 static void task_start(struct task *t, moosk::fn<void(struct task *)> fn) {
   t->fn = fn;
   t->state = T_READY;
+  t->bkl_held = true; /* kernel task: takes the BKL when switched in */
   t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
   ready_push_tail(t);
+  t->saved = true; /* task_sp_init built a complete context */
+}
+
+/* per-cpu idle task: runs when the shared ready queue is empty, so it
+ * is NEVER on the ready list (sched_lock held) */
+static struct task *idle_new(struct per_cpu *pc, const char *name) {
+  struct task *t = task_new(name);
+  if (!t)
+    panic("sched: no memory for idle\n");
+  t->fn = idle;
+  t->is_idle = true;
+  t->saved = true; /* task_sp_init built a complete context */
+  t->state = T_READY;
+  t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
+  pc->idle = t;
+  return t;
 }
 
 /* env-like key/value config: fixed table in struct task, inherited from
@@ -143,53 +219,97 @@ const char *task_env_get(struct task *t, const char *key) {
 }
 
 /* copy the current (parent) task's env into a fresh task; no parent (idle
- * at sched_init) = empty env */
+ * at sched_init) = empty env. Call with sched_lock held. */
 static void task_env_inherit(struct task *t) {
-  if (!current_task)
+  struct task *cur = this_cpu()->current;
+  if (!cur)
     return;
-  memcpy(t->env, current_task->env, current_task->env_n * sizeof(t->env[0]));
-  t->env_n = current_task->env_n;
+  memcpy(t->env, cur->env, cur->env_n * sizeof(t->env[0]));
+  t->env_n = cur->env_n;
+}
+
+/* poke the other online cpus so they re-check the ready list */
+static void kick_others(void) {
+  unsigned self = this_cpu()->id;
+  for (unsigned i = 0; i < smp_ncpus(); i++)
+    if (i != self && smp_cpu_online(i))
+      hal::mach_ipi_resched(i);
 }
 
 int task_create(const char *name, moosk::fn<void(struct task *)> fn) {
-  struct task *t = task_new(name);
+  hal::hal_irq_disable();
+  struct task *t;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    t = task_new(name);
+    if (t) {
+      task_env_inherit(t);
+      task_start(t, fn);
+    }
+  }
+  hal::hal_irq_enable();
   if (!t)
     return MOOSK_ENOMEM;
-  task_env_inherit(t);
-  task_start(t, fn);
+  kick_others();
   return 0;
 }
 
-/* irqs must be off; never returns for dying tasks */
-static void switch_away(void) {
-  struct task *prev = current_task;
-  struct task *next = ready_pop_head(); /* idle keeps this non-NULL */
-  pr_dbg("switch_away: %s -> %s (sp=%p ksp=%p)\n", prev->name, next->name,
-         next->sp, (void *)(next->stack + STACK_USABLE));
-  current_task = next;
-  next->state = T_RUNNING;
-  sched_kstack_top = next->stack + STACK_USABLE;
-  task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace),
-              sched_kstack_top);
-  /* back in prev; whoever switched into us set current_task = prev */
+/* switch to the picked task. Irqs off, sched_lock NOT held: the lock is
+ * taken for the list manipulation only, never across task_switch. */
+static void reschedule(void) {
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current;
+  struct task *next;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    /* the idle task stays RUNNING on its cpu: it must never sit on the
+     * shared ready list (another cpu would pick and run it too) */
+    if (prev->state == T_RUNNING && prev != pc->idle) {
+      prev->state = T_READY;
+      ready_push_tail(prev);
+    }
+    next = pick_next_locked();
+  }
+  if (next != prev) {
+    /* BKL: drop across the switch, the incoming task re-takes it */
+    if (prev->bkl_held)
+      bkl_release();
+    if (next->bkl_held)
+      bkl_acquire();
+    task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace), pc,
+              &prev->saved);
+  }
 }
 
 /* dead tasks run on their own stacks, so they cannot free themselves:
- * they go on the graveyard list and the next runner reaps them. */
+ * they go on the graveyard list and another cpu's runner reaps them. */
 static void task_die(void) {
-  pr_dbg("task_die: %s sp=%p\n", current_task->name, current_task->sp);
-  current_task->state = T_DEAD; /* never resumes */
-  current_task->exited = true;
-  sched_wake_all(&current_task->exit_wq); /* unblock a waiting parent */
-  current_task->next = dead;
-  dead = current_task;
-  switch_away();
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current;
+  struct task *next;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    prev->state = T_DEAD; /* never resumes */
+    prev->exited = true;
+    wake_locked(&prev->exit_wq); /* unblock a waiting parent */
+    prev->next = dead;
+    dead = prev;
+    next = pick_next_locked();
+  }
+  if (prev->bkl_held)
+    bkl_release(); /* dying task drops the BKL for good */
+  if (next->bkl_held)
+    bkl_acquire();
+  task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace), pc,
+              &prev->saved);
+  __builtin_unreachable();
 }
 
 /* current task ends (syscall exit / user fault kill); never resumes */
 void sched_task_exit(int code) __attribute__((noreturn));
 void sched_task_exit(int code) {
-  current_task->exit_code = code;
+  per_cpu *pc = this_cpu();
+  pc->current->exit_code = code;
   hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
@@ -197,27 +317,43 @@ void sched_task_exit(int code) {
 
 /* block the current task until t exits; returns t's exit code. Only
  * the spawner may call this, exactly once. */
-int sched_wait_task(struct task *t) {
-  hal::hal_irq_disable();
-  while (!t->exited)
-    sched_wait(&t->exit_wq);
-  int code = t->exit_code;
-  t->hold = false; /* reaper may free t from here on */
-  hal::hal_irq_enable();
-  return code;
+struct wait_exit {
+  struct task *t;
+  int code;
+};
+
+/* pred: runs under sched_lock — grabbing the exit code and releasing
+ * the reaper hold must be atomic, otherwise another hart can reap (==
+ * free) t between hold=false and the code read */
+static bool exited_pred(void *ctx) {
+  struct wait_exit *we = (struct wait_exit *)ctx;
+  if (!we->t->exited)
+    return false;
+  we->code = we->t->exit_code;
+  we->t->hold = false; /* reaper may free t from here on */
+  return true;
 }
 
-/* first entry of a fresh task: current_task is us */
+int sched_wait_task(struct task *t) {
+  struct wait_exit we = {t, 0};
+  hal::hal_irq_disable();
+  sched_wait_until(&t->exit_wq, exited_pred, &we);
+  hal::hal_irq_enable();
+  return we.code;
+}
+
+/* first entry of a fresh task: current is us */
 void task_trampoline(void) {
   hal::hal_irq_enable();
-  current_task->fn(current_task);
+  this_cpu()->current->fn(this_cpu()->current);
   hal::hal_irq_disable();
   task_die();
   __builtin_unreachable();
 }
 
-/* free graveyard memory; must run in ANOTHER task's context. Held
- * tasks (a parent still in sched_wait_task) stay until unheld. */
+/* free graveyard memory; must run in ANOTHER task's context. sched_lock
+ * held. Held tasks (a parent still in sched_wait_task) stay until
+ * unheld. */
 static void reap_dead(void) {
   struct task **pp = &dead;
   while (*pp) {
@@ -228,7 +364,7 @@ static void reap_dead(void) {
     }
     *pp = t->next;
     t->next = NULL;
-    pr_dbg("reap: %s\n", t->name);
+    /* no printk here: sched_lock is held and printk can sleep (tx waitq) */
     if (tasks_all == t) {
       tasks_all = t->allnext;
       if (tasks_all_tail == t)
@@ -251,38 +387,63 @@ static void reap_dead(void) {
 static void user_trampoline(struct task *t) {
   (void)t;
   hal::hal_irq_disable(); /* sret/eret re-enables irqs in U-mode */
-  hal::user_ret((struct trapframe *)current_task->userframe);
+  hal::user_ret((struct trapframe *)this_cpu()->current->userframe);
   __builtin_unreachable();
 }
 
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc,
                               const char *const *argv, bool wait) {
-  struct task *t = task_new(name);
-  if (!t)
-    return NULL;
-  t->hold = wait; /* reaper holds it for sched_wait_task */
-  t->aspace = aspace;
-  t->con = sched_con(); /* inherit the spawning shell's console */
-  task_env_inherit(t); /* inherit the spawning task's env config */
-  /* the spawned task inherits the spawning task's cwd (unix style) */
-  const char *cwd = task_cwd();
-  t->init_cwd = (char *)calloc(1, VFS_PATH);
-  if (!t->init_cwd) {
-    free(t->stack);
-    free(t);
-    return NULL;
+  hal::hal_irq_disable();
+  struct task *t;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    t = task_new(name);
+    if (!t) {
+      hal::hal_irq_enable();
+      return NULL;
+    }
+    t->hold = wait; /* reaper holds it for sched_wait_task */
+    t->aspace = aspace;
+    t->con = sched_con(); /* inherit the spawning shell's console */
+    task_env_inherit(t); /* inherit the spawning task's env config */
+    /* the spawned task inherits the spawning task's cwd (unix style) */
+    const char *cwd = task_cwd();
+    t->init_cwd = (char *)calloc(1, VFS_PATH);
+    if (!t->init_cwd) {
+      /* unlink from tasks_all again */
+      if (tasks_all_tail == t) {
+        if (tasks_all == t) {
+          tasks_all = NULL;
+          tasks_all_tail = NULL;
+        } else {
+          struct task *p = tasks_all;
+          while (p->allnext != t)
+            p = p->allnext;
+          p->allnext = NULL;
+          tasks_all_tail = p;
+        }
+      }
+      free(t->stack);
+      free(t);
+      hal::hal_irq_enable();
+      return NULL;
+    }
+    size_t n = strlen(cwd);
+    if (n >= VFS_PATH)
+      n = VFS_PATH - 1;
+    memcpy(t->init_cwd, cwd, n);
+    t->fn = user_trampoline;
+    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
+    hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,
+                      (unsigned long)argv);
+    t->state = T_READY;
+    t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
+    ready_push_tail(t);
+    t->saved = true; /* task_sp_init built a complete context */
   }
-  size_t n = strlen(cwd);
-  if (n >= VFS_PATH)
-    n = VFS_PATH - 1;
-  memcpy(t->init_cwd, cwd, n);
-  t->fn = user_trampoline;
-  t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
-  hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc, (unsigned long)argv);
-  t->state = T_READY;
-  t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
-  ready_push_tail(t);
+  hal::hal_irq_enable();
+  kick_others();
   return t;
 }
 
@@ -297,42 +458,110 @@ static void idle(struct task *t) {
 }
 
 void sched_init(void) {
-  idle_task = task_new("idle0");
-  if (!idle_task)
-    panic("sched: no memory for idle\n");
-  task_start(idle_task, idle);
+  started = true;
+  hal::hal_irq_disable();
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    idle_new(&cpus[0], "idle0");
+  }
+  hal::hal_irq_enable();
 }
+
+/* secondary cpu: per-cpu idle task, then enter the scheduler loop */
+void sched_secondary_init(void) {
+  per_cpu *pc = this_cpu();
+  static char idle_name[SMP_MAX_CPUS][8];
+  moosk_snprintf(idle_name[pc->id], 8, "idle%u", pc->id);
+  hal::hal_irq_disable();
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    idle_new(pc, idle_name[pc->id]);
+  }
+  hal::hal_irq_enable();
+}
+
+static const char *state_name(enum tstate s);
 
 static uint64_t tick_delta(void) {
   return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
 }
 
+#if MOOSK_DEBUG
+static unsigned quiescent_ticks; /* watchdog: all-idle ticks in a row */
+static bool dump_pending;        /* watchdog dump ready to print */
+#endif
+
 void sched_run(void) {
-  started = true;
+  per_cpu *pc = &cpus[0];
   hal::timer_arm(tick_delta());
   hal::timer_irq_enable();
   hal::hal_irq_disable();
-  current_task = ready_pop_head();
-  current_task->state = T_RUNNING;
-  sched_kstack_top = current_task->stack + STACK_USABLE;
-  task_switch(&boot_sp, current_task->sp,
-              hal::aspace_root(current_task->aspace),
-              sched_kstack_top); /* boot context retired */
+  struct task *next;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    next = pick_next_locked();
+  }
+  if (next->bkl_held)
+    bkl_acquire(); /* boot context never held it */
+  task_switch(&boot_sp[pc->id], next->sp, hal::aspace_root(next->aspace),
+              pc, nullptr); /* boot context retired */
+  __builtin_unreachable();
+}
+
+/* per-cpu scheduler entry for secondary cpus (smp.cc); never returns */
+void sched_run_cpu(void) {
+  per_cpu *pc = this_cpu();
+  hal::timer_arm(tick_delta());
+  hal::timer_irq_enable();
+  hal::hal_irq_disable();
+  struct task *next;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    next = pick_next_locked();
+  }
+  if (next->bkl_held)
+    bkl_acquire();
+  task_switch(&boot_sp[pc->id], next->sp, hal::aspace_root(next->aspace),
+              pc, nullptr);
   __builtin_unreachable();
 }
 
 /* ---- blocking ---- */
 
-void sched_wait(struct waitq *w) {
-  struct task *prev = current_task; /* irqs off (caller) */
-  prev->state = T_WAIT;
-  prev->wq = w;
-  prev->next = w->head;
-  w->head = prev;
-  switch_away();
+/* False for contexts that must never block on a waitq: the per-cpu
+ * boot/secondary context before the first pick (current == NULL) and
+ * the idle task. An idle that blocked would be woken onto the SHARED
+ * ready list and could then run on another cpu — two harts in one
+ * task (this exact bug corrupted task stacks under -smp 4). Such
+ * callers must spin on their flag instead (see con_tx_lock). */
+bool sched_may_block(void) {
+  struct task *cur = this_cpu()->current;
+  return cur && cur != this_cpu()->idle;
 }
 
-void sched_wake_all(struct waitq *w) {
+void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current; /* irqs off (caller) */
+  for (;;) {
+    {
+      moosk::guard<moosk::spinlock> g(sched_lock);
+      if (pred(ctx))
+        return; /* irqs still off */
+      /* commit: check + enqueue are ONE critical section, so a waker
+       * on another hart cannot slip between them (it wakes only what
+       * is already on the list). */
+      prev->state = T_WAIT;
+      prev->saved = false; /* ->sp is stale until our own task_switch */
+      prev->wq = w;
+      prev->next = w->head;
+      w->head = prev;
+    }
+    reschedule();
+  }
+}
+
+/* sched_wake_all variant for callers already holding sched_lock */
+static void wake_locked(struct waitq *w) {
   struct task *t = w->head;
   w->head = NULL;
   while (t) {
@@ -340,77 +569,149 @@ void sched_wake_all(struct waitq *w) {
     t->next = NULL;
     t->wq = NULL;
     t->state = T_READY;
+    if (t->is_idle) /* idles never leave their cpu (see idle_new) */
+      panic("sched: idle task woken onto the shared ready list\n");
     ready_push_tail(t);
     t = n;
   }
 }
 
+void sched_wake_all(struct waitq *w) {
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    wake_locked(w);
+  }
+  kick_others();
+}
+
 void sched_sleep_ms(uint32_t ms) {
   hal::hal_irq_disable();
-  struct task *prev = current_task;
-  prev->state = T_SLEEP;
-  prev->wake_tick = ticks + (ms + sched_tick_ms - 1) / sched_tick_ms;
-  prev->next = sleepers;
-  sleepers = prev;
-  switch_away();
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    prev->state = T_SLEEP;
+    prev->wake_tick = ticks + (ms + sched_tick_ms - 1) / sched_tick_ms;
+    prev->next = sleepers;
+    prev->saved = false; /* current context not saved yet */
+    sleepers = prev;
+  }
+  reschedule();
   hal::hal_irq_enable();
 }
 
 void sched_yield(void) {
   hal::hal_irq_disable();
-  reap_dead();
-  struct task *prev = current_task;
-  prev->state = T_READY;
-  ready_push_tail(prev);
-  struct task *next = ready_pop_head();
-  if (next != prev) {
-    current_task = next;
-    next->state = T_RUNNING;
-    sched_kstack_top = next->stack + STACK_USABLE;
-    task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace),
-                sched_kstack_top);
-  } else {
-    current_task = prev;
-    prev->state = T_RUNNING;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    reap_dead();
   }
+  reschedule();
   hal::hal_irq_enable();
+}
+
+/* reschedule IPI: another cpu made a task runnable */
+void sched_ipi(void) {
+  per_cpu *pc = this_cpu();
+  if (!started || !pc->current)
+    return;
+  if (pc->current == pc->idle && !ready)
+    return; /* nothing to do */
+  reschedule();
 }
 
 /* ---- tick ---- */
 
 void sched_tick(void) {
-  ticks++;
-  hal::timer_arm(tick_delta()); /* one-shot re-arm first */
-  reap_dead();
+  hal::timer_arm(tick_delta()); /* one-shot re-arm first, per hart */
+  if (!started)
+    return;
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current;
+  struct task *next = prev;
+  {
+    moosk::guard<moosk::spinlock> g(sched_lock);
+    ticks++;
+    reap_dead();
 
-  struct task **pp = &sleepers;
-  while (*pp) {
-    struct task *t = *pp;
-    if (ticks >= t->wake_tick) {
-      *pp = t->next;
-      t->next = NULL;
-      t->state = T_READY;
-      ready_push_tail(t);
-    } else {
-      pp = &t->next;
+#if MOOSK_DEBUG
+    /* quiescence watchdog: dump the full scheduler state every 2s of
+     * total idleness. The dump runs AFTER the lock below: pr_err can
+     * sleep (putc's waitq path takes sched_lock — dumping under the
+     * lock would self-deadlock). */
+    if (++quiescent_ticks % 200 == 0)
+      dump_pending = true;
+#endif
+
+    struct task **pp = &sleepers;
+    while (*pp) {
+      struct task *t = *pp;
+      if (ticks >= t->wake_tick) {
+        *pp = t->next;
+        t->next = NULL;
+        t->state = T_READY;
+        if (t->is_idle) /* idles never leave their cpu (see idle_new) */
+          panic("sched: idle task woken onto the shared ready list\n");
+        ready_push_tail(t);
+      } else {
+        pp = &t->next;
+      }
+    }
+
+    if (prev) {
+      if (prev->state == T_RUNNING && prev != pc->idle) {
+        prev->state = T_READY;
+        ready_push_tail(prev);
+      }
+      next = pick_next_locked();
     }
   }
-
-  if (!started || !current_task)
-    return;
-  struct task *prev = current_task;
-  prev->state = T_READY;
-  ready_push_tail(prev);
-  struct task *next = ready_pop_head();
-  if (next == prev) {
-    prev->state = T_RUNNING;
-    return;
+#if MOOSK_DEBUG
+  if (dump_pending) {
+    dump_pending = false;
+    pr_err("sched-dump: ready:");
+    for (struct task *t = ready; t; t = t->next)
+      pr_err(" %s(%s)", t->name, t->saved ? "s" : "U");
+    pr_err("\n");
+    for (unsigned i = 0; i < smp_ncpus(); i++)
+      pr_err("sched-dump: cpu %u: current %s\n", i,
+             cpus[i].current ? cpus[i].current->name : "-");
+    for (struct task *t = tasks_all; t; t = t->allnext)
+      pr_err("sched-dump: task %s: %s wq %p saved %d bkl %d\n", t->name,
+             state_name(t->state), (void *)t->wq, (int)t->saved,
+             (int)t->bkl_held);
   }
-  current_task = next;
-  next->state = T_RUNNING;
-  sched_kstack_top = next->stack + STACK_USABLE;
-  task_switch(&prev->sp, next->sp, /* trap epilogue resumes prev later */
-              hal::aspace_root(next->aspace), sched_kstack_top);
+#endif
+  if (next != prev) {
+    if (prev->bkl_held)
+      bkl_release();
+    if (next->bkl_held)
+      bkl_acquire();
+    task_switch(&prev->sp, next->sp, /* trap epilogue resumes prev later */
+                hal::aspace_root(next->aspace), pc, &prev->saved);
+  }
+}
+
+/* ---- big kernel lock: trap entry/exit hooks (see sched.hh) ---- */
+
+void bkl_trap_begin(bool from_user) {
+  if (!from_user)
+    return; /* S-origin: already held, or BKL-free sched/irq code */
+  struct task *t = this_cpu()->current;
+  if (t && !t->bkl_held) {
+    bkl_acquire();
+    t->bkl_held = true;
+  }
+}
+
+void bkl_trap_end(bool from_user) {
+  if (!from_user)
+    return; /* S-origin traps keep whatever their task holds */
+  struct task *t = this_cpu()->current;
+  if (t && t->bkl_held) {
+    bkl_release();
+    t->bkl_held = false; /* back to user mode: BKL-free */
+  }
 }
 
 /* ---- introspection ---- */
@@ -421,49 +722,60 @@ void sched_tick(void) {
 static uint32_t boot_trap_depth;
 
 void sched_trap_begin(void) {
-  if (current_task)
-    current_task->trap_depth++;
+  struct task *cur = this_cpu()->current;
+  if (cur)
+    cur->trap_depth++;
   else
     boot_trap_depth++;
 }
 
 void sched_trap_end(void) {
-  if (current_task)
-    current_task->trap_depth--;
+  struct task *cur = this_cpu()->current;
+  if (cur)
+    cur->trap_depth--;
   else
     boot_trap_depth--;
 }
 
 bool sched_in_trap(void) {
-  return current_task ? current_task->trap_depth != 0 : boot_trap_depth != 0;
+  struct task *cur = this_cpu()->current;
+  return cur ? cur->trap_depth != 0 : boot_trap_depth != 0;
 }
 bool sched_started(void) { return started; }
-struct task *sched_current(void) { return current_task; }
+struct task *sched_current(void) { return this_cpu()->current; }
 
-void *sched_aspace(void) { return current_task ? current_task->aspace : NULL; }
+void *sched_aspace(void) {
+  struct task *cur = this_cpu()->current;
+  return cur ? cur->aspace : NULL;
+}
 
 /* per-task private context (syscall fs state); NULL until first use */
-void *sched_ctx(void) { return current_task ? current_task->ctx : NULL; }
+void *sched_ctx(void) {
+  struct task *cur = this_cpu()->current;
+  return cur ? cur->ctx : NULL;
+}
 
 void sched_set_ctx(void *ctx) {
-  if (current_task)
-    current_task->ctx = ctx;
+  struct task *cur = this_cpu()->current;
+  if (cur)
+    cur->ctx = ctx;
 }
 
 /* cwd this task was spawned with: fs_init seeds a fresh context */
 const char *sched_init_cwd(void) {
-  return (current_task && current_task->init_cwd) ? current_task->init_cwd
-                                                  : "/";
+  struct task *cur = this_cpu()->current;
+  return (cur && cur->init_cwd) ? cur->init_cwd : "/";
 }
 
 struct console *sched_con(void) {
-  return (current_task && current_task->con) ? current_task->con
-                                             : console_boot();
+  struct task *cur = this_cpu()->current;
+  return (cur && cur->con) ? cur->con : console_boot();
 }
 
 void sched_set_con(struct console *con) {
-  if (current_task)
-    current_task->con = con;
+  struct task *cur = this_cpu()->current;
+  if (cur)
+    cur->con = con;
 }
 
 static const char *state_name(enum tstate s) {
@@ -486,11 +798,32 @@ static const char *state_name(enum tstate s) {
 static int cmd_ps(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
+  /* lock-free by design: only ever prints, names are static strings */
   for (struct task *t = tasks_all; t; t = t->allnext)
     sh_printf(con, "ps: %s %s\n", t->name, state_name(t->state));
   return 0;
 }
 SHELL_CMD("ps", "list tasks", cmd_ps);
+
+static int cmd_sched(struct console *con, int argc, const char *const *argv) {
+  (void)argc;
+  (void)argv;
+  for (unsigned i = 0; i < smp_ncpus(); i++) {
+    struct task *cur = cpus[i].current;
+    sh_printf(con, "sched: cpu %u: current %s idle %s\n", i,
+              cur ? cur->name : "-", cpus[i].idle ? cpus[i].idle->name : "-");
+  }
+  for (struct task *t = tasks_all; t; t = t->allnext)
+    sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n", t->name,
+              state_name(t->state), (void *)t->wq, (int)t->saved,
+              (int)t->bkl_held);
+  sh_printf(con, "sched: ready:");
+  for (struct task *t = ready; t; t = t->next)
+    sh_printf(con, " %s", t->name);
+  sh_printf(con, "\n");
+  return 0;
+}
+SHELL_CMD("sched", "dump scheduler state", cmd_sched);
 
 static int cmd_sleep(struct console *con, int argc, const char *const *argv) {
   (void)con;

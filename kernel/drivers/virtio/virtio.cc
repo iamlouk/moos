@@ -20,6 +20,12 @@ namespace virtio {
 
 static struct waitq vq_wq; /* tasks waiting for queue completion */
 
+/* pred for the completion wait */
+static bool vq_completed(void *ctx) {
+  struct virtqueue *q = (struct virtqueue *)ctx;
+  return q->used->idx != q->last_used;
+}
+
 int virtio_find(uint32_t devid, struct virtio_loc *loc) {
 #if MOOSK_CFG_DRIVERS_VIRTIO_MMIO
   if (!virtio_mmio_find(devid, loc))
@@ -78,8 +84,7 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
    * trap handlers, may sleep); boot ctx idles (no scheduler yet) */
   if (sched_started()) {
     hal_irq_disable();
-    while (q->used->idx == q->last_used)
-      sched_wait(&vq_wq);
+    sched_wait_until(&vq_wq, vq_completed, q);
     hal_irq_enable();
   } else {
     while (q->used->idx == q->last_used)

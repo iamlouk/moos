@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "moosk/alloc.hh"
+#include "moosk.hh"
 
 #define BUDDY_MIN 5 /* 32 B smallest block (16 B header + payload) */
 #define HDR 16
@@ -78,7 +79,14 @@ static void *alloc_order(int o) {
   return b;
 }
 
+/* SMP: harts allocate concurrently (the kernel's mm_lock only wraps its
+ * own mm_alloc/mm_free wrappers — malloc/calloc/free callers bypass it),
+ * so the buddy freelists need their own lock. Uncontended on single
+ * cpu / userland. */
+static moosk::spinlock buddy_lock;
+
 void *moosk_alloc_aligned(size_t n, size_t align) {
+  moosk::guard<moosk::spinlock> g(buddy_lock);
   ensure_init();
   if (buddy.state != 1)
     return 0;
@@ -117,6 +125,7 @@ void *malloc(size_t n) {
 void free(void *p) {
   if (!p || buddy.state != 1)
     return;
+  moosk::guard<moosk::spinlock> g(buddy_lock);
 
   struct bhdr *h = (struct bhdr *)((uint8_t *)p - HDR);
   int o = (int)h->order;

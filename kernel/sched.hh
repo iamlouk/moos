@@ -59,6 +59,15 @@ struct task {
   int exit_code;
   bool hold;   /* reaper keeps the struct until it is waited on */
   bool exited; /* ran task_die; exit_wq has been kicked */
+  bool bkl_held; /* big kernel lock (SMP stopgap): task runs kernel code */
+  bool is_idle;  /* per-cpu idle: never on the shared ready list */
+  /* saved == the context in ->sp is a complete, resumable snapshot. A
+   * task that is RUNNING right now has a stale ->sp (its current context
+   * is not saved until its next task_switch), so it must not be picked
+   * by another cpu: ready-list membership + !saved = pickable-later. Set
+   * false whenever a task becomes enqueueable, true by task_switch right
+   * after it stores ->sp. */
+  bool saved;
   struct waitq *wq;     /* set while T_WAIT */
   struct task *next;    /* ready / wq / sleeper / dead list link */
   struct task *allnext; /* all-tasks list link */
@@ -73,6 +82,11 @@ int task_env_set(struct task *t, const char *key, const char *val);
 const char *task_env_get(struct task *t, const char *key);
 
 void sched_init(void);
+/* per-cpu entry for secondary cpus (smp.cc); never returns */
+void sched_secondary_init(void);
+void sched_run_cpu(void) __attribute__((noreturn));
+/* reschedule IPI handler (arch trap glue) */
+void sched_ipi(void);
 int task_create(const char *name, moosk::fn<void(struct task *)> fn);
 struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc,
@@ -82,9 +96,15 @@ void sched_task_exit(int code) __attribute__((noreturn));
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1);
 void sched_run(void) __attribute__((noreturn));
 
-/* Block current task on w. Call with irqs disabled; returns with irqs
- * still disabled once woken (caller re-checks its condition). */
-void sched_wait(struct waitq *w) MOOSK_NONNULL(1);
+/* Block current task on w until pred(ctx) holds. The pred check and the
+ * waitq enqueue happen in ONE sched_lock critical section, so a waker on
+ * another hart cannot slip between them (no lost wakeups: the event
+ * source flips the condition before sched_wake_all). pred may have side
+ * effects (arming an irq source, acquiring a flag); it runs under
+ * sched_lock with irqs off. Call with irqs disabled; returns with irqs
+ * still disabled once pred() held. */
+void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx)
+    MOOSK_NONNULL(1, 2);
 /* Block current task for ~ms milliseconds. */
 void sched_sleep_ms(uint32_t ms);
 /* Cooperative round-robin rotation. */
@@ -99,6 +119,22 @@ void sched_wake_all(struct waitq *w) MOOSK_NONNULL(1);
 void sched_trap_begin(void);
 void sched_trap_end(void);
 bool sched_in_trap(void);
+
+/* False in contexts that must never block on a waitq: no current task
+ * (boot/secondary bring-up) or the per-cpu idle task. Callers spin on
+ * their flag instead (e.g. con_tx_lock). */
+bool sched_may_block(void);
+
+/* Big kernel lock (SMP stopgap): while >1 cpu is online, only ONE hart
+ * may execute kernel code; the others must be in user mode or idling
+ * (the idle task never holds the BKL). No-ops on single-cpu builds.
+ * bkl_trap_begin(from_user): at trap entry, acquire unless the trap
+ * came from S-mode (that context already holds it, or is idle/sched
+ * code which is BKL-free). bkl_trap_end(from_user): before sret back
+ * to user, release. The lock is dropped and re-taken across every
+ * task switch, so blocking while holding it is fine. */
+void bkl_trap_begin(bool from_user);
+void bkl_trap_end(bool from_user);
 bool sched_started(void);
 struct task *sched_current(void);
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */

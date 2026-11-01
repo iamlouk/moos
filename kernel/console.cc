@@ -51,16 +51,33 @@ void con_puts(struct console *c, const char *s) {
 
 /* tx region lock: printers sleep inside (vserial per-char completion),
  * so this is a sleeping lock, not irq-off. The tx path re-enables
- * irqs itself while waiting (con_getc shape). */
+ * irqs itself while waiting (con_getc shape). The CLAIM must be an
+ * atomic test-and-set: multiple harts print concurrently (SMP) and a
+ * plain flag read/write lets two printers interleave on the uart. */
+/* pred for con_tx_lock: try to take the console tx claim (side effect!)
+ * — runs under sched_lock, so the claim and the sleep are one critical
+ * section and the holder's clear+wake cannot slip between. */
+static bool tx_acquire(void *ctx) {
+  struct console *c = (struct console *)ctx;
+  return !__atomic_test_and_set(&c->tx_busy, __ATOMIC_ACQUIRE);
+}
+
 void con_tx_lock(struct console *c) {
   if (!sched_started()) { /* boot ctx: single sequential printer */
     c->tx_busy = true;
     return;
   }
+  /* The idle task (and the pre-scheduler boot context) must never block
+   * on a waitq: a woken idle lands on the SHARED ready list and may run
+   * on another cpu — two harts in one task. tx_busy is only held for
+   * the short non-blocking emit, so spinning is bounded. */
+  if (!sched_may_block()) {
+    while (__atomic_test_and_set(&c->tx_busy, __ATOMIC_ACQUIRE))
+      ;
+    return;
+  }
   hal::hal_irq_disable();
-  while (c->tx_busy)
-    sched_wait(&c->tx_wq);
-  c->tx_busy = true;
+  sched_wait_until(&c->tx_wq, tx_acquire, c);
   hal::hal_irq_enable();
 }
 
@@ -70,7 +87,7 @@ void con_tx_unlock(struct console *c) {
     return;
   }
   hal::hal_irq_disable();
-  c->tx_busy = false;
+  __atomic_clear(&c->tx_busy, __ATOMIC_RELEASE);
   sched_wake_all(&c->tx_wq);
   hal::hal_irq_enable();
 }
@@ -81,6 +98,12 @@ bool con_rx_pending(struct console *c) {
   return c->ops && c->ops->rx_pending ? c->ops->rx_pending() : false;
 }
 
+/* pred for con_getc: a byte is buffered on this channel */
+static bool rx_ready(void *ctx) {
+  struct console *c = (struct console *)ctx;
+  return con_rx_pending(c);
+}
+
 /* blocking read: sleeps the task until the channel has a byte */
 int con_getc(struct console *c) {
   if (!c->ops)
@@ -89,12 +112,12 @@ int con_getc(struct console *c) {
     return con_getc_nb(c); /* boot context: poll */
   hal::hal_irq_disable();
   for (;;) {
+    sched_wait_until(&c->rx_wq, rx_ready, c);
     int ch = con_getc_nb(c);
     if (ch >= 0) {
       hal::hal_irq_enable();
       return ch;
     }
-    sched_wait(&c->rx_wq);
   }
 }
 

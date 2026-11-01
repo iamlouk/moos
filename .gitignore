@@ -1,5 +1,7 @@
 build/
+scratch/
 compile_commands.json
+.cache/
 test/fixture/bin/
 test/fixture/tmpdir*/
 
@@ -10,6 +12,3 @@ Output/
 # python caches, anywhere in the tree
 __pycache__/
 *.py[cod]
-
-# editor/tool caches
-.cache/

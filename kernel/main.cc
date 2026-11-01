@@ -11,6 +11,7 @@
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
+#include "smp.hh"
 #include "time.hh"
 #include "trap.hh"
 #if MOOSK_CFG_DRIVERS_P9
@@ -60,6 +61,11 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::hal::init(); /* trap vectors + irq controller */
   moos::time_init();
 
+  /* cpu index table from the dtb; must run before hal::init() — the
+   * PLIC context is per hart and kmain's a0 is the BOOT hart id (not
+   * necessarily 0, e.g. QEMU -smp 2 boots on hart 1) */
+  moos::smp_init_count((unsigned)cpu);
+
   moos::printk("Hello from MOOS!\n");
   moos::printk("moosk: cpu %lu, dtb at %p\n", cpu, (const void *)dtb_addr);
   if (!dtb)
@@ -89,5 +95,6 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::task_create("shell2", vserial_task);
 #endif
 
+  moos::smp_boot_secondaries(); /* rv64: SBI HSM hart_start for harts 1..n-1 */
   moos::sched_run(); /* never returns */
 }

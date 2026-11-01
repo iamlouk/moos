@@ -24,6 +24,10 @@ struct pg {
 
 static struct pg *freelist;
 static unsigned long npages_free;
+/* page allocator lock: its callers hold DIFFERENT locks (buddy_lock for
+ * the arena refill, the BKL for syscall page tables), so they can race
+ * each other — the freelist needs its own atomic lock */
+static moosk::spinlock page_lock;
 
 /* ranges the allocator must not hand out (dtb blob, later reserved mem) */
 static struct {
@@ -73,6 +77,7 @@ void *mm_page_alloc(void) { return mm_pages_alloc_contig(1); }
 void *mm_pages_alloc_contig(size_t n) {
   if (!n)
     return NULL;
+  moosk::guard<moosk::spinlock> g(page_lock);
   struct pg **run_start = &freelist;
   struct pg *first = NULL;
   size_t run = 0;
@@ -96,6 +101,7 @@ void *mm_pages_alloc_contig(size_t n) {
 void mm_page_free(void *page) {
   if (!page)
     return;
+  moosk::guard<moosk::spinlock> g(page_lock);
   struct pg *pg = (struct pg *)page;
   pg->next = freelist;
   freelist = pg;
@@ -104,46 +110,31 @@ void mm_page_free(void *page) {
 
 unsigned long mm_free_pages(void) { return npages_free; }
 
-/* malloc lock: tasks allocate concurrently (9p, loader, syscalls) */
-static bool mlocked;
-static struct waitq mm_wq;
+/* malloc lock: tasks AND secondary cpus allocate concurrently (9p,
+ * loader, syscalls). Pure atomic spinlock, NO sleeping: callers may
+ * hold sched_lock (task_create), and sleeping here would both deadlock
+ * against sched_wake_all's sched_lock and break secondaries whose
+ * current is still NULL. Sections are short (buddy alloc/free). */
+static moosk::spinlock mm_lock_lk;
 
-static void mm_lock(void) {
-  if (!sched_started()) { /* boot ctx: no contention */
-    mlocked = true;
-    return;
-  }
-  hal::hal_irq_disable();
-  while (mlocked)
-    sched_wait(&mm_wq);
-  mlocked = true;
-  hal::hal_irq_enable();
-}
+static void mm_lock(void) { mm_lock_lk.lock(); }
 
-static void mm_unlock(void) {
-  if (!sched_started()) {
-    mlocked = false;
-    return;
-  }
-  hal::hal_irq_disable();
-  mlocked = false;
-  sched_wake_all(&mm_wq);
-  hal::hal_irq_enable();
-}
+static void mm_unlock(void) { mm_lock_lk.unlock(); }
 
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
  * TODO: refill/chain arenas when the kernel grows; 4 MiB for now.
  * Global scope: declared (C linkage) in moosk/alloc.h. */
 static struct moosk_arena *moosk_arena_provider_impl(void) {
+  /* NO irq masking here: callers hold buddy_lock (possibly with irqs
+   * off) and an unconditional re-enable here broke that state — a tick
+   * could then preempt mid-task_new and observe half-built tasks. The
+   * page allocator takes its own lock, so plain atomics suffice. */
   if (!arena.base) {
-    /* two first-malloc tasks must not both carve an arena */
-    hal::hal_irq_disable();
-    if (!arena.base) {
-      arena.base = mm_pages_alloc_contig(ARENA_PAGES);
-      if (arena.base)
-        arena.size = ARENA_PAGES * PAGE;
+    void *p = mm_pages_alloc_contig(ARENA_PAGES);
+    if (p) {
+      arena.base = p;
+      arena.size = ARENA_PAGES * PAGE;
     }
-    hal::hal_irq_enable();
   }
   return arena.base ? &arena : NULL;
 }

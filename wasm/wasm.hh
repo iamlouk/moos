@@ -25,6 +25,8 @@
 namespace moos {
 namespace wasm {
 
+// FIXME: No more WT_ or wasm_ prefixes or so, we use C++ namespaces now, or
+// class enums!
 extern "C" {
 
 /* ---------------------------------------------------------------- values */
@@ -58,6 +60,8 @@ static inline int wt_is_ref(uint8_t t) {
 
 /* ------------------------------------------------------------- allocator */
 
+// FIXME: Just always use the moosk memory allocation functions, its just that
+// when using it as userspace tool for tests, libc is used to impl. them insted.
 typedef struct wasm_alloc {
   void *(*alloc)(void *ctx, size_t size);          /* required */
   void (*free)(void *ctx, void *ptr);              /* required */
@@ -394,6 +398,7 @@ typedef struct {
   uint8_t kind;
 } welem_entry;
 
+// FIXME: Start using types from moosk.hh
 typedef struct {
   int mode;
   uint32_t tableidx;
@@ -405,6 +410,7 @@ typedef struct {
 
 enum { WDATA_ACTIVE = 0, WDATA_PASSIVE = 1 };
 
+// FIXME: Start using types from moosk.hh
 typedef struct {
   int mode;
   uint32_t memidx;
@@ -414,6 +420,7 @@ typedef struct {
   size_t len;
 } wdata;
 
+// FIXME: Start using types from moosk.hh
 typedef struct wasm_module {
   wasm_alloc *al;
   uint8_t *bytes; /* owned copy of the input buffer */
@@ -622,7 +629,6 @@ typedef struct wasi_backend {
  * Returns -1 if the module does not import that module (fine: leave 0). */
 int wasi_p1_install(const wasm_module *m, wasm_host_imports *hi,
                     const wasi_backend *be);
-
 }
 
 /* ------------------------------------------------------------ internal --
@@ -678,7 +684,7 @@ typedef struct wcallobj {
   const uint8_t *ops;     /* wasm opcode per slot (dump + jit dispatch) */
   uint32_t *heights;      /* operand height at each slot (jit only) */
   uint8_t *reach;         /* slot reachable (jit skips dead code) */
-  struct jfunc *jit;     /* NULL = run the slot stream (interpreter) */
+  struct jfunc *jit;      /* NULL = run the slot stream (interpreter) */
   wslot *pool;            /* allocation base (slots+targets+ops+heights) */
 } wcallobj;
 
@@ -695,6 +701,7 @@ struct wtab {
 
 struct jit; /* per-instance JIT state (wasm/jit.cc) */
 
+// FIXME: Start using types from moosk.hh
 typedef struct wasm_instance {
   const wasm_module *m;
   wasm_alloc *al;
@@ -710,7 +717,7 @@ typedef struct wasm_instance {
   uint32_t nglobals;
   uint8_t *data_dropped;
   struct jit *jit; /* NULL = interpreter only */
-  wctx t;           /* single engine thread */
+  wctx t;          /* single engine thread */
   uint64_t *vstack;
   struct wctx::wframe *frames;
 } wasm_instance;

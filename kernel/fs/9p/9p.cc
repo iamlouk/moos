@@ -82,15 +82,23 @@ extern const struct vfs_ops p9_ops;
 static bool p9_locked;
 static struct waitq p9_lock_wq;
 
+/* pred: acquire the client lock (side effect!) — runs under sched_lock,
+ * so the acquire and the sleep are one critical section */
+static bool p9_acquire(void *ctx) {
+  (void)ctx;
+  if (p9_locked)
+    return false;
+  p9_locked = true;
+  return true;
+}
+
 static void p9_lock(void) {
   if (!sched_started()) { /* boot ctx: single hart, no contention */
     p9_locked = true;
     return;
   }
   hal::hal_irq_disable();
-  while (p9_locked)
-    sched_wait(&p9_lock_wq);
-  p9_locked = true;
+  sched_wait_until(&p9_lock_wq, p9_acquire, nullptr);
   hal::hal_irq_enable();
 }
 

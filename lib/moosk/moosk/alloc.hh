@@ -15,6 +15,8 @@
 
 #include "moosk/attrs.hh"
 
+// FIXME: Move this into the moosk::alloc namespace!
+
 /* provider hook: returns the backing arena, NULL if none */
 struct moosk_arena {
   void *base;

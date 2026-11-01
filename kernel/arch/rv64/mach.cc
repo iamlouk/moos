@@ -6,6 +6,7 @@
 #include "mm.hh"
 #include "moosk/alloc.hh"
 #include "printk.hh"
+#include "smp.hh"
 #include "trapframe.hh"
 #include "util.hh"
 
@@ -211,8 +212,13 @@ void init(void) {
     }
   }
   /* OpenSBI leaves the S-mode context threshold at 7 (disabled);
-   * re-enable it or no PLIC irq ever reaches us. */
-  hal_write32(plic_base + 0x201000, 0);
+   * re-enable it or no PLIC irq ever reaches us. Per-hart: PLIC
+   * contexts are 2 per hart (M-mode then S-mode), so hart H's S-mode
+   * context is 2*H+1 — the boot hart is not necessarily hart 0
+   * (QEMU -smp 2 boots on hart 1). Context regs (threshold/claim)
+   * stride 0x1000 from 0x200000, enables stride 0x80 from 0x2000. */
+  unsigned ctx = 2u * this_cpu()->hartid + 1u;
+  hal_write32(plic_base + 0x200000 + (uintptr_t)ctx * 0x1000, 0);
   /* SUM: syscall handlers run in S-mode but touch user pages (write
    * buffers, trap frames on the user stack) */
   hal_csr_set(sstatus, SSTATUS_SUM);
@@ -225,19 +231,27 @@ void irqs_enable(void) {
   hal_csr_set(sstatus, SSTATUS_SIE);
 }
 
-/* PLIC, context 1 = hart 0 S-mode (enable stride 0x80, ctx base 0x200000) */
+/* PLIC: THIS hart's S-mode context number (2 contexts per hart:
+ * M-mode then S-mode). Threshold/claim regs stride 0x1000 from
+ * 0x200000, enables stride 0x80 from 0x2000. */
+static unsigned plic_sctx(void) { return 2u * this_cpu()->hartid + 1u; }
+
 void irq_enable(uint32_t irq) {
   uintptr_t plic = plic_base;
   hal_write32(plic + (uintptr_t)irq * 4, 1); /* priority */
-  uintptr_t en = plic + 0x2080 + ((uintptr_t)irq / 32) * 4;
+  uintptr_t en = plic + 0x2000 + (uintptr_t)plic_sctx() * 0x80 +
+                 ((uintptr_t)irq / 32) * 4;
   hal_write32(en, hal_read32(en) | (1u << (irq % 32)));
 }
 
-uint32_t irq_claim(void) { return hal_read32(plic_base + 0x201004); }
+uint32_t irq_claim(void) {
+  return hal_read32(plic_base + 0x200000 + (uintptr_t)plic_sctx() * 0x1000 + 4);
+}
 
 void irq_complete(uint32_t irq) {
   if (irq)
-    hal_write32(plic_base + 0x201004, irq);
+    hal_write32(plic_base + 0x200000 + (uintptr_t)plic_sctx() * 0x1000 + 4,
+                irq);
 }
 
 /* riscv dtb interrupts: single u32 cell */
@@ -251,32 +265,40 @@ uint64_t timer_now(void) {
 
 uint32_t timer_freq(void) { return timebase_hz; }
 
+/* SBI ecalls return {error, value} in a0/a1 and clobber a1-a5/t0-t6 —
+ * the clobber list is load-bearing. OpenSBI's M-mode handler also
+ * CLOBBERS tp and resets sscratch (both hold &cpus[cpu] on this hart),
+ * so every ecall must save/restore them around the call. */
+#define SBI_ECALL_CLOBBERS                                                     \
+  "memory", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5"
+
+static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
+  unsigned long tp_save, ss_save;
+  __asm__ volatile("mv %0, tp" : "=r"(tp_save));
+  __asm__ volatile("csrr %0, sscratch" : "=r"(ss_save));
+  register long r0 __asm__("a0") = a0;
+  register long r1 __asm__("a1") = a1;
+  register long r2 __asm__("a2") = a2;
+  register long r6 __asm__("a6") = a6;
+  register long r7 __asm__("a7") = a7;
+  __asm__ volatile("ecall"
+                   : "+r"(r0), "+r"(r1), "+r"(r6), "+r"(r7)
+                   : "r"(r2)
+                   : SBI_ECALL_CLOBBERS);
+  __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
+                   "r"(ss_save)
+                   : "memory");
+  return r0;
+}
+
 /* SBI set_timer: schedule a supervisor timer irq delta timebase units
  * from now. Takes ABSOLUTE time (Linux does now + delta too). TIME
- * extension first, legacy ecall fallback.
- * SBI ecalls return {error, value} in a0/a1 and clobber a1-a5 — the
- * clobber list is load-bearing. */
-#define SBI_ECALL_CLOBBERS                                                     \
-  "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5"
-
+ * extension first, legacy ecall fallback. Per-hart: arms OUR mtimecmp. */
 void timer_arm(uint64_t delta) {
-  unsigned long when = hal_csr_read(time) + delta;
-  register long a0 __asm__("a0") = (long)when;
-  register long a6 __asm__("a6") = 0;
-  register long a7 __asm__("a7") = 0x54494D45; /* "TIME" */
-  __asm__ volatile("ecall"
-                   : "+r"(a0), "+r"(a6), "+r"(a7)
-                   :
-                   : SBI_ECALL_CLOBBERS);
-  if (a0 < 0) { /* legacy set_timer (ext 0, fid 0) */
-    a0 = (long)when;
-    a6 = 0;
-    a7 = 0;
-    __asm__ volatile("ecall"
-                     : "+r"(a0), "+r"(a6), "+r"(a7)
-                     :
-                     : SBI_ECALL_CLOBBERS);
-  }
+  long when = (long)(hal_csr_read(time) + delta);
+  long rc = sbi_ecall(when, 0, 0, 0, 0x54494D45); /* "TIME" ext, fid 0 */
+  if (rc < 0)
+    sbi_ecall(when, 0, 0, 0, 0); /* legacy set_timer (ext 0, fid 0) */
 }
 
 void timer_irq_enable(void) {
@@ -289,6 +311,30 @@ void poweroff(void) {
   hal_write32(0x100000, 0x5555);
   for (;;)
     hal_idle();
+}
+
+/* ---- SMP ---- */
+
+extern "C" void smp_secondary_entry(void); /* percpu.S */
+
+/* SBI HSM hart_start(hartid, entry, opaque): ext 0x48534D "HSM", fid 0.
+ * a0 = hartid, a1 = entry, a2 = opaque; the hart enters `entry` in
+ * S-mode with a0 = hartid, a1 = opaque. The boot hart may be ANY hart
+ * (QEMU -smp 2 boots on hart 1), so cpus[] indices are hart-independent:
+ * the boot hart is cpu 0 and secondaries get their index as opaque. */
+void mach_smp_boot_secondaries(unsigned ncpus) {
+  for (unsigned c = 1; c < ncpus; c++)
+    sbi_ecall((long)smp_cpu_hart(c), (long)smp_secondary_entry, (long)c, 0,
+              0x48534D);
+}
+
+/* reschedule IPI: SBI sPI extension send_ipi (ext 0x735049 "sPI", fid 0):
+ * a0 = hart_mask_base, a1 = hart_mask (bits relative to the base).
+ * (The legacy ext-4 send_ipi takes a POINTER to the mask in a0 — passing
+ * a mask value faults in M-mode.) The target traps with SSIP
+ * (scause 1) -> sched_ipi(). */
+void mach_ipi_resched(unsigned cpu) {
+  sbi_ecall(0, (long)(1UL << smp_cpu_hart(cpu)), 0, 0, 0x735049);
 }
 
 } /* namespace hal */

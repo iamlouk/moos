@@ -14,6 +14,7 @@
 #include "moosk/alloc.hh"
 #include "moosk/string.hh"
 #include "printk.hh"
+#include "smp.hh"
 #include "trap.hh"
 #include "trapframe.hh"
 
@@ -388,5 +389,14 @@ void poweroff(void) {
     hal_idle();
 }
 
+/* ---- SMP: single-cpu stubs (x86_64 bring-up is a follow-up) ---- */
+
+} /* namespace hal */
+
+extern "C" struct per_cpu *this_cpu(void) { return &cpus[0]; }
+
+namespace hal {
+void mach_smp_boot_secondaries(unsigned ncpus) { (void)ncpus; }
+void mach_ipi_resched(unsigned cpu) { (void)cpu; }
 } /* namespace hal */
 } /* namespace moos */

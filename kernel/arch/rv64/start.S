@@ -10,6 +10,12 @@ _entry:
     .option pop
     la      sp, __stack_top
 
+    /* per-cpu register: tp = sscratch = &cpus[0] (hart 0). Must be asm:
+     * the compiler may sink plain C calls past the first trap. */
+    la      t0, cpus
+    mv      tp, t0
+    csrw    sscratch, t0
+
     /* zero .bss */
     la      t0, __bss_start
     la      t1, __bss_end

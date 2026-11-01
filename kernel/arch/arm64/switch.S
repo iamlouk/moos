@@ -1,9 +1,11 @@
 /* Task context switch (aarch64): callee-saved regs + lr, then the
- * address space. task_switch(&old_sp, new_sp, new_root): the outgoing
- * context is saved on the outgoing stack while its aspace is still
- * active, THEN ttbr0 moves to the incoming root table, THEN the
- * incoming context is loaded from the incoming stack — the incoming
- * stack may be a user stack mapped only in the incoming aspace.
+ * address space. task_switch(&old_sp, new_sp, new_root, per_cpu,
+ * &old->saved): the outgoing context is saved on the outgoing stack
+ * while its aspace is still active, THEN ttbr0 moves to the incoming
+ * root table, THEN the incoming context is loaded from the incoming
+ * stack — the incoming stack may be a user stack mapped only in the
+ * incoming aspace. x4 = &old->saved: set true once the context is
+ * complete (SMP: sched.cc clears it when the task is enqueued).
  * task_switch may clobber x0-x17. Frame layout (also task_sp_init):
  * [0]=x29, [8]=x30, [16..88]=x19..x28, 96 bytes. */
     .text
@@ -18,6 +20,11 @@ task_switch:
     stp     x19, x20, [sp, #80]
     mov     x17, sp
     str     x17, [x0]
+    cbz     x4, 1f /* boot-context callers pass no saved flag */
+    dmb     ish
+    mov     w17, #1
+    strb    w17, [x4]
+1:
     /* address space switch: the outgoing stack is still mapped for the
      * save above, the incoming stack is only mapped in the incoming
      * aspace, so ttbr0 must move before the load. Apple hvf (M-series)

@@ -44,11 +44,16 @@ void printk(const char *fmt, ...) {
 void panic(const char *fmt, ...) {
   va_list ap;
 
-  printk("PANIC: ");
+  /* emit DIRECTLY, never through printk: panics fire from arbitrary
+   * contexts, often inside locks (sched_lock & co) whose waitq paths
+   * would self-deadlock before printing a single character — a garbled
+   * panic line beats a silent wedge */
+  for (const char *s = "PANIC: "; *s; s++)
+    con_emit(NULL, *s);
   va_start(ap, fmt);
   vprintf_out(con_emit, NULL, fmt, ap);
   va_end(ap);
-  printk("\n");
+  con_emit(NULL, '\n');
 
   hal::hal_irq_disable();
   for (;;)

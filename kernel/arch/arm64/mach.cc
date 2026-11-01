@@ -7,6 +7,7 @@
 #include "moosk/alloc.hh"
 #include "printk.hh"
 #include "sched.hh"
+#include "smp.hh"
 #include "trap.hh"
 #include "trapframe.hh"
 #include "util.hh"
@@ -294,7 +295,8 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
 
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();
-  hal_sysreg_write(sctlr_el1, hal_sysreg_read(sctlr_el1) | 1UL); /* M */
+  /* M + C (data cache) + I (i-cache): exclusives need... debug */
+  hal_sysreg_write(sctlr_el1, hal_sysreg_read(sctlr_el1) | (1UL << 2) | (1UL << 12) | 1UL);
   hal_fence_i();
   printk("moosk: mmu: stage-1, 1:1 enabled\n");
 }
@@ -444,5 +446,14 @@ void poweroff(void) {
     hal_idle();
 }
 
+/* ---- SMP: single-cpu stubs (arm64 bring-up is a follow-up) ---- */
+
+} /* namespace hal */
+
+extern "C" struct per_cpu *this_cpu(void) { return &cpus[0]; }
+
+namespace hal {
+void mach_smp_boot_secondaries(unsigned ncpus) { (void)ncpus; }
+void mach_ipi_resched(unsigned cpu) { (void)cpu; }
 } /* namespace hal */
 } /* namespace moos */

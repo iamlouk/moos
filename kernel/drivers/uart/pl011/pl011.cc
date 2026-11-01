@@ -46,14 +46,19 @@ static void init(uintptr_t base, uint32_t clock_hz) {
   hal_write32(base + CR, CR_UARTEN_RX_TX);
 }
 
+/* pred for the tx wait: fifo drained, arming the tx irq before sleeping */
+static bool tx_not_full(void *ctx) {
+  uintptr_t base = (uintptr_t)ctx;
+  if (!(hal_read32(base + FR) & FR_TXFF))
+    return true;
+  hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_TXIM);
+  return false;
+}
+
 static void uart_putc(uintptr_t base, char c) {
   if (sched_started() && !sched_in_trap()) {
     hal_irq_disable();
-    while (hal_read32(base + FR) & FR_TXFF) {
-      /* tx irq wakes us when the fifo drains below threshold */
-      hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_TXIM);
-      sched_wait(&tx_wq);
-    }
+    sched_wait_until(&tx_wq, tx_not_full, (void *)base);
     hal_write32(base + DR, (uint8_t)c); /* write inside the lock: an irq
                                            printk between check and write
                                            would overflow the fifo */

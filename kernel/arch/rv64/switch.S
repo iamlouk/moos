@@ -1,14 +1,16 @@
 /* Task context switch (rv64): callee-saved regs + ra, then the address
- * space. task_switch(&old_sp, new_sp, new_root, new_kstack_top): the
- * outgoing context is saved on the outgoing stack while its aspace is
- * still active, THEN satp moves to the incoming root table, THEN the
+ * space. task_switch(&old_sp, new_sp, new_root, per_cpu, &old->saved):
+ * the outgoing context is saved on the outgoing stack while its aspace
+ * is still active, THEN satp moves to the incoming root table, THEN the
  * incoming context is loaded from the incoming stack — the incoming
  * stack may be a user stack mapped only in the incoming aspace.
- * new_kstack_top re-arms sscratch: whenever we execute in S-mode it
- * must hold the current task's kernel stack top (U-mode trap entry
- * swaps it against the user sp).
- * task_switch may clobber t0-t2/a0-a7. Frame layout (also task_sp_init):
- * [0]=ra, [8..96]=s0..s11, 112 bytes, 16-aligned. */
+ * per_cpu (a3) re-arms sscratch: whenever we execute in S-mode it must
+ * hold &cpus[cpu] (U-mode trap entry swaps it against the user sp and
+ * loads the kernel stack top from per_cpu.kstack_top).
+ * a4 = &old->saved: after the sp store the saved context is complete and
+ * the task is pickable on another cpu (sched.cc sets saved=false when a
+ * task becomes enqueueable). task_switch may clobber t0-t2/a0-a7. Frame
+ * layout (also task_sp_init): [0]=ra, [8..96]=s0..s11, 112 bytes. */
     .text
     .balign 4
     .globl task_switch
@@ -28,6 +30,11 @@ task_switch:
     sd      s10, 88(sp)
     sd      s11, 96(sp)
     sd      sp, 0(a0)
+    beqz    a4, 1f /* boot-context callers pass no saved flag */
+    fence   rw, w
+    li      t2, 1
+    sb      t2, 0(a4) /* saved: the context is complete and pickable */
+1:
     /* address space switch: the outgoing stack is still mapped for the
      * save above, the incoming stack is only mapped in the incoming
      * aspace, so satp must move before the load */
@@ -36,7 +43,7 @@ task_switch:
     or      t0, t0, t1
     csrw    satp, t0
     sfence.vma zero, zero
-    csrw    sscratch, a3
+    csrw    sscratch, a3 /* &cpus[cpu] */
     mv      sp, a1
     ld      ra, 0(sp)
     ld      s0, 8(sp)

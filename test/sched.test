@@ -2,8 +2,8 @@
 # RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
 # RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
-# CHECK: ps: idle0 ready
+# CHECK: ps: idle0 running
 # CHECK: ps: shell running
 # CHECK: sleep 100
-# CHECK: ps: idle0 ready
+# CHECK: ps: idle0 running
 # CHECK: ps: shell running

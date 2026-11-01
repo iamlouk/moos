@@ -4,6 +4,8 @@
 #ifndef MOOSK_H
 #define MOOSK_H
 
+// FIXME: Delete this header! Define error codes in a enum in lib/moosk/moosk.hh
+
 #include <stdint.h>
 
 /* fixed-width helper types (use these over uintN_t in new code) */

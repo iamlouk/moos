@@ -78,6 +78,11 @@ void timer_arm(uint64_t delta); /* schedule a timer irq */
 void timer_irq_enable(void);    /* unmask timer irqs */
 void poweroff(void);
 
+/* SMP (rv64 only for now; stubs elsewhere): start harts 1..ncpus-1 and
+ * poke a cpu with a reschedule IPI */
+void mach_smp_boot_secondaries(unsigned ncpus);
+void mach_ipi_resched(unsigned cpu);
+
 } /* extern "C" */
 
 } /* namespace hal */

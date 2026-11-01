@@ -1,35 +1,40 @@
-/* S-mode trap entry: big fat save/restore, single hart, no nesting.
+/* S-mode trap entry: big fat save/restore, no nesting.
  * sepc/sstatus go into the frame too: sched_tick may switch tasks inside
  * the handler, and the deferred sret must not see another trap's stale
  * CSRs (sepc would redirect, cleared SPP would drop us to U-mode).
  *
- * U-mode traps run on the CURRENT task's kernel stack (its top is in
- * sscratch, maintained by task_switch and the sret paths): the frame
- * would otherwise land on the user stack, which is unmapped in other
- * aspaces — switch_away saves the outgoing context at the current sp,
- * so a blocked or exiting user task would fault. sscratch then holds
- * the task's kernel stack top whenever we execute in S-mode, and the
- * user sp whenever we execute in U-mode. tp (x4) is prologue scratch:
- * moosk has no TLS, tp is unused everywhere. */
+ * PER-CPU (SMP): sscratch always holds &cpus[cpu] while executing
+ * kernel code (set once per hart), and tp holds the same pointer after
+ * the entry prologue (user code may trash tp; every entry re-establishes
+ * it from sscratch). U-mode traps run on the CURRENT task's kernel
+ * stack: sscratch swaps against the user sp, the kernel stack top comes
+ * from per_cpu.kstack_top (offset 8). The frame would otherwise land on
+ * the user stack, which is unmapped in other aspaces — a blocked or
+ * exiting user task would fault when its context is saved. x4 in the
+ * saved frame is prologue garbage: the user value is dead by policy. */
     .section .text.trap, "ax"
     .balign 4
     .globl trap_entry
 trap_entry:
-    csrrw   sp, sscratch, sp /* swap sp/sscratch: no scratch reg needed */
+    csrrw   sp, sscratch, sp /* swap: U: sp = &per_cpu, S: undone below */
     csrr    tp, sstatus
     andi    tp, tp, 0x100 /* SSTATUS_SPP: 0 = trapped from U-mode */
     bnez    tp, 2f
+    /* U-mode origin: sp = &per_cpu (swapped in), sscratch = user sp */
+    mv      tp, sp       /* tp = per-cpu ptr (kernel-owned) */
+    ld      sp, 8(sp)    /* sp = this task's kernel stack top */
     addi    sp, sp, -264 /* frame at the top of the kernel stack */
     sd      x1, 0(sp)
-    csrr    tp, sscratch /* the user sp stashed by the swap */
-    sd      tp, 8(sp)
+    csrr    x1, sscratch /* the user sp stashed by the swap */
+    sd      x1, 8(sp)
     j       3f
 2:  /* S-mode origin: frame on the trapping stack */
     csrrw   sp, sscratch, sp /* undo the swap */
+    csrr    tp, sscratch /* tp = per-cpu ptr (clobbered by the check) */
     addi    sp, sp, -264
     sd      x1, 0(sp)
-    addi    tp, sp, 264 /* the addi clobbered x2 (== sp): record the */
-    sd      tp, 8(sp)   /* TRAPPING sp */
+    addi    x1, sp, 264 /* the addi clobbered x2 (== sp): record the */
+    sd      x1, 8(sp)   /* TRAPPING sp */
 3:  sd      x3, 16(sp)
     /* trap-loop guard: a SYNCHRONOUS fault whose epc lies inside the
      * trap-entry code itself means the handler is faulting (e.g. the
@@ -114,9 +119,7 @@ trap_entry:
     csrw    sepc, t6
     ld      t6, 256(sp)
     csrw    sstatus, t6
-    la      t6, sched_kstack_top /* in U-mode sscratch must be the task's */
-    ld      t6, 0(t6)          /* kernel stack top again (entry swapped it) */
-    csrw    sscratch, t6
+    csrw    sscratch, tp /* re-arm: sscratch = &per_cpu again */
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* trapping sp; LAST: sp leaves the frame */
     sret
@@ -125,6 +128,9 @@ trap_entry:
  * Same restore sequence as trap_entry, then sret into user. */
     .globl user_ret
 user_ret:
+    csrw    sscratch, tp /* arm FIRST, while tp is still &per_cpu: the
+                            frame restores the USER tp into x4 below, and
+                            irqs are off so no trap intervenes */
     mv      sp, a0
     ld      x1, 0(sp)
     ld      x3, 16(sp)
@@ -158,10 +164,7 @@ user_ret:
     ld      t6, 248(sp)
     csrw    sepc, t6
     ld      t6, 256(sp)
-    csrw    sstatus, t6
-    la      t6, sched_kstack_top
-    ld      t6, 0(t6)
-    csrw    sscratch, t6 /* U-mode: sscratch = this task's kernel top */
+    csrw    sstatus, t6 /* sscratch armed at entry: tp is the USER tp now */
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* user sp; LAST: sp leaves the frame */
     sret

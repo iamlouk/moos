@@ -49,14 +49,19 @@ static void init(uintptr_t base, uint32_t clock_hz) {
      between qemu start and kmain */
 }
 
+/* pred for the tx wait: THRE, arming the tx-empty irq before sleeping */
+static bool tx_thre(void *ctx) {
+  uintptr_t base = (uintptr_t)ctx;
+  if (hal_read8(base + LSR) & LSR_THRE)
+    return true;
+  hal_write8(base + IER, IER_RDA | IER_ETBEI);
+  return false;
+}
+
 static void uart_putc(uintptr_t base, char c) {
   if (sched_started()) { /* any task ctx (incl. trap handlers) may sleep */
     hal_irq_disable();
-    while (!(hal_read8(base + LSR) & LSR_THRE)) {
-      /* tx-empty irq wakes us when the shift register drains */
-      hal_write8(base + IER, IER_RDA | IER_ETBEI);
-      sched_wait(&tx_wq);
-    }
+    sched_wait_until(&tx_wq, tx_thre, (void *)base);
     hal_write8(base + THR, (uint8_t)c); /* write inside the lock: an irq
                                           printk between check and write
                                           would overflow the fifo */

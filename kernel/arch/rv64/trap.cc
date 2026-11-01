@@ -18,16 +18,29 @@ extern "C" void trap_loop_panic(void) {
 extern "C" void trap_dispatch(struct trapframe *tf) {
   moos::sched_trap_begin();
   unsigned long scause = hal_csr_read(scause);
+  /* big kernel lock (SMP stopgap): U-mode traps take it, S-mode ones
+   * already hold it (or are BKL-free sched/irq code) */
+  bool from_user = !(tf->sstatus & SSTATUS_SPP);
+  moos::bkl_trap_begin(from_user);
 
   if (scause & (1UL << 63)) { /* async */
     unsigned long cause = scause & 0xff;
     if (cause == 9) { /* supervisor external (PLIC) */
       moos::trap_irq_handle();
+      moos::bkl_trap_end(from_user);
       moos::sched_trap_end();
       return;
     }
     if (cause == 5) { /* supervisor timer (SBI set_timer) */
       moos::sched_tick();
+      moos::bkl_trap_end(from_user);
+      moos::sched_trap_end();
+      return;
+    }
+    if (cause == 1) { /* supervisor software: reschedule IPI (SBI send_ipi) */
+      hal_csr_clear(sip, 1UL << 1); /* SSIP */
+      moos::sched_ipi();
+      moos::bkl_trap_end(from_user);
       moos::sched_trap_end();
       return;
     }
@@ -43,6 +56,7 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
           moos::sys_call((long)tf->regs[16], (long)tf->regs[9], (long)tf->regs[10],
                    (long)tf->regs[11], (long)tf->regs[12]);
       tf->regs[9] = (unsigned long)ret;
+      moos::bkl_trap_end(from_user);
       moos::sched_trap_end();
       return;
     }
