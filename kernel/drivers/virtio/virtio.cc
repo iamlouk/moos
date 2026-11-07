@@ -91,7 +91,7 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
 
   /* completion: sleep on the virtio irq (any task context, incl. task
    * trap handlers, may sleep); boot ctx idles (no scheduler yet) */
-  if (sched_started()) {
+  if (sched_may_block()) {
     hal_irq_disable();
     sched_wait_until(&q->wq, vq_completed, q);
     hal_irq_enable();

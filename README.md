@@ -132,14 +132,16 @@ Features still to be planned out in more detail and implemented:
         - vserial_isr acks FIRST: a level-triggered line that is not
           acked re-raises forever (interrupt storm, total livelock).
   - [ ] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
-  - [ ] arm64/x86_64 SMP (stubs only; BKL/queue no-ops at ncpus==1).
+  - [x] arm64 SMP (QEMU virt, GICv3: PSCI CPU_ON, per-cpu redistributor,
+        SGI resched IPI, tpidr_el1 per-cpu register, BKL trap hooks).
+  - [ ] x86_64 SMP (stubs only; SIPI/LAPIC).
   - [x] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
         wakeups vs cross-hart ISRs); all waitq users must use it, never
         check-then-`sched_wait` in separate sections.
-  - [ ] Remaining SMP/rare faults: -smp 4 flaky under 9p load; rare
-        kernel jump-to-0x100 around task exit/reaping (suspect: heap
-        corruption in the buddy free list or a stale waitq entry); all
-        now LOUD (panics with per-cpu dumps) instead of silent wedges.
+  - [ ] Remaining SMP/rare faults: rv64 -smp 4 ~1/6 runs the shell spins
+        (leaf spinlock loop) and never reads input; arm64 -smp 4 console
+        output occasionally interleaves. All LOUD (panics with per-cpu
+        dumps) instead of silent wedges.
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.

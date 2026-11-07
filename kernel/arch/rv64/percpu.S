@@ -1,7 +1,8 @@
-/* Per-cpu helpers (SMP): tp and sscratch both carry &cpus[cpu] while
- * executing kernel code (set in start.S for the boot hart and in
- * smp_secondary_entry for the others; user mode may trash tp, every
- * trap entry re-establishes it from sscratch). */
+/* Per-cpu helpers (SMP): tp carries &cpus[cpu] while executing kernel
+ * code (set in start.S for the boot hart and in smp_secondary_entry for
+ * the others; user mode may trash tp, every trap entry re-establishes
+ * it from sscratch). sscratch is the MODE SENTINEL: 0 in S-mode,
+ * &cpus[cpu] in U-mode (see trap_entry.S). */
     .text
     .balign 4
     .globl this_cpu
@@ -14,14 +15,14 @@ this_cpu:
     .globl smp_secondary_entry
 /* SBI HSM hart_start entry: a0 = hartid, a1 = opaque (the CPU INDEX the
  * boot cpu passed as a2; the boot hart may be any hart, e.g. QEMU -smp 2
- * boots on hart 1). per_cpu is 32 bytes: index it, park tp/sscratch on
- * it, then run smp_secondary_main(cpu_index). */
+ * boots on hart 1). per_cpu is 32 bytes: index it, park tp on it,
+ * sscratch = 0 (S-mode sentinel), then run smp_secondary_main(cpu_index). */
 smp_secondary_entry:
     la      t0, cpus
     slli    t1, a1, 5
     add     t0, t0, t1
     mv      tp, t0
-    csrw    sscratch, t0
+    csrw    sscratch, zero
     /* per-cpu boot stack: several harts may start concurrently */
     la      sp, smp_boot_stacks
     addi    t2, a1, 1

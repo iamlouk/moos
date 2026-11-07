@@ -30,6 +30,7 @@ struct console {
   struct waitq rx_wq; /* blocked con_getc() readers */
   bool tx_busy;       /* tx region held (sleeping lock, see below) */
   struct waitq tx_wq; /* tasks waiting for the tx region */
+  struct task *tx_owner; /* holder, for the recursive-acquire tripwire */
 };
 
 /* boot console (channel 0); printk target */
@@ -49,8 +50,10 @@ bool con_rx_pending(struct console *c); /* readable?, does NOT pop */
 /* tx atomicity for a multi-char print region (a whole line): printers
  * SLEEP inside the region (vserial waits per char for tx completion),
  * so irq-off cannot make it atomic — this is a sleeping lock instead
- * (busy flag + wait queue, mm_lock style). Do NOT take it from trap
- * context (printk skips it there). */
+ * (busy flag + wait queue, mm_lock style). printk skips it in IRQ
+ * context only (an ISR cannot sleep); a syscall trap CAN sleep and
+ * takes it, otherwise a user task's debug line interleaves with the
+ * shell's output on another hart. */
 void con_tx_lock(struct console *c) MOOSK_NONNULL(1);
 void con_tx_unlock(struct console *c) MOOSK_NONNULL(1);
 /* irq entry for channel c's device: drain + wake readers */

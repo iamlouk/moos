@@ -65,7 +65,9 @@ static bool tx_thre(void *ctx) {
 }
 
 static void uart_putc(uintptr_t base, char c) {
-  if (sched_started()) { /* any task ctx (incl. trap handlers) may sleep */
+  /* sched_may_block, NOT sched_started: a secondary hart in bring-up
+   * (or the idle task) has no current task and must never block */
+  if (sched_may_block()) { /* any task ctx (incl. trap handlers) may sleep */
     hal_irq_disable();
     sched_wait_until(&tx_wq, tx_thre, (void *)base);
     hal_out8((uint16_t)(base + THR), (uint8_t)c); /* write inside the lock:

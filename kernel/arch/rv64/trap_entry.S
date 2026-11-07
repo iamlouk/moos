@@ -3,27 +3,36 @@
  * the handler, and the deferred sret must not see another trap's stale
  * CSRs (sepc would redirect, cleared SPP would drop us to U-mode).
  *
- * PER-CPU (SMP): sscratch always holds &cpus[cpu] while executing
- * kernel code (set once per hart), and tp holds the same pointer after
- * the entry prologue (user code may trash tp; every entry re-establishes
- * it from sscratch). U-mode traps run on the CURRENT task's kernel
- * stack: sscratch swaps against the user sp, the kernel stack top comes
- * from per_cpu.kstack_top (offset 8). The frame would otherwise land on
- * the user stack, which is unmapped in other aspaces — a blocked or
- * exiting user task would fault when its context is saved. x4 in the
- * saved frame is prologue garbage: the user value is dead by policy. */
+ * PER-CPU (SMP): tp always holds &cpus[cpu] while executing kernel code
+ * (set once per hart, -ffixed-x4). sscratch is a MODE SENTINEL:
+ *   U-mode: sscratch = &cpus[cpu]  (the per-cpu pointer, needed because
+ *           user code may trash tp; the entry swap also stashes the
+ *           user sp in it)
+ *   S-mode: sscratch = 0           (nothing to stash: the kernel stack
+ *           is already the current sp)
+ * The entry distinguishes the origin by the swapped-in value being zero,
+ * NOT by reading sstatus into a scratch register: at trap entry EVERY
+ * general register is live (x1 is ra!), so there is no free scratch
+ * register before the frame exists. The old code tested SPP in x1 and
+ * stored the masked sstatus into x1's frame slot — the exit then
+ * restored ra = 0x100 (S-origin) or 0 (U-origin), so any LEAF function
+ * interrupted by a tick returned to 0x100 (the rare jump-to-0x100
+ * crash) and any user leaf function returning from a syscall jumped to
+ * 0 (the deterministic "cause 12, epc 0x0" user faults).
+ *
+ * U-mode traps run on the CURRENT task's kernel stack: the kernel stack
+ * top comes from per_cpu.kstack_top (offset 8). The frame would
+ * otherwise land on the user stack, which is unmapped in other aspaces —
+ * a blocked or exiting user task would fault when its context is saved.
+ * x4 in the saved frame is prologue garbage: the user value is dead by
+ * policy. */
     .section .text.trap, "ax"
     .balign 4
     .globl trap_entry
 trap_entry:
-    csrrw   sp, sscratch, sp /* swap: U: sp = &per_cpu, S: undone below */
-    /* SPP test in x1 (dead at entry): tp must SURVIVE untouched on the
-     * S-path — it already holds &cpus[cpu] (kernel code keeps it) and
-     * the S-path must not read it back from sscratch (which holds the
-     * USER sp during a U-origin handler) */
-    csrr    x1, sstatus
-    andi    x1, x1, 0x100 /* SSTATUS_SPP: 0 = trapped from U-mode */
-    bnez    x1, 2f
+    csrrw   sp, sscratch, sp /* U: sp = &per_cpu, sscratch = user sp
+                              * S: sp = 0 (sentinel), sscratch = ksp */
+    beqz    sp, 2f           /* zero => trapped from S-mode */
     /* U-mode origin: sp = &per_cpu (swapped in), sscratch = user sp.
      * tp must be set from sp BEFORE sp is reloaded — the per-cpu pointer
      * only exists in the swap-in value. The user's x4 is dead here by
@@ -31,25 +40,28 @@ trap_entry:
     mv      tp, sp       /* tp = per-cpu ptr (kernel-owned) */
     ld      sp, 8(sp)    /* sp = this task's kernel stack top */
     addi    sp, sp, -264 /* frame at the top of the kernel stack */
-    sd      x1, 0(sp)
+    sd      x1, 0(sp)    /* x1 (ra) is LIVE: save it before using x1 */
     csrr    x1, sscratch /* the user sp stashed by the swap */
     sd      x1, 8(sp)
+    csrw    sscratch, zero /* S-mode sentinel: a nested trap (irqs are
+                            * off here, so none can arrive before this
+                            * point) must take the S-path */
     j       3f
-2:  /* S-mode origin: frame on the trapping stack. tp ALREADY holds
-     * &cpus[cpu] (kernel code keeps it; -ffixed-x4). Do NOT read it from
-     * sscratch: during a U-origin handler sscratch holds the USER sp
-     * (stashed by the entry swap), and an interrupt nested in that
-     * window used to load tp with the user pointer — every per-cpu
-     * access in the nested handler then ran through user memory, and
-     * the exit's csrw sscratch, tp made the poison sticky. */
-    csrrw   sp, sscratch, sp /* undo the swap */
+2:  /* S-mode origin: sp = 0 sentinel, sscratch = the trapping sp. tp
+     * ALREADY holds &cpus[cpu] (kernel code keeps it; -ffixed-x4). Do
+     * NOT read it from sscratch: during a U-origin handler sscratch
+     * holds the USER sp (stashed by the entry swap), and an interrupt
+     * nested in that window used to load tp with the user pointer —
+     * every per-cpu access in the nested handler then ran through user
+     * memory, and the exit's csrw sscratch, tp made the poison sticky. */
+    csrrw   sp, sscratch, sp /* sp = trapping sp, sscratch = 0 */
     addi    sp, sp, -264
-    sd      x1, 0(sp)
-    addi    x1, sp, 264 /* the addi clobbered x2 (== sp): record the */
-    sd      x1, 8(sp)   /* TRAPPING sp */
+    sd      x1, 0(sp)    /* x1 (ra) is LIVE: save it before using x1 */
+    addi    x1, sp, 264  /* the addi clobbered x2 (== sp): record the */
+    sd      x1, 8(sp)    /* TRAPPING sp */
 3:  sd      x3, 16(sp)
-    /* TRAPWIRE (permanent): tp must be &cpus[i]. A U-trap entered with
-     * a poisoned sscratch (a user pointer) reaches here with tp/sp
+    /* TRAPWIRE (permanent): tp must be &cpus[i]. A U-trap entered with a
+     * poisoned sscratch (a user pointer) reaches here with tp/sp
      * pointing into the user address space and would build the trap
      * frame on a user page — kernel state on a user page = the silent
      * SMP wedges. x1 is saved (both paths), free as scratch; x4 is dead
@@ -121,13 +133,35 @@ trap_entry:
     j       7f
 8:  la      sp, panic_stack_top
     call    trap_bad_percpu_exit /* noreturn */
-7:  /* re-arm sscratch BEFORE x4 is restored: x4 (== tp) gets the USER
-     * value here (dead by policy) — arming sscratch from it poisons the
-     * next trap entry, whose prologue then builds its frame with tp/sp
-     * pointing into the user address space (the -smp crashes). tp is
-     * still &per_cpu here, so arm from tp, not from the frame. */
-    csrw    sscratch, tp
-    ld      x1, 0(sp)
+7:  /* Re-arm sscratch for the RETURN mode, decided by the saved sstatus
+     * (SPP): &per_cpu for a return to U-mode, the 0 sentinel for a
+     * return to S-mode. x30 is scratch here (restored below).
+     *
+     * U-mode return: sstatus is restored with SIE=0 and SPIE=1, and
+     * sscratch is armed AFTER that. Otherwise an interrupt landing
+     * between the sstatus restore (SIE=1) and sret would enter with
+     * sscratch = &per_cpu, take the U-path and build its frame on top
+     * of THIS one. sret sets SIE from SPIE, so U-mode still runs with
+     * S-interrupts enabled. */
+    ld      x30, 256(sp)
+    andi    x30, x30, 0x100 /* SSTATUS_SPP */
+    bnez    x30, 5f         /* S-mode return */
+    ld      t6, 248(sp)
+    csrw    sepc, t6
+    ld      t6, 256(sp)
+    li      x30, -3 /* ~0x2: clear SIE */
+    and     t6, t6, x30
+    ori     t6, t6, 0x20 /* set SPIE */
+    csrw    sstatus, t6
+    csrw    sscratch, tp /* arm LAST: SIE=0, no trap can intervene */
+    j       6f
+5:  /* S-mode return: sscratch stays 0 (set at entry / by task_switch) */
+    ld      t6, 248(sp)
+    csrw    sepc, t6
+    ld      t6, 256(sp)
+    csrw    sstatus, t6
+    csrw    sscratch, zero
+6:  ld      x1, 0(sp)
     ld      x3, 16(sp)
     ld      x4, 24(sp)
     ld      x5, 32(sp)
@@ -156,10 +190,6 @@ trap_entry:
     ld      x28, 216(sp)
     ld      x29, 224(sp)
     ld      x30, 232(sp)
-    ld      t6, 248(sp)
-    csrw    sepc, t6
-    ld      t6, 256(sp)
-    csrw    sstatus, t6
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* trapping sp; LAST: sp leaves the frame */
     sret
@@ -168,10 +198,11 @@ trap_entry:
  * Same restore sequence as trap_entry, then sret into user. */
     .globl user_ret
 user_ret:
-    csrw    sscratch, tp /* arm FIRST, while tp is still &per_cpu: the
-                            frame restores the USER tp into x4 below, and
-                            irqs are off so no trap intervenes */
     mv      sp, a0
+    mv      x30, tp /* stash &cpus[cpu]: x4 (tp) is restored from the
+                     * frame below, so tp no longer holds the per-cpu
+                     * pointer by the time sscratch is armed. x30 is
+                     * caller-saved (dead on entry) and restored last. */
     ld      x1, 0(sp)
     ld      x3, 16(sp)
     ld      x4, 24(sp)
@@ -200,11 +231,16 @@ user_ret:
     ld      x27, 208(sp)
     ld      x28, 216(sp)
     ld      x29, 224(sp)
-    ld      x30, 232(sp)
     ld      t6, 248(sp)
     csrw    sepc, t6
     ld      t6, 256(sp)
-    csrw    sstatus, t6 /* sscratch armed at entry: tp is the USER tp now */
+    andi    t6, t6, -3 /* ~0x2: clear SIE */
+    ori     t6, t6, 0x20 /* set SPIE: sret re-enables S-interrupts */
+    csrw    sstatus, t6
+    csrw    sscratch, x30 /* arm LAST, while SIE=0: the frame restores
+                           * the USER tp into x4 above and no trap can
+                           * intervene between here and sret */
+    ld      x30, 232(sp)
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* user sp; LAST: sp leaves the frame */
     sret

@@ -273,8 +273,10 @@ uint32_t timer_freq(void) { return timebase_hz; }
  * next trap entry then runs on a per-cpu pointer into the user space).
  * OpenSBI's handler also CLOBBERS tp and resets sscratch (both hold
  * &cpus[cpu] on this hart), so save/restore them around the call. */
+/* a2 is NOT here: it is a "+r" operand pinned to the a2 register (see
+ * sbi_ecall) — a register cannot be both an operand and a clobber. */
 #define SBI_ECALL_CLOBBERS                                                     \
-  "memory", "a2", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5", "t6"
+  "memory", "a3", "a4", "a5", "t0", "t1", "t2", "t3", "t4", "t5", "t6"
 
 static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
   unsigned long tp_save, ss_save;
@@ -282,6 +284,13 @@ static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
   __asm__ volatile("csrr %0, sscratch" : "=r"(ss_save));
   register long r0 __asm__("a0") = a0;
   register long r1 __asm__("a1") = a1;
+  /* a2 MUST be pinned to the a2 register: it is an SBI argument (e.g.
+   * the HSM hart_start opaque = the cpu index). A plain "r"(a2) input
+   * lets the compiler pick any register, so the secondary hart got a
+   * garbage opaque and indexed cpus[] with it (two harts sharing one
+   * per_cpu struct). It is "+r" (read-write) because OpenSBI clobbers
+   * a2-a5, so it cannot also appear in the clobber list. */
+  register long r2 __asm__("a2") = a2;
   register long r6 __asm__("a6") = a6;
   register long r7 __asm__("a7") = a7;
   /* IRQS OFF around the whole sequence: OpenSBI leaves tp/sscratch
@@ -289,8 +298,8 @@ static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
    * window would enter the trap handler with tp = garbage. */
   const unsigned long ie = hal_irq_save();
   __asm__ volatile("ecall"
-                   : "+r"(r0), "+r"(r1), "+r"(r6), "+r"(r7)
-                   : "r"(a2)
+                   : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r6), "+r"(r7)
+                   :
                    : SBI_ECALL_CLOBBERS);
   __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
                    "r"(ss_save)
@@ -331,9 +340,16 @@ extern "C" void smp_secondary_entry(void); /* percpu.S */
  * (QEMU -smp 2 boots on hart 1), so cpus[] indices are hart-independent:
  * the boot hart is cpu 0 and secondaries get their index as opaque. */
 void mach_smp_boot_secondaries(unsigned ncpus) {
-  for (unsigned c = 1; c < ncpus; c++)
-    sbi_ecall((long)smp_cpu_hart(c), (long)smp_secondary_entry, (long)c, 0,
-              0x48534D);
+  for (unsigned c = 1; c < ncpus; c++) {
+    long rc = sbi_ecall((long)smp_cpu_hart(c), (long)smp_secondary_entry,
+                        (long)c, 0, 0x48534D);
+    /* a hart that fails to start is a silent SMP regression (the cpu
+     * never comes online and its share of the ready queue never runs):
+     * say so loudly instead of booting "successfully" on fewer cpus */
+    if (rc < 0)
+      pr_err("moosk: cpu %u (hart %u): HSM hart_start failed: %ld\n", c,
+             smp_cpu_hart(c), rc);
+  }
 }
 
 /* reschedule IPI: SBI sPI extension send_ipi (ext 0x735049 "sPI", fid 0):

@@ -593,6 +593,15 @@ bool sched_may_block(void) {
 void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   per_cpu *pc = this_cpu();
   struct task *prev = pc->current; /* irqs off (caller) */
+  /* TRIPWIRE (permanent): blocking needs a current task. The boot
+   * context, a secondary hart in bring-up and the per-cpu idle task
+   * have none (or must never leave their cpu) — they must spin on
+   * their flag instead (see sched_may_block). A NULL current here used
+   * to deref through NULL and silently kill the hart. */
+  if (!prev)
+    panic("sched: wait_until with no current task (cpu %u)\n", pc->id);
+  if (prev->is_idle)
+    panic("sched: idle task blocked on a waitq (cpu %u)\n", pc->id);
   for (;;) {
     {
       sched_guard g;

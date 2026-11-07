@@ -4,9 +4,10 @@
  * is still active, THEN satp moves to the incoming root table, THEN the
  * incoming context is loaded from the incoming stack — the incoming
  * stack may be a user stack mapped only in the incoming aspace.
- * per_cpu (a3) re-arms sscratch: whenever we execute in S-mode it must
- * hold &cpus[cpu] (U-mode trap entry swaps it against the user sp and
- * loads the kernel stack top from per_cpu.kstack_top).
+ * per_cpu (a3) is validated and sscratch is armed with the S-mode
+ * sentinel (0): task_switch runs in S-mode, and the resumed context is
+ * either S-mode (sentinel stays 0) or a U-mode return, whose trap exit
+ * re-arms sscratch = &cpus[cpu] right before sret (see trap_entry.S).
  * a4 = &old->saved: after the sp store the saved context is complete and
  * the task is pickable on another cpu (sched.cc sets saved=false when a
  * task becomes enqueueable). task_switch may clobber t0-t2/a0-a7. Frame
@@ -44,13 +45,13 @@ task_switch:
     csrw    satp, t0
     sfence.vma zero, zero
     /* TRAPWIRE (permanent): a3 must be &cpus[i] — a wrong per-cpu pointer
-     * here arms sscratch with garbage and every later trap entry runs on
-     * it (the silent SMP wedges) */
+     * here means the caller's per-cpu state is corrupt (the silent SMP
+     * wedges). sscratch itself gets the S-mode sentinel, not a3. */
     la      t2, cpus
     bltu    a3, t2, 2f
     addi    t2, t2, 128 /* SMP_MAX_CPUS * sizeof(struct per_cpu) */
     bgeu    a3, t2, 2f
-    csrw    sscratch, a3 /* &cpus[cpu] */
+    csrw    sscratch, zero /* S-mode sentinel (see trap_entry.S) */
     mv      sp, a1
     ld      ra, 0(sp)
     ld      s0, 8(sp)

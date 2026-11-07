@@ -106,7 +106,7 @@ static int vserial_tx(const char *buf, uint32_t len) {
    * tx_last_used, so compare against what we posted — watching
    * txq.used->idx == tx_last_used here loses the wakeup when the isr
    * consumes the completion before this task queues itself */
-  if (sched_started()) {
+  if (sched_may_block()) {
     hal_irq_disable();
     sched_wait_until(&tx_wq, tx_acked, nullptr);
     hal_irq_enable();

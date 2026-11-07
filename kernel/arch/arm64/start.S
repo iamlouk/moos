@@ -25,6 +25,10 @@ _entry:
     str     xzr, [x0], #8
     b       1b
 2:
+    /* per-cpu register: tpidr_el1 = &cpus[0] (boot cpu). Must be asm:
+     * the compiler may sink plain C calls past the first trap. */
+    ldr     x0, =cpus
+    msr     tpidr_el1, x0
     mov     x0, xzr                /* cpu 0 */
     mov     x1, x28                /* dtb */
     bl      kmain

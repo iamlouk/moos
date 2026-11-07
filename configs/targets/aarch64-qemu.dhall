@@ -14,9 +14,9 @@ in        base
           , qemu =
             { binary = "qemu-system-aarch64"
             , mem = "128M"
-            , smp = 1
+            , smp = 4
             , flags =
-                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 1 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel \$(BUILD)/moosk"
+                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel \$(BUILD)/moosk"
             , vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
             }
@@ -43,6 +43,27 @@ in        base
                             reg = <0>;
                             status = "okay";
                         };
+
+                        cpu@1 {
+                            device_type = "cpu";
+                            compatible = "arm,armv8";
+                            reg = <1>;
+                            status = "okay";
+                        };
+
+                        cpu@2 {
+                            device_type = "cpu";
+                            compatible = "arm,armv8";
+                            reg = <2>;
+                            status = "okay";
+                        };
+
+                        cpu@3 {
+                            device_type = "cpu";
+                            compatible = "arm,armv8";
+                            reg = <3>;
+                            status = "okay";
+                        };
                     };
 
                     gic: interrupt-controller@8000000 {
@@ -50,7 +71,7 @@ in        base
                         #interrupt-cells = <3>;
                         interrupt-controller;
                         reg = <0x0 0x8000000 0x0 0x10000>,
-                              <0x0 0x80a0000 0x0 0x20000>;
+                              <0x0 0x80a0000 0x0 0x80000>;
                     };
                 ''
             , model = "moos,virt"

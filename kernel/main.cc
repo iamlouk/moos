@@ -58,13 +58,17 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::mm_page_init(moos::platform_ram_base, moos::platform_ram_size);
   moos::hal::mmu_init(moos::platform_ram_base, moos::platform_ram_size);
 
+  /* cpu index table from the dtb; MUST run before hal::init() — the
+   * PLIC context is per hart (2*hartid+1) and kmain's a0 is the BOOT
+   * hart id (not necessarily 0, e.g. QEMU -smp 4 boots on hart 2).
+   * With the order reversed, hal::init() computed the context from
+   * cpus[0].hartid == 0 (bss) and set the threshold on the WRONG
+   * hart's context: the boot hart's own context stayed at OpenSBI's
+   * disabled threshold 7 and no PLIC irq (uart rx!) ever reached it. */
+  moos::smp_init_count((unsigned)cpu);
+
   moos::hal::init(); /* trap vectors + irq controller */
   moos::time_init();
-
-  /* cpu index table from the dtb; must run before hal::init() — the
-   * PLIC context is per hart and kmain's a0 is the BOOT hart id (not
-   * necessarily 0, e.g. QEMU -smp 2 boots on hart 1) */
-  moos::smp_init_count((unsigned)cpu);
 
   moos::printk("Hello from MOOS!\n");
   moos::printk("moosk: cpu %lu, dtb at %p\n", cpu, (const void *)dtb_addr);

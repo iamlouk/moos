@@ -3,6 +3,7 @@
 
 #include "console.hh"
 #include "hal.hh"
+#include "printk.hh"
 namespace moos {
 
 #define NCONSOLES 2
@@ -30,6 +31,7 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
   c->rx_wq.head = NULL;
   c->tx_wq.head = NULL;
   c->tx_busy = false;
+  c->tx_owner = NULL;
   return c;
 }
 
@@ -63,7 +65,17 @@ static bool tx_acquire(void *ctx) {
 }
 
 void con_tx_lock(struct console *c) {
-  if (!sched_started()) { /* boot ctx: single sequential printer */
+  /* TRIPWIRE (permanent): re-acquiring the tx region from the task that
+   * already holds it is a self-deadlock (the waitq can never be woken).
+   * The usual cause is a printk from a fault handler that fired inside
+   * a print region. Panic loudly instead of wedging. */
+  if (c->tx_owner && c->tx_owner == sched_current())
+    panic("console: recursive tx lock (task %s)\n", c->tx_owner->name);
+  if (!sched_started()) { /* boot ctx: single sequential printer.
+                           * tx_owner stays NULL: this_cpu() is not
+                           * valid yet (tpidr_el1 is set in start.S
+                           * before the first printk, but the per-cpu
+                           * current task does not exist). */
     c->tx_busy = true;
     return;
   }
@@ -74,14 +86,17 @@ void con_tx_lock(struct console *c) {
   if (!sched_may_block()) {
     while (__atomic_test_and_set(&c->tx_busy, __ATOMIC_ACQUIRE))
       ;
+    c->tx_owner = sched_current();
     return;
   }
   hal::hal_irq_disable();
   sched_wait_until(&c->tx_wq, tx_acquire, c);
   hal::hal_irq_enable();
+  c->tx_owner = sched_current();
 }
 
 void con_tx_unlock(struct console *c) {
+  c->tx_owner = NULL;
   if (!sched_started()) {
     c->tx_busy = false;
     return;

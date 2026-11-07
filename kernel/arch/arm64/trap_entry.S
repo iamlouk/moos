@@ -94,8 +94,21 @@ trap_vectors:
     stp     x26, x27, [sp, #208]
     stp     x28, x29, [sp, #224]
     str     x30,      [sp, #240]
-    add     x18, sp, #272
-    str     x18,      [sp, #248]
+    /* saved-sp slot: the USER sp for a trap from EL0 (it lives in
+     * SP_EL0, a per-HART register that task_switch does not touch), the
+     * kernel sp for a trap from EL1. Storing the kernel sp for an EL0
+     * trap lost the user sp entirely: a user task resumed on a hart
+     * that had never run it eret'd with SP_EL0 == 0 and its next
+     * stack access faulted (far 0x10, elr = the instruction after the
+     * svc). Keeping it in the frame makes it part of the task context,
+     * which is what the scheduler actually switches. */
+    mrs     x18, spsr_el1
+    and     x18, x18, #0xf
+    cbnz    x18, 3f
+    mrs     x18, sp_el0
+    b       4f
+3:  add     x18, sp, #272
+4:  str     x18,      [sp, #248]
     mrs     x18, elr_el1
     str     x18,      [sp, #256]
     mrs     x18, spsr_el1
@@ -107,7 +120,13 @@ trap_vectors:
     msr     elr_el1, x18
     ldr     x18,      [sp, #264]
     msr     spsr_el1, x18
-    ldr     x30,      [sp, #240]
+    /* returning to EL0: restore the user sp from the frame (see
+     * SAVE_REGS). x18 is scratch until the ldp below reloads it. */
+    and     x18, x18, #0xf
+    cbnz    x18, 5f
+    ldr     x18,      [sp, #248]
+    msr     sp_el0, x18
+5:  ldr     x30,      [sp, #240]
     ldp     x28, x29, [sp, #224]
     ldp     x26, x27, [sp, #208]
     ldp     x24, x25, [sp, #192]
@@ -140,13 +159,12 @@ trap_irq:
     bl      trap_irq_dispatch
     b       restore_and_eret
 
-/* First entry to EL0: x0 = trapframe built by the loader. SP_EL0 comes
- * from the frame's saved-sp slot; ELR/SPSR from their slots. */
+/* First entry to EL0: x0 = trapframe built by the loader. SP_EL0, ELR
+ * and SPSR all come from the frame (RESTORE_REGS handles SP_EL0 for an
+ * EL0 return). */
     .globl user_ret
 user_ret:
     mov     sp, x0
-    ldr     x18, [sp, #248]
-    msr     sp_el0, x18
     b       restore_and_eret
 
 restore_and_eret:

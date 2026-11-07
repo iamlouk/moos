@@ -10,11 +10,13 @@ _entry:
     .option pop
     la      sp, __stack_top
 
-    /* per-cpu register: tp = sscratch = &cpus[0] (hart 0). Must be asm:
-     * the compiler may sink plain C calls past the first trap. */
+    /* per-cpu register: tp = &cpus[0] (hart 0). Must be asm: the
+     * compiler may sink plain C calls past the first trap. sscratch is
+     * the MODE SENTINEL (0 while in S-mode, &cpus[cpu] while in
+     * U-mode), see trap_entry.S. */
     la      t0, cpus
     mv      tp, t0
-    csrw    sscratch, t0
+    csrw    sscratch, zero
 
     /* zero .bss */
     la      t0, __bss_start

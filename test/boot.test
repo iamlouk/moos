@@ -5,7 +5,7 @@
 # CHECK: mmu: {{[^,]+}}, 1:1 enabled
 # CHECK: Hello from MOOS!
 # CHECK: model: moos,{{[a-z0-9]+}}
-# CHECK: cpus: 1, ram: 128 MiB
+# CHECK: cpus: {{[0-9]+}}, ram: 128 MiB
 # CHECK: timebase: {{[0-9]+}} Hz
 # CHECK: virtio devices: {{[0-9]+}}
 # CHECK: mem: {{[0-9]+}} free pages

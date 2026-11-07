@@ -259,7 +259,8 @@ void user_ret(struct trapframe *tf); /* trap_entry.S */
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                        unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
-  tf->regs[31] = sp; /* saved-sp slot: loaded into SP_EL0 on user_ret */
+  tf->regs[31] = sp; /* saved-sp slot: RESTORE_REGS loads it into SP_EL0
+                      * for an EL0 return (see trap_entry.S) */
   tf->regs[0] = a0;  /* argc */
   tf->regs[1] = a1;  /* argv */
   tf->elr = entry;
@@ -301,12 +302,32 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   printk("moosk: mmu: stage-1, 1:1 enabled\n");
 }
 
+/* Secondary cpus: PSCI CPU_ON starts a hart with MMU and caches OFF.
+ * Re-apply the same per-cpu translation registers (the tables are
+ * global and already built by the boot cpu). Without this, spinlocks
+ * (exclusive monitors) run on Device-nGnRnE memory and never make
+ * progress. */
+void mmu_secondary_init(void) {
+  hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
+  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | (1UL << 8) |
+                                (1UL << 10) | (3UL << 12) | 16UL);
+  hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
+  hal_fence_i();
+  hal_sysreg_write(sctlr_el1,
+                   hal_sysreg_read(sctlr_el1) | (1UL << 2) | (1UL << 12) | 1UL);
+  hal_fence_i();
+}
+
 /* GICv3 distributor + redistributor register offsets */
 #define GICD_CTLR 0x000
 #define GICD_IGROUPR 0x080
 #define GICD_ISENABLER 0x100
 
-/* GICR frame offsets (RD_base of cpu 0) */
+/* GICv3 redistributor frames: 2 x 64 KiB per cpu, contiguous from
+ * gicr_base (QEMU virt). Each hart must wake ITS OWN redistributor and
+ * enable its PPIs/SGIs there — the old code always used cpu 0's frame,
+ * so a secondary never saw its timer PPI or the reschedule SGI. */
+#define GICR_STRIDE 0x20000UL
 #define GICR_WAKER 0x14
 #define GICR_WAKER_CHILDREN_ASLEEP (1u << 2)
 #define GICR_SGI_OFFSET 0x10000
@@ -319,6 +340,17 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
 
 /* EL1 physical timer PPI (intid 30) */
 #define IRQ_TIMER_PPI 30
+/* reschedule IPI: SGI 1. NOT SGI 0: the shared trap API uses irq 0 to
+ * mean "no interrupt" (irq_claim returns 0 for a spurious claim and
+ * irq_complete(0) skips the EOI), so claiming intid 0 would leave the
+ * SGI permanently ACTIVE — the CPU interface's running priority then
+ * stays at 0 and every interrupt on that hart is blocked forever. */
+#define IRQ_RESCHED_SGI 1
+
+/* this hart's redistributor RD_base */
+static uintptr_t gicr_self(void) {
+  return gicr_base + GICR_STRIDE * (uintptr_t)this_cpu()->id;
+}
 
 void init(void) {
   const struct dtb_node *root = dtb_root();
@@ -347,9 +379,10 @@ void init(void) {
   hal_sysreg_write(cpacr_el1, 3u << 20);
   hal_fence_i();
 
-  /* wake cpu 0's redistributor */
-  hal_write32(gicr_base + GICR_WAKER, 0);
-  while (hal_read32(gicr_base + GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP)
+  /* wake THIS hart's redistributor (per-cpu: secondaries run init()
+   * too, and a sleeping redistributor never delivers PPIs/SGIs) */
+  hal_write32(gicr_self() + GICR_WAKER, 0);
+  while (hal_read32(gicr_self() + GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP)
     ;
 
   /* system register access + group 1 enable */
@@ -357,9 +390,13 @@ void init(void) {
   hal_sysreg_write(icc_pmr_el1, 0xff);
   hal_sysreg_write(icc_igrpen1_el1, 1);
 
-  hal_write32(gicd_base + GICD_CTLR, GICD_CTLR_EN_GRP1);
-  while (hal_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP)
-    ;
+  /* the distributor is GLOBAL: only the boot cpu programs it (a
+   * secondary rewriting GICD_CTLR would clear the group enables) */
+  if (this_cpu()->id == 0) {
+    hal_write32(gicd_base + GICD_CTLR, GICD_CTLR_EN_GRP1);
+    while (hal_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP)
+      ;
+  }
 }
 
 void irqs_enable(void) {
@@ -374,8 +411,9 @@ void irq_enable(uint32_t irq) {
     uintptr_t en = gicd_base + GICD_ISENABLER + ((uintptr_t)irq / 32) * 4;
     hal_write32(en, 1u << (irq % 32));
   } else {
-    /* SGI/PPI -> group 1 + enable via redistributor SGI_base frame */
-    uintptr_t sgi = gicr_base + GICR_SGI_OFFSET;
+    /* SGI/PPI -> group 1 + enable via THIS hart's redistributor
+     * SGI_base frame (PPIs and SGIs are per-cpu) */
+    uintptr_t sgi = gicr_self() + GICR_SGI_OFFSET;
     uintptr_t grp = sgi + GICR_IGROUPR0 + ((uintptr_t)irq / 32) * 4;
     hal_write32(grp, hal_read32(grp) | (1u << (irq % 32)));
     uintptr_t en = sgi + GICR_ISENABLER0 + ((uintptr_t)irq / 32) * 4;
@@ -387,6 +425,12 @@ uint32_t irq_claim(void) {
   uint32_t id = (uint32_t)hal_sysreg_read(icc_iar1_el1) & 0xffffffu;
   if (id >= 1020) /* spurious */
     return 0;
+  /* TRIPWIRE (permanent): intid 0 is reserved. The trap API cannot tell
+   * it apart from "no interrupt", so irq_complete() would skip the EOI
+   * and the interrupt would stay ACTIVE forever (running priority 0 =
+   * every interrupt on this hart blocked). Use SGI 1..15. */
+  if (id == 0)
+    panic("arm64: claimed intid 0 (reserved: 0 means 'no irq')\n");
   return id;
 }
 
@@ -418,6 +462,9 @@ void timer_arm(uint64_t delta) {
 void timer_irq_enable(void) {
   trap_irq_register(IRQ_TIMER_PPI, sched_tick);
   irq_enable(IRQ_TIMER_PPI);
+  /* reschedule IPI (SGI 0): another hart made a task runnable */
+  trap_irq_register(IRQ_RESCHED_SGI, sched_ipi);
+  irq_enable(IRQ_RESCHED_SGI);
 }
 
 /* PSCI SYSTEM_OFF. QEMU virt with virtualization=off (no EL2) uses HVC
@@ -446,14 +493,79 @@ void poweroff(void) {
     hal_idle();
 }
 
-/* ---- SMP: single-cpu stubs (arm64 bring-up is a follow-up) ---- */
+/* ---- SMP ---- */
 
-} /* namespace hal */
+/* PSCI conduit: QEMU virt with hvf runs the guest at EL1 and handles
+ * PSCI via HVC; EL2 configs use SMC. Try HVC, fall back to SMC on
+ * NOT_SUPPORTED (-1). Returns the PSCI status (0 = success). */
+static long psci_call(long fn, long a1, long a2, long a3) {
+  register long x0 __asm__("x0") = fn;
+  register long x1 __asm__("x1") = a1;
+  register long x2 __asm__("x2") = a2;
+  register long x3 __asm__("x3") = a3;
+  __asm__ volatile("hvc #0"
+                   : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+                   :
+                   : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                     "x12", "x13", "x14", "x15", "x16", "x17", "memory", "cc");
+  if (x0 == -1) { /* NOT_SUPPORTED: retry over SMC */
+    x0 = fn;
+    x1 = a1;
+    x2 = a2;
+    x3 = a3;
+    __asm__ volatile("smc #0"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+                     :
+                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                       "x12", "x13", "x14", "x15", "x16", "x17", "memory", "cc");
+  }
+  return x0;
+}
 
-extern "C" struct per_cpu *this_cpu(void) { return &cpus[0]; }
+#define PSCI_CPU_ON 0xC4000003L
 
-namespace hal {
-void mach_smp_boot_secondaries(unsigned ncpus) { (void)ncpus; }
-void mach_ipi_resched(unsigned cpu) { (void)cpu; }
+extern "C" void smp_secondary_entry(void); /* percpu.S */
+
+/* PSCI CPU_ON(target_cpu, entry, context_id): target_cpu is the MPIDR
+ * (the dtb cpu node's reg), entry a PHYSICAL address (the kernel is
+ * 1:1 mapped), context_id the cpu INDEX (the secondary indexes cpus[]
+ * with it). The boot cpu may be any MPIDR, so cpus[] indices are
+ * MPIDR-independent: the boot cpu is cpu 0. */
+void mach_smp_boot_secondaries(unsigned ncpus) {
+  for (unsigned c = 1; c < ncpus; c++) {
+    long rc = psci_call(PSCI_CPU_ON, (long)smp_cpu_hart(c),
+                        (long)smp_secondary_entry, (long)c);
+    /* a hart that fails to start is a silent SMP regression: say so */
+    if (rc != 0)
+      pr_err("moosk: cpu %u (mpidr %u): PSCI CPU_ON failed: %ld\n", c,
+             smp_cpu_hart(c), rc);
+  }
+}
+
+/* reschedule IPI: GIC SGI 0 to one hart. ICC_SGI1R_EL1 carries the
+ * target list as a bitmask of Aff0 values (QEMU virt MPIDRs are flat
+ * 0..N-1, so Aff1..3 are 0 and the mask bit is the MPIDR itself). */
+void mach_ipi_resched(unsigned cpu) {
+  uint64_t mpidr = smp_cpu_hart(cpu);
+  /* ICC_SGI1R_EL1: [15:0] TargetList, [23:16] Aff1, [27:24] IntID,
+   * [39:32] Aff2, [47:44] RS, [55:48] IRM, [63:56] Aff3 */
+  uint64_t sgi1r = 1UL << (mpidr & 0xffu); /* TargetList: Aff0 bitmask */
+  sgi1r |= (uint64_t)((mpidr >> 8) & 0xffu) << 16;  /* Aff1 */
+  sgi1r |= (uint64_t)IRQ_RESCHED_SGI << 24;         /* IntID */
+  sgi1r |= (uint64_t)((mpidr >> 16) & 0xffu) << 32; /* Aff2 */
+  sgi1r |= (uint64_t)((mpidr >> 32) & 0xffu) << 56; /* Aff3 */
+  hal_sysreg_write(icc_sgi1r_el1, sgi1r);
+  hal_fence_i();
+}
+
 } /* namespace hal */
 } /* namespace moos */
+
+/* PSCI CPU_ON entry (percpu.S) calls this before smp_secondary_main:
+ * PSCI starts secondaries with MMU and caches OFF. The kernel is 1:1
+ * mapped, so code/data still resolve, but Device-nGnRnE memory does not
+ * support the exclusive monitors spinlocks need — the MMU must be on
+ * before any lock is taken. Same tables as the boot cpu (global). */
+extern "C" void smp_secondary_mmu_init(void) {
+  moos::hal::mmu_secondary_init();
+}
