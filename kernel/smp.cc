@@ -1,6 +1,6 @@
 /* SMP core: the per-cpu table and secondary-cpu entry. Bring-up and
- * IPIs are arch side (hal/mach): rv64 uses SBI HSM + legacy send_ipi,
- * the other arches are single-cpu stubs for now. */
+ * IPIs are arch side (hal/mach): rv64 uses SBI HSM, arm64 PSCI CPU_ON,
+ * x86_64 is a single-cpu stub for now. */
 #include <stdint.h>
 
 #include "dtb.hh"

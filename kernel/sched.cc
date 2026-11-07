@@ -166,7 +166,6 @@ static void switch_to(const char *where, per_cpu *pc, struct task *prev,
   task_switch(old_sp, next->sp, hal::aspace_root(next->aspace), pc, saved);
 }
 
-
 /* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
  * task_switch saves the outgoing context on the outgoing stack while
  * its aspace is still active, THEN switches to the incoming root table,
@@ -665,12 +664,9 @@ void sched_secondary_init(void) {
   hal::hal_irq_enable();
 }
 
-static const char *state_name(enum tstate s);
-
 static uint64_t tick_delta(void) {
   return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
 }
-
 
 void sched_run(void) {
   per_cpu *pc = &cpus[0];

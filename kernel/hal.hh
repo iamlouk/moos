@@ -1,7 +1,7 @@
 /* HAL — common interface. One header for all architectures: shared
  * primitives (MMIO) plus the arch-implemented kernel interface (aspace,
  * irqs, timer, poweroff). Arch-specific inline asm lives in
- * arch/$(ARCH)/hal_arch.h, included at the bottom; kernel code should
+ * arch/$(ARCH)/hal_arch.hh, included at the bottom; kernel code should
  * include only this header, never arch headers directly. */
 #ifndef HAL_H
 #define HAL_H
@@ -78,8 +78,8 @@ void timer_arm(uint64_t delta); /* schedule a timer irq */
 void timer_irq_enable(void);    /* unmask timer irqs */
 void poweroff(void);
 
-/* SMP (rv64 only for now; stubs elsewhere): start harts 1..ncpus-1 and
- * poke a cpu with a reschedule IPI */
+/* SMP (rv64: SBI HSM, arm64: PSCI; x86_64: stubs): start harts
+ * 1..ncpus-1 and poke a cpu with a reschedule IPI */
 void mach_smp_boot_secondaries(unsigned ncpus);
 void mach_ipi_resched(unsigned cpu);
 

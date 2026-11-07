@@ -18,8 +18,6 @@
 #include "printk.hh"
 #include "shell.hh"
 #include "util.hh"
-#if defined(__x86_64__)
-#endif
 namespace moos {
 
 /* Built-in defaults for QEMU virt machines, used when dtb is

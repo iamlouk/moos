@@ -54,7 +54,8 @@ void con_putc(struct console *c, char ch) {
    * useless */
   struct task *cur = sched_current();
   struct task *owner = c->tx_owner;
-  if (sched_started() && !c->nolock_depth && owner != cur)
+  if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
+      owner != cur)
     panic("console: putc '%c' outside tx region (owner %s@%p, current %s@%p, "
           "cpu %u, busy %d, depth %u, locks %u, caller %p, irq %d trap %d "
           "inirq %d, stack %s, sp %p)\n",
@@ -129,7 +130,8 @@ void con_tx_unlock(struct console *c) {
    * printer walks into the middle of its line. */
   struct task *cur = sched_current();
   struct task *owner = c->tx_owner;
-  if (sched_started() && !c->nolock_depth && owner != cur)
+  if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
+      owner != cur)
     panic("console: tx unlock by non-owner (owner %s@%p, current %s@%p, "
           "cpu %u)\n",
           owner ? owner->name : "none", (void *)owner,

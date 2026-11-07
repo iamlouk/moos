@@ -193,8 +193,9 @@ static int p9_rpc(uint8_t type) {
     return MOOSK_EIO;
   }
   if (rtype == P9_RLERROR) {
-    pr_dbg("9p: Rlerror %d for T%u\n", (int)r32(7), type);
-    return -(int)r32(7); /* server errno */
+    int e = (int)r32(7);
+    pr_dbg("9p: Rlerror %d for T%u\n", e, type);
+    return e ? -e : MOOSK_EIO; /* server errno; 0 would read as success */
   }
   if (rtype != type + 1) {
     pr_err("9p: bad reply %u for T%u\n", rtype, type);
@@ -279,7 +280,16 @@ static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
   int rc = p9_rpc(P9_TREAD);
   if (rc)
     return rc;
-  *out = r32(7);
+  /* the server's count is untrusted: it must fit inside the reply
+   * (rsize bounds rbuf) and the request, else the call-site memcpy reads
+   * out of rbuf or overflows the caller's buffer */
+  uint32_t rsize = r32(0), n = r32(7);
+  if ((uint64_t)11 + n > rsize || n > count) {
+    pr_err("9p: Rread count %u out of bounds (rsize %u, req %u)\n", n, rsize,
+           count);
+    return MOOSK_EIO;
+  }
+  *out = n;
   return 0;
 }
 
@@ -305,6 +315,8 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
 
 static int p9_mkdir(const char *path) {
   /* split into parent dir + name; walk parent, Tmkdir */
+  if (strlen(path) >= VFS_PATH)
+    return MOOSK_ENAMETOOLONG;
   char dir[VFS_PATH];
   memcpy(dir, path, strlen(path) + 1);
   char *slash = NULL;
@@ -319,7 +331,7 @@ static int p9_mkdir(const char *path) {
   if (slash) {
     name = slash + 1;
     if (!*name) {
-      rc = -22;
+      rc = MOOSK_EINVAL;
       goto out;
     }
     *slash = 0;
@@ -369,7 +381,15 @@ static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
   int rc = p9_rpc(P9_TREADDIR);
   if (rc)
     return rc;
-  *out = r32(7);
+  /* same untrusted-count rule as p9_read: the copy into the caller's
+   * P9_CHUNK rdbuf must be bounded by rsize AND the requested count */
+  uint32_t rsize = r32(0), n = r32(7);
+  if ((uint64_t)11 + n > rsize || n > count) {
+    pr_err("9p: Rreaddir count %u out of bounds (rsize %u, req %u)\n", n,
+           rsize, count);
+    return MOOSK_EIO;
+  }
+  *out = n;
   return 0;
 }
 
@@ -408,6 +428,12 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
   if (flags & VFS_O_CREAT) {
     /* split parent/name, walk parent, create+open */
     char dir[VFS_PATH];
+    if (strlen(path) >= sizeof(dir)) {
+      p9_unlock();
+      fid_free(fid);
+      mm_free(f);
+      return MOOSK_ENAMETOOLONG;
+    }
     memcpy(dir, path, strlen(path) + 1);
     char *slash = NULL;
     for (char *p = dir; *p; p++)
@@ -423,7 +449,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
     *slash = 0;
     uint32_t dfid = fid_alloc();
     if (!dfid) {
-      rc = -24;
+      rc = MOOSK_EMFILE;
     } else {
       rc = p9_walk(dir, dfid);
       if (!rc)
@@ -507,6 +533,9 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
   uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
   if (i + 24 + nl > f->rdlen)
     return MOOSK_EIO;
+  /* advance by the ON-WIRE name length; clamp only what is copied, else
+   * the next call parses mid-record */
+  f->rdpos = i + 24 + nl;
   if (nl + 1 > cap)
     nl = (uint16_t)(cap - 1);
   memcpy(name, f->rdbuf + i + 24, nl);
@@ -514,7 +543,6 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
   f->cookie = 0;
   for (unsigned k = 0; k < 8; k++)
     f->cookie |= (uint64_t)f->rdbuf[i + 13 + k] << (8 * k);
-  f->rdpos = i + 24 + nl;
   *cookie = f->cookie; /* mirrors the per-file iteration state */
   return 1;
 }
@@ -628,7 +656,7 @@ static int cmd_mount(struct console *con, int argc, const char *const *argv) {
     sh_printf(con, "mount: already mounted as '%s'\n", mount_tag);
     return 0;
   }
-  return p9_mount() < 0 ? -1 : 0;
+  return p9_mount() != 0 ? -1 : 0; /* positive errnos are failures too */
 }
 SHELL_CMD("mount", "mount the virtio-9p share", cmd_mount);
 

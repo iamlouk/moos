@@ -42,12 +42,15 @@ void printk(const char *fmt, ...) {
   if (lock)
     con_tx_lock(con);
   else
-    con->nolock_depth++; /* declare the unlocked emit to con_putc */
+    /* atomic: the unlocked path runs in IRQ context on EVERY hart, so
+     * two harts can bump this concurrently — a plain ++/-- can lose an
+     * update and silently disable the putc tripwire */
+    __atomic_fetch_add(&con->nolock_depth, 1, __ATOMIC_ACQ_REL);
   moosk_vprintf(con_emit, NULL, fmt, ap);
   if (lock)
     con_tx_unlock(con);
   else
-    con->nolock_depth--;
+    __atomic_fetch_sub(&con->nolock_depth, 1, __ATOMIC_ACQ_REL);
   va_end(ap);
 }
 

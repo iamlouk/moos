@@ -21,12 +21,13 @@ static unsigned nmounts;
 int vfs_mount(const char *path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
-  struct mount *m = &mounts[nmounts++];
   size_t len = strlen(path);
-  if (len >= sizeof(m->path))
-    return MOOSK_EINVAL;
+  if (len >= VFS_PATH)
+    return MOOSK_EINVAL; /* validate BEFORE claiming the slot: a failed
+                           * mount must not leave a zeroed entry that
+                           * find_mount matches against every path */
+  struct mount *m = &mounts[nmounts++];
   memcpy(m->path, path, len + 1);
-  m->path[len] = 0;
   m->len = len;
   m->ops = ops;
   return 0;
@@ -104,7 +105,7 @@ int vfs_close(struct vfs_file *f) {
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
  * at the root stays at the root), duplicate slashes collapsed */
 int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
-  if (!name || !*name)
+  if (!name || !*name || cap < 2)
     return MOOSK_EINVAL;
 
   size_t starts[VFS_PATH / 2 + 1]; /* offsets of each written segment */

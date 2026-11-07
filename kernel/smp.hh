@@ -1,6 +1,6 @@
 /* SMP: per-cpu state. One struct per cpu; arches find theirs via a
- * dedicated per-cpu register (rv64: tp + sscratch hold &cpus[id]) or a
- * stub returning &cpus[0] on single-cpu arches.
+ * dedicated per-cpu register (rv64: tp, arm64: tpidr_el1) or a stub
+ * returning &cpus[0] on single-cpu arches (x86_64).
  *
  * LAYOUT IS ASM-VISIBLE on rv64: trap_entry.S reads .kstack_top at
  * offset 8, and task_switch receives the per_cpu pointer as its 4th
