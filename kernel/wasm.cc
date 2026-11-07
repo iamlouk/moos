@@ -89,8 +89,10 @@ static uint32_t k_write(void *ctx, uint32_t fd, const uint8_t *buf,
   (void)ctx;
   if (!c || fd > 2)
     return 8; /* wasi EBADF */
+  con_tx_lock(c); /* whole buffer: a print region, see console.hh */
   for (uint32_t i = 0; i < len; i++)
     con_putc(c, (char)buf[i]);
+  con_tx_unlock(c);
   return 0;
 }
 

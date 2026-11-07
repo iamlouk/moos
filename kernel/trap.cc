@@ -3,6 +3,7 @@
 
 #include "hal.hh"
 #include "printk.hh"
+#include "sched.hh"
 #include "shell.hh"
 #include "smp.hh"
 #include "trap.hh"
@@ -17,13 +18,20 @@ void trap_irq_register(uint32_t irq, trap_irq_fn fn) { handlers[irq] = fn; }
 
 void trap_irqs_enable(void) { hal::irqs_enable(); }
 
-/* irq-context depth, for the alloc guard (moosk_alloc_may_alloc_check):
- * allocating inside an irq self-deadlocks the buddy lock against the
- * interrupted task on this hart. PER-CPU (nested irqs counted): another
- * hart allocating in task context must not trip the check. */
-static unsigned irq_depths[256]; /* keyed by this_cpu()->id */
+/* irq-context depth, for the alloc guard (moosk_alloc_may_alloc_check)
+ * and for printk's "may I sleep?" decision. PER-TASK, not per-cpu: the
+ * timer tick preempts a task and switches to another one, leaving the
+ * tick handler on the INTERRUPTED task's stack. A per-cpu counter then
+ * stays non-zero while the new task runs, so that task believed it was
+ * in an ISR and printk skipped the console tx lock — two harts then
+ * interleaved their lines (the snake-arm64 flake). Same reasoning as
+ * sched_trap_begin/end. Boot context (no current task) has its own. */
+static unsigned boot_irq_depth;
 
-bool trap_in_irq(void) { return irq_depths[this_cpu()->id] != 0; }
+bool trap_in_irq(void) {
+  struct task *t = sched_current();
+  return t ? t->irq_depth != 0 : boot_irq_depth != 0;
+}
 
 void trap_irq_handle(void) {
   uint32_t irq = hal::irq_claim();
@@ -38,7 +46,11 @@ void trap_irq_handle(void) {
  * call this directly with the handler-table key. The depth counter lives
  * here so both dispatch paths mark the irq context for the alloc guard. */
 void trap_irq_run(uint32_t key) {
-  unsigned *depth = &irq_depths[this_cpu()->id];
+  /* capture the task BEFORE the handler: a tick handler may switch
+   * tasks, and the depth must be released on the task whose stack the
+   * handler is unwinding, not on whoever runs next */
+  struct task *t = sched_current();
+  unsigned *depth = t ? &t->irq_depth : &boot_irq_depth;
   (*depth)++;
   if (key && key < MAX_IRQ && handlers[key])
     handlers[key]();
@@ -57,6 +69,11 @@ void trap_entry_check(void) {
       cpus[pc->id].id != pc->id)
     panic("trap: corrupt per-cpu pointer %p (poisoned sscratch/tp?)\n",
           (void *)pc);
+  /* the per-cpu pointer can also be a VALID but WRONG cpu's struct (a
+   * task resumed on another hart with the old hart's tp). The live stack
+   * is the only independent witness: it must belong to the task this
+   * cpu believes it runs. */
+  sched_check_current("trap entry");
 }
 
 /* asm tripwire target (trap_entry EXIT): the C handler corrupted tp.

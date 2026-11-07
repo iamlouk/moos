@@ -699,8 +699,10 @@ static int cmd_cat(struct console *con, int argc, const char *const *argv) {
     }
     if (!n)
       break;
+    con_tx_lock(con); /* whole chunk: a print region, see console.hh */
     for (long i = 0; i < n; i++)
       con_putc(con, buf[i]);
+    con_tx_unlock(con);
     off += (uint64_t)n;
   }
   vfs_close(&f);

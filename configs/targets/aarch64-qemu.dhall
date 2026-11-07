@@ -94,7 +94,7 @@ in        base
               , { base = "a000c00", size = "200", irq = "0 0x16 0x4" }
               , { base = "a000e00", size = "200", irq = "0 0x17 0x4" }
               ]
-            , earlycon = None Text
+            , earlycon = Some "pl011"
             , stdout = "/uart@9000000"
             }
           }

@@ -1,8 +1,8 @@
 /* Pre-console boot output ("earlycon"): prints before the uart driver
  * is up. Arch backends: rv64 = SBI console_putchar (needs OpenSBI),
- * arm64 = qemu semihosting SYS_WRITE0 (needs -semihosting, TCG only —
- * hvf does not implement semihosting).
- * Enabled per boot dtb: /chosen moos,earlycon = "sbi" | "semihosting".
+ * arm64 = direct pl011 polling (works on hvf and tcg); the old
+ * semihosting backend was TCG-only, so panics were invisible on hvf.
+ * Enabled per boot dtb: /chosen moos,earlycon = "sbi" | "pl011".
  */
 #ifndef EARLYCON_H
 #define EARLYCON_H

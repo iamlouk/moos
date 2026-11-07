@@ -1,0 +1,45 @@
+# SMP: every hart comes online and concurrent console output stays
+# line-atomic.
+#
+# The console tx lock is what is under test. Two bugs made it leak, both
+# of which split another hart's line:
+#   - the MOOSK_DEBUG "quiescence watchdog" printed from the timer ISR,
+#     where printk deliberately skips the lock (an ISR cannot sleep);
+#   - irq context was tracked PER CPU, so a task that had just been
+#     preempted by the tick believed it was in an ISR and skipped the
+#     lock as well.
+# A split line fails the exact-line greps below, so this is a regression
+# test for both. Repeated `run` invocations widen the window: the shell
+# prints "run: ... started" while the freshly spawned task is already
+# running on another hart.
+#
+# The shell prompt ("moosk:/> ") is a PARTIAL line by design, so a hart
+# that prints while the shell sits at the prompt appends to it and the
+# line no longer starts at column 0. That is not interleaving, so the
+# prompt is stripped before the anchored greps below.
+#
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nrun /bin/arm64/tests hello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | sed 's/moosk:[^>]*> //g' > %t.arm
+# RUN: grep -cE "^I: moosk: cpu [0-9]+ online$" %t.arm | %{FileCheck} --check-prefix=ARM-ONLINE %s
+# RUN: grep -cE "^run: '.*/tests' started$" %t.arm | %{FileCheck} --check-prefix=ARM-STARTED %s
+# RUN: grep -cE "^Hello from user!$" %t.arm | %{FileCheck} --check-prefix=ARM-HELLO %s
+# RUN: grep -cE "^run: '.*/tests' exited \(0\)$" %t.arm | %{FileCheck} --check-prefix=ARM-EXITED %s
+# RUN: grep -cE "^moosk: bye$" %t.arm | %{FileCheck} --check-prefix=ARM-BYE %s
+# ARM-ONLINE: 3
+# ARM-STARTED: 20
+# ARM-HELLO: 20
+# ARM-EXITED: 20
+# ARM-BYE: 1
+#
+# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nrun /bin/rv64/tests hello\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | sed 's/moosk:[^>]*> //g' > %t.rv
+# RUN: grep -cE "^I: moosk: cpu [0-9]+ online$" %t.rv | %{FileCheck} --check-prefix=RV-ONLINE %s
+# RUN: grep -cE "^run: '.*/tests' started$" %t.rv | %{FileCheck} --check-prefix=RV-STARTED %s
+# RUN: grep -cE "^Hello from user!$" %t.rv | %{FileCheck} --check-prefix=RV-HELLO %s
+# RUN: grep -cE "^run: '.*/tests' exited \(0\)$" %t.rv | %{FileCheck} --check-prefix=RV-EXITED %s
+# RUN: grep -cE "^moosk: bye$" %t.rv | %{FileCheck} --check-prefix=RV-BYE %s
+# RV-ONLINE: 3
+# RV-STARTED: 20
+# RV-HELLO: 20
+# RV-EXITED: 20
+# RV-BYE: 1

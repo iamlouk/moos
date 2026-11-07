@@ -63,6 +63,13 @@ void smp_boot_secondaries(void) {
 }
 
 void smp_secondary_main(unsigned cpu) {
+  /* TRIPWIRE (permanent): the arch entry must have parked the per-cpu
+   * register on &cpus[cpu]. If it did not, this hart reads and writes
+   * ANOTHER cpu's per_cpu (current/idle/kstack_top) and every per-task
+   * decision silently acts on the wrong task. */
+  if (this_cpu()->id != cpu)
+    panic("smp: cpu %u started with per-cpu id %u (per-cpu reg not set)\n",
+          cpu, this_cpu()->id);
   smp_cpu_set_online(cpu);
   hal::init(); /* stvec/sie are per-hart */
   hal::irqs_enable(); /* sstatus.SIE + SIE bits are PER-HART: without this

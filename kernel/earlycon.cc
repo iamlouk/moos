@@ -22,7 +22,10 @@ void earlycon_init(const struct dtb_node *root) {
   (void)name; /* SBI console is always there under OpenSBI */
   enabled = true;
 #elif defined(__aarch64__)
-  if (!strcmp(name, "semihosting"))
+  /* "pl011": poll the uart directly (works on hvf AND tcg). The old
+   * "semihosting" backend is TCG-only, so panics were invisible under
+   * hvf — do not bring it back. */
+  if (!strcmp(name, "pl011"))
     enabled = true;
 #else
   (void)name;

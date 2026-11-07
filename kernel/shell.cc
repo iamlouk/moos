@@ -135,19 +135,34 @@ static int cmd_pwd(struct console *con, int argc, const char *const *argv) {
 }
 SHELL_CMD("pwd", "print working directory", cmd_pwd);
 
+/* echo one already-read byte back to the terminal. The echo is a print
+ * region like any other: without the tx lock it interleaves with a
+ * user task's output on another hart (SMP). */
+static void echo(struct console *con, const char *s) {
+  con_tx_lock(con);
+  con_puts(con, s);
+  con_tx_unlock(con);
+}
+
+static void echo_c(struct console *con, char c) {
+  con_tx_lock(con);
+  con_putc(con, c);
+  con_tx_unlock(con);
+}
+
 static void read_line(struct console *con, char *buf, size_t cap) {
   size_t n = 0;
 
   for (;;) {
     int c = con_getc(con); /* blocks the shell task */
     if (c == '\r' || c == '\n') {
-      con_puts(con, "\r\n");
+      echo(con, "\r\n");
       break;
     }
     if (c == 0x7f || c == '\b') {
       if (n) {
         n--;
-        con_puts(con, "\b \b");
+        echo(con, "\b \b");
       }
       continue;
     }
@@ -160,7 +175,7 @@ static void read_line(struct console *con, char *buf, size_t cap) {
     }
     if (n + 1 < cap) {
       buf[n++] = (char)c;
-      con_putc(con, (char)c);
+      echo_c(con, (char)c);
     }
   }
   buf[n] = 0;

@@ -31,6 +31,13 @@ struct console {
   bool tx_busy;       /* tx region held (sleeping lock, see below) */
   struct waitq tx_wq; /* tasks waiting for the tx region */
   struct task *tx_owner; /* holder, for the recursive-acquire tripwire */
+  unsigned tx_depth;     /* nested lock count, for the tripwires */
+  /* depth of "emitting WITHOUT the tx region" (printk from IRQ context
+   * only: an ISR cannot sleep). con_putc accepts a byte outside a tx
+   * region only while this is non-zero, so the tripwire tests the
+   * CALLER'S DECISION instead of re-deriving it from trap state that a
+   * task switch can change mid-emit. */
+  unsigned nolock_depth;
 };
 
 /* boot console (channel 0); printk target */

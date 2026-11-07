@@ -48,6 +48,8 @@ struct task {
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
   uint32_t trap_depth; /* traps pending in THIS task's context */
+  uint32_t irq_depth;  /* irq handlers on THIS task's stack (see trap_in_irq) */
+  uint32_t run_ticks;  /* ticks run without yielding (stall watchdog) */
   struct console *con; /* interactive console (shell tasks) */
   void *aspace;        /* user page tables; NULL = kernel map */
   void *userframe;     /* first-entry trapframe (user tasks) */
@@ -136,6 +138,13 @@ bool sched_may_block(void);
 void bkl_trap_begin(bool from_user);
 void bkl_trap_end(bool from_user);
 bool sched_started(void);
+const char *sched_stack_owner(const void *p);
+/* TRIPWIRE (permanent): the LIVE stack must belong to this_cpu()->current.
+ * Called from every place that acts on the current task (scheduler entry
+ * points, trap entry, console tx ownership). Once current goes stale the
+ * scheduler stops switching and every per-task decision silently acts on
+ * the wrong task, so this is the earliest possible catch. */
+void sched_check_current(const char *where);
 struct task *sched_current(void);
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */

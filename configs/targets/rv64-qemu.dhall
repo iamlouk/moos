@@ -16,10 +16,10 @@ in        base
           , qemu =
             { binary = "qemu-system-riscv64"
             , mem = "128M"
-            , smp = 1
+            , smp = 4
             , -- modern virtio-mmio (v2) transports: the drivers negotiate VERSION_1
               flags =
-                "-machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true -smp 1 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel \$(BUILD)/moosk"
+                "-machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel \$(BUILD)/moosk"
             , -- interactive second shell: virtconsole on a host TCP socket (telnet it)
               vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4545,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
@@ -52,7 +52,52 @@ in        base
                             riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
                             mmu-type = "riscv,sv48";
 
-                            cpu_intc: interrupt-controller {
+                            cpu_intc0: interrupt-controller {
+                                #interrupt-cells = <1>;
+                                interrupt-controller;
+                                compatible = "riscv,cpu-intc";
+                            };
+                        };
+
+                        cpu@1 {
+                            device_type = "cpu";
+                            compatible = "riscv";
+                            reg = <1>;
+                            status = "okay";
+                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
+                            mmu-type = "riscv,sv48";
+
+                            cpu_intc1: interrupt-controller {
+                                #interrupt-cells = <1>;
+                                interrupt-controller;
+                                compatible = "riscv,cpu-intc";
+                            };
+                        };
+
+                        cpu@2 {
+                            device_type = "cpu";
+                            compatible = "riscv";
+                            reg = <2>;
+                            status = "okay";
+                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
+                            mmu-type = "riscv,sv48";
+
+                            cpu_intc2: interrupt-controller {
+                                #interrupt-cells = <1>;
+                                interrupt-controller;
+                                compatible = "riscv,cpu-intc";
+                            };
+                        };
+
+                        cpu@3 {
+                            device_type = "cpu";
+                            compatible = "riscv";
+                            reg = <3>;
+                            status = "okay";
+                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
+                            mmu-type = "riscv,sv48";
+
+                            cpu_intc3: interrupt-controller {
                                 #interrupt-cells = <1>;
                                 interrupt-controller;
                                 compatible = "riscv,cpu-intc";
@@ -63,7 +108,10 @@ in        base
                     clint: clint@2000000 {
                         compatible = "sifive,clint0", "riscv,clint0";
                         reg = <0x0 0x2000000 0x0 0x10000>;
-                        interrupts-extended = <&cpu_intc 3 &cpu_intc 7>;
+                        interrupts-extended = <&cpu_intc0 3 &cpu_intc0 7
+                                               &cpu_intc1 3 &cpu_intc1 7
+                                               &cpu_intc2 3 &cpu_intc2 7
+                                               &cpu_intc3 3 &cpu_intc3 7>;
                     };
 
                     plic: plic@c000000 {
@@ -72,7 +120,10 @@ in        base
                         riscv,ndev = <95>;
                         interrupt-controller;
                         #interrupt-cells = <1>;
-                        interrupts-extended = <&cpu_intc 11 &cpu_intc 9>;
+                        interrupts-extended = <&cpu_intc0 11 &cpu_intc0 9
+                                               &cpu_intc1 11 &cpu_intc1 9
+                                               &cpu_intc2 11 &cpu_intc2 9
+                                               &cpu_intc3 11 &cpu_intc3 9>;
                     };
                 ''
             , model = "moos,virt"

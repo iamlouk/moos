@@ -51,6 +51,12 @@ task_switch:
     bltu    a3, t2, 2f
     addi    t2, t2, 128 /* SMP_MAX_CPUS * sizeof(struct per_cpu) */
     bgeu    a3, t2, 2f
+    /* tp = &cpus[cpu] for the cpu we are RESUMING on. A task can be
+     * preempted on one cpu and resumed on another, and the trap frame's
+     * x4 slot (saved at entry) still holds the OLD cpu's pointer — the
+     * trap exit deliberately does not restore x4, so this is the one
+     * place that re-establishes it. */
+    mv      tp, a3
     csrw    sscratch, zero /* S-mode sentinel (see trap_entry.S) */
     mv      sp, a1
     ld      ra, 0(sp)

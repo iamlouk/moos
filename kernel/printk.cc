@@ -7,6 +7,7 @@
 #include "moosk/printf.hh"
 #include "printk.hh"
 #include "sched.hh"
+#include "smp.hh"
 #include "shell.hh"
 #include "trap.hh"
 #include "util.hh"
@@ -40,9 +41,13 @@ void printk(const char *fmt, ...) {
   bool lock = sched_started() && !trap_in_irq();
   if (lock)
     con_tx_lock(con);
+  else
+    con->nolock_depth++; /* declare the unlocked emit to con_putc */
   moosk_vprintf(con_emit, NULL, fmt, ap);
   if (lock)
     con_tx_unlock(con);
+  else
+    con->nolock_depth--;
   va_end(ap);
 }
 

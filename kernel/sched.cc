@@ -118,6 +118,55 @@ static uint64_t ticks;
 static bool started;
 static void *boot_sp[SMP_MAX_CPUS];
 
+/* Last context switch per cpu. A "stale current" tripwire report is only
+ * actionable if it says WHICH switch published the task that is now
+ * wrong, so every switch records (prev, next, where) here. A few stores
+ * per switch, and it is what turns a silent SMP wedge into a one-line
+ * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
+ * shows up as a log that does not match the reported cpu. */
+struct sw_rec {
+  const char *prev, *next, *where;
+  unsigned seq;
+};
+static struct sw_rec sw_log[SMP_MAX_CPUS];
+static void note_switch(const char *where, per_cpu *pc, struct task *prev,
+                        struct task *next) {
+  struct sw_rec *r = &sw_log[pc->id];
+  r->prev = prev ? prev->name : "-";
+  r->next = next ? next->name : "-";
+  r->where = where;
+  r->seq++;
+}
+
+/* THE one place a context switch happens. Validates the incoming snapshot,
+ * records it, then switches. saved == NULL for the boot/secondary context,
+ * which has no task to mark.
+ *
+ * TRIPWIRE (permanent): next->sp must be a saved frame inside next's OWN
+ * stack. A stale ->sp (a task picked while its context is still live on
+ * another cpu, or a task whose stack was freed) resumes the WRONG
+ * context: the scheduler then believes the cpu runs `next` while it
+ * actually executes `prev`'s stack, and every per-task decision after
+ * that — irq depth, idle checks, console tx ownership — acts on the wrong
+ * task. That is the "stale current" corruption, and this is the earliest
+ * point it can be caught. */
+static void switch_to(const char *where, per_cpu *pc, struct task *prev,
+                      struct task *next, bool *saved) {
+  uintptr_t sp = (uintptr_t)next->sp;
+  if (sp < (uintptr_t)next->stack || sp >= (uintptr_t)next->stack + STACK_SIZE)
+    panic("sched: switch to %s with sp %p outside its stack [%p,%p) "
+          "(from %s, cpu %u, at %s)\n",
+          next->name, (void *)sp, (void *)next->stack,
+          (void *)(next->stack + STACK_SIZE), prev ? prev->name : "-", pc->id,
+          where);
+  note_switch(where, pc, prev, next);
+  /* prev == NULL is the boot/secondary context: it has no task, so its
+   * outgoing sp goes to the per-cpu boot slot (never resumed) */
+  void **old_sp = prev ? &prev->sp : &boot_sp[pc->id];
+  task_switch(old_sp, next->sp, hal::aspace_root(next->aspace), pc, saved);
+}
+
+
 /* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
  * task_switch saves the outgoing context on the outgoing stack while
  * its aspace is still active, THEN switches to the incoming root table,
@@ -148,8 +197,35 @@ static void ready_push_tail(struct task *t) {
  * commit and its context save) stays on the list: picking it would
  * resume a stale sp on another cpu while it still executes here. Call
  * with sched_lock held; marks the pick running. */
+/* TRIPWIRE (permanent): pc->current must be the task whose stack we are
+ * actually running on. Once it goes stale the scheduler stops switching
+ * (reschedule sees prev == next and returns), so every per-task decision
+ * — irq depth, idle checks, console tx ownership — silently acts on the
+ * wrong task. */
+void sched_check_current(const char *where) {
+  per_cpu *pc = this_cpu();
+  if (!pc->current)
+    return;
+  uintptr_t sp = (uintptr_t)&pc;
+  if (sp < (uintptr_t)pc->current->stack ||
+      sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
+    panic("sched: stale current %s (state %d), real %s (cpu %u, at %s, "
+          "lastsw %s->%s@%u#%u/%s)\n",
+          pc->current->name, (int)pc->current->state, sched_stack_owner(&pc),
+          pc->id, where, sw_log[pc->id].prev ? sw_log[pc->id].prev : "-",
+          sw_log[pc->id].next ? sw_log[pc->id].next : "-", pc->id,
+          sw_log[pc->id].seq,
+          sw_log[pc->id].where ? sw_log[pc->id].where : "-");
+}
+
 static struct task *pick_next_locked(void) {
   per_cpu *pc = this_cpu();
+  /* TRIPWIRE (permanent): pc->current must be the task whose stack we
+   * are actually running on. Once it goes stale the scheduler stops
+   * switching (reschedule sees prev == next and returns), so every
+   * per-task decision — irq depth, idle checks, console tx ownership —
+   * silently acts on the wrong task. */
+  sched_check_current("pick_next");
   struct task **pp = &ready;
   struct task *t = NULL;
   while (*pp) {
@@ -327,9 +403,9 @@ static void reschedule(void) {
       bkl_release();
     if (next->bkl_held)
       bkl_acquire();
-    task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace), pc,
-              &prev->saved);
+    switch_to("reschedule", pc, prev, next, &prev->saved);
   }
+  sched_check_current("reschedule");
 }
 
 /* dead tasks run on their own stacks, so they cannot free themselves:
@@ -351,8 +427,7 @@ static void task_die(void) {
     bkl_release(); /* dying task drops the BKL for good */
   if (next->bkl_held)
     bkl_acquire();
-  task_switch(&prev->sp, next->sp, hal::aspace_root(next->aspace), pc,
-              &prev->saved);
+  switch_to("die", pc, prev, next, &prev->saved);
   __builtin_unreachable();
 }
 
@@ -496,9 +571,68 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   return t;
 }
 
+#if MOOSK_DEBUG
+/* Stall watchdog. A cpu whose current task stays the SAME non-idle
+ * RUNNING task for STALL_TICKS in a row is not making progress: it is
+ * spinning in a leaf (spinlock::lock, buddy_lock, sched_lock, ...) with
+ * no stack frames to unwind. That is the failure mode a stack scan
+ * cannot see, so dump the whole scheduler state when it happens.
+ *
+ * The dump is DEFERRED to an idle task, never printed from the tick:
+ * pr_err takes the console tx lock, which an ISR must not do (it can
+ * sleep). Printing it from the tick bypassed the lock and interleaved
+ * with a task's line on another hart — that was the snake-arm64 flake.
+ * A stalled cpu leaves the OTHER cpus idle, so their idle tasks print
+ * it. (The previous version was not a watchdog at all: it fired every
+ * 2s of wall clock whether or not anything was stuck.) */
+#define STALL_TICKS 500 /* 5s at sched_tick_ms */
+static bool dump_pending; /* dump ready to print */
+#endif
+
+static const char *state_name(enum tstate s);
+
+#if MOOSK_DEBUG
+/* full scheduler state, for the stall watchdog. Task context only (it
+ * prints, and printing takes the console tx lock). The lists are read
+ * without sched_lock: a stall means the other cpus are idle, so nothing
+ * is mutating them. */
+static void sched_dump_state(void) {
+  /* ONE print region: a dump emitted as many pr_err calls lets another
+   * hart's line land between them, which is exactly the interleaving the
+   * tx lock exists to prevent. Format into a buffer, print once. */
+  static char buf[1024];
+  size_t n = 0;
+#define DUMP(...)                                                              \
+  do {                                                                         \
+    if (n < sizeof(buf))                                                       \
+      n += (size_t)moosk_snprintf(buf + n, sizeof(buf) - n, __VA_ARGS__);      \
+  } while (0)
+  DUMP("sched-dump: ready:");
+  for (struct task *t = ready; t; t = t->next)
+    DUMP(" %s(%s)", t->name, t->saved ? "s" : "U");
+  DUMP("\n");
+  for (unsigned i = 0; i < smp_ncpus(); i++)
+    DUMP("sched-dump: cpu %u: current %s\n", i,
+         cpus[i].current ? cpus[i].current->name : "-");
+  for (struct task *t = tasks_all; t; t = t->allnext)
+    DUMP("sched-dump: task %s: %s wq %p saved %d bkl %d\n", t->name,
+         state_name(t->state), (void *)t->wq, (int)t->saved,
+         (int)t->bkl_held);
+#undef DUMP
+  buf[sizeof(buf) - 1] = 0;
+  pr_err("%s", buf);
+}
+#endif
+
 static void idle(struct task *t) {
   (void)t;
   for (;;) {
+#if MOOSK_DEBUG
+    /* deferred stall dump (see STALL_TICKS): an idle task is the only
+     * context that can print it without sleeping in an ISR */
+    if (__atomic_exchange_n(&dump_pending, false, __ATOMIC_ACQ_REL))
+      sched_dump_state();
+#endif
     /* reaping happens in sched_yield/sched_tick (irqs off): reaping
      * here with irqs on would race the tick's own reap_dead */
     hal::hal_idle(); /* any irq; woken tasks get picked up below */
@@ -537,10 +671,6 @@ static uint64_t tick_delta(void) {
   return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
 }
 
-#if MOOSK_DEBUG
-static unsigned quiescent_ticks; /* watchdog: all-idle ticks in a row */
-static bool dump_pending;        /* watchdog dump ready to print */
-#endif
 
 void sched_run(void) {
   per_cpu *pc = &cpus[0];
@@ -554,8 +684,8 @@ void sched_run(void) {
   }
   if (next->bkl_held)
     bkl_acquire(); /* boot context never held it */
-  task_switch(&boot_sp[pc->id], next->sp, hal::aspace_root(next->aspace),
-              pc, nullptr); /* boot context retired */
+  /* boot context retired: no saved flag to set */
+  switch_to("boot", pc, pc->current, next, nullptr);
   __builtin_unreachable();
 }
 
@@ -572,8 +702,7 @@ void sched_run_cpu(void) {
   }
   if (next->bkl_held)
     bkl_acquire();
-  task_switch(&boot_sp[pc->id], next->sp, hal::aspace_root(next->aspace),
-              pc, nullptr);
+  switch_to("cpu", pc, pc->current, next, nullptr);
   __builtin_unreachable();
 }
 
@@ -600,8 +729,28 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
    * to deref through NULL and silently kill the hart. */
   if (!prev)
     panic("sched: wait_until with no current task (cpu %u)\n", pc->id);
+  /* TRIPWIRE (permanent): the LIVE stack must belong to pc->current.
+   * pick_next_locked() publishes the incoming task (pc->current = next)
+   * BEFORE task_switch actually runs, so anything that reads
+   * sched_current() in that window — or a switch that never happens —
+   * makes every per-task decision (irq depth, idle checks, console tx
+   * ownership) act on the wrong task. */
+  {
+    uintptr_t sp = (uintptr_t)&prev;
+    if (sp < (uintptr_t)prev->stack ||
+        sp >= (uintptr_t)prev->stack + STACK_SIZE)
+      panic("sched: stale current %s (state %d, stack %p), real %s "
+            "(cpu %u, wq %p, lastsw %s->%s@%u#%u/%s)\n",
+            prev->name, (int)prev->state, (void *)prev->stack,
+            sched_stack_owner(&prev), pc->id, (void *)w,
+            sw_log[pc->id].prev ? sw_log[pc->id].prev : "-",
+            sw_log[pc->id].next ? sw_log[pc->id].next : "-", pc->id,
+            sw_log[pc->id].seq,
+            sw_log[pc->id].where ? sw_log[pc->id].where : "-");
+  }
   if (prev->is_idle)
-    panic("sched: idle task blocked on a waitq (cpu %u)\n", pc->id);
+    panic("sched: idle task blocked on waitq %p (cpu %u, caller %p)\n",
+          (void *)w, pc->id, __builtin_return_address(0));
   for (;;) {
     {
       sched_guard g;
@@ -611,6 +760,7 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
        * on another hart cannot slip between them (it wakes only what
        * is already on the list). */
       prev->state = T_WAIT;
+      prev->run_ticks = 0; /* blocked = progress, not a stall */
       prev->saved = false; /* ->sp is stale until our own task_switch */
       prev->wq = w;
       prev->next = w->head;
@@ -662,6 +812,9 @@ void sched_sleep_ms(uint32_t ms) {
 
 void sched_yield(void) {
   hal::hal_irq_disable();
+  struct task *cur = this_cpu()->current;
+  if (cur)
+    cur->run_ticks = 0; /* yielding = progress, not a stall */
   struct task *freelist = NULL;
   {
     sched_guard g;
@@ -698,11 +851,16 @@ void sched_tick(void) {
     reap_dead_locked(&freelist);
 
 #if MOOSK_DEBUG
-    /* quiescence watchdog: dump the full scheduler state every 2s of
-     * total idleness. The dump runs AFTER the lock below: pr_err can
-     * sleep (putc's waitq path takes sched_lock — dumping under the
-     * lock would self-deadlock). */
-    if (++quiescent_ticks % 200 == 0)
+    /* stall watchdog (see STALL_TICKS): a non-idle task that has run
+     * for STALL_TICKS ticks without yielding or blocking is spinning in
+     * a leaf (spinlock::lock, buddy_lock, sched_lock, ...) with no stack
+     * frames to unwind — the failure mode a stack scan cannot see.
+     * Counting per TASK, not per cpu: a spinning task is preempted
+     * every tick, so "same task N ticks in a row on one cpu" never
+     * accumulates. run_ticks is cleared on yield/block (progress).
+     * Only the flag is set here — the dump must not print from irq
+     * context (pr_err takes the console tx lock, which can sleep). */
+    if (prev && prev != pc->idle && ++prev->run_ticks == STALL_TICKS)
       dump_pending = true;
 #endif
 
@@ -730,30 +888,15 @@ void sched_tick(void) {
     }
   }
   free_tasks(freelist); /* buddy lock: AFTER sched_lock (irqs still off) */
-#if MOOSK_DEBUG
-  if (dump_pending) {
-    dump_pending = false;
-    pr_err("sched-dump: ready:");
-    for (struct task *t = ready; t; t = t->next)
-      pr_err(" %s(%s)", t->name, t->saved ? "s" : "U");
-    pr_err("\n");
-    for (unsigned i = 0; i < smp_ncpus(); i++)
-      pr_err("sched-dump: cpu %u: current %s\n", i,
-             cpus[i].current ? cpus[i].current->name : "-");
-    for (struct task *t = tasks_all; t; t = t->allnext)
-      pr_err("sched-dump: task %s: %s wq %p saved %d bkl %d\n", t->name,
-             state_name(t->state), (void *)t->wq, (int)t->saved,
-             (int)t->bkl_held);
-  }
-#endif
   if (next != prev) {
     if (prev->bkl_held)
       bkl_release();
     if (next->bkl_held)
       bkl_acquire();
-    task_switch(&prev->sp, next->sp, /* trap epilogue resumes prev later */
-                hal::aspace_root(next->aspace), pc, &prev->saved);
+    /* the trap epilogue resumes prev later */
+    switch_to("tick", pc, prev, next, &prev->saved);
   }
+  sched_check_current("tick");
 }
 
 /* ---- alloc guard (overrides the weak no-op in lib/moosk/alloc.cc) ----
@@ -818,6 +961,15 @@ bool sched_in_trap(void) {
   return cur ? cur->trap_depth != 0 : boot_trap_depth != 0;
 }
 bool sched_started(void) { return started; }
+
+/* which task's stack contains p? used by the stale-current tripwires */
+const char *sched_stack_owner(const void *p) {
+  uintptr_t a = (uintptr_t)p;
+  for (struct task *t = tasks_all; t; t = t->allnext)
+    if (a >= (uintptr_t)t->stack && a < (uintptr_t)t->stack + STACK_SIZE)
+      return t->name;
+  return "?";
+}
 struct task *sched_current(void) { return this_cpu()->current; }
 
 void *sched_aspace(void) {

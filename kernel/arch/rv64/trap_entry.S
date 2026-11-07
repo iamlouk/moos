@@ -163,7 +163,13 @@ trap_entry:
     csrw    sscratch, zero
 6:  ld      x1, 0(sp)
     ld      x3, 16(sp)
-    ld      x4, 24(sp)
+    /* x4 (tp) is NOT restored: it holds &cpus[cpu] and the frame's copy
+     * is the per-cpu pointer of the cpu the trap was ENTERED on. A task
+     * preempted on one cpu and resumed on another would restore the
+     * wrong cpu's pointer here, and every per-cpu access afterwards
+     * (this_cpu()->current/idle/kstack_top) would hit the wrong cpu —
+     * the "stale current" corruption. task_switch re-establishes tp for
+     * the cpu it resumes on; user x4 is dead by policy (-ffixed-x4). */
     ld      x5, 32(sp)
     ld      x6, 40(sp)
     ld      x7, 48(sp)
@@ -199,13 +205,12 @@ trap_entry:
     .globl user_ret
 user_ret:
     mv      sp, a0
-    mv      x30, tp /* stash &cpus[cpu]: x4 (tp) is restored from the
-                     * frame below, so tp no longer holds the per-cpu
-                     * pointer by the time sscratch is armed. x30 is
-                     * caller-saved (dead on entry) and restored last. */
+    mv      x30, tp /* stash &cpus[cpu]: x30 is caller-saved (dead on
+                     * entry) and restored last, so it survives the
+                     * register restore below until sscratch is armed. */
     ld      x1, 0(sp)
     ld      x3, 16(sp)
-    ld      x4, 24(sp)
+    /* x4 (tp) is NOT restored: see the trap_entry exit note. */
     ld      x5, 32(sp)
     ld      x6, 40(sp)
     ld      x7, 48(sp)

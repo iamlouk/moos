@@ -4,11 +4,14 @@
 #include "console.hh"
 #include "hal.hh"
 #include "printk.hh"
+#include "smp.hh"
+#include "trap.hh"
 namespace moos {
 
 #define NCONSOLES 2
 
 static struct console consoles[NCONSOLES];
+static unsigned tx_lock_count; /* diagnostics for the tx-region tripwire */
 static unsigned nconsoles;
 
 int console_init(const struct uart_ops *ops, uintptr_t base,
@@ -42,6 +45,25 @@ const char *console_name(void) {
 }
 
 void con_putc(struct console *c, char ch) {
+  /* TRIPWIRE (permanent): a byte emitted outside a tx region owned by
+   * the current task interleaves with another hart's line. IRQ context
+   * is exempt (an ISR cannot sleep, see printk) and so is the
+   * pre-scheduler boot context (tx_owner stays NULL there). */
+  /* read both sides ONCE: a tick can switch tasks between two reads of
+   * sched_current(), and a report that mixes two different tasks is
+   * useless */
+  struct task *cur = sched_current();
+  struct task *owner = c->tx_owner;
+  if (sched_started() && !c->nolock_depth && owner != cur)
+    panic("console: putc '%c' outside tx region (owner %s@%p, current %s@%p, "
+          "cpu %u, busy %d, depth %u, locks %u, caller %p, irq %d trap %d "
+          "inirq %d, stack %s, sp %p)\n",
+          ch, owner ? owner->name : "none", (void *)owner,
+          cur ? cur->name : "none", (void *)cur, this_cpu()->id,
+          (int)c->tx_busy, c->tx_depth, tx_lock_count,
+          __builtin_return_address(0), cur ? (int)cur->irq_depth : -1,
+          cur ? (int)cur->trap_depth : -1, (int)trap_in_irq(),
+          sched_stack_owner(&ch), (void *)&ch);
   if (c->ops)
     c->ops->putc(c->base, ch);
 }
@@ -65,6 +87,12 @@ static bool tx_acquire(void *ctx) {
 }
 
 void con_tx_lock(struct console *c) {
+  tx_lock_count++;
+  c->tx_depth++;
+  /* the tx owner is recorded from sched_current(), so a stale current
+   * would record the WRONG owner and the putc tripwire would fire on an
+   * innocent printer. Check at the door. */
+  sched_check_current("con_tx_lock");
   /* TRIPWIRE (permanent): re-acquiring the tx region from the task that
    * already holds it is a self-deadlock (the waitq can never be woken).
    * The usual cause is a printk from a fault handler that fired inside
@@ -96,7 +124,18 @@ void con_tx_lock(struct console *c) {
 }
 
 void con_tx_unlock(struct console *c) {
+  /* TRIPWIRE (permanent): only the holder may release the tx region. A
+   * stray unlock clears tx_busy under the holder's feet, so a second
+   * printer walks into the middle of its line. */
+  struct task *cur = sched_current();
+  struct task *owner = c->tx_owner;
+  if (sched_started() && !c->nolock_depth && owner != cur)
+    panic("console: tx unlock by non-owner (owner %s@%p, current %s@%p, "
+          "cpu %u)\n",
+          owner ? owner->name : "none", (void *)owner,
+          cur ? cur->name : "none", (void *)cur, this_cpu()->id);
   c->tx_owner = NULL;
+  c->tx_depth--;
   if (!sched_started()) {
     c->tx_busy = false;
     return;
