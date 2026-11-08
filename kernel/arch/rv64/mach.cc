@@ -124,6 +124,29 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
+/* unmap one 4 KiB user page; *pa_out (optional) receives the physical
+ * page so the caller can free it (partial-mmap rollback) */
+int aspace_unmap(void *h, uintptr_t va, uintptr_t *pa_out) {
+  struct rv64_as *as = (struct rv64_as *)h;
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE ||
+      (va & 0xfff))
+    return MOOSK_EINVAL;
+  unsigned l1i = (va >> 21) & 0x1ff;
+  unsigned l0i = (va >> 12) & 0x1ff;
+  uint64_t e = as->l1[l1i];
+  if (!(e & PTE_V) || (e & (PTE_R | PTE_W | PTE_X)))
+    return MOOSK_ENOENT; /* no level-0 table here */
+  uint64_t *l0 = (uint64_t *)((e >> 10) << 12);
+  uint64_t pte = l0[l0i];
+  if (!(pte & PTE_V))
+    return MOOSK_ENOENT;
+  l0[l0i] = 0;
+  if (pa_out)
+    *pa_out = (pte >> 10) << 12;
+  __asm__ volatile("sfence.vma %0, zero" : : "r"(va) : "memory");
+  return 0;
+}
+
 /* change permissions of kernel 1:1 RAM leaves (2 MiB granularity) */
 int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {
   if (mmu_prot_valid(prot) || (pa | len) & ((2UL << 20) - 1))

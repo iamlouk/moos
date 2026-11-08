@@ -335,6 +335,31 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
+/* unmap one 4 KiB user page; *pa_out (optional) receives the physical
+ * page so the caller can free it (partial-mmap rollback) */
+int aspace_unmap(void *h, uintptr_t va, uintptr_t *pa_out) {
+  struct x86_as *as = (struct x86_as *)h;
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE ||
+      (va & hal::page_mask))
+    return MOOSK_EINVAL;
+  if (!as->pd)
+    return MOOSK_ENOENT;
+  unsigned pdi = (va >> 21) & 0x1ff;
+  unsigned pti = (va >> 12) & 0x1ff;
+  uint64_t e = as->pd[pdi];
+  if (!(e & PTE_P) || (e & PTE_PS))
+    return MOOSK_ENOENT;
+  uint64_t *pt = (uint64_t *)(e & MMU_PA_MASK);
+  uint64_t pte = pt[pti];
+  if (!(pte & PTE_P))
+    return MOOSK_ENOENT;
+  pt[pti] = 0;
+  if (pa_out)
+    *pa_out = pte & MMU_PA_MASK;
+  __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+  return 0;
+}
+
 void aspace_switch(void *h) {
   struct x86_as *as = (struct x86_as *)h;
   uintptr_t root = as ? (uintptr_t)as->pml4 : (uintptr_t)boot_pml4;

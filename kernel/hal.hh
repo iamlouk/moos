@@ -62,6 +62,9 @@ int aspace_map(void *as, uintptr_t va, uintptr_t pa,
 int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot);
 void aspace_switch(void *as);    /* NULL = kernel root */
 uintptr_t aspace_root(void *as); /* root table ptr for task_switch */
+/* unmap one 4 KiB user page; *pa_out (optional) gets the physical page
+ * so the caller can free it. Used to roll back partial mappings. */
+int aspace_unmap(void *as, uintptr_t va, uintptr_t *pa_out);
 void aspace_destroy(void *as) MOOSK_TAKES(1);
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                   unsigned long a0, unsigned long a1);

@@ -174,6 +174,30 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
   return 0;
 }
 
+/* unmap one 4 KiB user page; *pa_out (optional) receives the physical
+ * page so the caller can free it (partial-mmap rollback) */
+int aspace_unmap(void *h, uintptr_t va, uintptr_t *pa_out) {
+  struct arm64_as *as = (struct arm64_as *)h;
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE ||
+      (va & 0xfff))
+    return MOOSK_EINVAL;
+  unsigned l2i = (va - UAREA_BASE) >> 21;
+  uint64_t e = as->l2[l2i];
+  if (!(e & MMU_DESC_TABLE))
+    return MOOSK_ENOENT;
+  uint64_t *l3 = (uint64_t *)(e & ~0xfffUL);
+  unsigned l3i = (va >> 12) & 0x1ff;
+  uint64_t pte = l3[l3i];
+  if (!(pte & MMU_DESC_VALID))
+    return MOOSK_ENOENT;
+  l3[l3i] = 0;
+  if (pa_out)
+    *pa_out = pte & MMU_PA_MASK;
+  mmu_clean_page(l3);
+  __asm__ volatile("dsb ish; tlbi vmalle1; dsb ish; isb" ::: "memory");
+  return 0;
+}
+
 /* change permissions of kernel 1:1 RAM blocks (2 MiB granularity in l2pt).
  * leaf_bits() computes the AP/PXN/UXN part; at L2 the descriptor type is
  * block (0b01), not table (0b11). */

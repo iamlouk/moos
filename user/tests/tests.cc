@@ -130,10 +130,46 @@ static int t_poll(void) {
 static int t_config(void);
 static int t_env(void);
 
+/* badptr: pointers outside the user VA window must come back as
+ * MOOSK_EFAULT from every pointer-taking syscall — the kernel map is
+ * shared into task spaces, so without the check a kernel VA would be
+ * read/written directly */
+static int t_badptr(void) {
+  char buf[64];
+  struct moosk_stat st = {};
+  const char *low = (const char *)0x1000;   /* below the user window */
+  const char *high = (const char *)-4096;   /* above it (wraps) */
+  struct { const char *what; long rc; } bad[] = {
+      {"write-low", moosk_write(1, low, 4)},
+      {"write-high", moosk_write(1, high, 4)},
+      {"read", moosk_read(3, (char *)low, 4)},
+      {"open", moosk_open(low, MOOSK_O_RDONLY)},
+      {"mkdir", moosk_mkdir(high)},
+      {"chdir", moosk_chdir(low)},
+      {"getcwd", moosk_getcwd((char *)low, sizeof(buf))},
+      {"stat", moosk_stat(low, &st)},
+      {"fstat-bad", moosk_fstat(3, (struct moosk_stat *)low)},
+      {"env-get", moosk_env_get(low, buf, sizeof(buf))},
+      {"env-set", moosk_env_set(low, "x")},
+      {"env-list", moosk_env_list((char *)high, 8)},
+      {"config-get", moosk_config_get(low, buf, sizeof(buf))},
+      {"config-set", moosk_config_set(low, "1")},
+  };
+  for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+    if (bad[i].rc != MOOSK_EFAULT) {
+      moosk_printf("badptr: %s: rc=%ld (want %d)\n", bad[i].what, bad[i].rc,
+                  MOOSK_EFAULT);
+      return 1;
+    }
+  }
+  moosk_puts("badptr: ok\n");
+  return 0;
+}
+
 extern "C" int main(int argc, char **argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
-               "(hello|cat|mkdir|pwd|stat|mm|poll)\n");
+               "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr)\n");
     return 1;
   }
   if (!strcmp(argv[1], "hello"))
@@ -154,11 +190,11 @@ extern "C" int main(int argc, char **argv) {
     return t_config();
   if (!strcmp(argv[1], "env"))
     return t_env();
+  if (!strcmp(argv[1], "badptr"))
+    return t_badptr();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
-
-static int t_config(void);
 
 static int t_config(void) {
   char val[32];

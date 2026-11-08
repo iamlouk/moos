@@ -28,6 +28,7 @@ typedef int64_t s64;
 #define MOOSK_EAGAIN (-11)
 #define MOOSK_ENOMEM (-12)
 #define MOOSK_EACCES (-13)
+#define MOOSK_EFAULT (-14)
 #define MOOSK_E2BIG (-7)
 #define MOOSK_EEXIST (-17)
 #define MOOSK_EISDIR (-21)

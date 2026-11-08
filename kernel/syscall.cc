@@ -1,7 +1,9 @@
 /* Kernel syscall layer: per-task fd table + cwd, dispatch, task exit.
- * User pointers are dereferenced directly — syscall handlers run with
- * the task's address space active, and the kernel map is shared into
- * every task space. */
+ * Syscall handlers run with the task's address space active and the
+ * kernel map is shared into every task space, so EVERY user pointer is
+ * range-checked against the user window first (uvirt_check below) — a
+ * task passing a kernel VA must get EFAULT, never a kernel-memory
+ * read/write. */
 #include <stdint.h>
 
 #include "config.hh"
@@ -9,6 +11,7 @@
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
+#include "moosk/string.hh"
 #include "moosk/syscall.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -24,6 +27,36 @@ namespace moos {
 #define USTACK_PAGES 4
 #define MMAP_BASE 0x70000000UL
 #define MMAP_MAX 0x10000000UL
+
+/* the user window: [USER_VA_BASE, USER_VA_TOP). The kernel's own 1:1
+ * map is OUTSIDE it on every arch (rv64 kernel at 0x80200000+, arm64 at
+ * 0x40200000 < USER_VA_BASE), so a pointer inside the window can never
+ * alias kernel memory even though that map is shared into task spaces */
+#define USER_VA_BASE 0x50000000UL /* user/user.ld */
+#define USER_VA_TOP (MMAP_BASE + MMAP_MAX)
+
+/* TRUST BOUNDARY: validate [p, p+len) against the user window before
+ * the kernel dereferences a user pointer. Overflow-safe (len is checked
+ * against the remaining window, not added to p). */
+static long uvirt_check(const void *p, size_t len) {
+  uintptr_t a = (uintptr_t)p;
+  if (a < USER_VA_BASE || a >= USER_VA_TOP || len > (size_t)(USER_VA_TOP - a))
+    return MOOSK_EFAULT;
+  return 0;
+}
+
+/* bounded variant for NUL-terminated user strings: the string must live
+ * in the window AND terminate within max bytes (paths/env keys/values
+ * are capped anyway), else strlen-based consumers would read past the
+ * cap straight into unmapped/kernel memory */
+static long ustr_check(const char *s, size_t max) {
+  long rc = uvirt_check(s, max);
+  if (rc)
+    return rc;
+  if (strnlen(s, max) == max)
+    return MOOSK_ENAMETOOLONG; /* no NUL within the cap */
+  return 0;
+}
 
 struct ufd {
   bool inuse;
@@ -87,6 +120,9 @@ static struct ufd *fd_get(struct task_fs *fs, long fd) {
 /* ---- individual syscalls (a0..a3), negative errno on error ---- */
 
 static long sys_write(long fd, const char *buf, size_t len) {
+  long rc = uvirt_check(buf, len);
+  if (rc)
+    return rc;
   if (fd >= 0 && fd <= 2) { /* console stdio: the task's own console */
     struct console *con = sched_con();
     con_tx_lock(con); /* whole buffer, not per char */
@@ -106,6 +142,9 @@ static long sys_write(long fd, const char *buf, size_t len) {
 }
 
 static long sys_read(long fd, char *buf, size_t len) {
+  long rc = uvirt_check(buf, len);
+  if (rc)
+    return rc;
   if (fd == 0) { /* console stdin: the task's own console */
     struct console *con = sched_con();
     for (size_t i = 0; i < len; i++)
@@ -125,11 +164,14 @@ static long sys_read(long fd, char *buf, size_t len) {
 }
 
 static long sys_open(const char *path, long flags) {
+  long rc = ustr_check(path, VFS_PATH);
+  if (rc)
+    return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  int rc = task_path(abs, sizeof(abs), path);
+  rc = task_path(abs, sizeof(abs), path);
   if (rc)
     return rc;
 
@@ -155,11 +197,14 @@ static long sys_close(long fd) {
 }
 
 static long sys_mkdir(const char *path) {
+  long rc = ustr_check(path, VFS_PATH);
+  if (rc)
+    return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  int rc = task_path(abs, sizeof(abs), path);
+  rc = task_path(abs, sizeof(abs), path);
   if (rc)
     return rc;
   return vfs_mkdir(abs);
@@ -188,23 +233,41 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   if (base + npages * hal::page_size > MMAP_BASE + MMAP_MAX)
     return MOOSK_ENOMEM;
 
+  int err = 0;
+  size_t mapped = 0;
   for (size_t i = 0; i < npages; i++) {
     void *page = mm_page_alloc();
-    if (!page)
-      return MOOSK_ENOMEM;
+    if (!page) {
+      err = MOOSK_ENOMEM;
+      break;
+    }
     memset(page, 0, hal::page_size);
     int rc = hal::aspace_map(aspace, base + i * hal::page_size, (uintptr_t)page,
                              MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
     if (rc) {
       mm_page_free(page);
-      return rc;
+      err = rc;
+      break;
     }
+    mapped++;
+  }
+  if (err) {
+    /* roll back what THIS call mapped: a partial failure must not leak
+     * physical pages or leave a half-mapped region behind */
+    for (size_t j = 0; j < mapped; j++) {
+      uintptr_t pa;
+      if (!hal::aspace_unmap(aspace, base + j * hal::page_size, &pa))
+        mm_page_free((void *)pa);
+    }
+    return err;
   }
   fs->mmap_top = base + npages * hal::page_size;
   return (long)base;
 }
 
 int task_chdir(const char *path) {
+  /* NO user-pointer check here: kernel tasks (the shell's cd) pass
+   * kernel pointers legitimately. The syscall entry checks instead. */
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
@@ -221,9 +284,17 @@ const char *task_cwd(void) {
   return fs ? fs->cwd : "/";
 }
 
-static long sys_chdir(const char *path) { return task_chdir(path); }
+static long sys_chdir(const char *path) {
+  long rc = ustr_check(path, VFS_PATH);
+  if (rc)
+    return rc;
+  return task_chdir(path);
+}
 
 static long sys_getcwd(char *buf, size_t len) {
+  long rc = uvirt_check(buf, len);
+  if (rc)
+    return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
@@ -243,23 +314,32 @@ static long stat_copy(const struct vfs_stat *st, struct moosk_stat *ust) {
 }
 
 static long sys_fstat(long fd, struct moosk_stat *ust) {
+  long rc = uvirt_check(ust, sizeof(*ust));
+  if (rc)
+    return rc;
   struct task_fs *fs = fs_init();
   struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
   if (!ufd)
     return MOOSK_EBADF;
   struct vfs_stat st;
-  int rc = vfs_fstat(&ufd->f, &st);
+  rc = vfs_fstat(&ufd->f, &st);
   if (rc)
     return rc;
   return stat_copy(&st, ust);
 }
 
 static long sys_stat(const char *path, struct moosk_stat *ust) {
+  long rc = ustr_check(path, VFS_PATH);
+  if (rc)
+    return rc;
+  rc = uvirt_check(ust, sizeof(*ust));
+  if (rc)
+    return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  int rc = task_path(abs, sizeof(abs), path);
+  rc = task_path(abs, sizeof(abs), path);
   if (rc)
     return rc;
   struct vfs_stat st;
@@ -325,11 +405,28 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return sys_poll(a0, a1);
   case MOOSK_SYS_TIME:
     return sys_time();
-  case MOOSK_SYS_CONFIG_GET:
+  case MOOSK_SYS_CONFIG_GET: {
+    long rc = ustr_check((const char *)a0, VFS_PATH);
+    if (!rc)
+      rc = uvirt_check((char *)a1, (size_t)a2);
+    if (rc)
+      return rc;
     return cfg::rt_get((const char *)a0, (char *)a1, (size_t)a2);
-  case MOOSK_SYS_CONFIG_SET:
+  }
+  case MOOSK_SYS_CONFIG_SET: {
+    long rc = ustr_check((const char *)a0, VFS_PATH);
+    if (!rc)
+      rc = ustr_check((const char *)a1, VFS_PATH);
+    if (rc)
+      return rc;
     return cfg::rt_set((const char *)a0, (const char *)a1);
+  }
   case MOOSK_SYS_ENV_GET: {
+    long rc = ustr_check((const char *)a0, TASK_ENV_KEY_MAX);
+    if (!rc)
+      rc = uvirt_check((char *)a1, (size_t)a2);
+    if (rc)
+      return rc;
     const char *v = task_env_get(sched_current(), (const char *)a0);
     if (!v)
       return MOOSK_ENOENT;
@@ -339,10 +436,19 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     memcpy((char *)a1, v, n);
     return 0;
   }
-  case MOOSK_SYS_ENV_SET:
+  case MOOSK_SYS_ENV_SET: {
+    long rc = ustr_check((const char *)a0, TASK_ENV_KEY_MAX);
+    if (!rc)
+      rc = ustr_check((const char *)a1, TASK_ENV_VAL_MAX);
+    if (rc)
+      return rc;
     return task_env_set(sched_current(), (const char *)a0, (const char *)a1);
+  }
   case MOOSK_SYS_ENV_LIST: {
     /* NUL-separated "key=value" entries, extra NUL at the end */
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
+    if (rc)
+      return rc;
     struct task *t = sched_current();
     char *out = (char *)a0;
     size_t left = (size_t)a1, used = 0;

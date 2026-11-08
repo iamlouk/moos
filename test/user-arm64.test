@@ -5,7 +5,7 @@
 # every TTBR0_EL1 change — Apple hvf serves stale non-leaf TLB entries
 # across a root change otherwise.
 # REQUIRES: arm64-user
-# RUN: printf 'run /bin/arm64/tests hello\ncat hello.txt\nrun /bin/arm64/tests cat hello.txt\nrun /bin/arm64/tests stat hello.txt\nrun /bin/arm64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/arm64/tests pwd\nrun /bin/arm64/tests mm\nrun /bin/arm64/tests poll\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/tests hello\ncat hello.txt\nrun /bin/arm64/tests cat hello.txt\nrun /bin/arm64/tests stat hello.txt\nrun /bin/arm64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/arm64/tests pwd\nrun /bin/arm64/tests mm\nrun /bin/arm64/tests poll\nrun /bin/arm64/tests badptr\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK-DAG: run: '{{[^']+}}/tests' started
 # CHECK-DAG: Hello from user!
 # CHECK-DAG: moosk 9p works
@@ -16,4 +16,5 @@
 # CHECK-DAG: mm: mmap ok
 # CHECK-DAG: mm: malloc ok
 # CHECK-DAG: poll: ok
+# CHECK-DAG: badptr: ok
 # CHECK-DAG: moosk: bye
