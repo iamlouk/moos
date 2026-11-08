@@ -10,3 +10,6 @@
 [submodule "deps/opensbi"]
 	path = deps/opensbi
 	url = https://github.com/riscv-software-src/opensbi.git
+[submodule "deps/quickjs"]
+	path = deps/quickjs
+	url = https://github.com/quickjs-ng/quickjs.git
