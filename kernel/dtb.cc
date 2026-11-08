@@ -35,6 +35,13 @@ static uint32_t rd32(const void *p) {
          ((uint32_t)b[2] << 8) | (uint32_t)b[3];
 }
 
+/* NUL-terminated within [s, end)? Returns the NUL position, else NULL. */
+static const char *bounded_nul(const char *s, const char *end) {
+  while (s < end && *s)
+    s++;
+  return s < end ? s : NULL;
+}
+
 static struct dtb_node *node_new(const char *name) {
   if (n_nodes >= MAX_NODES)
     return NULL;
@@ -76,20 +83,43 @@ const struct dtb_node *dtb_parse(const void *fdt) {
   if (rd32(&h->magic) != FDT_MAGIC)
     return NULL;
 
-  strings = (const char *)fdt + rd32(&h->off_strings);
-  const uint32_t *p =
-      (const uint32_t *)((const char *)fdt + rd32(&h->off_struct));
+  /* Every header offset/block must fit inside the declared blob. */
+  uint32_t totalsize = rd32(&h->totalsize);
+  uint32_t off_struct = rd32(&h->off_struct);
+  uint32_t size_struct = rd32(&h->size_struct);
+  uint32_t off_strings = rd32(&h->off_strings);
+  uint32_t size_strings = rd32(&h->size_strings);
+  uint32_t off_mem_rsv = rd32(&h->off_mem_rsv);
+  if (totalsize < sizeof(struct fdt_header) || off_struct < sizeof(struct fdt_header) ||
+      size_struct > totalsize - off_struct || off_strings >= totalsize ||
+      size_strings > totalsize - off_strings || off_mem_rsv > totalsize)
+    return NULL;
+
+  n_nodes = n_props = 0;
+  root_node = NULL;
+  strings = (const char *)fdt + off_strings;
+  const char *str_end = strings + size_strings;
+  const uint8_t *p = (const uint8_t *)fdt + off_struct;
+  const uint8_t *end = (const uint8_t *)fdt + totalsize;
 
   struct dtb_node *stack[MAX_DEPTH];
   unsigned depth = 0;
 
   for (;;) {
-    uint32_t tok = rd32(p++);
+    if ((size_t)(end - p) < 4)
+      return NULL;
+    uint32_t tok = rd32(p);
+    p += 4;
     switch (tok) {
     case FDT_BEGIN_NODE: {
       const char *name = (const char *)p;
-      unsigned long len = strlen(name) + 1;
-      p = (const uint32_t *)((const char *)p + ((len + 3) & ~3UL));
+      const char *nul = bounded_nul(name, (const char *)end);
+      if (!nul)
+        return NULL;
+      uint64_t adv = ((uint64_t)(nul - name) + 1 + 3) & ~3ULL;
+      if (adv > (uint64_t)(end - p))
+        return NULL;
+      p += adv;
       if (depth >= MAX_DEPTH)
         return NULL;
       struct dtb_node *n = node_new(name);
@@ -107,16 +137,25 @@ const struct dtb_node *dtb_parse(const void *fdt) {
         depth--;
       break;
     case FDT_PROP: {
-      uint32_t len = rd32(p++);
-      uint32_t nameoff = rd32(p++);
+      if ((size_t)(end - p) < 8)
+        return NULL;
+      uint32_t len = rd32(p);
+      uint32_t nameoff = rd32(p + 4);
+      p += 8;
       if (!depth || n_props >= MAX_PROPS)
+        return NULL;
+      if (nameoff >= size_strings ||
+          !bounded_nul(strings + nameoff, str_end))
+        return NULL;
+      uint64_t adv = ((uint64_t)len + 3) & ~3ULL;
+      if (adv > (uint64_t)(end - p))
         return NULL;
       struct dtb_prop *pr = &props[n_props++];
       pr->name = strings + nameoff;
-      pr->val = p;
+      pr->val = (const uint32_t *)p;
       pr->len = len;
       node_add_prop(stack[depth - 1], pr);
-      p = (const uint32_t *)((const char *)p + ((len + 3) & ~3UL));
+      p += adv;
       break;
     }
     case FDT_NOP:
@@ -132,6 +171,8 @@ const struct dtb_node *dtb_parse(const void *fdt) {
 const struct dtb_node *dtb_root(void) { return root_node; }
 
 size_t dtb_blob_size(const void *fdt) {
+  if (!fdt)
+    return 0;
   const struct fdt_header *h = (const struct fdt_header *)fdt;
   if (rd32(&h->magic) != FDT_MAGIC)
     return 0;
@@ -161,10 +202,14 @@ const struct dtb_node *dtb_get_child(const struct dtb_node *n,
 static bool compat_match(const struct dtb_prop *p, const char *compat) {
   const char *s = (const char *)p->val;
   const char *end = s + p->len;
+  size_t clen = strlen(compat);
   while (s < end) {
-    if (!strcmp(s, compat))
+    const char *nul = bounded_nul(s, end);
+    if (!nul)
+      return false;
+    if ((size_t)(nul - s) == clen && !memcmp(s, compat, clen))
       return true;
-    s += strlen(s) + 1;
+    s = nul + 1;
   }
   return false;
 }

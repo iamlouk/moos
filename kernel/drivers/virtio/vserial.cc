@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "console.hh"
+#include "drivers/rxring.hh"
 #include "drivers/virtio/virtio.hh"
 #include "hal.hh"
 #include "printk.hh"
@@ -26,8 +27,8 @@ static struct console *con;
 static struct waitq tx_wq; /* tx completion waiters */
 
 static uint8_t portbuf[VS_BUFSZ] __attribute__((aligned(8)));
-static volatile char rxring[RXRING];
-static volatile unsigned rx_head, rx_tail;
+static volatile char rxbuf[RXRING];
+static struct rxring rx;
 static uint16_t tx_last_used; /* completions consumed by the isr */
 static uint16_t tx_posted;    /* buffers posted by the tx path */
 
@@ -61,13 +62,8 @@ static void vserial_isr(void) {
     uint32_t n = e->len;
     if (n > VS_BUFSZ)
       n = VS_BUFSZ;
-    for (uint32_t i = 0; i < n; i++) {
-      unsigned next = (rx_head + 1) % RXRING;
-      if (next != rx_tail) { /* drop on overflow */
-        rxring[rx_head] = (char)portbuf[i];
-        rx_head = next;
-      }
-    }
+    for (uint32_t i = 0; i < n; i++)
+      rx.push((char)portbuf[i]);
     rxq.last_used++;
     /* repost the buffer for the next host write */
     rxq.avail->ring[rxq.avail->idx % rxq.size] = 0;
@@ -148,17 +144,9 @@ static void vs_rx_isr(void) {
   (void)0; /* drained by vserial_isr (the registered irq handler) */
 }
 
-static int vs_getc_nb(void) {
-  if (rx_tail == rx_head)
-    return -1;
-  char c = rxring[rx_tail];
-  rx_tail = (rx_tail + 1) % RXRING;
-  return (unsigned char)c;
-}
+static int vs_getc_nb(void) { return rx.pop(); }
 
-static bool vs_rx_pending(void) {
-  return rx_tail != rx_head;
-}
+static bool vs_rx_pending(void) { return rx.pending(); }
 
 const struct uart_ops vserial_uart_ops = {
     .name = "virtio-console",
@@ -188,6 +176,7 @@ struct console *vserial_init(void) {
   if (!con)
     return NULL;
 
+  rx.init(rxbuf, RXRING);
   trap_irq_register(loc.irq, vserial_isr);
   irq_enable(loc.irq);
 

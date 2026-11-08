@@ -37,8 +37,10 @@ CSRCS := $(wildcard *.cc) \
          $(wildcard arch/$(ARCH)/*.cc) \
          $(SRC_EXTRA)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)
-# shared kernel/user sources (moosk allocator + printf core)
-SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc
+# shared kernel/user sources (moosk allocator + printf core + global
+# operator new/delete, used by moosk.hh string/buf)
+SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc \
+          ../lib/moosk/new.cc
 # wasm runtime (validated, bounds-checked; fp modules rejected: the
 # kernel has no fp support yet — TODO(fp), see wasm/interp.c).
 # interp.c references the jit driver api: rv64 links the shared

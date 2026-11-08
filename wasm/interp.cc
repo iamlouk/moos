@@ -799,8 +799,8 @@ XHANDLER(op_call_indirect) {
 HANDLER(op_host_thunk) {
   const whost *h = (const whost *)pc->aux;
   const wfunctype *ft = &t->inst->m->types[h->typeidx];
-  wasm_val pv[32], rv[32]; /* func.wast large-sig: 17 params */
-  if (ft->nparams > 32 || ft->nresults > 32)
+  wasm_val pv[WHOST_MAX_SIG], rv[WHOST_MAX_SIG];
+  if (ft->nparams > WHOST_MAX_SIG || ft->nresults > WHOST_MAX_SIG)
     TRAP(t, WTRAP_INTERNAL);
   for (uint32_t i = 0; i < ft->nparams; i++)
     slot_to_val(ft->params[i], t->sp[(int32_t)i - (int32_t)ft->nparams],

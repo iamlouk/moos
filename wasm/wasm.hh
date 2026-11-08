@@ -696,6 +696,10 @@ typedef struct whost {
   uint32_t typeidx;
 } whost;
 
+/* host-thunk signature cap (interp.cc pv[]/rv[]): decode accepts up to
+ * 1000 params per functype, thunks trap beyond this */
+enum { WHOST_MAX_SIG = 32 };
+
 struct wtab {
   wcallobj **slots;
   uint32_t len;

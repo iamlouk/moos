@@ -61,6 +61,25 @@ int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
   return 0;
 }
 
+/* Allocate + zero the three rings of a split virtqueue. Ring layouts:
+ * avail = flags,idx,ring[size],used_event; used = flags,idx,ring[size],
+ * avail_event (sizeof of the structs covers flags+idx, the trailing
+ * event field is the +2). */
+int vq_alloc_rings(struct virtqueue *q, uint16_t size) {
+  q->desc = (volatile struct virtq_desc *)mm_alloc(size * sizeof(*q->desc),
+                                                    4096);
+  q->avail = (volatile struct virtq_avail *)mm_alloc(
+      sizeof(*q->avail) + 2 * size + 2, 4096);
+  q->used = (volatile struct virtq_used *)mm_alloc(
+      sizeof(*q->used) + 8 * size + 2, 4096);
+  if (!q->desc || !q->avail || !q->used)
+    return MOOSK_EIO;
+  memset((void *)q->desc, 0, size * sizeof(*q->desc));
+  memset((void *)q->avail, 0, sizeof(*q->avail) + 2 * size + 2);
+  memset((void *)q->used, 0, sizeof(*q->used) + 8 * size + 2);
+  return 0;
+}
+
 void virtio_notify(const struct virtqueue *q) { q->dev->trans->notify(q); }
 
 void virtio_config_read(const struct virtio_dev *d, unsigned off, void *buf,

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "moosk/string.hh" /* freestanding memcpy & friends (::memcpy) */
+
 typedef unsigned long uint64_t;
 typedef signed long int64_t;
 typedef unsigned uint32_t;
@@ -167,14 +169,6 @@ public:
   explicit operator bool() const noexcept { return valid(); }
 };
 
-static inline void *memcpy(void *dest, const void *src, size_t n) {
-  auto *d = (unsigned char *)(dest);
-  const auto *s = (const unsigned char *)(src);
-  for (size_t i = 0; i < n; ++i)
-    d[i] = s[i];
-  return dest;
-}
-
 template <typename Sig> struct fn;
 template <typename R, typename... Args> struct fn<R(Args...)> {
   static constexpr unsigned CAP = 2 * sizeof(void *);
@@ -264,8 +258,7 @@ template <typename T> struct buf;
 
 using strref = view<const char>;
 
-class string {
-private:
+struct string {
   static constexpr unsigned SSO_CAP =
       sizeof(char *) + sizeof(unsigned) + sizeof(unsigned) - 1;
   static constexpr unsigned ON_HEAP_MARKER = (1u << 31);
@@ -309,7 +302,6 @@ private:
     }
   }
 
-public:
   constexpr string() noexcept {
     sso.len = 0;
     for (unsigned i = 0; i < SSO_CAP; ++i)
@@ -359,15 +351,6 @@ public:
       }
     }
     return *this;
-  }
-
-  bool operator==(const string &other) {
-    if (size() != other.size())
-      return false;
-    for (unsigned i = 0; i < size(); i++)
-      if (data()[i] != other.data()[i])
-        return false;
-    return true;
   }
 
   void grow(unsigned ncap) {

@@ -128,6 +128,7 @@ static uint64_t k_clock(void *ctx, uint32_t id) {
   return time_uptime_ms() * 1000000ull;
 }
 
+/* HACK: fixed-seed xorshift, NOT real entropy — until VirtIO RNG lands */
 static void k_random(void *ctx, uint8_t *buf, uint32_t len) {
   static uint32_t seed = 0x9e3779b9u;
   (void)ctx;
@@ -178,6 +179,7 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
   uint8_t *buf = NULL;
   uint64_t off = 0;
   size_t total = 0;
+  int f_open = 0;
   int rc = 1;
   int use_jit = 0;
 
@@ -205,6 +207,7 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
     sh_printf(con, "run-wasm: cannot open '%s'\n", abs);
     return 1;
   }
+  f_open = 1;
   if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
     sh_printf(con, "run-wasm: bad file size\n");
     goto out;
@@ -226,7 +229,6 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
       break;
     total += (size_t)r;
   }
-  vfs_close(&f);
   if (total != st.size) {
     sh_printf(con, "run-wasm: short read\n");
     goto out;
@@ -290,6 +292,8 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
   }
 
 out:
+  if (f_open)
+    vfs_close(&f);
   if (in)
     wasm::wasm_instance_free(in);
   if (m)

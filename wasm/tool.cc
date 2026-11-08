@@ -161,6 +161,7 @@ static void pb_random(void *ctx, uint8_t *buf, uint32_t len) {
     (void)r;
     fclose(f);
   } else {
+    /* HACK: unseeded rand() fallback when /dev/urandom is unavailable */
     for (uint32_t i = 0; i < len; i++)
       buf[i] = (uint8_t)rand();
   }

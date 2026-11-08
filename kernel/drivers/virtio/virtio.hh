@@ -100,6 +100,8 @@ int virtio_dev_init(struct virtio_dev *d, const struct virtio_loc *loc,
 int virtio_irq_init(struct virtio_dev *dev, uint32_t irq);
 int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
                       uint16_t qsize);
+/* shared by both transports: allocate + zero desc/avail/used rings */
+int vq_alloc_rings(struct virtqueue *q, uint16_t size);
 void virtio_notify(const struct virtqueue *q);
 void virtio_config_read(const struct virtio_dev *d, unsigned off, void *buf,
                         unsigned len);

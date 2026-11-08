@@ -28,6 +28,8 @@ static void wmsg(char *dst, size_t cap, const char *fmt, const char *s) {
   do {                                                                         \
     if (err)                                                                   \
       wmsg(err, errsz, "%s", (msg));                                           \
+    if (m)                                                                     \
+      wasm_module_free(m);                                                     \
     return NULL;                                                               \
   } while (0)
 
@@ -388,7 +390,7 @@ static int rd_elem_exprs(wasm_alloc *al, wcur *b, welem *e) {
 
 wasm_module *wasm_module_decode(const uint8_t *buf, size_t len, wasm_alloc *al,
                                 char *err, size_t errsz) {
-  wasm_module *m;
+  wasm_module *m = NULL;
   wcur c;
   sec s;
   int last_id = 0;

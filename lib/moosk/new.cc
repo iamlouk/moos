@@ -23,13 +23,15 @@ void operator delete[](void *p, size_t) noexcept { free(p); }
 
 /* aligned new: buddy blocks are naturally aligned; round the order up
  * via moosk_alloc_aligned for over-aligned types */
-void *operator new(size_t n, align_val_t a) {
+void *operator new(size_t n, std::align_val_t a) {
   return moosk_alloc_aligned(n, (size_t)a);
 }
-void *operator new[](size_t n, align_val_t a) {
+void *operator new[](size_t n, std::align_val_t a) {
   return moosk_alloc_aligned(n, (size_t)a);
 }
-void operator delete(void *p, align_val_t) noexcept { free(p); }
-void operator delete[](void *p, align_val_t) noexcept { free(p); }
-void operator delete(void *p, size_t, align_val_t) noexcept { free(p); }
-void operator delete[](void *p, size_t, align_val_t) noexcept { free(p); }
+void operator delete(void *p, std::align_val_t) noexcept { free(p); }
+void operator delete[](void *p, std::align_val_t) noexcept { free(p); }
+void operator delete(void *p, size_t, std::align_val_t) noexcept { free(p); }
+void operator delete[](void *p, size_t, std::align_val_t) noexcept {
+  free(p);
+}

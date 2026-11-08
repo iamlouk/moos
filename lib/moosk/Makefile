@@ -10,7 +10,7 @@ COMMON_LIB := $(ARCHFLAGS) -Og \
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \
-         $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o
+         $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o $(BUILD)/lib/new.o
 
 all: $(BUILD)/lib/libmoosk.a
 

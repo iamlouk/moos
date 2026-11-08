@@ -258,14 +258,8 @@ static int pci_queue_init(struct virtio_dev *d, unsigned idx,
   q->size = size;
   q->last_used = 0;
   q->notify_addr = st->notify + st->notify_mult * c->queue_notify_off;
-  q->desc = (volatile struct virtq_desc *)mm_alloc(size * sizeof(*q->desc), 4096);
-  q->avail = (volatile struct virtq_avail *)mm_alloc(4 + 2 * size + 2, 4096);
-  q->used = (volatile struct virtq_used *)mm_alloc(4 + 8 * size + 2, 4096);
-  if (!q->desc || !q->avail || !q->used)
+  if (vq_alloc_rings(q, size))
     return MOOSK_EIO;
-  memset((void *)q->desc, 0, size * sizeof(*q->desc));
-  memset((void *)q->avail, 0, 4 + 2 * size + 2);
-  memset((void *)q->used, 0, 4 + 8 * size + 2);
 
   c->queue_desc = (uintptr_t)q->desc;
   c->queue_avail = (uintptr_t)q->avail;

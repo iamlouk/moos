@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "console.hh"
+#include "drivers/rxring.hh"
 #include "hal.hh"
 #include "sched.hh"
 namespace moos {
@@ -45,12 +46,15 @@ struct uart {
   const struct io *io;
   uintptr_t rx_base;
   volatile char rxbuf[RXRING];
-  volatile unsigned rx_head, rx_tail;
+  struct rxring rx;
   struct waitq tx_wq;
 
+  /* NOTE: must stay a constant initializer (no ctor body) — the kernel
+   * does not run .init_array, `uart(&io)` is statically initialized */
   uart(const struct io *io_) : io(io_) {}
 
   void init(uintptr_t base, uint32_t clock_hz) {
+    rx.init(rxbuf, RXRING);
     uint32_t div = (clock_hz + 8 * UART_BAUD) / (16 * UART_BAUD);
     io->write8(base + IER, 0x00);
     io->write8(base + LCR, LCR_DLAB);
@@ -107,29 +111,17 @@ struct uart {
   }
 
   void rx_isr(void) {
-    while (io->read8(rx_base + LSR) & LSR_DR) {
-      char c = (char)io->read8(rx_base + RBR);
-      unsigned next = (rx_head + 1) % RXRING;
-      if (next != rx_tail) { /* drop on overflow */
-        rxbuf[rx_head] = c;
-        rx_head = next;
-      }
-    }
+    while (io->read8(rx_base + LSR) & LSR_DR)
+      rx.push((char)io->read8(rx_base + RBR));
     if (io->read8(rx_base + LSR) & LSR_THRE) {
       io->write8(rx_base + IER, IER_RDA); /* tx drained: off + wake */
       sched_wake_all(&tx_wq);
     }
   }
 
-  int getc_nb(void) {
-    if (rx_tail == rx_head)
-      return -1;
-    char c = rxbuf[rx_tail];
-    rx_tail = (rx_tail + 1) % RXRING;
-    return (unsigned char)c;
-  }
+  int getc_nb(void) { return rx.pop(); }
 
-  bool rx_pending(void) { return rx_tail != rx_head; }
+  bool rx_pending(void) { return rx.pending(); }
 };
 
 } /* namespace ns16550a_core */

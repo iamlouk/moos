@@ -2,6 +2,7 @@
  * and polls in boot/irq context. */
 #include <stdint.h>
 
+#include "drivers/rxring.hh"
 #include "hal.hh"
 #include "pl011.hh"
 #include "sched.hh"
@@ -32,7 +33,7 @@ enum {
 
 static uintptr_t rx_base;
 static volatile char rxbuf[RXRING];
-static volatile unsigned rx_head, rx_tail;
+static struct rxring rx;
 static struct waitq tx_wq;
 
 static void init(uintptr_t base, uint32_t clock_hz) {
@@ -79,18 +80,13 @@ static void uart_puts(uintptr_t base, const char *s) {
 
 static void irq_enable(uintptr_t base) {
   rx_base = base;
+  rx.init(rxbuf, RXRING);
   hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_RXIM);
 }
 
 static void rx_isr(void) {
-  while (!(hal_read32(rx_base + FR) & FR_RXFE)) {
-    char c = (char)hal_read32(rx_base + DR);
-    unsigned next = (rx_head + 1) % RXRING;
-    if (next != rx_tail) { /* drop on overflow */
-      rxbuf[rx_head] = c;
-      rx_head = next;
-    }
-  }
+  while (!(hal_read32(rx_base + FR) & FR_RXFE))
+    rx.push((char)hal_read32(rx_base + DR));
   if (!(hal_read32(rx_base + FR) & FR_TXFF)) {
     hal_write32(rx_base + IMSC,
                 hal_read32(rx_base + IMSC) & ~IMSC_TXIM); /* + wake */
@@ -98,15 +94,9 @@ static void rx_isr(void) {
   }
 }
 
-static int getc_nb(void) {
-  if (rx_tail == rx_head)
-    return -1;
-  char c = rxbuf[rx_tail];
-  rx_tail = (rx_tail + 1) % RXRING;
-  return (unsigned char)c;
-}
+static int getc_nb(void) { return rx.pop(); }
 
-static bool rx_pending(void) { return rx_tail != rx_head; }
+static bool rx_pending(void) { return rx.pending(); }
 
 const struct uart_ops pl011_uart_ops = {
     .name = "pl011",

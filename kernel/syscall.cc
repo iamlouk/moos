@@ -367,6 +367,8 @@ static long sys_poll(long fd, long timeout_ms) {
       return 1;
     if (timeout_ms > 0 && time_uptime_ms() >= deadline)
       return 0;
+    /* HACK: 1 ms sleep-poll instead of blocking on con->rx_wq — a task may
+     * only sleep on a waitq from its own context, and poll has none here */
     sched_sleep_ms(1);
   }
 }

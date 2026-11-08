@@ -139,8 +139,12 @@ static void draw(void) {
             break;
           }
       }
+      if ((size_t)(p - frame) >= sizeof(frame))
+        __builtin_trap(); /* frame[] overflow */
       *p++ = c;
     }
+    if ((size_t)(p - frame) + 2 > sizeof(frame))
+      __builtin_trap(); /* frame[] overflow */
     *p++ = '\r';
     *p++ = '\n';
   }
