@@ -91,7 +91,7 @@ Agents may tick off TODO items in this file.
   - [x] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
-- [ ] Move `../dhall` into `./dhallx`
+- [x] Move `../dhall` into `./dhallx` (dhallx/ is the in-tree Dhall impl.; the root Makefile builds it with cargo into `build/dhallx` and all config generation + utils/dhallconf.py use it instead of an external `dhall` binary; dhall-lang submodule lives at `dhallx/dhall-lang`)
 - [ ] Replace `wasm` by a nostd rust lib with a extra target to test via CLI in userspace?
 - [x] Add a memory leak detection mechanism (MOOSK_DEBUG heap registry in
       lib/moosk/alloc.cc + `heap`/`heap top` shell command; test/heap.test

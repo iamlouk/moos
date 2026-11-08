@@ -4,12 +4,12 @@
 [submodule "wasm/wasmspec"]
 	path = wasm/wasmspec
 	url = https://github.com/WebAssembly/spec
-[submodule "deps/dhall-lang"]
-	path = deps/dhall-lang
-	url = git@github.com:dhall-lang/dhall-lang.git
 [submodule "deps/opensbi"]
 	path = deps/opensbi
 	url = https://github.com/riscv-software-src/opensbi.git
 [submodule "deps/quickjs"]
 	path = deps/quickjs
 	url = https://github.com/quickjs-ng/quickjs.git
+[submodule "dhallx/dhall-lang"]
+	path = dhallx/dhall-lang
+	url = git@github.com:dhall-lang/dhall-lang.git

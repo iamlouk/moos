@@ -16,18 +16,28 @@ endif
 BUILD := $(CURDIR)/build/$(CONFIG)
 .DEFAULT_GOAL := all
 
+# dhallx — the in-tree Dhall implementation (dhallx/), built with cargo into
+# build/dhallx; replaces the external `dhall` binary everywhere
+DHALLX_DIR := $(CURDIR)/build/dhallx
+DHALLX := $(DHALLX_DIR)/debug/dhall
+DHALLX_SRC := $(wildcard dhallx/*.rs) dhallx/Cargo.toml dhallx/Cargo.lock
+
+dhallx: $(DHALLX)
+$(DHALLX): $(DHALLX_SRC)
+	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo build --manifest-path dhallx/Cargo.toml
+
 # per-target make vars: $(BUILD)/config.mk is GENERATED from the dhall
-# config by `dhall text` (see configs/mk.dhall; make re-execs after
+# config by `dhallx --text` (see configs/mk.dhall; make re-execs after
 # rebuilding an included makefile)
 include $(BUILD)/config.mk
-$(BUILD)/config.mk: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall
+$(BUILD)/config.mk: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall $(DHALLX)
 	@mkdir -p $(BUILD)
-	printf './configs/mk.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/mk.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
 
-# generated kernel config macros from the same dhall config (`dhall text`)
-$(BUILD)/config.def: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall
+# generated kernel config macros from the same dhall config (`dhallx --text`)
+$(BUILD)/config.def: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall $(DHALLX)
 	@mkdir -p $(BUILD)
-	printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
 
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
@@ -37,7 +47,8 @@ KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$
               COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)' \
               CONFIG='$(CONFIG)' \
               BUILD='$(BUILD)' \
-              SRC_EXTRA='$(SRC_EXTRA)'
+              SRC_EXTRA='$(SRC_EXTRA)' \
+              DHALLX='$(DHALLX)'
 
 all: $(addprefix all-,$(TARGETS))
 
@@ -64,9 +75,9 @@ build:
 
 # boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),
 # then compiled with Linux's dtc
-$(BUILD)/moos.dts: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall
+$(BUILD)/moos.dts: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall $(DHALLX)
 	@mkdir -p $(dir $@)
-	printf './configs/dts.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $@
+	printf './configs/dts.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
 
 $(BUILD)/moos.dtb: $(BUILD)/moos.dts
 	@mkdir -p $(dir $@)
@@ -135,11 +146,13 @@ size disasm headers symbols: build
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
 # ---- test harness ----
-# lit.cfg.py + utils/ runners load configs/*.dhall directly (utils/dhallconf.py)
+# lit.cfg.py + utils/ runners load configs/*.dhall directly via dhallx
+# (utils/dhallconf.py shells out to the dhallx binary, see `make dhallx`)
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
-test: wasm-tool $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
+test: dhallx wasm-tool $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
 	$(LLVM_BUILD)/bin/llvm-lit -v test/
+	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo test --manifest-path dhallx/Cargo.toml --test lit
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
@@ -168,4 +181,4 @@ loc:
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 compile-commands analyze \
-          tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc
+          tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx

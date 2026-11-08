@@ -1,0 +1,3 @@
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/RecordTypeEmptyA.dhall | FileCheck %s
+
+-- CHECK: {{[{][}]}}

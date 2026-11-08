@@ -70,12 +70,13 @@ OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(WASMJITOBJS)
 
 # generated config macros (from the target's dhall config); every object
-# that includes config.hh needs this before compiling. dhall resolves the
+# that includes config.hh needs this before compiling. dhallx resolves the
 # `./configs/...` inputs relative to the repo root, so run it there.
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/../
+DHALLX ?= $(ROOT)/build/dhallx/debug/dhall
 $(BUILD)/config.def: $(ROOT)/configs/def.dhall $(ROOT)/configs/schema.dhall \
-                     $(ROOT)/configs/base.dhall $(ROOT)/configs/targets/$(CONFIG).dhall
-	cd $(ROOT) && printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | dhall text > $(BUILD)/config.def
+                     $(ROOT)/configs/base.dhall $(ROOT)/configs/targets/$(CONFIG).dhall $(DHALLX)
+	cd $(ROOT) && printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $(BUILD)/config.def
 
 $(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp
 

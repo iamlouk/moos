@@ -4,9 +4,9 @@
 -- Usage: printf './configs/dts.dhall ./configs/<target>.dhall\n' | dhall text
 let Schema = ./schema.dhall
 
-let List/map = ../deps/dhall-lang/Prelude/List/map.dhall
+let List/map = ../dhallx/dhall-lang/Prelude/List/map.dhall
 
-let Text/concat = ../deps/dhall-lang/Prelude/Text/concat.dhall
+let Text/concat = ../dhallx/dhall-lang/Prelude/Text/concat.dhall
 
 let Virtio = { base : Text, size : Text, irq : Text }
 

@@ -1,0 +1,2320 @@
+//! Evaluation: shifting, substitution, alpha-equivalence, and normalization.
+//!
+//! Variables use the Dhall standard's name-based de Bruijn convention:
+//! `V(x, n)` counts intervening binders *of the same name* between an
+//! occurrence and its binder. Parsed variables always refer to the nearest
+//! same-name binder (index 0); substitution raises indices for references
+//! that point past a substituted binder.
+//!
+//! Substitution and normalization rebuild binder nodes with fresh `VarDef`s,
+//! so def-links (`Var.def`) are only guaranteed to be intact in parse trees;
+//! evaluated trees are compared structurally.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+
+#[cfg(not(feature = "std"))]
+use alloc::format;
+#[cfg(not(feature = "std"))]
+use alloc::string::ToString;
+
+use crate::ast::{Expr, InterpolationPart, Node, Var, VarDef};
+use crate::builtins;
+use crate::SLoc;
+
+// ============================================================================
+// Free variable test
+// ============================================================================
+
+/// Does `node` contain a free occurrence of `name`?
+/// An occurrence `V(name, i)` is free iff `i >= number of same-name binders`
+/// passed at that point.
+pub fn free_in(node: &Node, name: &str) -> bool {
+    fn go(node: &Node, name: &str, depth: usize) -> bool {
+        match &node.expr {
+            Expr::Var(v) => v.name.as_ref() == name && v.index >= depth,
+            Expr::Lambda { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    if go(t, name, depth) {
+                        return true;
+                    }
+                }
+                let d = depth + usize::from(binder.name.as_ref() == name);
+                go(body, name, d)
+            }
+            Expr::Forall { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    if go(t, name, depth) {
+                        return true;
+                    }
+                }
+                let d = depth + usize::from(binder.name.as_ref() == name);
+                go(body, name, d)
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                if let Some(t) = &binder.declared_type {
+                    if go(t, name, depth) {
+                        return true;
+                    }
+                }
+                if go(value, name, depth) {
+                    return true;
+                }
+                let d = depth + usize::from(binder.name.as_ref() == name);
+                go(body, name, d)
+            }
+            other => children(other).any(|c| go(c, name, depth)),
+        }
+    }
+    go(node, name, 0)
+}
+
+/// Iterate over a node's direct children
+fn children<'a>(expr: &'a Expr) -> impl Iterator<Item = &'a Node> {
+    let mut vec: Vec<&'a Node> = Vec::new();
+    collect_children(expr, &mut vec);
+    vec.into_iter()
+}
+
+fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
+    match expr {
+        Expr::Natural(_)
+        | Expr::Integer(_)
+        | Expr::Double(_)
+        | Expr::Bool(_)
+        | Expr::Text(_)
+        | Expr::Bytes(_)
+        | Expr::BytesType
+        | Expr::Var(_)
+        | Expr::Builtin(_)
+        | Expr::NaturalType
+        | Expr::IntegerType
+        | Expr::DoubleType
+        | Expr::BoolType
+        | Expr::TextType
+        | Expr::TypeType
+        | Expr::KindType
+        | Expr::SortType
+        | Expr::EmptyRecord
+        | Expr::Import(_) => {
+            let _ = expr;
+        }
+        Expr::Lambda { binder, body } => {
+            if let Some(t) = &binder.declared_type {
+                out.push(t);
+            }
+            out.push(body);
+        }
+        Expr::Forall { binder, body } => {
+            if let Some(t) = &binder.declared_type {
+                out.push(t);
+            }
+            out.push(body);
+        }
+        Expr::Let {
+            binder,
+            value,
+            body,
+        } => {
+            if let Some(t) = &binder.declared_type {
+                out.push(t);
+            }
+            out.push(value);
+            out.push(body);
+        }
+        Expr::App { func, arg } => {
+            out.push(func);
+            out.push(arg);
+        }
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            out.push(condition);
+            out.push(then_branch);
+            out.push(else_branch);
+        }
+        Expr::Annot {
+            expr,
+            type_annotation,
+        } => {
+            out.push(expr);
+            out.push(type_annotation);
+        }
+        Expr::Assert {
+            expr,
+            type_annotation,
+        } => {
+            out.push(expr);
+            out.push(type_annotation);
+        }
+        Expr::AssertEquiv { left, right }
+        | Expr::Combine { left, right }
+        | Expr::CombineTypes { left, right }
+        | Expr::TypeEquiv { left, right }
+        | Expr::Prefer { left, right }
+        | Expr::ListAppend {
+            list: left,
+            element: right,
+        }
+        | Expr::TypeApp {
+            tycon: left,
+            arg: right,
+        }
+        | Expr::And(left, right)
+        | Expr::Or(left, right)
+        | Expr::Equal(left, right)
+        | Expr::NotEqual(left, right)
+        | Expr::Less(left, right)
+        | Expr::LessOrEqual(left, right)
+        | Expr::Greater(left, right)
+        | Expr::GreaterOrEqual(left, right)
+        | Expr::Add(left, right)
+        | Expr::Subtract(left, right)
+        | Expr::Multiply(left, right)
+        | Expr::Divide(left, right)
+        | Expr::Modulo(left, right)
+        | Expr::TextConcat(left, right) => {
+            out.push(left);
+            out.push(right);
+        }
+        Expr::Not(e) | Expr::OptionalSome(e) | Expr::OptionalNone(e) | Expr::EmptyList(e) => {
+            out.push(e);
+        }
+        Expr::Merge {
+            handlers,
+            union,
+            annot,
+        } => {
+            out.push(handlers);
+            out.push(union);
+            if let Some(a) = annot {
+                out.push(a);
+            }
+        }
+        Expr::ToMap { record, annot } => {
+            out.push(record);
+            if let Some(a) = annot {
+                out.push(a);
+            }
+        }
+        Expr::Record(fields) | Expr::RecordType(fields) => {
+            for (_, v) in fields {
+                out.push(v);
+            }
+        }
+        Expr::UnionType(fields) => {
+            for (_, v) in fields {
+                if let Some(v) = v {
+                    out.push(v);
+                }
+            }
+        }
+        Expr::FieldAccess { record, .. } => out.push(record),
+        Expr::ProjectByLabels { record, .. } => out.push(record),
+        Expr::ProjectByType { record, selector } => {
+            out.push(record);
+            out.push(selector);
+        }
+        Expr::FieldModification { record, value, .. } => {
+            out.push(record);
+            out.push(value);
+        }
+        Expr::ListLiteral(elements) => {
+            for e in elements {
+                out.push(e);
+            }
+        }
+        Expr::ListType(e) | Expr::OptionalType(e) => out.push(e),
+        Expr::UnionLiteral {
+            value, union_type, ..
+        } => {
+            out.push(union_type);
+            if let Some(v) = value {
+                out.push(v);
+            }
+        }
+        Expr::ImportAlt { left, right } => {
+            out.push(left);
+            out.push(right);
+        }
+        Expr::InterpolatedText(parts) => {
+            for p in parts {
+                if let InterpolationPart::Expr(e) = p {
+                    out.push(e);
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Shifting
+// ============================================================================
+
+/// Shift free occurrences of `name` in `node` by `d`.
+pub fn shift(node: &Node, d: usize, name: &str) -> Node {
+    fn go(node: &Node, d: usize, name: &str, depth: usize) -> Node {
+        let sloc = node.sloc.clone();
+        match &node.expr {
+            Expr::Var(v) => {
+                if v.name.as_ref() == name && v.index >= depth {
+                    Node::new(Expr::Var(v.clone().shifted(d)), sloc)
+                } else {
+                    node.clone()
+                }
+            }
+            Expr::Lambda { binder, body } => {
+                let b = rebuild_binder(binder, |t| go(t, d, name, depth));
+                let nd = depth + usize::from(binder.name.as_ref() == name);
+                Node::new(
+                    Expr::Lambda {
+                        binder: Rc::new(b),
+                        body: Rc::new(go(body, d, name, nd)),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Forall { binder, body } => {
+                let b = rebuild_binder(binder, |t| go(t, d, name, depth));
+                let nd = depth + usize::from(binder.name.as_ref() == name);
+                Node::new(
+                    Expr::Forall {
+                        binder: Rc::new(b),
+                        body: Box::new(go(body, d, name, nd)),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                let v2 = Rc::new(go(value, d, name, depth));
+                let mut b = rebuild_binder(binder, |t| go(t, d, name, depth));
+                b.value = Some(v2.clone());
+                let nd = depth + usize::from(binder.name.as_ref() == name);
+                Node::new(
+                    Expr::Let {
+                        binder: Rc::new(b),
+                        value: v2,
+                        body: Box::new(go(body, d, name, nd)),
+                    },
+                    sloc,
+                )
+            }
+            other => Node::new(map_children(other, &mut |c| go(c, d, name, depth)), sloc),
+        }
+    }
+    go(node, d, name, 0)
+}
+
+impl Var {
+    fn shifted(self, d: usize) -> Var {
+        Var {
+            name: self.name,
+            index: self.index + d,
+            def: self.def,
+        }
+    }
+}
+
+// ============================================================================
+// Substitution
+// ============================================================================
+
+/// Substitute `value` for free `V(name, 0)` occurrences in `node` (beta).
+/// References past the substituted binder (`V(name, i > 0)`) decrement.
+pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
+    fn go(node: &Node, name: &str, value: &Node) -> Node {
+        let sloc = node.sloc.clone();
+        match &node.expr {
+            Expr::Var(v) => {
+                if v.name.as_ref() != name {
+                    node.clone()
+                } else if v.index == 0 {
+                    value.clone()
+                } else {
+                    Node::new(
+                        Var {
+                            name: v.name.clone(),
+                            index: v.index - 1,
+                            def: v.def.clone(),
+                        }
+                        .into_expr(),
+                        sloc,
+                    )
+                }
+            }
+            Expr::Lambda { binder, body } => {
+                if binder.name.as_ref() == name {
+                    // Shadowed: only the annotation can still see `name`
+                    let b = rebuild_binder(binder, |t| go(t, name, value));
+                    Node::new(
+                        Expr::Lambda {
+                            binder: Rc::new(b),
+                            body: body.clone(),
+                        },
+                        sloc,
+                    )
+                } else {
+                    let shifted = shift_under(value, &binder.name);
+                    let b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    Node::new(
+                        Expr::Lambda {
+                            binder: Rc::new(b),
+                            body: Rc::new(go(body, name, &shifted)),
+                        },
+                        sloc,
+                    )
+                }
+            }
+            Expr::Forall { binder, body } => {
+                if binder.name.as_ref() == name {
+                    let b = rebuild_binder(binder, |t| go(t, name, value));
+                    Node::new(
+                        Expr::Forall {
+                            binder: Rc::new(b),
+                            body: body.clone(),
+                        },
+                        sloc,
+                    )
+                } else {
+                    let shifted = shift_under(value, &binder.name);
+                    let b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    Node::new(
+                        Expr::Forall {
+                            binder: Rc::new(b),
+                            body: Box::new(go(body, name, &shifted)),
+                        },
+                        sloc,
+                    )
+                }
+            }
+            Expr::Let {
+                binder,
+                value: let_value,
+                body,
+            } => {
+                if binder.name.as_ref() == name {
+                    let v2 = Rc::new(go(let_value, name, value));
+                    let mut b = rebuild_binder(binder, |t| go(t, name, value));
+                    b.value = Some(v2.clone());
+                    Node::new(
+                        Expr::Let {
+                            binder: Rc::new(b),
+                            value: v2,
+                            body: body.clone(),
+                        },
+                        sloc,
+                    )
+                } else {
+                    let shifted = shift_under(value, &binder.name);
+                    let v2 = Rc::new(go(let_value, name, &shifted));
+                    let mut b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    b.value = Some(v2.clone());
+                    Node::new(
+                        Expr::Let {
+                            binder: Rc::new(b),
+                            value: v2,
+                            body: Box::new(go(body, name, &shifted)),
+                        },
+                        sloc,
+                    )
+                }
+            }
+            other => Node::new(map_children(other, &mut |c| go(c, name, value)), sloc),
+        }
+    }
+    go(node, name, value)
+}
+
+/// Re-link `Var.def` pointers to the enclosing binder. Tree-rebuilding passes
+/// (subst/normalize) clone binders, leaving `def` pointing at stale ones —
+/// the typechecker's cached-type lookup then reads unsubstituted annotations.
+/// Vars are re-resolved by name + de Bruijn index, like the parser does.
+pub fn relink(node: &Node) -> Node {
+    fn go(node: &Node, binders: &[Rc<VarDef>]) -> Node {
+        let sloc = node.sloc.clone();
+        match &node.expr {
+            Expr::Var(v) => {
+                let mut same = 0;
+                for b in binders.iter().rev() {
+                    if b.name == v.name {
+                        if same == v.index {
+                            return Node::new(
+                                Var {
+                                    name: v.name.clone(),
+                                    index: v.index,
+                                    def: Some(b.clone()),
+                                }
+                                .into_expr(),
+                                sloc,
+                            );
+                        }
+                        same += 1;
+                    }
+                }
+                node.clone()
+            }
+            Expr::Lambda { binder, body } => {
+                let mut bs = binders.to_vec();
+                bs.push(binder.clone());
+                Node::new(
+                    Expr::Lambda {
+                        binder: binder.clone(),
+                        body: Rc::new(go(body, &bs)),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Forall { binder, body } => {
+                let mut bs = binders.to_vec();
+                bs.push(binder.clone());
+                Node::new(
+                    Expr::Forall {
+                        binder: binder.clone(),
+                        body: Box::new(go(body, &bs)),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                // the let binder is in scope in the body only
+                let v2 = Rc::new(go(value, binders));
+                let mut bs = binders.to_vec();
+                bs.push(binder.clone());
+                Node::new(
+                    Expr::Let {
+                        binder: binder.clone(),
+                        value: v2,
+                        body: Box::new(go(body, &bs)),
+                    },
+                    sloc,
+                )
+            }
+            other => Node::new(map_children(other, &mut |c| go(c, binders)), sloc),
+        }
+    }
+    go(node, &[])
+}
+
+/// When a substituted value passes a binder whose name occurs free in it,
+/// its free references to that name shift by one.
+fn shift_under(value: &Node, binder_name: &str) -> Node {
+    if free_in(value, binder_name) {
+        shift(value, 1, binder_name)
+    } else {
+        value.clone()
+    }
+}
+
+// ============================================================================
+// Alpha normalization / equivalence
+// ============================================================================
+
+/// Alpha-normalize: rename all binders to `_` and convert variables to pure
+/// de Bruijn positions (counting every binder). Free variables keep their
+/// names. Two terms are alpha-equivalent iff their normal forms are equal.
+pub fn alpha_normalize(node: &Node) -> Node {
+    fn go(node: &Node, binders: &[Rc<str>]) -> Node {
+        // Locations are scrubbed so that derived structural equality of two
+        // alpha-normalized terms is exactly alpha-equivalence.
+        let sloc = SLoc::unknown();
+        match &node.expr {
+            Expr::Var(v) => {
+                // Locate the binder positionally: scan from the innermost,
+                // counting same-name binders until reaching this var's index.
+                let mut same = 0;
+                for (pos, b) in binders.iter().rev().enumerate() {
+                    if b.as_ref() == v.name.as_ref() {
+                        if same == v.index {
+                            return Node::new(
+                                Var {
+                                    name: Rc::from("_"),
+                                    index: pos,
+                                    def: None,
+                                }
+                                .into_expr(),
+                                sloc,
+                            );
+                        }
+                        same += 1;
+                    }
+                }
+                // Free variable: keep name and index, scrub location
+                Node::new(node.expr.clone(), sloc)
+            }
+            Expr::Lambda { binder, body } => {
+                let b = anon_binder(binder, |t| go(t, binders));
+                let mut bs = binders.to_vec();
+                bs.push(binder.name.clone());
+                let body = go(body, &bs);
+                Node::new(
+                    Expr::Lambda {
+                        binder: Rc::new(b),
+                        body: Rc::new(body),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Forall { binder, body } => {
+                let b = anon_binder(binder, |t| go(t, binders));
+                let mut bs = binders.to_vec();
+                bs.push(binder.name.clone());
+                let body = go(body, &bs);
+                Node::new(
+                    Expr::Forall {
+                        binder: Rc::new(b),
+                        body: Box::new(body),
+                    },
+                    sloc,
+                )
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                let mut b = anon_binder(binder, |t| go(t, binders));
+                let v2 = Rc::new(go(value, binders));
+                b.value = Some(v2.clone());
+                let mut bs = binders.to_vec();
+                bs.push(binder.name.clone());
+                let body = go(body, &bs);
+                Node::new(
+                    Expr::Let {
+                        binder: Rc::new(b),
+                        value: v2,
+                        body: Box::new(body),
+                    },
+                    sloc,
+                )
+            }
+            other => Node::new(map_children(other, &mut |c| go(c, binders)), sloc),
+        }
+    }
+    go(node, &[])
+}
+
+/// Rebuild a binder as anonymous (`_`) with an unknown location, for
+/// alpha-normalization.
+fn anon_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
+    remap_binder(binder, Rc::from("_"), SLoc::unknown(), f)
+}
+
+/// Are two terms alpha-equivalent? Doubles compare by bit pattern, so
+/// `NaN ≡ NaN` holds (the standard compares binary encodings).
+pub fn alpha_eq(a: &Node, b: &Node) -> bool {
+    let (a, b) = (alpha_normalize(a), alpha_normalize(b));
+    a == b || format!("{}", a) == format!("{}", b)
+}
+
+/// Judgmental equality: normalize both sides, then compare up to alpha.
+pub fn judgmental_eq(a: &Node, b: &Node) -> bool {
+    alpha_eq(&normalize(a), &normalize(b))
+}
+
+// ============================================================================
+// Normalization
+// ============================================================================
+
+/// If `node` is an application spine headed by a builtin (`f a b ...`),
+/// return the builtin name and the raw (unnormalized) arguments in order.
+fn builtin_spine(node: &Node) -> Option<(Rc<str>, Vec<&Node>)> {
+    let mut args = Vec::new();
+    let mut cur = node;
+    while let Expr::App { func, arg } = &cur.expr {
+        args.push(arg.as_ref());
+        cur = func;
+    }
+    // The spine head may be a free variable that resolves to a builtin
+    let name = match &cur.expr {
+        Expr::Builtin(name) => name.clone(),
+        Expr::Var(v) if v.def.is_none() => match builtins::resolve_free_name(&v.name) {
+            Some(Expr::Builtin(name)) => name,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    args.reverse();
+    Some((name, args))
+}
+
+/// Does this expression contain an application headed by the registered
+/// `fix` builtin (the superset fixpoint)? Such subterms are recursive and
+/// must not be unfolded under a binder (see `normalize`).
+fn contains_fix_app(node: &Node) -> bool {
+    if !builtins::is_builtin_name("fix") {
+        return false;
+    }
+    fn go(node: &Node) -> bool {
+        if let Some((name, _)) = builtin_spine(node) {
+            if &*name == "fix" {
+                return true;
+            }
+        }
+        children(&node.expr).any(go)
+    }
+    go(node)
+}
+
+/// Beta-normalize a node.
+///
+/// Reductions: fully-applied builtins with eval semantics, beta, let-inlining,
+/// record projection, `if` on literal conditions, `with` on record literals,
+/// recursive record combine and right-biased prefer, text concat, list append,
+/// natural arithmetic, and boolean operators. Free variables are resolved to
+/// builtins/type constants. Everything else stays stuck.
+pub fn normalize(node: &Node) -> Node {
+    let sloc = node.sloc.clone();
+    match &node.expr {
+        // Free name resolution
+        Expr::Var(v) if v.def.is_none() => match builtins::resolve_free_name(&v.name) {
+            Some(resolved) => Node::new(resolved, sloc),
+            None => node.clone(),
+        },
+
+        // Application: builtin spine first, then beta reduction
+        Expr::App { func, arg } => {
+            // If this is a fully-applied builtin with eval semantics, reduce it
+            if let Some((name, raw_args)) = builtin_spine(node) {
+                if let Some(arity) = builtins::builtin_arity(&name) {
+                    if raw_args.len() == arity {
+                        let args: Vec<Rc<Node>> =
+                            raw_args.iter().map(|a| Rc::new(normalize(a))).collect();
+                        if let Some(res) = builtins::try_eval_builtin(&name, &args) {
+                            return normalize(&res);
+                        }
+                    } else if &*name == "fix" && raw_args.len() > arity {
+                        // Superset recursion: `fix A f x…` delta-reduces to
+                        // `f (fix A f) x…` (one unfolding per application).
+                        // The inner `fix A f` stays stuck, so unapplied `fix`
+                        // is a normal form and recursion is driven by use.
+                        let fix_af = Node::app(
+                            Node::app(
+                                Node::new(Expr::Builtin(Rc::from("fix")), sloc.clone()),
+                                raw_args[0].clone(),
+                                sloc.clone(),
+                            ),
+                            raw_args[1].clone(),
+                            sloc.clone(),
+                        );
+                        let mut term = Node::app(raw_args[1].clone(), fix_af, sloc.clone());
+                        for extra in &raw_args[2..] {
+                            term = Node::app(term, (*extra).clone(), sloc.clone());
+                        }
+                        return normalize(&term);
+                    }
+                }
+            }
+            let f = normalize(func);
+            // Union constructor application: `(<...>.k) v` is the union literal
+            if let Expr::FieldAccess { record, field } = &f.expr {
+                if let Expr::UnionType(variants) = &record.expr {
+                    if variants
+                        .iter()
+                        .any(|(k, p)| k == field && p.is_some())
+                    {
+                        return Node::new(
+                            Expr::UnionLiteral {
+                                constructor: field.clone(),
+                                value: Some(Box::new(normalize(arg))),
+                                union_type: Box::new(record.as_ref().clone()),
+                            },
+                            sloc,
+                        );
+                    }
+                }
+            }
+            match &f.expr {
+                // Type formers applied to their argument are values
+                Expr::Builtin(name) if &**name == "List" => Node::new(
+                    Expr::ListType(Box::new(normalize(arg))),
+                    sloc,
+                ),
+                Expr::Builtin(name) if &**name == "Optional" => Node::new(
+                    Expr::OptionalType(Box::new(normalize(arg))),
+                    sloc,
+                ),
+                Expr::Lambda { binder: fb, body } => {
+                    let reduced = subst(body, &fb.name, arg);
+                    normalize(&reduced)
+                }
+                _ => Node::new(
+                    Expr::App {
+                        func: Box::new(f),
+                        arg: Box::new(normalize(arg)),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Let inlining
+        Expr::Let {
+            binder,
+            value,
+            body,
+        } => {
+            let reduced = subst(body, &binder.name, value);
+            normalize(&reduced)
+        }
+
+        // Record projection
+        Expr::FieldAccess { record, field } => {
+            let r = normalize(record);
+            // Field selection distributes over record merge/prefer when one
+            // operand is a record literal (standard rules)
+            match &r.expr {
+                // `t.{ ys… }.x` skips the inner projection: `t.{ x }`
+                Expr::ProjectByLabels { record: inner, .. } => {
+                    normalize(&Node::new(
+                        Expr::ProjectByLabels {
+                            record: inner.clone(),
+                            fields: vec![field.clone()],
+                        },
+                        sloc,
+                    ))
+                }
+                Expr::Combine { left, right } | Expr::Prefer { left, right } => {
+                    let op = |l: Node, rr: Node| -> Expr {
+                        if matches!(&r.expr, Expr::Combine { .. }) {
+                            Expr::Combine {
+                                left: Box::new(l),
+                                right: Box::new(rr),
+                            }
+                        } else {
+                            Expr::Prefer {
+                                left: Box::new(l),
+                                right: Box::new(rr),
+                            }
+                        }
+                    };
+                    let l_fields = record_fields(&left.expr);
+                    let r_fields = record_fields(&right.expr);
+                    // left literal contains the field: keep only that field
+                    // on the left — the result is already normal (the other
+                    // side is abstract), so return it directly
+                    if let Some(lf) = &l_fields {
+                        if let Some((_, v)) = lf.iter().find(|(k, _)| k.as_ref() == field.as_ref())
+                        {
+                            let single = Node::new(
+                                Expr::Record(vec![(field.clone(), Box::new(v.as_ref().clone()))]),
+                                sloc.clone(),
+                            );
+                            return Node::new(
+                                Expr::FieldAccess {
+                                    record: Box::new(Node::new(
+                                        op(single, right.as_ref().clone()),
+                                        sloc.clone(),
+                                    )),
+                                    field: field.clone(),
+                                },
+                                sloc,
+                            );
+                        }
+                    }
+                    // right literal contains the field
+                    if let Some(rf) = &r_fields {
+                        if let Some((_, v)) = rf.iter().find(|(k, _)| k.as_ref() == field.as_ref())
+                        {
+                            // prefer takes the right value directly
+                            if matches!(&r.expr, Expr::Prefer { .. }) {
+                                return v.as_ref().clone();
+                            }
+                            // combine keeps only that field on the right
+                            let single = Node::new(
+                                Expr::Record(vec![(field.clone(), Box::new(v.as_ref().clone()))]),
+                                sloc.clone(),
+                            );
+                            return Node::new(
+                                Expr::FieldAccess {
+                                    record: Box::new(Node::new(
+                                        op(left.as_ref().clone(), single),
+                                        sloc.clone(),
+                                    )),
+                                    field: field.clone(),
+                                },
+                                sloc,
+                            );
+                        }
+                    }
+                    // Otherwise: if the left is a literal without the field,
+                    // project into the right; else project into the left
+                    let inner = if l_fields.is_some() {
+                        right.as_ref()
+                    } else {
+                        left.as_ref()
+                    };
+                    normalize(&Node::new(
+                        Expr::FieldAccess {
+                            record: Box::new(inner.clone()),
+                            field: field.clone(),
+                        },
+                        sloc,
+                    ))
+                }
+                Expr::Record(fields) | Expr::RecordType(fields) => {
+                    match fields.iter().find(|(k, _)| k.as_ref() == field.as_ref()) {
+                        Some((_, v)) => v.as_ref().clone(),
+                        None => Node::new(
+                            Expr::FieldAccess {
+                                record: Box::new(r),
+                                field: field.clone(),
+                            },
+                            sloc,
+                        ),
+                    }
+                }
+                // Selecting a bare alternative of a union type yields the
+                // union literal directly (the constructor carries no payload)
+                Expr::UnionType(variants)
+                    if variants
+                        .iter()
+                        .any(|(k, p)| k.as_ref() == field.as_ref() && p.is_none()) =>
+                {
+                    Node::new(
+                        Expr::UnionLiteral {
+                            constructor: field.clone(),
+                            value: None,
+                            union_type: Box::new(r),
+                        },
+                        sloc,
+                    )
+                }
+                _ => Node::new(
+                    Expr::FieldAccess {
+                        record: Box::new(r),
+                        field: field.clone(),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Multi-field projection `r.{ xs… }`
+        Expr::ProjectByLabels { record, fields } => {
+            let r = normalize(record);
+            match &r.expr {
+                // projecting a record literal keeps the selected fields
+                Expr::Record(rec_fields) => {
+                    let kept: Vec<(Rc<str>, Box<Node>)> = rec_fields
+                        .iter()
+                        .filter(|(k, _)| fields.iter().any(|f| f == k))
+                        .cloned()
+                        .collect();
+                    if kept.is_empty() {
+                        Node::new(Expr::EmptyRecord, sloc)
+                    } else {
+                        Node::new(Expr::Record(kept), sloc)
+                    }
+                }
+                // skip an inner projection: `t.{ ys… }.{ xs… }` ⇥ `t.{ xs… }`
+                Expr::ProjectByLabels { record: inner, .. } => {
+                    normalize(&Node::new(
+                        Expr::ProjectByLabels {
+                            record: inner.clone(),
+                            fields: fields.clone(),
+                        },
+                        sloc,
+                    ))
+                }
+                // distribute over a right-biased merge whose right operand is
+                // a record literal: `l ⫽ { rs… }` projected by xs…
+                Expr::Prefer { left, right } if record_fields(&right.expr).is_some() => {
+                    let rs = record_fields(&right.expr).unwrap();
+                    let ks: Vec<Rc<str>> = rs.iter().map(|(k, _)| k.clone()).collect();
+                    let kept_r: Vec<Rc<str>> =
+                        fields.iter().filter(|f| ks.contains(f)).cloned().collect();
+                    let rest: Vec<Rc<str>> =
+                        fields.iter().filter(|f| !ks.contains(f)).cloned().collect();
+                    let proj_r = Node::new(
+                        Expr::ProjectByLabels {
+                            record: right.clone(),
+                            fields: kept_r,
+                        },
+                        sloc.clone(),
+                    );
+                    let proj_l = Node::new(
+                        Expr::ProjectByLabels {
+                            record: left.clone(),
+                            fields: rest,
+                        },
+                        sloc.clone(),
+                    );
+                    normalize(&Node::new(
+                        Expr::Prefer {
+                            left: Box::new(proj_l),
+                            right: Box::new(proj_r),
+                        },
+                        sloc,
+                    ))
+                }
+                _ => {
+                    let mut sorted = fields.clone();
+                    sorted.sort();
+                    match sorted.len() {
+                        0 => Node::new(Expr::EmptyRecord, sloc),
+                        1 => Node::new(
+                            Expr::FieldAccess {
+                                record: Box::new(r),
+                                field: sorted.pop().unwrap(),
+                            },
+                            sloc,
+                        ),
+                        _ => Node::new(
+                            Expr::ProjectByLabels {
+                                record: Box::new(r),
+                                fields: sorted,
+                            },
+                            sloc,
+                        ),
+                    }
+                }
+            }
+        }
+
+        // Projection by type: `r.(s)` selects the fields of the record type `s`
+        Expr::ProjectByType { record, selector } => {
+            let r = normalize(record);
+            let s = normalize(selector);
+            match &s.expr {
+                Expr::RecordType(fields) => {
+                    let names: Vec<Rc<str>> = fields.iter().map(|(k, _)| k.clone()).collect();
+                    normalize(&Node::new(
+                        Expr::ProjectByLabels {
+                            record: Box::new(r),
+                            fields: names,
+                        },
+                        sloc,
+                    ))
+                }
+                _ => Node::new(
+                    Expr::ProjectByType {
+                        record: Box::new(r),
+                        selector: Box::new(s),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // toMap on a record literal: key-sorted list of { mapKey, mapValue }
+        Expr::ToMap { record, annot } => {
+            let r = normalize(record);
+            let fields = record_fields(&r.expr);
+            let reduced = match fields {
+                Some(mut fields) => {
+                    fields.sort_by(|a, b| a.0.cmp(&b.0));
+                    if fields.is_empty() {
+                        // Only an annotated empty record can produce a value;
+                        // `EmptyList` carries the element type, so unwrap the
+                        // `List T` annotation
+                        annot.as_ref().map(|a| {
+                            Node::new(Expr::EmptyList(Box::new(normalize(a))), sloc.clone())
+                        })
+                    } else {
+                        let elems: Vec<Box<Node>> = fields
+                            .into_iter()
+                            .map(|(k, v)| {
+                                Box::new(Node::new(
+                                    Expr::Record(vec![
+                                        (
+                                            Rc::from("mapKey"),
+                                            Box::new(Node::text(k, sloc.clone())),
+                                        ),
+                                        (Rc::from("mapValue"), v),
+                                    ]),
+                                    sloc.clone(),
+                                ))
+                            })
+                            .collect();
+                        Some(Node::new(Expr::ListLiteral(elems), sloc.clone()))
+                    }
+                }
+                None => None,
+            };
+            match reduced {
+                Some(n) => n,
+                None => Node::new(
+                    Expr::ToMap {
+                        record: Box::new(r),
+                        annot: annot.as_ref().map(|a| Box::new(normalize(a))),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // merge on literal handlers and union/optional value
+        Expr::Merge {
+            handlers,
+            union,
+            annot,
+        } => {
+            let h = normalize(handlers);
+            let u = normalize(union);
+            match merge_values(&h, &u) {
+                Some(v) => v,
+                None => Node::new(
+                    Expr::Merge {
+                        handlers: Box::new(h),
+                        union: Box::new(u),
+                        annot: annot.as_ref().map(|a| Box::new(normalize(a))),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Interpolated text is a normal form: normalize each part, merge
+        // adjacent text chunks, drop empty text chunks; a single text chunk
+        // collapses to a plain text literal
+        Expr::InterpolatedText(parts) => {
+            let mut out: Vec<InterpolationPart> = Vec::new();
+            for p in parts {
+                match p {
+                    InterpolationPart::Text(s) if s.is_empty() => {}
+                    InterpolationPart::Text(s) => push_part(&mut out, InterpolationPart::Text(s.clone())),
+                    InterpolationPart::Expr(e) => match normalize(e).expr {
+                        // a chunk that normalizes to a text literal merges
+                        Expr::Text(s) => push_part(&mut out, InterpolationPart::Text(s)),
+                        // a chunk that is itself interpolated splices its parts
+                        Expr::InterpolatedText(ps) => {
+                            for q in ps {
+                                push_part(&mut out, q);
+                            }
+                        }
+                        other => push_part(
+                            &mut out,
+                            InterpolationPart::Expr(Rc::new(Node::new(other, sloc.clone()))),
+                        ),
+                    },
+                }
+            }
+            match out.len() {
+                0 => Node::new(Expr::Text(Rc::from("")), sloc),
+                1 => match out.pop().unwrap() {
+                    // `"${x}"` is just `x`
+                    InterpolationPart::Expr(e) => e.as_ref().clone(),
+                    InterpolationPart::Text(s) => Node::new(Expr::Text(s), sloc),
+                },
+                _ => Node::new(Expr::InterpolatedText(out), sloc),
+            }
+        }
+
+        // If with a literal condition
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let c = normalize(condition);
+            // Lazy branches: only the taken branch is normalized (the untaken
+            // one is discarded). In the stuck case both branches are
+            // normalized for the symbolic rules below — unless they contain
+            // a `fix` application, which must not be unfolded here.
+            match &c.expr {
+                Expr::Bool(true) => return normalize(then_branch),
+                Expr::Bool(false) => return normalize(else_branch),
+                _ => {}
+            }
+            let (t, e) = if contains_fix_app(then_branch) || contains_fix_app(else_branch) {
+                (then_branch.as_ref().clone(), else_branch.as_ref().clone())
+            } else {
+                (normalize(then_branch), normalize(else_branch))
+            };
+            match &c.expr {
+                // `if x then y else y` -> y (compare exprs; Node eq includes sloc)
+                _ if t.expr == e.expr => t,
+                // `if x then True else False` -> x
+                _ if matches!(t.expr, Expr::Bool(true)) && matches!(e.expr, Expr::Bool(false)) => c,
+                _ => Node::new(
+                    Expr::If {
+                        condition: Box::new(c),
+                        then_branch: Box::new(t),
+                        else_branch: Box::new(e),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Annotations vanish
+        Expr::Annot { expr, .. } => normalize(expr),
+
+        // `[] : List T` stores the element type (unwrap a ListType annotation)
+        // `[] : List T` keeps its full annotation (standard normal form)
+        Expr::EmptyList(t) => Node::new(Expr::EmptyList(Box::new(normalize(t))), sloc),
+
+        // `with` (standard rules): on a record literal, replace/add the
+        // field, recursing into nested paths and creating intermediate
+        // records; `?` descends into an `Optional`. Anything else stays
+        // stuck with normalized children.
+        Expr::FieldModification { record, path, value } => {
+            use crate::ast::PathComponent;
+            let r = normalize(record);
+            let v = normalize(value);
+            let stuck = || {
+                Node::new(
+                    Expr::FieldModification {
+                        record: Box::new(r.clone()),
+                        path: path.clone(),
+                        value: Box::new(v.clone()),
+                    },
+                    sloc.clone(),
+                )
+            };
+            match (&r.expr, path.first()) {
+                (Expr::Record(fields), Some(PathComponent::Label(_))) => {
+                    let mut fields = fields.clone();
+                    with_insert(&mut fields, path, v, &sloc);
+                    Node::new(Expr::Record(fields), sloc)
+                }
+                (Expr::EmptyRecord, Some(PathComponent::Label(_))) => {
+                    let mut fields = Vec::new();
+                    with_insert(&mut fields, path, v, &sloc);
+                    Node::new(Expr::Record(fields), sloc)
+                }
+                (Expr::OptionalSome(inner), Some(PathComponent::DescendOptional)) => {
+                    if path.len() == 1 {
+                        Node::new(Expr::OptionalSome(Box::new(v)), sloc)
+                    } else {
+                        let sub = Node::new(
+                            Expr::FieldModification {
+                                record: inner.clone(),
+                                path: path[1..].to_vec(),
+                                value: Box::new(v),
+                            },
+                            sloc.clone(),
+                        );
+                        Node::new(Expr::OptionalSome(Box::new(normalize(&sub))), sloc)
+                    }
+                }
+                (Expr::OptionalNone(ty), Some(PathComponent::DescendOptional)) => {
+                    Node::new(Expr::OptionalNone(ty.clone()), sloc)
+                }
+                _ => stuck(),
+            }
+        }
+
+        // Recursive record combine on literals (`{=} ∧ x` -> x, `x ∧ {=}` -> x;
+        // guarded so ill-typed combines stay stuck and fail typecheck)
+        Expr::Combine { left, right } => {
+            let l = normalize(left);
+            let r = normalize(right);
+            let l_empty = record_fields(&l.expr).is_some_and(|f| f.is_empty());
+            let r_empty = record_fields(&r.expr).is_some_and(|f| f.is_empty());
+            if r_empty && could_be_record(&l) {
+                return l;
+            }
+            if l_empty && could_be_record(&r) {
+                return r;
+            }
+            // type-level combine on record types
+            if matches!(&l.expr, Expr::RecordType(_)) || matches!(&r.expr, Expr::RecordType(_)) {
+                if let Some(fields) = combine_type_fields(&l, &r, |a, b| Expr::Combine {
+                    left: a,
+                    right: b,
+                }) {
+                    return normalize(&Node::new(Expr::RecordType(fields), sloc));
+                }
+            }
+            match combine_records(&l, &r) {
+                // re-normalize so merged/sorted fields recurse properly
+                Some(fields) => normalize(&Node::new(Expr::Record(fields), sloc)),
+                None => Node::new(
+                    Expr::Combine {
+                        left: Box::new(l),
+                        right: Box::new(r),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Type-level recursive combine (`⩓`) on record types
+        Expr::CombineTypes { left, right } => {
+            let l = normalize(left);
+            let r = normalize(right);
+            match combine_type_fields(&l, &r, |a, b| Expr::CombineTypes {
+                left: a,
+                right: b,
+            }) {
+                Some(fields) => normalize(&Node::new(Expr::RecordType(fields), sloc)),
+                None => Node::new(
+                    Expr::CombineTypes {
+                        left: Box::new(l),
+                        right: Box::new(r),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // A bytes literal normalizes to a list of single-byte bytes literals
+        Expr::Bytes(hex) => {
+            let elems: Vec<Box<Node>> = hex
+                .as_ref()
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| {
+                    Box::new(Node::new(
+                        Expr::Bytes(Rc::from(core::str::from_utf8(pair).unwrap())),
+                        sloc.clone(),
+                    ))
+                })
+                .collect();
+            Node::new(Expr::ListLiteral(elems), sloc)
+        }
+
+        // Record literals: normalize fields, sort by key, merge duplicates
+        Expr::Record(fields) => Node::new(
+            Expr::Record(normalize_sorted_fields(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Box::new(normalize(v))))
+                    .collect(),
+            )),
+            sloc,
+        ),
+        Expr::RecordType(fields) => Node::new(
+            Expr::RecordType(normalize_sorted_fields(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Box::new(normalize(v))))
+                    .collect(),
+            )),
+            sloc,
+        ),
+        // Union types: sort alternatives by name
+        Expr::UnionType(variants) => {
+            let mut variants: Vec<(Rc<str>, Option<Box<Node>>)> = variants
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_ref().map(|v| Box::new(normalize(v)))))
+                .collect();
+            variants.sort_by(|a, b| a.0.cmp(&b.0));
+            Node::new(Expr::UnionType(variants), sloc)
+        }
+
+        // Right-biased (shallow) prefer on literals
+        Expr::Prefer { left, right } => {
+            let l = normalize(left);
+            let r = normalize(right);
+            // shallow right-biased merge on record types
+            if matches!(&l.expr, Expr::RecordType(_)) || matches!(&r.expr, Expr::RecordType(_)) {
+                let lf = match &l.expr {
+                    Expr::RecordType(f) => Some(f.clone()),
+                    _ => None,
+                };
+                let rf = match &r.expr {
+                    Expr::RecordType(f) => Some(f.clone()),
+                    _ => None,
+                };
+                if let (Some(lf), Some(rf)) = (lf, rf) {
+                    if let Some(fields) = merge_fields(lf, rf, &mut |_, rv| Some(Box::new(rv.clone()))) {
+                        let mut fields = fields;
+                        fields.sort_by(|a, b| a.0.cmp(&b.0));
+                        return Node::new(Expr::RecordType(fields), sloc);
+                    }
+                }
+            }
+            // `{=} ⫽ x` -> x and `x ⫽ {=}` -> x when the other side could
+            // be a record (guarded so ill-typed terms stay stuck)
+            let l_empty = record_fields(&l.expr).is_some_and(|f| f.is_empty());
+            let r_empty = record_fields(&r.expr).is_some_and(|f| f.is_empty());
+            if l_empty && could_be_record(&r) {
+                return r;
+            }
+            if r_empty && could_be_record(&l) {
+                return l;
+            }
+            match prefer_records(&l, &r) {
+                Some(mut fields) => {
+                    fields.sort_by(|a, b| a.0.cmp(&b.0));
+                    Node::new(Expr::Record(fields), sloc)
+                }
+                None => Node::new(
+                    Expr::Prefer {
+                        left: Box::new(l),
+                        right: Box::new(r),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Text concatenation: flatten the chain, normalize pieces, merge
+        // adjacent literals (`"s" ++ "b" ++ x` -> `"sb" ++ x`; `"" ++ x` -> `x`)
+        Expr::TextConcat(_, _) => {
+            let mut pieces: Vec<Node> = Vec::new();
+            let mut stack = vec![node];
+            while let Some(n) = stack.pop() {
+                match &n.expr {
+                    Expr::TextConcat(a, b) => {
+                        stack.push(b);
+                        stack.push(a);
+                    }
+                    _ => pieces.push(normalize(n)),
+                }
+            }
+            let mut out: Vec<Node> = Vec::with_capacity(pieces.len());
+            for p in pieces {
+                match (out.last(), &p.expr) {
+                    (Some(Node { expr: Expr::Text(x), .. }), Expr::Text(y)) => {
+                        let merged = format!("{x}{y}");
+                        *out.last_mut().unwrap() = Node::new(Expr::Text(Rc::from(merged.as_str())), sloc.clone());
+                    }
+                    (Some(Node { expr: Expr::Text(x), .. }), _) if x.is_empty() => {
+                        out.pop();
+                        out.push(p);
+                    }
+                    (_, Expr::Text(y)) if y.is_empty() => {}
+                    _ => out.push(p),
+                }
+            }
+            // Mixed text/non-text pieces become an interpolated string
+            // (`"hai" ++ x` ⇥ `"hai${x}"`); pure concatenation stays `++`
+            let has_text = out.iter().any(|n| matches!(&n.expr, Expr::Text(s) if !s.is_empty()));
+            let has_expr = out.iter().any(|n| !matches!(&n.expr, Expr::Text(_)));
+            if has_text && has_expr && out.len() > 1 {
+                let parts: Vec<InterpolationPart> = out
+                    .iter()
+                    .filter_map(|n| match &n.expr {
+                        Expr::Text(s) if s.is_empty() => None,
+                        Expr::Text(s) => Some(InterpolationPart::Text(s.clone())),
+                        _ => Some(InterpolationPart::Expr(Rc::new(n.clone()))),
+                    })
+                    .collect();
+                return Node::new(Expr::InterpolatedText(parts), sloc);
+            }
+            let mut acc = match out.first() {
+                Some(n) => n.clone(),
+                None => return Node::new(Expr::Text(Rc::from("")), sloc),
+            };
+            for p in &out[1..] {
+                acc = Node::new(Expr::TextConcat(Box::new(acc), Box::new(p.clone())), sloc.clone());
+            }
+            acc
+        }
+
+        // List append (`[] : List T` counts as the empty list literal)
+        Expr::ListAppend { list, element } => {
+            let l = normalize(list);
+            let r = normalize(element);
+            let as_elems = |n: &Node| -> Option<Vec<Box<Node>>> {
+                match &n.expr {
+                    Expr::ListLiteral(xs) => Some(xs.clone()),
+                    Expr::EmptyList(_) => Some(Vec::new()),
+                    _ => None,
+                }
+            };
+            // `xs # ([] : List T)` -> xs and `([] : List T) # ys` -> ys
+            if matches!(&r.expr, Expr::EmptyList(_)) {
+                return l;
+            }
+            if matches!(&l.expr, Expr::EmptyList(_)) {
+                return r;
+            }
+            match (as_elems(&l), as_elems(&r)) {
+                (Some(mut xs), Some(ys)) => {
+                    xs.extend(ys);
+                    Node::new(Expr::ListLiteral(xs), sloc)
+                }
+                _ => Node::new(
+                    Expr::ListAppend {
+                        list: Box::new(l),
+                        element: Box::new(r),
+                    },
+                    sloc,
+                ),
+            }
+        }
+
+        // Natural arithmetic (stays as-is unless both sides are naturals)
+        Expr::Add(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            match (&a.expr, &b.expr) {
+                (Expr::Natural(x), Expr::Natural(y)) => {
+                    Node::new(Expr::Natural(x.checked_add(*y).unwrap_or(u64::MAX)), sloc)
+                }
+                // `0 + x` / `x + 0` -> x
+                (Expr::Natural(0), _) => b,
+                (_, Expr::Natural(0)) => a,
+                _ => Node::new(Expr::Add(Box::new(a), Box::new(b)), sloc),
+            }
+        }
+        Expr::Subtract(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            match (&a.expr, &b.expr) {
+                (Expr::Natural(x), Expr::Natural(y)) => {
+                    Node::new(Expr::Natural(x.saturating_sub(*y)), sloc)
+                }
+                // `x - 0` -> x
+                (_, Expr::Natural(0)) => a,
+                _ => Node::new(Expr::Subtract(Box::new(a), Box::new(b)), sloc),
+            }
+        }
+        Expr::Multiply(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            match (&a.expr, &b.expr) {
+                (Expr::Natural(x), Expr::Natural(y)) => {
+                    Node::new(Expr::Natural(x.checked_mul(*y).unwrap_or(u64::MAX)), sloc)
+                }
+                // `0 * x` / `x * 0` -> 0, `1 * x` / `x * 1` -> x
+                (Expr::Natural(0), _) | (_, Expr::Natural(0)) => Node::new(Expr::Natural(0), sloc),
+                (Expr::Natural(1), _) => b,
+                (_, Expr::Natural(1)) => a,
+                _ => Node::new(Expr::Multiply(Box::new(a), Box::new(b)), sloc),
+            }
+        }
+        Expr::Divide(a, b) => nat_binop(
+            a,
+            b,
+            sloc,
+            |x, y| x.checked_div(y).unwrap_or(0),
+            Expr::Divide,
+        ),
+        Expr::Modulo(a, b) => nat_binop(
+            a,
+            b,
+            sloc,
+            |x, y| x.checked_rem(y).unwrap_or(0),
+            Expr::Modulo,
+        ),
+
+        // Boolean operators (with identity/absorbing-element rules). The
+        // symbolic rules only fire when the other side could be a Bool —
+        // otherwise an ill-typed term like `1 && True` would reduce and hide
+        // the type error.
+        Expr::And(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            match (&a.expr, &b.expr) {
+                (Expr::Bool(x), Expr::Bool(y)) => Node::new(Expr::Bool(*x && *y), sloc),
+                (Expr::Bool(false), _) | (_, Expr::Bool(false)) => Node::new(Expr::Bool(false), sloc),
+                (Expr::Bool(true), _) if could_be_bool(&b) => b,
+                (_, Expr::Bool(true)) if could_be_bool(&a) => a,
+                _ if a.expr == b.expr => a,
+                _ => Node::new(Expr::And(Box::new(a), Box::new(b)), sloc),
+            }
+        }
+        Expr::Or(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            match (&a.expr, &b.expr) {
+                (Expr::Bool(x), Expr::Bool(y)) => Node::new(Expr::Bool(*x || *y), sloc),
+                (Expr::Bool(true), _) | (_, Expr::Bool(true)) => Node::new(Expr::Bool(true), sloc),
+                (Expr::Bool(false), _) if could_be_bool(&b) => b,
+                (_, Expr::Bool(false)) if could_be_bool(&a) => a,
+                _ if a.expr == b.expr => a,
+                _ => Node::new(Expr::Or(Box::new(a), Box::new(b)), sloc),
+            }
+        }
+        Expr::Not(a) => {
+            let a = normalize(a);
+            match &a.expr {
+                Expr::Bool(x) => Node::new(Expr::Bool(!*x), sloc),
+                Expr::Not(inner) => inner.as_ref().clone(),
+                _ => Node::new(Expr::Not(Box::new(a)), sloc),
+            }
+        }
+        Expr::Equal(a, b) | Expr::NotEqual(a, b) => {
+            let a = normalize(a);
+            let b = normalize(b);
+            let negate = matches!(&node.expr, Expr::NotEqual(..));
+            let rebuild = |a: Node, b: Node, sloc: &SLoc| {
+                Node::new(
+                    if negate {
+                        Expr::NotEqual(Box::new(a), Box::new(b))
+                    } else {
+                        Expr::Equal(Box::new(a), Box::new(b))
+                    },
+                    sloc.clone(),
+                )
+            };
+            // Equality reduces on identical literals of the basic scalar types
+            let lit_eq = match (&a.expr, &b.expr) {
+                (Expr::Bool(x), Expr::Bool(y)) => Some(x == y),
+                (Expr::Natural(x), Expr::Natural(y)) => Some(x == y),
+                (Expr::Integer(x), Expr::Integer(y)) => Some(x == y),
+                (Expr::Text(x), Expr::Text(y)) => Some(x == y),
+                _ => None,
+            };
+            if let Some(r) = lit_eq {
+                return Node::new(Expr::Bool(if negate { !r } else { r }), sloc);
+            }
+            // Symbolic rules: `x == x` -> True (`x != x` -> False), and
+            // comparison against a Bool literal projects the other side
+            if a.expr == b.expr {
+                return Node::new(Expr::Bool(!negate), sloc);
+            }
+            match (&a.expr, &b.expr) {
+                (Expr::Bool(true), _) if could_be_bool(&b) => {
+                    return if negate {
+                        Node::new(Expr::Not(Box::new(b)), sloc)
+                    } else {
+                        b
+                    };
+                }
+                (_, Expr::Bool(true)) if could_be_bool(&a) => {
+                    return if negate {
+                        Node::new(Expr::Not(Box::new(a)), sloc)
+                    } else {
+                        a
+                    };
+                }
+                (Expr::Bool(false), _) if could_be_bool(&b) => {
+                    return if negate {
+                        b
+                    } else {
+                        Node::new(Expr::Not(Box::new(b)), sloc)
+                    };
+                }
+                (_, Expr::Bool(false)) if could_be_bool(&a) => {
+                    return if negate {
+                        a
+                    } else {
+                        Node::new(Expr::Not(Box::new(a)), sloc)
+                    };
+                }
+                _ => {}
+            }
+            rebuild(a, b, &sloc)
+        }
+
+        // Binders: rebuild with normalized annotations. A body containing a
+        // `fix` application is left unnormalized (lazy recursive body):
+        // full normalization would unfold the fixpoint under the binder and
+        // diverge even for productive recursion; the body is normalized once
+        // the lambda is applied and the argument is substituted.
+        Expr::Lambda { binder, body } => {
+            let b = rebuild_binder(binder, normalize);
+            let body = if contains_fix_app(body) {
+                body.as_ref().clone()
+            } else {
+                normalize(body)
+            };
+            Node::new(
+                Expr::Lambda {
+                    binder: Rc::new(b),
+                    body: Rc::new(body),
+                },
+                sloc,
+            )
+        }
+        Expr::Forall { binder, body } => {
+            let b = rebuild_binder(binder, normalize);
+            let body = if contains_fix_app(body) {
+                body.as_ref().clone()
+            } else {
+                normalize(body)
+            };
+            Node::new(
+                Expr::Forall {
+                    binder: Rc::new(b),
+                    body: Box::new(body),
+                },
+                sloc,
+            )
+        }
+
+        // Everything else: normalize children, stay stuck
+        other => Node::new(map_children(other, &mut normalize), sloc),
+    }
+}
+
+/// Could this normalized node still be a Bool? (Guards the symbolic boolean
+/// rules so ill-typed terms like `1 && True` stay stuck and fail typecheck.)
+fn could_be_bool(n: &Node) -> bool {
+    !matches!(
+        &n.expr,
+        Expr::Natural(_) | Expr::Integer(_) | Expr::Double(_) | Expr::Text(_)
+    )
+}
+
+/// Could this normalized node still be a record?
+fn could_be_record(n: &Node) -> bool {
+    !matches!(
+        &n.expr,
+        Expr::Natural(_) | Expr::Integer(_) | Expr::Double(_) | Expr::Text(_) | Expr::Bool(_)
+    )
+}
+
+/// Normalize a binary natural operator: reduces when both sides normalize
+/// to natural literals, otherwise stays stuck with normalized operands.
+fn nat_binop(
+    a: &Node,
+    b: &Node,
+    sloc: SLoc,
+    op: fn(u64, u64) -> u64,
+    rebuild: fn(Box<Node>, Box<Node>) -> Expr,
+) -> Node {
+    let a = normalize(a);
+    let b = normalize(b);
+    match (&a.expr, &b.expr) {
+        (Expr::Natural(x), Expr::Natural(y)) => Node::new(Expr::Natural(op(*x, *y)), sloc),
+        _ => Node::new(rebuild(Box::new(a), Box::new(b)), sloc),
+    }
+}
+
+// ============================================================================
+// Record operations
+// ============================================================================
+
+/// Fields of a record literal (accepting both `Record` and `EmptyRecord`)
+fn record_fields(expr: &Expr) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    match expr {
+        Expr::Record(fields) => Some(fields.clone()),
+        Expr::EmptyRecord => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// Merge `right` fields into `left`: overlapping keys are combined with
+/// `overlap` (returning `None` makes the whole merge stuck), new keys are
+/// appended. Shared by record-literal and record-type combine/prefer.
+pub(crate) fn merge_fields(
+    mut left: Vec<(Rc<str>, Box<Node>)>,
+    right: Vec<(Rc<str>, Box<Node>)>,
+    overlap: &mut dyn FnMut(&Node, &Node) -> Option<Box<Node>>,
+) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    for (name, r_value) in right {
+        if let Some(entry) = left.iter_mut().find(|(k, _)| *k == name) {
+            entry.1 = overlap(entry.1.as_ref(), &r_value)?;
+        } else {
+            left.push((name, r_value));
+        }
+    }
+    Some(left)
+}
+
+/// Normalize a record's field list: sort by key and merge duplicate keys
+/// with a recursive combine (standard normal form).
+fn normalize_sorted_fields(
+    mut fields: Vec<(Rc<str>, Box<Node>)>,
+) -> Vec<(Rc<str>, Box<Node>)> {
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    // Fold each sorted entry into the accumulator; a non-record duplicate
+    // keeps a stuck `a ∧ b` combine as the field value. The overlap closure
+    // never returns `None`, so the merge always succeeds.
+    let mut out: Vec<(Rc<str>, Box<Node>)> = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        out = merge_fields(core::mem::take(&mut out), vec![(k, v)], &mut |l, r| {
+            Some(match combine_records(l, r) {
+                Some(m) => Box::new(Node::new(Expr::Record(m), r.sloc.clone())),
+                None => Box::new(normalize(&Node::new(
+                    Expr::Combine {
+                        left: Box::new(l.clone()),
+                        right: Box::new(r.clone()),
+                    },
+                    r.sloc.clone(),
+                ))),
+            })
+        })
+        .unwrap_or_default();
+    }
+    out
+}
+
+/// Push an interpolation part, merging it into a preceding text part
+fn push_part(out: &mut Vec<InterpolationPart>, part: InterpolationPart) {
+    if matches!(&part, InterpolationPart::Text(s) if s.is_empty()) {
+        return;
+    }
+    match (out.last_mut(), &part) {
+        (Some(InterpolationPart::Text(a)), InterpolationPart::Text(b)) => {
+            let mut merged = (*a).to_string();
+            merged.push_str(b);
+            *a = Rc::from(merged.as_str());
+        }
+        _ => out.push(part),
+    }
+}
+
+/// Recursive combine of two record TYPES (`∧`/`⩓` at type level): overlapping
+/// field types are combined recursively with `op`; the empty record type is
+/// the identity. Returns `None` when either side is not a record type.
+fn combine_type_fields(
+    l: &Node,
+    r: &Node,
+    op: fn(Box<Node>, Box<Node>) -> Expr,
+) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    let lf = match &l.expr {
+        Expr::RecordType(f) => f.clone(),
+        _ => return None,
+    };
+    let rf = match &r.expr {
+        Expr::RecordType(f) => f.clone(),
+        _ => return None,
+    };
+    if lf.is_empty() {
+        return Some(rf);
+    }
+    if rf.is_empty() {
+        return Some(lf);
+    }
+    merge_fields(lf, rf, &mut |lv, rv| {
+        Some(Box::new(normalize(&Node::new(
+            op(Box::new(lv.clone()), Box::new(rv.clone())),
+            lv.sloc.clone(),
+        ))))
+    })
+}
+
+/// Recursive combine of two record literals: overlapping fields must both be
+/// records (merged recursively), otherwise the combine is stuck. Combining
+/// with the empty record is the identity.
+fn combine_records(l: &Node, r: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    if record_fields(&l.expr).is_some_and(|f| f.is_empty()) {
+        return record_fields(&r.expr);
+    }
+    if record_fields(&r.expr).is_some_and(|f| f.is_empty()) {
+        return record_fields(&l.expr);
+    }
+    let l_fields = record_fields(&l.expr)?;
+    let r_fields = record_fields(&r.expr)?;
+    merge_fields(l_fields, r_fields, &mut |lv, rv| {
+        // Overlapping: both must be records, merged recursively
+        combine_records(lv, rv)
+            .map(|m| Box::new(Node::new(Expr::Record(m), rv.sloc.clone())))
+    })
+}
+
+/// `merge handlers union` on values: pick the handler for the union
+/// alternative and either return it directly (bare alternative / `None`) or
+/// apply it to the payload. `Optional` values behave as the union
+/// `< None | Some : a >`. Returns `None` when the merge stays stuck.
+fn merge_values(handlers: &Node, union: &Node) -> Option<Node> {
+    let hfields = record_fields(&handlers.expr)?;
+    let (name, payload): (Rc<str>, Option<&Node>) = match &union.expr {
+        Expr::UnionLiteral {
+            constructor,
+            value,
+            ..
+        } => (
+            constructor.clone(),
+            value.as_ref().map(|v| v.as_ref()),
+        ),
+        Expr::OptionalSome(v) => (Rc::from("Some"), Some(v)),
+        Expr::OptionalNone(_) => (Rc::from("None"), None),
+        _ => return None,
+    };
+    let (_, handler) = hfields.iter().find(|(k, _)| *k == name)?;
+    match payload {
+        Some(v) => match &handler.expr {
+            Expr::Lambda { binder, body } => Some(normalize(&subst(body, &binder.name, v))),
+            // Non-lambda handler: apply it syntactically (may stay stuck)
+            _ => Some(normalize(&Node::app(
+                handler.as_ref().clone(),
+                v.clone(),
+                v.sloc.clone(),
+            ))),
+        },
+        None => Some(handler.as_ref().clone()),
+    }
+}
+
+/// Right-biased shallow merge of two record literals (`//`)
+fn prefer_records(l: &Node, r: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    merge_fields(record_fields(&l.expr)?, record_fields(&r.expr)?, &mut |_, rv| {
+        Some(Box::new(rv.clone()))
+    })
+}
+
+/// Apply `record with path = value` to a record literal's field list
+/// (standard `with` rules): a single-component path replaces or adds the
+/// field; a longer path recurses into the existing field value, or creates
+/// intermediate records when the field is absent.
+fn with_insert(
+    fields: &mut Vec<(Rc<str>, Box<Node>)>,
+    path: &[crate::ast::PathComponent],
+    value: Node,
+    sloc: &SLoc,
+) {
+    use crate::ast::PathComponent;
+    let (first, rest) = match path.split_first() {
+        Some(pair) => pair,
+        None => return,
+    };
+    // Callers only route `Label`-headed paths here; `?` on a record is
+    // ill-typed and handled as a stuck `with` by the caller
+    let label = match first {
+        PathComponent::Label(l) => l.clone(),
+        PathComponent::DescendOptional => return,
+    };
+    match fields.iter_mut().find(|(k, _)| k.as_ref() == label.as_ref()) {
+        Some(entry) if rest.is_empty() => *entry.1 = value,
+        Some(entry) => {
+            let inner = Node::new(
+                Expr::FieldModification {
+                    record: entry.1.clone(),
+                    path: rest.to_vec(),
+                    value: Box::new(value),
+                },
+                sloc.clone(),
+            );
+            *entry.1 = normalize(&inner);
+        }
+        None => {
+            let inner = if rest.is_empty() {
+                value
+            } else {
+                let mut sub: Vec<(Rc<str>, Box<Node>)> = Vec::new();
+                with_insert(&mut sub, rest, value, sloc);
+                Node::new(Expr::Record(sub), sloc.clone())
+            };
+            fields.push((label, Box::new(inner)));
+        }
+    }
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+impl Var {
+    fn into_expr(self) -> Expr {
+        Expr::Var(self)
+    }
+}
+
+/// Rebuild a binder with a mapped declared type (and for lets, the shared
+/// value), producing a fresh `VarDef`.
+fn rebuild_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
+    remap_binder(binder, binder.name.clone(), binder.sloc.clone(), f)
+}
+
+/// Rebuild a binder under a new name/location with its declared type mapped
+/// by `f` (let values are shared as-is), producing a fresh `VarDef`.
+fn remap_binder<F: Fn(&Node) -> Node>(binder: &VarDef, name: Rc<str>, sloc: SLoc, f: F) -> VarDef {
+    VarDef {
+        name,
+        sloc,
+        declared_type: binder.declared_type.as_ref().map(|t| Rc::new(f(t))),
+        value: binder.value.clone(),
+        ty: core::cell::RefCell::new(None),
+    }
+}
+
+/// Map every direct child of an expression with `f`.
+pub(crate) fn map_children<F: FnMut(&Node) -> Node>(expr: &Expr, f: &mut F) -> Expr {
+    let n = &mut *f;
+    match expr {
+        Expr::Natural(_)
+        | Expr::Integer(_)
+        | Expr::Double(_)
+        | Expr::Bool(_)
+        | Expr::Text(_)
+        | Expr::Bytes(_)
+        | Expr::BytesType
+        | Expr::Var(_)
+        | Expr::Builtin(_)
+        | Expr::NaturalType
+        | Expr::IntegerType
+        | Expr::DoubleType
+        | Expr::BoolType
+        | Expr::TextType
+        | Expr::TypeType
+        | Expr::KindType
+        | Expr::SortType
+        | Expr::EmptyRecord
+        | Expr::Import(_) => expr.clone(),
+        Expr::App { func, arg } => Expr::App {
+            func: Box::new(n(func)),
+            arg: Box::new(n(arg)),
+        },
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => Expr::If {
+            condition: Box::new(n(condition)),
+            then_branch: Box::new(n(then_branch)),
+            else_branch: Box::new(n(else_branch)),
+        },
+        Expr::Annot {
+            expr,
+            type_annotation,
+        } => Expr::Annot {
+            expr: Box::new(n(expr)),
+            type_annotation: Box::new(n(type_annotation)),
+        },
+        Expr::Assert {
+            expr,
+            type_annotation,
+        } => Expr::Assert {
+            expr: Box::new(n(expr)),
+            type_annotation: Box::new(n(type_annotation)),
+        },
+        Expr::AssertEquiv { left, right } => Expr::AssertEquiv {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::Combine { left, right } => Expr::Combine {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::Merge {
+            handlers,
+            union,
+            annot,
+        } => Expr::Merge {
+            handlers: Box::new(n(handlers)),
+            union: Box::new(n(union)),
+            annot: annot.as_ref().map(|a| Box::new(n(a))),
+        },
+        Expr::ToMap { record, annot } => Expr::ToMap {
+            record: Box::new(n(record)),
+            annot: annot.as_ref().map(|a| Box::new(n(a))),
+        },
+        Expr::Record(fields) => Expr::Record(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), Box::new(n(v))))
+                .collect(),
+        ),
+        Expr::RecordType(fields) => Expr::RecordType(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), Box::new(n(v))))
+                .collect(),
+        ),
+        Expr::FieldAccess { record, field } => Expr::FieldAccess {
+            record: Box::new(n(record)),
+            field: field.clone(),
+        },
+        Expr::ProjectByLabels { record, fields } => Expr::ProjectByLabels {
+            record: Box::new(n(record)),
+            fields: fields.clone(),
+        },
+        Expr::ProjectByType { record, selector } => Expr::ProjectByType {
+            record: Box::new(n(record)),
+            selector: Box::new(n(selector)),
+        },
+        Expr::FieldModification {
+            record,
+            path,
+            value,
+        } => Expr::FieldModification {
+            record: Box::new(n(record)),
+            path: path.clone(),
+            value: Box::new(n(value)),
+        },
+        Expr::ListLiteral(elements) => {
+            Expr::ListLiteral(elements.iter().map(|e| Box::new(n(e))).collect())
+        }
+        Expr::EmptyList(t) => Expr::EmptyList(Box::new(n(t))),
+        Expr::ListType(t) => Expr::ListType(Box::new(n(t))),
+        Expr::ListAppend { list, element } => Expr::ListAppend {
+            list: Box::new(n(list)),
+            element: Box::new(n(element)),
+        },
+        Expr::OptionalSome(v) => Expr::OptionalSome(Box::new(n(v))),
+        Expr::OptionalNone(t) => Expr::OptionalNone(Box::new(n(t))),
+        Expr::OptionalType(t) => Expr::OptionalType(Box::new(n(t))),
+        Expr::UnionLiteral {
+            constructor,
+            value,
+            union_type,
+        } => Expr::UnionLiteral {
+            constructor: constructor.clone(),
+            value: value.as_ref().map(|v| Box::new(n(v))),
+            union_type: Box::new(n(union_type)),
+        },
+        Expr::UnionType(variants) => Expr::UnionType(
+            variants
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_ref().map(|v| Box::new(n(v)))))
+                .collect(),
+        ),
+        Expr::CombineTypes { left, right } => Expr::CombineTypes {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::TypeEquiv { left, right } => Expr::TypeEquiv {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::Prefer { left, right } => Expr::Prefer {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::TypeApp { tycon, arg } => Expr::TypeApp {
+            tycon: Box::new(n(tycon)),
+            arg: Box::new(n(arg)),
+        },
+        Expr::ImportAlt { left, right } => Expr::ImportAlt {
+            left: Box::new(n(left)),
+            right: Box::new(n(right)),
+        },
+        Expr::And(a, b) => Expr::And(Box::new(n(a)), Box::new(n(b))),
+        Expr::Or(a, b) => Expr::Or(Box::new(n(a)), Box::new(n(b))),
+        Expr::Not(a) => Expr::Not(Box::new(n(a))),
+        Expr::Equal(a, b) => Expr::Equal(Box::new(n(a)), Box::new(n(b))),
+        Expr::NotEqual(a, b) => Expr::NotEqual(Box::new(n(a)), Box::new(n(b))),
+        Expr::Less(a, b) => Expr::Less(Box::new(n(a)), Box::new(n(b))),
+        Expr::LessOrEqual(a, b) => Expr::LessOrEqual(Box::new(n(a)), Box::new(n(b))),
+        Expr::Greater(a, b) => Expr::Greater(Box::new(n(a)), Box::new(n(b))),
+        Expr::GreaterOrEqual(a, b) => Expr::GreaterOrEqual(Box::new(n(a)), Box::new(n(b))),
+        Expr::Add(a, b) => Expr::Add(Box::new(n(a)), Box::new(n(b))),
+        Expr::Subtract(a, b) => Expr::Subtract(Box::new(n(a)), Box::new(n(b))),
+        Expr::Multiply(a, b) => Expr::Multiply(Box::new(n(a)), Box::new(n(b))),
+        Expr::Divide(a, b) => Expr::Divide(Box::new(n(a)), Box::new(n(b))),
+        Expr::Modulo(a, b) => Expr::Modulo(Box::new(n(a)), Box::new(n(b))),
+        Expr::TextConcat(a, b) => Expr::TextConcat(Box::new(n(a)), Box::new(n(b))),
+        Expr::InterpolatedText(parts) => Expr::InterpolatedText(
+            parts
+                .iter()
+                .map(|p| match p {
+                    InterpolationPart::Text(t) => InterpolationPart::Text(t.clone()),
+                    InterpolationPart::Expr(e) => InterpolationPart::Expr(Rc::new(n(e))),
+                })
+                .collect(),
+        ),
+        // Binders are handled by callers that rebuild binders
+        Expr::Lambda { .. } | Expr::Forall { .. } | Expr::Let { .. } => {
+            unreachable!("binder expressions must be rebuilt by their callers")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Parser;
+
+    fn parse(s: &str) -> Node {
+        Parser::parse_source(s).expect("parse failed")
+    }
+
+    fn norm_str(s: &str) -> String {
+        format!("{}", normalize(&parse(s)))
+    }
+
+    #[test]
+    fn beta_reduction() {
+        assert_eq!(norm_str("(\\(x : Natural) -> x) 42"), "42");
+        assert_eq!(norm_str("(\\(x : Natural) -> x + 1) 41"), "42");
+    }
+
+    #[test]
+    fn let_inlining() {
+        assert_eq!(norm_str("let x = 42 in x"), "42");
+        assert_eq!(norm_str("let x = 1 in let y = 2 in x + y"), "3");
+    }
+
+    #[test]
+    fn shadowing_in_substitution() {
+        // Substituting a term with a free `x` under a binder `x` shifts it
+        let n = norm_str("(\\(x : Natural) -> \\(y : Natural) -> x) x");
+        // Result: \\(y : Natural) -> x (the free outer x, shifted to x@1 then decremented back)
+        // After beta: body = \\(y) -> x@1 -- no wait: substituting free `x` (V(x,0))
+        // into \\(y) -> x: y != x so value shifts: free x in value => shift by 1 under y.
+        // x@1 inside \\(y) refers past... there are no y binders between x and its target.
+        // V(x,1) after shift; then the outer x binder is consumed by beta, decrementing
+        // references beyond it: x@1 -> x@0 = the original free x. Normalize keeps it.
+        assert!(n.contains("x"));
+    }
+
+    #[test]
+    fn projection() {
+        assert_eq!(norm_str("{ a = 1, b = 2 }.a"), "1");
+        assert_eq!(norm_str("let r = { a = \"hi\" } in r.a"), "\"hi\"");
+    }
+
+    #[test]
+    fn if_normalization() {
+        assert_eq!(norm_str("if True then 1 else 2"), "1");
+        assert_eq!(norm_str("if False then 1 else 2"), "2");
+        assert_eq!(norm_str("if 1 == 1 then 3 else 4"), "3");
+    }
+
+    #[test]
+    fn with_expression() {
+        assert_eq!(norm_str("{ a = 1 } with a = 2"), "{ a = 2 }");
+    }
+
+    #[test]
+    fn combine_and_prefer() {
+        assert_eq!(norm_str("{ a = 1 } ∧ { b = 2 }"), "{ a = 1, b = 2 }");
+        // Recursive combine
+        assert_eq!(
+            norm_str("{ a = { x = 1 } } ∧ { a = { y = 2 } }"),
+            "{ a = { x = 1, y = 2 } }"
+        );
+        // Prefer: right wins, shallow
+        assert_eq!(
+            norm_str("{ a = 1, b = 2 } // { b = 3, c = 4 }"),
+            "{ a = 1, b = 3, c = 4 }"
+        );
+    }
+
+    #[test]
+    fn operators() {
+        assert_eq!(norm_str("1 + 2 * 3"), "7");
+        assert_eq!(norm_str("\"foo\" ++ \"bar\""), "\"foobar\"");
+        assert_eq!(norm_str("[1, 2] # [3]"), "[1, 2, 3]");
+        assert_eq!(norm_str("True && False"), "False");
+        assert_eq!(norm_str("!False"), "True");
+        assert_eq!(norm_str("5 - 3"), "2");
+        assert_eq!(norm_str("3 - 5"), "0"); // saturating
+        // boolean identities
+        assert_eq!(norm_str("\\x : Bool -> True && x"), "\\x : Bool -> x");
+        assert_eq!(norm_str("\\x : Bool -> False || x"), "\\x : Bool -> x");
+        assert_eq!(norm_str("\\x : Bool -> x && x"), "\\x : Bool -> x");
+        // empty text concat identity
+        assert_eq!(norm_str("\\x : Text -> \"\" ++ x"), "\\x : Text -> x");
+    }
+
+    #[test]
+    fn unions_and_merge() {
+        // `.Ctor` is field access on the union type; applying it builds the literal
+        assert_eq!(
+            norm_str("<A : Natural | B : Bool>.A 1"),
+            "<A : Natural | B : Bool>.A 1"
+        );
+        // bare alternative constructor is a value of the union type
+        assert_eq!(norm_str("<a | b : Natural>.a"), "<a | b : Natural>.a");
+        // merge reduces on literals
+        assert_eq!(
+            norm_str("merge { a = 1, b = \\n : Natural -> n } (<a | b : Natural>.b 2)"),
+            "2"
+        );
+        assert_eq!(norm_str("merge { a = True } <a>.a"), "True");
+        assert_eq!(
+            norm_str("merge { None = False, Some = \\b : Bool -> b } (Some True)"),
+            "True"
+        );
+        // merge with a non-lambda handler applies it syntactically
+        assert_eq!(
+            norm_str("\\f : Natural -> Natural -> \\x : Natural -> merge { a = f } (<a : Natural>.a x)"),
+            "\\f : Natural -> forall _ : Natural -> \\x : Natural -> f x"
+        );
+    }
+
+    #[test]
+    fn interpolation_and_higher_order_builtins() {
+        assert_eq!(
+            norm_str("let x = \"world\" in \"hello ${x}!\""),
+            "\"hello world!\""
+        );
+        // `"${x}"` is just `x` (single-chunk interpolation collapses)
+        assert_eq!(norm_str("\\x : Text -> \"${x}\""), "\\x : Text -> x");
+        // nested interpolation splices and collapses the same way
+        assert_eq!(
+            norm_str("\\x : Text -> \"${\"${x}\"}\""),
+            "\\x : Text -> x"
+        );
+        // Natural/fold and Natural/build
+        assert_eq!(
+            norm_str("Natural/fold 3 Natural (\\x : Natural -> x + 1) 0"),
+            "3"
+        );
+        assert_eq!(
+            norm_str("Natural/build (λ(n : Type) → λ(s : n → n) → λ(z : n) → s (s z))"),
+            "2"
+        );
+        // List/build
+        assert_eq!(
+            norm_str("List/build Natural (λ(l : Type) → λ(c : Natural → l → l) → λ(n : l) → c 1 (c 2 n))"),
+            "[1, 2]"
+        );
+        // Optional fold/build
+        assert_eq!(
+            norm_str("Optional/fold Natural (Some 1) Natural (\\x : Natural -> x) 0"),
+            "1"
+        );
+        assert_eq!(
+            norm_str("Optional/build Natural (λ(o : Type) → λ(s : Natural → o) → λ(n : o) → s 5)"),
+            "Some 5"
+        );
+        // toMap sorts by key; empty needs the annotation
+        assert_eq!(
+            norm_str("toMap { foo = 1, bar = 2 }"),
+            "[{ mapKey = \"bar\", mapValue = 2 }, { mapKey = \"foo\", mapValue = 1 }]"
+        );
+        assert_eq!(
+            norm_str("toMap {=} : List { mapKey : Text, mapValue : Natural }"),
+            "[] : List { mapKey : Text, mapValue : Natural }"
+        );
+        // `[] : List T` stays a list literal
+        assert_eq!(norm_str("[] : List Natural"), "[] : List Natural");
+        assert_eq!(norm_str("List/length Natural ([] : List Natural)"), "0");
+        // Natural/subtract x y = max(0, y - x)
+        assert_eq!(norm_str("Natural/subtract 3 10"), "7");
+        assert_eq!(norm_str("Natural/subtract 3 2"), "0");
+        assert_eq!(norm_str("\\x : Natural -> Natural/subtract 0 x"), "\\x : Natural -> x");
+    }
+
+    #[test]
+    fn free_name_resolution() {
+        assert_eq!(norm_str("Natural"), "Natural");
+        // `List Natural` reduces to the ListType value form
+        let n = normalize(&parse("List Natural"));
+        assert!(matches!(&n.expr, Expr::ListType(_)));
+    }
+
+    #[test]
+    fn alpha_equivalence() {
+        let a = parse("\\(x : Natural) -> x");
+        let b = parse("\\(y : Natural) -> y");
+        assert!(alpha_eq(&a, &b));
+
+        // Binding structure differs: u1's x is bound to the inner lambda,
+        // u2's x to the outer one — must NOT be alpha-equal
+        let u1 = parse("\\(x : Natural) -> \\(x : Natural) -> x");
+        let u2 = parse("\\(x : Natural) -> \\(y : Natural) -> x");
+        assert!(!alpha_eq(&u1, &u2));
+        let u3 = parse("\\(x : Natural) -> \\(y : Natural) -> y");
+        assert!(alpha_eq(&u1, &u3));
+
+        // Free vs bound
+        let f1 = parse("\\(x : Natural) -> y");
+        let f2 = parse("\\(x : Natural) -> z");
+        assert!(!alpha_eq(&f1, &f2));
+    }
+
+    #[test]
+    fn judgmental_equality() {
+        let a = parse("let T = Natural in 1 : T");
+        let b = parse("1 : Natural");
+        assert!(judgmental_eq(&a, &b));
+
+        assert!(!judgmental_eq(&parse("Natural"), &parse("Integer")));
+        // Types that normalize to the same thing
+        assert!(judgmental_eq(
+            &parse("(\\(a : Type) -> List a) Natural"),
+            &parse("List Natural")
+        ));
+    }
+
+    #[test]
+    fn substitution_edge_cases() {
+        // Shadowing: inner binder hides the substituted name
+        let n = norm_str("(\\(x : Natural) -> \\(x : Natural) -> x) 99");
+        assert_eq!(n, "\\x : Natural -> x");
+
+        // Substituted value used twice
+        assert_eq!(norm_str("(\\(x : Natural) -> x + x) 21"), "42");
+
+        // Free variable in the argument survives substitution under binders
+        let n = normalize(&parse("(\\(y : Natural) -> y) x"));
+        assert!(matches!(&n.expr, Expr::Var(_)));
+    }
+}

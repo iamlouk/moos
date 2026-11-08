@@ -1,0 +1,35 @@
+[package]
+name = "dhallrs"
+version = "0.1.0"
+edition = "2021"
+authors = ["Lou Knauer <lou.knauer98@gmail.com>"]
+description = "A Dhall language implementation in Rust"
+license = "BSD-3-Clause"
+readme = "README.md"
+
+[lib]
+name = "dhallrs"
+path = "lib.rs"
+
+[[bin]]
+name = "dhall"
+path = "cli.rs"
+# The CLI needs std (filesystem, clap); the library works without it.
+required-features = ["std"]
+
+[features]
+default = ["std"]
+# std enables the text output backends (serde_yaml/serde_json are std-only)
+# and filesystem-backed #include in the lexer.
+std = ["dep:serde_yaml", "dep:serde_json", "dep:clap", "serde/std"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["alloc"] }
+serde_yaml = { version = "0.9", optional = true }
+serde_json = { version = "1", optional = true }
+hashbrown = "0.15"
+clap = { version = "4.6.7", features = ["derive"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+walkdir = "2"

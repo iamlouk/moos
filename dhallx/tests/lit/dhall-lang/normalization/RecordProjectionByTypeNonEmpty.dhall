@@ -1,0 +1,3 @@
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/RecordProjectionByTypeNonEmptyA.dhall | FileCheck %s
+
+-- CHECK: {{[{] a = 10, b = Some 10 [}]}}
