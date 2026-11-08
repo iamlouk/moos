@@ -24,7 +24,10 @@ int console_init(const struct uart_ops *ops, uintptr_t base,
   return 0;
 }
 
-struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
+/* boot/registration context, pre-scheduler: single-threaded, no locks
+ * exist yet, so the waitq init below is legitimately unguarded */
+struct console *console_register(const struct uart_ops *ops, uintptr_t base)
+ MOOSK_NO_TSA {
   if (nconsoles >= NCONSOLES || !ops)
     return NULL;
   struct console *c = &consoles[nconsoles++];

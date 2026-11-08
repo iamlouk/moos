@@ -13,11 +13,14 @@
  * member to carry the size relationship, so enable it once the first
  * counted_by fields land.
  *
- * Lock annotations: SMP will introduce real locks; until then the
- * kernel serializes with hal_irq_disable()/sched_wait() conventions
- * that clang's -Wthread-safety cannot see. MOOSK_GUARDED_BY(x) is
- * provided so lock-protected fields can be annotated from day one
- * (clang: __attribute__((guarded_by(x))), checked by -Wthread-safety).
+ * Lock annotations (clang -Wthread-safety, enabled kernel-side in
+ * kernel/Makefile): MOOSK_LOCKABLE marks a lock type, MOOSK_ACQUIRE()/
+ * MOOSK_RELEASE() on member functions acquire/release `this` (empty
+ * argument list = this), MOOSK_SCOPED_LOCKABLE + pointer-taking ctor
+ * with MOOSK_ACQUIRE(p) and empty MOOSK_RELEASE() dtor mark an RAII
+ * guard, MOOSK_GUARDED_BY(x) marks a field guarded by capability x,
+ * MOOSK_REQUIRES(...) marks a function that must be called holding the
+ * capability. All no-ops on compilers without the attributes.
  */
 #ifndef MOOSK_ATTRS_H
 #define MOOSK_ATTRS_H
@@ -42,8 +45,22 @@
 #endif
 #if __has_attribute(guarded_by)
 #define MOOSK_GUARDED_BY(x) __attribute__((guarded_by(x)))
+#define MOOSK_LOCKABLE __attribute__((lockable))
+#define MOOSK_SCOPED_LOCKABLE __attribute__((scoped_lockable))
+#define MOOSK_ACQUIRE(...) __attribute__((acquire_capability(__VA_ARGS__)))
+#define MOOSK_RELEASE(...) __attribute__((release_capability(__VA_ARGS__)))
+#define MOOSK_REQUIRES(...) __attribute__((requires_capability(__VA_ARGS__)))
+#define MOOSK_ASSERT_CAP(...) __attribute__((assert_capability(__VA_ARGS__)))
+#define MOOSK_NO_TSA __attribute__((no_thread_safety_analysis))
 #else
 #define MOOSK_GUARDED_BY(x)
+#define MOOSK_LOCKABLE
+#define MOOSK_SCOPED_LOCKABLE
+#define MOOSK_ACQUIRE(...)
+#define MOOSK_RELEASE(...)
+#define MOOSK_REQUIRES(...)
+#define MOOSK_ASSERT_CAP(...)
+#define MOOSK_NO_TSA
 #endif
 #if __has_attribute(counted_by)
 /* enforceable with -fbounds-safety; homebrew clang 23.1.4 does not
@@ -59,6 +76,13 @@
 #define MOOSK_MALLOC
 #define MOOSK_TAKES(n)
 #define MOOSK_GUARDED_BY(x)
+#define MOOSK_LOCKABLE
+#define MOOSK_SCOPED_LOCKABLE
+#define MOOSK_ACQUIRE(...)
+#define MOOSK_RELEASE(...)
+#define MOOSK_REQUIRES(...)
+#define MOOSK_ASSERT_CAP(...)
+#define MOOSK_NO_TSA
 #endif
 
 #endif /* MOOSK_ATTRS_H */

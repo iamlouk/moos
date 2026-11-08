@@ -1,5 +1,6 @@
 #pragma once
 
+#include "moosk/attrs.hh"
 #include "moosk/string.hh" /* freestanding memcpy & friends (::memcpy) */
 
 typedef unsigned long uint64_t;
@@ -220,18 +221,19 @@ template <typename T1, typename T2, typename T3> struct tuple3 {
 
 /* Test-and-set spinlock. Does NOT touch interrupt state: callers must
  * run with irqs disabled (kernel lock discipline) or use irq save/restore
- * around guard<spinlock>. */
-struct spinlock {
-private:
+ * around guard<spinlock>. MOOSK_LOCKABLE + the empty MOOSK_ACQUIRE()/
+ * MOOSK_RELEASE() (= "this") on lock/unlock let clang -Wthread-safety
+ * track it. try_lock is deliberately unannotated: try_capability cannot
+ * take `this`. */
+struct MOOSK_LOCKABLE spinlock {
   volatile unsigned char held = 0;
 
-public:
-  void lock() noexcept {
+  void lock() noexcept MOOSK_ACQUIRE() {
     while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
       ;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   }
-  void unlock() noexcept {
+  void unlock() noexcept MOOSK_RELEASE() {
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_clear(&held, __ATOMIC_RELEASE);
   }
@@ -242,13 +244,15 @@ public:
   }
 };
 
-template <typename L> struct guard {
-private:
-  L &l;
+/* RAII lock guard: ctor acquires the pointed-to lock, dtor releases it
+ * (scoped_lockable + empty MOOSK_RELEASE() releases what the ctor
+ * acquired). Pointer, not reference: the analysis binds the ctor's
+ * MOOSK_ACQUIRE(lock) argument expression. */
+template <typename L> struct MOOSK_SCOPED_LOCKABLE guard {
+  L *l;
 
-public:
-  explicit guard(L &lock) noexcept : l(lock) { l.lock(); }
-  ~guard() { l.unlock(); }
+  explicit guard(L *lock) noexcept MOOSK_ACQUIRE(lock) : l(lock) { l->lock(); }
+  ~guard() MOOSK_RELEASE() { l->unlock(); }
   guard(const guard &) = delete;
   guard &operator=(const guard &) = delete;
 };

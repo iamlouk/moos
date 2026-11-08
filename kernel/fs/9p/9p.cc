@@ -81,9 +81,9 @@ extern const struct vfs_ops p9_ops;
 /* ---- client lock: one rpc in flight at a time (shared sleep_lock) ---- */
 static struct sleep_lock p9_lk("9p");
 
-static void p9_lock(void) { p9_lk.lock("p9_lock"); }
+static void p9_lock(void) MOOSK_ACQUIRE(p9_lk) { p9_lk.lock("p9_lock"); }
 
-static void p9_unlock(void) { p9_lk.unlock("p9_unlock"); }
+static void p9_unlock(void) MOOSK_RELEASE(p9_lk) { p9_lk.unlock("p9_unlock"); }
 
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;

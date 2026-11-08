@@ -51,8 +51,14 @@ Agents may tick off TODO items in this file.
   - [x] Strict compile flags.
   - [ ] Any other drive-by cleanups/deduplications/fixes.
 - [ ] Addressing of `FIXME`/`TODO` comments I left in the sources.
-- [ ] Use clang `-Wthread-safety`/`__attribute__((capability("mutex")))`/`__attribute__((acquire_capability()))`/`__attribute__((guarded_by(lock_instance)))`/...
+- [x] Use clang `-Wthread-safety`/`__attribute__((capability("mutex")))`/`__attribute__((acquire_capability()))`/`__attribute__((guarded_by(lock_instance)))`/...
       (with wrapper macros) everywhere (default enabled and enforced as error).
+      Kernel-wide done: MOOSK_* wrapper macros in lib/moosk/moosk/attrs.hh, -Wthread-safety
+      in kernel flags (enforced via -Werror); spinlock/sleep_lock/sched_lock annotated,
+      sched_guard is scoped_lockable, task/waitq/list fields guarded_by(sched_lock),
+      con_tx_lock/unlock + p9_lock/unlock + mm_lock/unlock propagate the capability;
+      boot/IRQ/tripwire paths marked MOOSK_NO_TSA (runtime tripwires stay the backstop).
+      - [ ] Enable for the userspace lib/builds too (annotations already shared).
 - [ ] Shell improvements
   - [x] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
   - [x] Show the CWD in the prompt.

@@ -23,7 +23,7 @@ LTO    ?= thin
 .DEFAULT_GOAL := all
 
 COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
-                 -DMOOSK_DEBUG=$(MOOSK_DEBUG) \
+                 -DMOOSK_DEBUG=$(MOOSK_DEBUG) -Wthread-safety \
                  -Iarch/$(ARCH) -I. -I$(BUILD) -I../lib/moosk -I../wasm
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld

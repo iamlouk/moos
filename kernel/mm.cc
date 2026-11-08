@@ -24,12 +24,12 @@ struct pg {
   struct pg *next;
 };
 
-static struct pg *freelist;
-static unsigned long npages_free;
 /* page allocator lock: its callers hold DIFFERENT locks (buddy_lock for
  * the arena refill, the BKL for syscall page tables), so they can race
  * each other — the freelist needs its own atomic lock */
 static moosk::spinlock page_lock;
+static struct pg *freelist MOOSK_GUARDED_BY(page_lock);
+static unsigned long npages_free MOOSK_GUARDED_BY(page_lock);
 
 /* ranges the allocator must not hand out (dtb blob, later reserved mem) */
 #define MM_MAX_RESERVED 4
@@ -59,7 +59,10 @@ static int is_reserved(uintptr_t p) {
   return 0;
 }
 
-void mm_page_init(uintptr_t ram_base, size_t ram_size) {
+/* boot-time free-list build, pre-scheduler: single-threaded, page_lock
+ * not needed yet */
+void mm_page_init(uintptr_t ram_base, size_t ram_size)
+ MOOSK_NO_TSA {
   uintptr_t start = ((uintptr_t)__stack_top + PAGE - 1) & ~(PAGE - 1);
   uintptr_t end = ram_base + ram_size;
   struct pg *tail = NULL; /* keep the list in ascending address order */
@@ -84,7 +87,7 @@ void *mm_page_alloc(void) { return mm_pages_alloc_contig(1); }
 void *mm_pages_alloc_contig(size_t n) {
   if (!n)
     return NULL;
-  moosk::guard<moosk::spinlock> g(page_lock);
+  moosk::guard<moosk::spinlock> g(&page_lock);
   struct pg **run_start = &freelist;
   struct pg *first = NULL;
   size_t run = 0;
@@ -108,14 +111,17 @@ void *mm_pages_alloc_contig(size_t n) {
 void mm_page_free(void *page) {
   if (!page)
     return;
-  moosk::guard<moosk::spinlock> g(page_lock);
+  moosk::guard<moosk::spinlock> g(&page_lock);
   struct pg *pg = (struct pg *)page;
   pg->next = freelist;
   freelist = pg;
   npages_free++;
 }
 
-unsigned long mm_free_pages(void) { return npages_free; }
+unsigned long mm_free_pages(void) {
+  moosk::guard<moosk::spinlock> g(&page_lock);
+  return npages_free;
+}
 
 /* malloc lock: tasks AND secondary cpus allocate concurrently (9p,
  * loader, syscalls). Pure atomic spinlock, NO sleeping: callers may
@@ -124,9 +130,9 @@ unsigned long mm_free_pages(void) { return npages_free; }
  * current is still NULL. Sections are short (buddy alloc/free). */
 static moosk::spinlock mm_lock_lk;
 
-static void mm_lock(void) { mm_lock_lk.lock(); }
+static void mm_lock(void) MOOSK_ACQUIRE(mm_lock_lk) { mm_lock_lk.lock(); }
 
-static void mm_unlock(void) { mm_lock_lk.unlock(); }
+static void mm_unlock(void) MOOSK_RELEASE(mm_lock_lk) { mm_lock_lk.unlock(); }
 
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
  * TODO: refill/chain arenas when the kernel grows; 4 MiB for now.
@@ -170,8 +176,9 @@ static int cmd_mem(struct console *con, int argc, const char *const *argv) {
               (unsigned long)a->base);
   else
     sh_printf(con, "moosk: arena none\n");
-  sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", npages_free,
-            npages_free * PAGE >> 20);
+  unsigned long free_pages = mm_free_pages();
+  sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", free_pages,
+            free_pages * PAGE >> 20);
   return 0;
 }
 SHELL_CMD("mem", "memory stats", cmd_mem);

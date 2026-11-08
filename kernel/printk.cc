@@ -29,15 +29,15 @@ void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap) {
   moosk_vprintf(out, oarg, fmt, ap);
 }
 
+/* The tx lock is taken CONDITIONALLY (never from IRQ context — an ISR
+ * cannot sleep; the nolock_depth tripwire in con_putc is the runtime
+ * backstop for that path), which -Wthread-safety cannot express, so
+ * this entry is excluded from the analysis. */
+void printk(const char *fmt, ...) MOOSK_NO_TSA;
 void printk(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   struct console *con = console_boot();
-  /* no tx lock from IRQ context (an ISR cannot sleep); a rare garbled
-   * kernel line beats a deadlocked panic path. A SYSCALL trap is a
-   * normal task context and CAN sleep, so it takes the lock — without
-   * it a user task's debug line interleaves with the shell's output on
-   * another hart (breaks the lit tests under -smp > 1). */
   bool lock = sched_started() && !trap_in_irq();
   if (lock)
     con_tx_lock(con);

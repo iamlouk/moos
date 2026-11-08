@@ -14,14 +14,20 @@ namespace moos {
 struct console; /* fwd: console.h includes us */
 struct task;
 
+/* The big scheduler lock (defined in sched.cc): guards the ready /
+ * sleepers / dead / all-tasks lists, the per-cpu current/idle pick and
+ * the waitq/scheduler-owned task fields below. Taken only with irqs
+ * disabled, never recursive. */
+extern moosk::spinlock sched_lock;
+
 /* Interactive console of the current task (its shell), for sh_printf. */
 struct console *sched_con(void);
 void sched_set_con(struct console *con);
 
 /* Block queue: tasks sleeping on an event (uart rx, virtio, ...).
- * Zero-initialized = empty. */
+ * Zero-initialized = empty. head is only touched under sched_lock. */
 struct waitq {
-  struct task *head;
+  struct task *head MOOSK_GUARDED_BY(sched_lock);
 };
 
 /* Sleeping lock (mutex): atomic flag + waitq, for resources whose
@@ -35,7 +41,7 @@ struct waitq {
  * sched_may_block) spin on the flag instead — it is only held for short
  * non-blocking sections there. The pre-scheduler boot context is
  * single-threaded and takes the flag directly (owner stays NULL). */
-struct sleep_lock {
+struct MOOSK_LOCKABLE sleep_lock {
   struct waitq wq;           /* blocked acquirers */
   bool busy = false;         /* held */
   struct task *owner = NULL; /* holder, recorded with the claim */
@@ -44,8 +50,8 @@ struct sleep_lock {
 
   sleep_lock(const char *n = "lock") : name(n) {}
 
-  void lock(const char *where);
-  void unlock(const char *where);
+  void lock(const char *where) MOOSK_ACQUIRE();
+  void unlock(const char *where) MOOSK_RELEASE();
 };
 
 enum tstate {
@@ -80,11 +86,11 @@ struct task {
   void *ctx;           /* per-task private data (syscall fs ctx) */
   char *init_cwd;      /* heap cwd inherited by spawned user tasks */
   uint8_t *stack;      /* heap block of STACK_SIZE */
-  enum tstate state;
+  enum tstate state MOOSK_GUARDED_BY(sched_lock);
   struct waitq exit_wq; /* parent blocked in sched_wait_task */
-  int exit_code;
+  int exit_code MOOSK_GUARDED_BY(sched_lock);
   bool hold;   /* reaper keeps the struct until it is waited on */
-  bool exited; /* ran task_die; exit_wq has been kicked */
+  bool exited MOOSK_GUARDED_BY(sched_lock); /* ran task_die; exit_wq kicked */
   bool bkl_held; /* big kernel lock (SMP stopgap): task runs kernel code */
   bool is_idle;  /* per-cpu idle: never on the shared ready list */
   /* saved == the context in ->sp is a complete, resumable snapshot. A
@@ -93,10 +99,10 @@ struct task {
    * by another cpu: ready-list membership + !saved = pickable-later. Set
    * false whenever a task becomes enqueueable, true by task_switch right
    * after it stores ->sp. */
-  bool saved;
-  struct waitq *wq;     /* set while T_WAIT */
-  struct task *next;    /* ready / wq / sleeper / dead list link */
-  struct task *allnext; /* all-tasks list link */
+  bool saved MOOSK_GUARDED_BY(sched_lock);
+  struct waitq *wq MOOSK_GUARDED_BY(sched_lock); /* set while T_WAIT */
+  struct task *next MOOSK_GUARDED_BY(sched_lock); /* ready/wq/dead links */
+  struct task *allnext MOOSK_GUARDED_BY(sched_lock); /* all-tasks list link */
   struct task_env env[TASK_ENV_MAX]; /* inherited key/value config */
   unsigned env_n;
 };

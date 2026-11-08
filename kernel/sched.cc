@@ -34,14 +34,14 @@ namespace moos {
 #define STACK_USABLE (STACK_SIZE - 16)
 #define TRAPFRAME_MAX 288 /* biggest arch trapframe + alignment */
 
-static struct task *tasks_all;      /* every live task, creation order */
-static struct task *tasks_all_tail; /* append end of tasks_all */
-static struct task *dead;  /* exited; memory freed by the next runner */
-static struct task *ready; /* runnable, shared by all cpus */
-static struct task *sleepers;
+static struct task *tasks_all MOOSK_GUARDED_BY(sched_lock);
+static struct task *tasks_all_tail MOOSK_GUARDED_BY(sched_lock);
+static struct task *dead MOOSK_GUARDED_BY(sched_lock);
+static struct task *ready MOOSK_GUARDED_BY(sched_lock);
+static struct task *sleepers MOOSK_GUARDED_BY(sched_lock);
 /* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
  * per-cpu current/idle pick. Taken only with irqs disabled. */
-static moosk::spinlock sched_lock;
+moosk::spinlock sched_lock;
 /* PER-CPU depth of open sched_lock sections (only the holder's own hart
  * must see it: another hart legitimately allocates while we hold the
  * lock) — the alloc guard panics if the buddy allocator is entered from
@@ -61,10 +61,10 @@ static unsigned sched_lock_depths[SMP_MAX_CPUS];
  *  - irqs disabled: every sched_lock section is a critical section
  *  - NOT recursive: the lock is not reentrant; nesting a section inside
  *    another one on the same hart deadlocks silently without this */
-struct sched_guard {
+struct MOOSK_SCOPED_LOCKABLE sched_guard {
   moosk::guard<moosk::spinlock> g;
   unsigned slot;
-  sched_guard() : g(sched_lock), slot(this_cpu()->id) {
+  sched_guard() MOOSK_ACQUIRE(&sched_lock) : g(&sched_lock), slot(this_cpu()->id) {
     /* tripwires (permanent; see the panic() note in printk.cc — these
      * CAN fire from inside the lock, so they must not deadlock):
      *  - per-cpu sanity: a corrupt this_cpu() means a trap ran with a
@@ -82,7 +82,7 @@ struct sched_guard {
             sched_lock_depths[slot]);
     sched_lock_depths[slot]++;
   }
-  ~sched_guard() { sched_lock_depths[slot]--; }
+  ~sched_guard() MOOSK_RELEASE() { sched_lock_depths[slot]--; }
 };
 /* BIG KERNEL LOCK (SMP stopgap): while more than one cpu is online,
  * only ONE hart executes kernel code at a time; the others must be in
@@ -93,10 +93,12 @@ struct sched_guard {
  * fine, and it is always the OUTERMOST lock (sched_lock/mm/p9 are only
  * ever taken inside it; ISRs never take it). No-op on single-cpu. */
 static moosk::spinlock bkl;
+static void bkl_acquire(void) MOOSK_NO_TSA;
 static void bkl_acquire(void) {
   if (smp_ncpus() > 1)
     bkl.lock();
 }
+static void bkl_release(void) MOOSK_NO_TSA;
 static void bkl_release(void) {
   if (smp_ncpus() > 1)
     bkl.unlock();
@@ -112,7 +114,7 @@ extern "C" void task_switch(void **old_sp, void *new_sp, uintptr_t new_root,
 
 static void task_trampoline(void);
 static void idle(struct task *t);
-static void wake_locked(struct waitq *w);
+static void wake_locked(struct waitq *w) MOOSK_REQUIRES(sched_lock);
 long sched_tick_ms = cfg::sched_tick_ms;
 static uint64_t ticks;
 static bool started;
@@ -178,7 +180,7 @@ static void switch_to(const char *where, per_cpu *pc, struct task *prev,
  * resumable snapshot (set by task_switch and for fresh tasks; cleared
  * when a context becomes live at pick or at block-commit). A task on
  * the ready list is only PICKED once its saved snapshot exists. */
-static void ready_push_tail(struct task *t) {
+static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
   t->next = NULL;
   if (!ready) {
     ready = t;
@@ -201,6 +203,7 @@ static void ready_push_tail(struct task *t) {
  * (reschedule sees prev == next and returns), so every per-task decision
  * — irq depth, idle checks, console tx ownership — silently acts on the
  * wrong task. */
+void sched_check_current(const char *where) MOOSK_NO_TSA;
 void sched_check_current(const char *where) {
   per_cpu *pc = this_cpu();
   if (!pc->current)
@@ -217,7 +220,7 @@ void sched_check_current(const char *where) {
           sw_log[pc->id].where ? sw_log[pc->id].where : "-");
 }
 
-static struct task *pick_next_locked(void) {
+static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   per_cpu *pc = this_cpu();
   /* TRIPWIRE (permanent): pc->current must be the task whose stack we
    * are actually running on. Once it goes stale the scheduler stops
@@ -278,7 +281,7 @@ static struct task *task_new(const char *name) {
 
 /* link a freshly allocated task into the all-tasks list.
  * Call with sched_lock held. */
-static void task_link_locked(struct task *t) {
+static void task_link_locked(struct task *t) MOOSK_REQUIRES(sched_lock) {
   t->allnext = NULL;
   if (tasks_all_tail)
     tasks_all_tail->allnext = t;
@@ -288,7 +291,8 @@ static void task_link_locked(struct task *t) {
 }
 
 /* make a fresh task runnable from its trampoline (sched_lock held) */
-static void task_start(struct task *t, moosk::fn<void(struct task *)> fn) {
+static void task_start(struct task *t, moosk::fn<void(struct task *)> fn)
+    MOOSK_REQUIRES(sched_lock) {
   t->fn = fn;
   t->state = T_READY;
   t->bkl_held = true; /* kernel task: takes the BKL when switched in */
@@ -300,7 +304,8 @@ static void task_start(struct task *t, moosk::fn<void(struct task *)> fn) {
 /* per-cpu idle task: runs when the shared ready queue is empty, so it
  * is NEVER on the ready list. t comes from task_new (allocated OUTSIDE
  * sched_lock, see task_new). sched_lock held. */
-static void idle_new(struct per_cpu *pc, struct task *t) {
+static void idle_new(struct per_cpu *pc, struct task *t)
+    MOOSK_REQUIRES(sched_lock) {
   if (!t)
     panic("sched: no memory for idle\n");
   task_link_locked(t);
@@ -409,7 +414,7 @@ static void reschedule(void) {
 
 /* dead tasks run on their own stacks, so they cannot free themselves:
  * they go on the graveyard list and another cpu's runner reaps them. */
-static void task_die(void) {
+static void task_die(int code) {
   per_cpu *pc = this_cpu();
   struct task *prev = pc->current;
   struct task *next;
@@ -417,6 +422,7 @@ static void task_die(void) {
     sched_guard g;
     prev->state = T_DEAD; /* never resumes */
     prev->exited = true;
+    prev->exit_code = code;
     wake_locked(&prev->exit_wq); /* unblock a waiting parent */
     prev->next = dead;
     dead = prev;
@@ -433,10 +439,8 @@ static void task_die(void) {
 /* current task ends (syscall exit / user fault kill); never resumes */
 void sched_task_exit(int code) __attribute__((noreturn));
 void sched_task_exit(int code) {
-  per_cpu *pc = this_cpu();
-  pc->current->exit_code = code;
   hal::hal_irq_disable();
-  task_die();
+  task_die(code);
   __builtin_unreachable();
 }
 
@@ -450,7 +454,7 @@ struct wait_exit {
 /* pred: runs under sched_lock — grabbing the exit code and releasing
  * the reaper hold must be atomic, otherwise another hart can reap (==
  * free) t between hold=false and the code read */
-static bool exited_pred(void *ctx) {
+static bool exited_pred(void *ctx) MOOSK_REQUIRES(sched_lock) {
   struct wait_exit *we = (struct wait_exit *)ctx;
   if (!we->t->exited)
     return false;
@@ -472,7 +476,7 @@ void task_trampoline(void) {
   hal::hal_irq_enable();
   this_cpu()->current->fn(this_cpu()->current);
   hal::hal_irq_disable();
-  task_die();
+  task_die(0);
   __builtin_unreachable();
 }
 
@@ -482,7 +486,8 @@ void task_trampoline(void) {
  * never happen under sched_lock (irq-inversion wedge, see task_new) —
  * the caller chains the unlinked tasks onto *freelist and frees them
  * after the lock, still with irqs off. */
-static void reap_dead_locked(struct task **freelist) {
+static void reap_dead_locked(struct task **freelist)
+    MOOSK_REQUIRES(sched_lock) {
   struct task **pp = &dead;
   while (*pp) {
     struct task *t = *pp;
@@ -511,6 +516,7 @@ static void reap_dead_locked(struct task **freelist) {
 }
 
 /* free reaped tasks; caller must NOT hold sched_lock (buddy lock) */
+static void free_tasks(struct task *freelist) MOOSK_NO_TSA;
 static void free_tasks(struct task *freelist) {
   while (freelist) {
     struct task *t = freelist;
@@ -802,7 +808,7 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
  * owner is already correct, so there is no window where the lock is held
  * but the owner is stale (the tripwires would false-fire on such a
  * window when the new owner is preempted before recording itself). */
-static bool sleep_lock_acquire(void *ctx) {
+static bool sleep_lock_acquire(void *ctx) MOOSK_REQUIRES(sched_lock) {
   struct sleep_lock *l = (struct sleep_lock *)ctx;
   if (__atomic_test_and_set(&l->busy, __ATOMIC_ACQUIRE))
     return false;
@@ -874,7 +880,7 @@ void sleep_lock::unlock(const char *where) {
 }
 
 /* sched_wake_all variant for callers already holding sched_lock */
-static void wake_locked(struct waitq *w) {
+static void wake_locked(struct waitq *w) MOOSK_REQUIRES(sched_lock) {
   struct task *t = w->head;
   w->head = NULL;
   while (t) {
@@ -929,6 +935,7 @@ void sched_yield(void) {
 }
 
 /* reschedule IPI: another cpu made a task runnable */
+void sched_ipi(void) MOOSK_NO_TSA;
 void sched_ipi(void) {
   per_cpu *pc = this_cpu();
   if (!started || !pc->current)
@@ -1066,6 +1073,7 @@ bool sched_in_trap(void) {
 bool sched_started(void) { return started; }
 
 /* which task's stack contains p? used by the stale-current tripwires */
+struct task *sched_stack_task(const void *p) MOOSK_NO_TSA;
 struct task *sched_stack_task(const void *p) {
   uintptr_t a = (uintptr_t)p;
   for (struct task *t = tasks_all; t; t = t->allnext)

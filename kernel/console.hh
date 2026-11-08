@@ -57,8 +57,8 @@ bool con_rx_pending(struct console *c); /* readable?, does NOT pop */
  * printk skips it in IRQ context only (an ISR cannot sleep); a syscall
  * trap CAN sleep and takes it, otherwise a user task's debug line
  * interleaves with the shell's output on another hart. */
-void con_tx_lock(struct console *c) MOOSK_NONNULL(1);
-void con_tx_unlock(struct console *c) MOOSK_NONNULL(1);
+void con_tx_lock(struct console *c) MOOSK_NONNULL(1) MOOSK_ACQUIRE(c->tx);
+void con_tx_unlock(struct console *c) MOOSK_NONNULL(1) MOOSK_RELEASE(c->tx);
 /* irq entry for channel c's device: drain + wake readers */
 void console_rx_isr_con(struct console *c);
 

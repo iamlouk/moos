@@ -147,7 +147,7 @@ static void track_del(void *p) {
 }
 
 void moosk_heap_stats(struct moosk_heap_stats *out) {
-  moosk::guard<moosk::spinlock> g(buddy_lock);
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
   out->outstanding_bytes = heap_out_bytes;
   out->outstanding_count = heap_out_count;
   out->total_allocs = heap_allocs;
@@ -161,7 +161,7 @@ unsigned moosk_heap_top(void **callers, size_t *bytes, unsigned *counts,
   static size_t bs[HEAP_TRACK_CAP];
   static unsigned ct[HEAP_TRACK_CAP];
   unsigned m = 0;
-  moosk::guard<moosk::spinlock> g(buddy_lock);
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
   for (unsigned j = 0; j < HEAP_TRACK_CAP; j++) {
     if (!heap_tab[j].ptr || heap_tab[j].ptr == HEAP_TOMBSTONE)
       continue;
@@ -206,7 +206,7 @@ unsigned moosk_heap_top(void **callers, size_t *bytes, unsigned *counts,
 static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
   (void)caller; /* only used by track_add under MOOSK_DEBUG */
   moosk_alloc_may_alloc_check();
-  moosk::guard<moosk::spinlock> g(buddy_lock);
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
   ensure_init();
   if (buddy.state != 1)
     return 0;
@@ -257,7 +257,7 @@ static void free_impl(void *p) {
   if (!p || buddy.state != 1)
     return;
   moosk_alloc_may_alloc_check();
-  moosk::guard<moosk::spinlock> g(buddy_lock);
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
 
 #if MOOSK_DEBUG
   track_del(p);
