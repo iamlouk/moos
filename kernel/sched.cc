@@ -721,25 +721,10 @@ static uint64_t tick_delta(void) {
   return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
 }
 
+/* scheduler entry for the boot cpu (main.cc) and secondary cpus
+ * (smp.cc); never returns. Same on every cpu: this_cpu() is the boot
+ * cpu's &cpus[0] on the boot hart (start.S parks it there). */
 void sched_run(void) {
-  per_cpu *pc = &cpus[0];
-  hal::timer_arm(tick_delta());
-  hal::timer_irq_enable();
-  hal::hal_irq_disable();
-  struct task *next;
-  {
-    sched_guard g;
-    next = pick_next_locked();
-  }
-  if (next->bkl_held)
-    bkl_acquire(); /* boot context never held it */
-  /* boot context retired: no saved flag to set */
-  switch_to("boot", pc, pc->current, next, nullptr);
-  __builtin_unreachable();
-}
-
-/* per-cpu scheduler entry for secondary cpus (smp.cc); never returns */
-void sched_run_cpu(void) {
   per_cpu *pc = this_cpu();
   hal::timer_arm(tick_delta());
   hal::timer_irq_enable();
@@ -750,8 +735,9 @@ void sched_run_cpu(void) {
     next = pick_next_locked();
   }
   if (next->bkl_held)
-    bkl_acquire();
-  switch_to("cpu", pc, pc->current, next, nullptr);
+    bkl_acquire(); /* boot/secondary context never held it */
+  /* boot/secondary context retired: no saved flag to set */
+  switch_to("boot", pc, pc->current, next, nullptr);
   __builtin_unreachable();
 }
 

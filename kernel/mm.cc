@@ -30,19 +30,24 @@ static unsigned long npages_free;
 static moosk::spinlock page_lock;
 
 /* ranges the allocator must not hand out (dtb blob, later reserved mem) */
+#define MM_MAX_RESERVED 4
 static struct {
   uintptr_t start, end;
-} reserved[4];
+} reserved[MM_MAX_RESERVED];
 static unsigned nreserved;
 
 static struct moosk_arena arena; /* lazily carved from the free pages */
 
 void mm_add_reserved(uintptr_t start, size_t len) {
-  if (nreserved < 4 && len) {
-    reserved[nreserved].start = start & ~(PAGE - 1);
-    reserved[nreserved].end = (start + len + PAGE - 1) & ~(PAGE - 1);
-    nreserved++;
-  }
+  /* TRIPWIRE (permanent): silently dropping a reservation would hand
+   * out memory that must stay reserved (e.g. the dtb blob) */
+  if (!len)
+    return;
+  if (nreserved >= MM_MAX_RESERVED)
+    panic("mm: reserved table full (%d ranges)\n", MM_MAX_RESERVED);
+  reserved[nreserved].start = start & ~(PAGE - 1);
+  reserved[nreserved].end = (start + len + PAGE - 1) & ~(PAGE - 1);
+  nreserved++;
 }
 
 static int is_reserved(uintptr_t p) {

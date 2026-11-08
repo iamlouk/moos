@@ -86,7 +86,6 @@ const char *task_env_get(struct task *t, const char *key);
 void sched_init(void);
 /* per-cpu entry for secondary cpus (smp.cc); never returns */
 void sched_secondary_init(void);
-void sched_run_cpu(void) __attribute__((noreturn));
 /* reschedule IPI handler (arch trap glue) */
 void sched_ipi(void);
 int task_create(const char *name, moosk::fn<void(struct task *)> fn);

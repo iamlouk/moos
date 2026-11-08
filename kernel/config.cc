@@ -50,20 +50,17 @@ int rt_set(const char *sec_dot_name, const char *value) {
 
   switch (e->type) {
   case C_INT: {
-    long v = 0, neg = 0;
+    /* u32_parse does the digit loop WITH overflow check (the old
+     * hand-rolled one wrapped silently on huge input) */
+    int neg = 0;
     if (*value == '-') {
       neg = 1;
       value++;
     }
-    if (!*value)
+    uint32_t mag;
+    if (u32_parse(value, &mag))
       return MOOSK_EINVAL;
-    for (; *value; value++) {
-      if (*value < '0' || *value > '9')
-        return MOOSK_EINVAL;
-      v = v * 10 + (*value - '0');
-    }
-    if (neg)
-      v = -v;
+    long v = neg ? -(long)mag : (long)mag;
     if (v < e->min || v > e->max)
       return MOOSK_ERANGE;
     *(long *)e->ptr = v;

@@ -77,7 +77,7 @@ void smp_secondary_main(unsigned cpu) {
                        * and any task it picked never runs again */
   sched_secondary_init(); /* per-cpu idle task */
   pr_info("moosk: cpu %u online\n", cpu);
-  sched_run_cpu(); /* never returns */
+  sched_run(); /* never returns */
   __builtin_unreachable();
 }
 
