@@ -313,33 +313,42 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
   return (int)r32(7); /* bytes written */
 }
 
-static int p9_mkdir(const char *path) {
-  /* split into parent dir + name; walk parent, Tmkdir */
+/* split path into parent ("" = root/cwd) + name at the last '/'.
+ * Shared by p9_mkdir and the p9_open create path. dir must be a
+ * VFS_PATH buffer; parent/name point into it. */
+static int split_parent(const char *path, char *dir, const char **parent,
+                        const char **name) {
   if (strlen(path) >= VFS_PATH)
     return MOOSK_ENAMETOOLONG;
-  char dir[VFS_PATH];
   memcpy(dir, path, strlen(path) + 1);
   char *slash = NULL;
   for (char *p = dir; *p; p++)
     if (*p == '/')
       slash = p;
-  const char *name;
+  if (!slash) { /* single component: parent is the root */
+    *parent = "";
+    *name = dir;
+    return 0;
+  }
+  if (!slash[1])
+    return MOOSK_EINVAL; /* trailing '/' */
+  *slash = 0;
+  *parent = dir;
+  *name = slash + 1;
+  return 0;
+}
+
+static int p9_mkdir(const char *path) {
+  /* split into parent dir + name; walk parent, Tmkdir */
+  char dir[VFS_PATH];
+  const char *parent, *name;
+  int rc = split_parent(path, dir, &parent, &name);
+  if (rc)
+    return rc;
   uint32_t dfid = fid_alloc();
   if (!dfid)
     return MOOSK_EMFILE;
-  int rc;
-  if (slash) {
-    name = slash + 1;
-    if (!*name) {
-      rc = MOOSK_EINVAL;
-      goto out;
-    }
-    *slash = 0;
-    rc = p9_walk(dir, dfid);
-  } else {
-    name = dir;
-    rc = p9_walk("", dfid);
-  }
+  rc = p9_walk(parent, dfid);
   if (rc)
     goto out;
 
@@ -428,30 +437,19 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
   if (flags & VFS_O_CREAT) {
     /* split parent/name, walk parent, create+open */
     char dir[VFS_PATH];
-    if (strlen(path) >= sizeof(dir)) {
+    const char *parent, *name;
+    rc = split_parent(path, dir, &parent, &name);
+    if (rc) {
       p9_unlock();
       fid_free(fid);
       mm_free(f);
-      return MOOSK_ENAMETOOLONG;
+      return rc;
     }
-    memcpy(dir, path, strlen(path) + 1);
-    char *slash = NULL;
-    for (char *p = dir; *p; p++)
-      if (*p == '/')
-        slash = p;
-    if (!slash || !slash[1]) {
-      p9_unlock();
-      fid_free(fid);
-      mm_free(f);
-      return MOOSK_EINVAL;
-    }
-    const char *name = slash + 1;
-    *slash = 0;
     uint32_t dfid = fid_alloc();
     if (!dfid) {
       rc = MOOSK_EMFILE;
     } else {
-      rc = p9_walk(dir, dfid);
+      rc = p9_walk(parent, dfid);
       if (!rc)
         rc = p9_lcreate(dfid, name);
       p9_clunk(dfid); /* attached by walk/lcreate: no server leak */

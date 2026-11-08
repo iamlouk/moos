@@ -3449,7 +3449,7 @@ static wasm_instance *instance_new_common(const wasm_module *m,
   in->t.sp_base = in->vstack;
   in->t.sp_end = in->vstack + lim->value_stack_bytes / sizeof(uint64_t);
   in->t.mem = in->mem;
-  in->t.mem_bytes = in->mem ? in->mem_pages * 65536u : 0;
+  in->t.mem_bytes = in->mem ? (uint64_t)in->mem_pages * 65536u : 0;
   in->t.frames = in->frames;
   in->t.fp = -1;
   in->t.fp_max = lim->call_depth;
@@ -3585,9 +3585,10 @@ void wasm_instance_free(wasm_instance *in) {
   if (!in)
     return;
   wasm_jit_free(in);
-  for (uint32_t i = 0; i < in->ncb; i++)
-    if (in->cbs[i].pool)
-      in->al->free(in->al->ctx, in->cbs[i].pool);
+  if (in->cbs) /* the OOM path in instance_new_common reaches free with cbs == NULL */
+    for (uint32_t i = 0; i < in->ncb; i++)
+      if (in->cbs[i].pool)
+        in->al->free(in->al->ctx, in->cbs[i].pool);
   in->al->free(in->al->ctx, in->cbs);
   in->al->free(in->al->ctx, in->hosts);
   if (in->tabs) {

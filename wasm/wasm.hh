@@ -520,7 +520,7 @@ void *wasm_mem_ptr(wasm_instance *in, uint32_t addr, uint32_t size);
 struct wctx {
   wasm_instance *inst;
   uint8_t *mem;       /* guest linear memory (updated on grow) */
-  uint32_t mem_bytes; /* current size in bytes */
+  uint64_t mem_bytes; /* current size in bytes (u64: 65536 pages = 4 GiB must not wrap) */
   uint64_t *sp_base, *sp_end, *sp, *fb; /* value/locals slot pool */
   struct wframe {
     const struct wslot *ret_pc;
