@@ -496,7 +496,9 @@ void task_do_exit(int code) {
   sched_task_exit(code);
 }
 
-/* loader constants (kernel/elf.c) */
+/* loader constants (kernel/elf.cc) */
 uintptr_t task_ustack_top(void) { return USTACK_TOP; }
 size_t task_ustack_pages(void) { return USTACK_PAGES; }
+uintptr_t task_uva_base(void) { return USER_VA_BASE; }
+uintptr_t task_uva_top(void) { return USER_VA_TOP; }
 } /* namespace moos */

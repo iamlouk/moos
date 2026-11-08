@@ -24,6 +24,10 @@ const char *task_cwd(void);
 /* user VA layout constants for the loader */
 uintptr_t task_ustack_top(void);
 size_t task_ustack_pages(void);
+/* the user VA window [task_uva_base, task_uva_top): everything a user
+ * pointer or an ELF segment may reference (kernel map is outside it) */
+uintptr_t task_uva_base(void);
+uintptr_t task_uva_top(void);
 
 } /* namespace moos */
 

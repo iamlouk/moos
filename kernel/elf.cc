@@ -45,11 +45,13 @@ struct elf64_phdr {
   uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
 };
 
+#define RD_CHUNK 1024 /* vfs backends cap reads; read in chunks of this */
+
 /* read exactly len bytes at file offset off (vfs backends cap reads) */
 static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
   uint8_t *p = (uint8_t *)buf;
   while (len) {
-    size_t chunk = len > 1024 ? 1024 : len;
+    size_t chunk = len > RD_CHUNK ? RD_CHUNK : len;
     long n = vfs_read(f, p, chunk, off);
     if (n < 0)
       return (int)n;
@@ -65,6 +67,8 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
 /* per-load page cache: segments may share a page (lld emits
  * overlapping PT_LOADs), so a VA mapped twice must reuse its page */
 #define LPAGES 128
+
+#define USTACK_PAS_MAX 8 /* pas[] capacity in elf_run */
 
 struct lpage {
   uintptr_t va;
@@ -101,9 +105,13 @@ static int map_page(void *as, struct lpage *cache, unsigned *ncache,
 /* kernel alias of a user-stack address (stack pages are ours) */
 static char *ustack_kptr(uintptr_t top, size_t npages, void **pas,
                          uintptr_t uva) {
-  if (!npages)
-    return NULL;
-  unsigned pg = (unsigned)((top - uva - 1) >> 12) % npages;
+  /* TRIPWIRE (permanent): uva must be inside the stack window. The
+   * % npages below would silently alias an out-of-range address onto a
+   * stack page, i.e. mask the bug instead of catching it. */
+  if (!npages || uva >= top || uva < top - npages * hal::page_size)
+    panic("elf: ustack uva %p outside stack [%p,%p)\n", (void *)uva,
+          (void *)(top - npages * hal::page_size), (void *)top);
+  unsigned pg = (unsigned)((top - uva - 1) >> hal::page_shift) % npages;
   return (char *)pas[pg] + (uva & hal::page_mask);
 }
 
@@ -138,6 +146,12 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
                         unsigned *ncache, const struct elf64_phdr *ph) {
   if (!ph->p_memsz)
     return 0;
+  /* the segment is untrusted input: it must sit inside the user VA
+   * window and not wrap. Overflow-safe form — p_memsz is compared
+   * against the remaining window, never added to p_vaddr. */
+  if (ph->p_vaddr < task_uva_base() ||
+      ph->p_memsz > task_uva_top() - ph->p_vaddr || ph->p_filesz > ph->p_memsz)
+    return MOOSK_ENOEXEC;
   /* file and vaddr offsets must match in-page (simple loader) */
   if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
@@ -189,16 +203,21 @@ static int map_stack(void *as, struct lpage *cache, unsigned *ncache,
  * so the array must stay adjacent to the argc slot; sp stays
  * 16-aligned — realignment is safe because arr is derived from the
  * FINAL sp, not from an intermediate cursor). */
+#define ARGV_MAX 32      /* strva[] capacity below */
+#define USTACK_RESERVE 0x400 /* stack headroom below the argv area */
+
 static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
                       const char *const *argv, uintptr_t *sp_out,
                       int *narg_out) {
+  if (argc > ARGV_MAX)
+    return MOOSK_E2BIG; /* no silent truncation */
   uintptr_t cursor = top;
-  uintptr_t strva[32];
-  int narg = argc > 32 ? 32 : argc;
+  uintptr_t strva[ARGV_MAX];
+  int narg = argc;
   for (int i = narg - 1; i >= 0; i--) {
     size_t len = strlen(argv[i]) + 1;
     cursor -= len;
-    if (top - cursor > npages * hal::page_size - 0x400)
+    if (top - cursor > npages * hal::page_size - USTACK_RESERVE)
       return MOOSK_E2BIG;
     strva[i] = cursor;
     ustack_copy(top, npages, pas, cursor, argv[i], len);
@@ -263,13 +282,18 @@ int elf_run(const char *path, int argc, const char *const *argv,
 
   uintptr_t top;
   size_t npages;
-  void *pas[8];
+  void *pas[USTACK_PAS_MAX];
   uintptr_t sp;
   int narg;
   struct task *t;
 
   top = task_ustack_top();
   npages = task_ustack_pages();
+  /* TRIPWIRE (permanent): pas[] must hold every stack page — the
+   * syscall layer's USTACK_PAGES and this array were once silently
+   * coupled */
+  if (npages > USTACK_PAS_MAX)
+    panic("elf: ustack %zu pages > pas[%d]\n", npages, USTACK_PAS_MAX);
   rc = map_stack(as, lpages, &nlp, top, npages, pas);
   if (rc)
     goto fail;

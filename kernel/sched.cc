@@ -570,6 +570,60 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   return t;
 }
 
+/* ---- introspection snapshot ----
+ * The task lists are mutated only under sched_lock, but a tick on
+ * ANOTHER hart reaps and FREES dead tasks concurrently (ISRs run
+ * BKL-free), so walking tasks_all while printing is a use-after-free.
+ * The shell commands and the stall dump therefore copy what they print
+ * into a bounded snapshot under sched_lock (names copied as strings,
+ * not pointers) and print the copy after releasing it. */
+#define SNAP_MAX 64
+#define SNAP_NAME 24
+struct task_snap {
+  char name[SNAP_NAME];
+  int state;
+  const void *wq;
+  int saved, bkl;
+};
+struct sched_snap {
+  struct task_snap tasks[SNAP_MAX];
+  unsigned ntasks;
+  char cur[SMP_MAX_CPUS][SNAP_NAME];   /* current task name per cpu */
+  char ready[SNAP_MAX][SNAP_NAME];     /* ready list names */
+  unsigned nready;
+  unsigned ncpus;
+};
+static void snap_name(char dst[SNAP_NAME], const char *src) {
+  size_t l = strlen(src);
+  if (l >= SNAP_NAME)
+    l = SNAP_NAME - 1;
+  memcpy(dst, src, l);
+  dst[l] = 0;
+}
+static void sched_snapshot(struct sched_snap *s) {
+  hal::hal_irq_disable();
+  {
+    sched_guard g;
+    s->ntasks = 0;
+    for (struct task *t = tasks_all; t && s->ntasks < SNAP_MAX;
+         t = t->allnext) {
+      struct task_snap *ts = &s->tasks[s->ntasks++];
+      snap_name(ts->name, t->name);
+      ts->state = (int)t->state;
+      ts->wq = t->wq;
+      ts->saved = t->saved;
+      ts->bkl = t->bkl_held;
+    }
+    s->ncpus = smp_ncpus();
+    for (unsigned i = 0; i < s->ncpus && i < SMP_MAX_CPUS; i++)
+      snap_name(s->cur[i], cpus[i].current ? cpus[i].current->name : "-");
+    s->nready = 0;
+    for (struct task *t = ready; t && s->nready < SNAP_MAX; t = t->next)
+      snap_name(s->ready[s->nready++], t->name);
+  }
+  hal::hal_irq_enable();
+}
+
 #if MOOSK_DEBUG
 /* Stall watchdog. A cpu whose current task stays the SAME non-idle
  * RUNNING task for STALL_TICKS in a row is not making progress: it is
@@ -592,10 +646,10 @@ static const char *state_name(enum tstate s);
 
 #if MOOSK_DEBUG
 /* full scheduler state, for the stall watchdog. Task context only (it
- * prints, and printing takes the console tx lock). The lists are read
- * without sched_lock: a stall means the other cpus are idle, so nothing
- * is mutating them. */
+ * prints, and printing takes the console tx lock). */
 static void sched_dump_state(void) {
+  struct sched_snap s;
+  sched_snapshot(&s);
   /* ONE print region: a dump emitted as many pr_err calls lets another
    * hart's line land between them, which is exactly the interleaving the
    * tx lock exists to prevent. Format into a buffer, print once. */
@@ -607,16 +661,15 @@ static void sched_dump_state(void) {
       n += (size_t)moosk_snprintf(buf + n, sizeof(buf) - n, __VA_ARGS__);      \
   } while (0)
   DUMP("sched-dump: ready:");
-  for (struct task *t = ready; t; t = t->next)
-    DUMP(" %s(%s)", t->name, t->saved ? "s" : "U");
+  for (unsigned i = 0; i < s.nready; i++)
+    DUMP(" %s", s.ready[i]);
   DUMP("\n");
-  for (unsigned i = 0; i < smp_ncpus(); i++)
-    DUMP("sched-dump: cpu %u: current %s\n", i,
-         cpus[i].current ? cpus[i].current->name : "-");
-  for (struct task *t = tasks_all; t; t = t->allnext)
-    DUMP("sched-dump: task %s: %s wq %p saved %d bkl %d\n", t->name,
-         state_name(t->state), (void *)t->wq, (int)t->saved,
-         (int)t->bkl_held);
+  for (unsigned i = 0; i < s.ncpus; i++)
+    DUMP("sched-dump: cpu %u: current %s\n", i, s.cur[i]);
+  for (unsigned i = 0; i < s.ntasks; i++)
+    DUMP("sched-dump: task %s: %s wq %p saved %d bkl %d\n", s.tasks[i].name,
+         state_name((enum tstate)s.tasks[i].state), s.tasks[i].wq,
+         s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
   buf[sizeof(buf) - 1] = 0;
   pr_err("%s", buf);
@@ -1022,9 +1075,12 @@ static const char *state_name(enum tstate s) {
 static int cmd_ps(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
-  /* lock-free by design: only ever prints, names are static strings */
-  for (struct task *t = tasks_all; t; t = t->allnext)
-    sh_printf(con, "ps: %s %s\n", t->name, state_name(t->state));
+  /* snapshot first: another hart's tick can free tasks while we print */
+  struct sched_snap s;
+  sched_snapshot(&s);
+  for (unsigned i = 0; i < s.ntasks; i++)
+    sh_printf(con, "ps: %s %s\n", s.tasks[i].name,
+              state_name((enum tstate)s.tasks[i].state));
   return 0;
 }
 SHELL_CMD("ps", "list tasks", cmd_ps);
@@ -1032,18 +1088,17 @@ SHELL_CMD("ps", "list tasks", cmd_ps);
 static int cmd_sched(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
-  for (unsigned i = 0; i < smp_ncpus(); i++) {
-    struct task *cur = cpus[i].current;
-    sh_printf(con, "sched: cpu %u: current %s idle %s\n", i,
-              cur ? cur->name : "-", cpus[i].idle ? cpus[i].idle->name : "-");
-  }
-  for (struct task *t = tasks_all; t; t = t->allnext)
-    sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n", t->name,
-              state_name(t->state), (void *)t->wq, (int)t->saved,
-              (int)t->bkl_held);
+  struct sched_snap s;
+  sched_snapshot(&s);
+  for (unsigned i = 0; i < s.ncpus; i++)
+    sh_printf(con, "sched: cpu %u: current %s\n", i, s.cur[i]);
+  for (unsigned i = 0; i < s.ntasks; i++)
+    sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n",
+              s.tasks[i].name, state_name((enum tstate)s.tasks[i].state),
+              s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
   sh_printf(con, "sched: ready:");
-  for (struct task *t = ready; t; t = t->next)
-    sh_printf(con, " %s", t->name);
+  for (unsigned i = 0; i < s.nready; i++)
+    sh_printf(con, " %s", s.ready[i]);
   sh_printf(con, "\n");
   return 0;
 }
