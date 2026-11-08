@@ -748,7 +748,7 @@ void sched_run(void) {
  * the idle task. An idle that blocked would be woken onto the SHARED
  * ready list and could then run on another cpu — two harts in one
  * task (this exact bug corrupted task stacks under -smp 4). Such
- * callers must spin on their flag instead (see con_tx_lock). */
+ * callers must spin on their flag instead (see sleep_lock). */
 bool sched_may_block(void) {
   struct task *cur = this_cpu()->current;
   return cur && cur != this_cpu()->idle;
@@ -803,6 +803,86 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
     }
     reschedule();
   }
+}
+
+/* ---- sleep_lock ---- */
+
+/* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
+ * under sched_lock with irqs off, so the claim and the sleep are one
+ * critical section and the holder's clear+wake cannot slip between. The
+ * owner is recorded in the SAME step as the claim: once busy is ours the
+ * owner is already correct, so there is no window where the lock is held
+ * but the owner is stale (the tripwires would false-fire on such a
+ * window when the new owner is preempted before recording itself). */
+static bool sleep_lock_acquire(void *ctx) {
+  struct sleep_lock *l = (struct sleep_lock *)ctx;
+  if (__atomic_test_and_set(&l->busy, __ATOMIC_ACQUIRE))
+    return false;
+  __atomic_store_n(&l->owner, sched_current(), __ATOMIC_RELEASE);
+  return true;
+}
+
+void sleep_lock::lock(const char *where) {
+  depth++;
+  /* the owner is recorded from sched_current(), so a stale current would
+   * record the WRONG owner and the tripwires would fire on an innocent
+   * user. Check at the door. */
+  sched_check_current(where);
+  struct task *cur = sched_current();
+  struct task *prev = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+  /* TRIPWIRE (permanent): re-acquiring a held lock from the task that
+   * already holds it self-deadlocks on the waitq. Panic loudly instead. */
+  if (prev && prev == cur)
+    panic("%s: recursive lock (task %s, cpu %u, at %s)\n", name, prev->name,
+          this_cpu()->id, where);
+  if (!started) {
+    /* boot ctx: single sequential user. owner stays NULL: the per-cpu
+     * current task does not exist yet. */
+    busy = true;
+    return;
+  }
+  if (!sched_may_block()) {
+    /* the idle task (and boot-in-sched context) must never block on a
+     * waitq: a woken idle lands on the SHARED ready list and may run on
+     * another cpu — two harts in one task. The flag is only held for
+     * short non-blocking sections, so spinning is bounded. Record the
+     * owner right after the claim; the window cannot false-fire the
+     * tripwires (busy is held, so no other task can pass them). */
+    while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))
+      ;
+    __atomic_store_n(&owner, cur, __ATOMIC_RELEASE);
+    return;
+  }
+  hal::hal_irq_disable();
+  sched_wait_until(&wq, sleep_lock_acquire, this); /* records owner */
+  hal::hal_irq_enable();
+}
+
+void sleep_lock::unlock(const char *where) {
+  struct task *cur = sched_current();
+  struct task *own = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+  /* TRIPWIRE (permanent): only the holder may release. A stray unlock
+   * clears the flag under the holder's feet, so a second user walks into
+   * the middle of its critical section. */
+  if (started && own != cur)
+    panic("%s: unlock by non-owner (owner %s@%p, current %s@%p, cpu %u, at "
+          "%s)\n",
+          name, own ? own->name : "none", (void *)own, cur ? cur->name : "none",
+          (void *)cur, this_cpu()->id, where);
+  depth--;
+  if (!started) {
+    owner = NULL;
+    busy = false;
+    return;
+  }
+  hal::hal_irq_disable();
+  /* owner-clear and busy-clear are one release step: a woken acquirer
+   * sees busy free only together with owner == NULL, then records itself
+   * in the pred — the owner is never stale while the lock is held. */
+  __atomic_store_n(&owner, NULL, __ATOMIC_RELEASE);
+  __atomic_clear(&busy, __ATOMIC_RELEASE);
+  sched_wake_all(&wq);
+  hal::hal_irq_enable();
 }
 
 /* sched_wake_all variant for callers already holding sched_lock */
@@ -998,12 +1078,26 @@ bool sched_in_trap(void) {
 bool sched_started(void) { return started; }
 
 /* which task's stack contains p? used by the stale-current tripwires */
-const char *sched_stack_owner(const void *p) {
+struct task *sched_stack_task(const void *p) {
   uintptr_t a = (uintptr_t)p;
   for (struct task *t = tasks_all; t; t = t->allnext)
     if (a >= (uintptr_t)t->stack && a < (uintptr_t)t->stack + STACK_SIZE)
-      return t->name;
-  return "?";
+      return t;
+  return NULL;
+}
+
+const char *sched_stack_owner(const void *p) {
+  struct task *t = sched_stack_task(p);
+  return t ? t->name : "?";
+}
+
+void sched_last_switch(unsigned cpu, const char **where, const char **prev,
+                       const char **next, unsigned *seq) {
+  struct sw_rec *r = &sw_log[cpu];
+  *where = r->where ? r->where : "-";
+  *prev = r->prev ? r->prev : "-";
+  *next = r->next ? r->next : "-";
+  *seq = r->seq;
 }
 struct task *sched_current(void) { return this_cpu()->current; }
 

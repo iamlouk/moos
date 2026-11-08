@@ -24,6 +24,28 @@ struct waitq {
   struct task *head;
 };
 
+/* Sleeping lock (mutex): atomic flag + waitq, for resources whose
+ * critical section SLEEPS (irq-off cannot make those atomic — see the
+ * console tx region). The holder is recorded atomically WITH the claim
+ * (the wait pred runs under sched_lock with irqs off), so there is
+ * never a window where the lock is held but the owner is stale.
+ * Permanent tripwires: recursive acquire and unlock-by-non-owner panic
+ * instead of deadlocking or clearing the flag under the holder's feet.
+ * Contexts that must never block on a waitq (idle, boot-in-sched: see
+ * sched_may_block) spin on the flag instead — it is only held for short
+ * non-blocking sections there. The pre-scheduler boot context is
+ * single-threaded and takes the flag directly (owner stays NULL). */
+struct sleep_lock {
+  struct waitq wq;           /* blocked acquirers */
+  bool busy = false;         /* held */
+  struct task *owner = NULL; /* holder, recorded with the claim */
+  unsigned depth = 0;        /* nested acquires (diagnostics) */
+  const char *name = "lock"; /* for tripwire messages */
+
+  void lock(const char *where);
+  void unlock(const char *where);
+};
+
 enum tstate {
   T_READY,
   T_RUNNING,
@@ -123,7 +145,7 @@ bool sched_in_trap(void);
 
 /* False in contexts that must never block on a waitq: no current task
  * (boot/secondary bring-up) or the per-cpu idle task. Callers spin on
- * their flag instead (e.g. con_tx_lock). */
+ * their flag instead (e.g. sleep_lock). */
 bool sched_may_block(void);
 
 /* Big kernel lock (SMP stopgap): while >1 cpu is online, only ONE hart
@@ -145,6 +167,14 @@ const char *sched_stack_owner(const void *p);
  * the wrong task, so this is the earliest possible catch. */
 void sched_check_current(const char *where);
 struct task *sched_current(void);
+/* The task whose stack contains p (the LIVE-stack owner), NULL if none.
+ * Ground truth for "whose code is executing", unlike sched_current(),
+ * which transiently mismatches during the pick->switch window (see
+ * pick_next_locked). */
+struct task *sched_stack_task(const void *p);
+/* Last context switch on cpu, for tripwire reports. */
+void sched_last_switch(unsigned cpu, const char **where, const char **prev,
+                       const char **next, unsigned *seq);
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */
 void sched_set_ctx(void *ctx);

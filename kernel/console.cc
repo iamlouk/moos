@@ -11,7 +11,6 @@ namespace moos {
 #define NCONSOLES 2
 
 static struct console consoles[NCONSOLES];
-static unsigned tx_lock_count; /* diagnostics for the tx-region tripwire */
 static unsigned nconsoles;
 
 int console_init(const struct uart_ops *ops, uintptr_t base,
@@ -32,9 +31,8 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
   c->ops = ops;
   c->base = base;
   c->rx_wq.head = NULL;
-  c->tx_wq.head = NULL;
-  c->tx_busy = false;
-  c->tx_owner = NULL;
+  c->tx = {};
+  c->tx.name = "console tx";
   return c;
 }
 
@@ -46,25 +44,33 @@ const char *console_name(void) {
 
 void con_putc(struct console *c, char ch) {
   /* TRIPWIRE (permanent): a byte emitted outside a tx region owned by
-   * the current task interleaves with another hart's line. IRQ context
-   * is exempt (an ISR cannot sleep, see printk) and so is the
-   * pre-scheduler boot context (tx_owner stays NULL there). */
-  /* read both sides ONCE: a tick can switch tasks between two reads of
-   * sched_current(), and a report that mixes two different tasks is
-   * useless */
+   * the EMITTING task interleaves with another hart's line. The emitter
+   * is identified by the LIVE STACK owner, not sched_current():
+   * pick_next_locked publishes pc->current BEFORE the context switch, so
+   * in that window sched_current() transiently names another task while
+   * the old stack is still executing — comparing against it false-fired
+   * here (the rv64 -smp 4 echo_c flake). The live stack is ground truth.
+   * IRQ context is exempt (an ISR cannot sleep, see printk) and so is
+   * the pre-scheduler boot context (tx.owner stays NULL there). */
   struct task *cur = sched_current();
-  struct task *owner = c->tx_owner;
+  struct task *emitter = sched_stack_task(&ch);
+  struct task *owner = __atomic_load_n(&c->tx.owner, __ATOMIC_ACQUIRE);
   if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
-      owner != cur)
-    panic("console: putc '%c' outside tx region (owner %s@%p, current %s@%p, "
-          "cpu %u, busy %d, depth %u, locks %u, caller %p, irq %d trap %d "
-          "inirq %d, stack %s, sp %p)\n",
+      owner != emitter) {
+    const char *sw_where, *sw_prev, *sw_next;
+    unsigned sw_seq;
+    sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
+    panic("console: putc '%c' outside tx region (owner %s@%p, emitter %s@%p, "
+          "current %s@%p, cpu %u, busy %d, depth %u, caller %p, irq %d trap %d "
+          "inirq %d, sp %p, lastsw %s->%s@%u#%u/%s)\n",
           ch, owner ? owner->name : "none", (void *)owner,
+          emitter ? emitter->name : "none", (void *)emitter,
           cur ? cur->name : "none", (void *)cur, this_cpu()->id,
-          (int)c->tx_busy, c->tx_depth, tx_lock_count,
-          __builtin_return_address(0), cur ? (int)cur->irq_depth : -1,
-          cur ? (int)cur->trap_depth : -1, (int)trap_in_irq(),
-          sched_stack_owner(&ch), (void *)&ch);
+          (int)c->tx.busy, c->tx.depth, __builtin_return_address(0),
+          cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
+          (int)trap_in_irq(), (void *)&ch, sw_prev, sw_next, this_cpu()->id,
+          sw_seq, sw_where);
+  }
   if (c->ops)
     c->ops->putc(c->base, ch);
 }
@@ -78,75 +84,12 @@ void con_puts(struct console *c, const char *s) {
  * so this is a sleeping lock, not irq-off. The tx path re-enables
  * irqs itself while waiting (con_getc shape). The CLAIM must be an
  * atomic test-and-set: multiple harts print concurrently (SMP) and a
- * plain flag read/write lets two printers interleave on the uart. */
-/* pred for con_tx_lock: try to take the console tx claim (side effect!)
- * — runs under sched_lock, so the claim and the sleep are one critical
- * section and the holder's clear+wake cannot slip between. */
-static bool tx_acquire(void *ctx) {
-  struct console *c = (struct console *)ctx;
-  return !__atomic_test_and_set(&c->tx_busy, __ATOMIC_ACQUIRE);
-}
+ * plain flag read/write lets two printers interleave on the uart.
+ * The lock itself — claim + owner recording + tripwires — is the shared
+ * sleep_lock (sched.hh). */
+void con_tx_lock(struct console *c) { c->tx.lock("con_tx_lock"); }
 
-void con_tx_lock(struct console *c) {
-  tx_lock_count++;
-  c->tx_depth++;
-  /* the tx owner is recorded from sched_current(), so a stale current
-   * would record the WRONG owner and the putc tripwire would fire on an
-   * innocent printer. Check at the door. */
-  sched_check_current("con_tx_lock");
-  /* TRIPWIRE (permanent): re-acquiring the tx region from the task that
-   * already holds it is a self-deadlock (the waitq can never be woken).
-   * The usual cause is a printk from a fault handler that fired inside
-   * a print region. Panic loudly instead of wedging. */
-  if (c->tx_owner && c->tx_owner == sched_current())
-    panic("console: recursive tx lock (task %s)\n", c->tx_owner->name);
-  if (!sched_started()) { /* boot ctx: single sequential printer.
-                           * tx_owner stays NULL: this_cpu() is not
-                           * valid yet (tpidr_el1 is set in start.S
-                           * before the first printk, but the per-cpu
-                           * current task does not exist). */
-    c->tx_busy = true;
-    return;
-  }
-  /* The idle task (and the pre-scheduler boot context) must never block
-   * on a waitq: a woken idle lands on the SHARED ready list and may run
-   * on another cpu — two harts in one task. tx_busy is only held for
-   * the short non-blocking emit, so spinning is bounded. */
-  if (!sched_may_block()) {
-    while (__atomic_test_and_set(&c->tx_busy, __ATOMIC_ACQUIRE))
-      ;
-    c->tx_owner = sched_current();
-    return;
-  }
-  hal::hal_irq_disable();
-  sched_wait_until(&c->tx_wq, tx_acquire, c);
-  hal::hal_irq_enable();
-  c->tx_owner = sched_current();
-}
-
-void con_tx_unlock(struct console *c) {
-  /* TRIPWIRE (permanent): only the holder may release the tx region. A
-   * stray unlock clears tx_busy under the holder's feet, so a second
-   * printer walks into the middle of its line. */
-  struct task *cur = sched_current();
-  struct task *owner = c->tx_owner;
-  if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
-      owner != cur)
-    panic("console: tx unlock by non-owner (owner %s@%p, current %s@%p, "
-          "cpu %u)\n",
-          owner ? owner->name : "none", (void *)owner,
-          cur ? cur->name : "none", (void *)cur, this_cpu()->id);
-  c->tx_owner = NULL;
-  c->tx_depth--;
-  if (!sched_started()) {
-    c->tx_busy = false;
-    return;
-  }
-  hal::hal_irq_disable();
-  __atomic_clear(&c->tx_busy, __ATOMIC_RELEASE);
-  sched_wake_all(&c->tx_wq);
-  hal::hal_irq_enable();
-}
+void con_tx_unlock(struct console *c) { c->tx.unlock("con_tx_unlock"); }
 
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
 
