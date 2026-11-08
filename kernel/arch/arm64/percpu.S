@@ -22,6 +22,9 @@ this_cpu:
 smp_secondary_entry:
     msr     daifset, #0xf          /* mask irqs */
     msr     spsel, #1              /* kernel stack = SP_EL1 */
+    mov     x3, #(3 << 20)         /* FP/SIMD on before any C code (see _entry) */
+    msr     cpacr_el1, x3
+    isb
     ldr     x1, =smp_boot_stacks
     add     x2, x0, #1
     lsl     x2, x2, #13            /* (index + 1) * 8192 = this stack top */

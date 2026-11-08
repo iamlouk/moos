@@ -32,7 +32,8 @@ namespace moos {
 #define STACK_SIZE (STACK_K * 1024)
 /* buddy header (16 B) stays below the block: usable = STACK_SIZE - 16 */
 #define STACK_USABLE (STACK_SIZE - 16)
-#define TRAPFRAME_MAX 288 /* biggest arch trapframe + alignment */
+/* TRAPFRAME_SIZE comes from arch/$(ARCH)/trapframe.hh (static_assert'ed
+ * against sizeof(struct trapframe) there) */
 
 static struct task *tasks_all MOOSK_GUARDED_BY(sched_lock);
 static struct task *tasks_all_tail MOOSK_GUARDED_BY(sched_lock);
@@ -563,7 +564,7 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
     t->con = sched_con(); /* inherit the spawning shell's console */
     task_env_inherit(t); /* inherit the spawning task's env config */
     t->fn = user_trampoline;
-    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_MAX;
+    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
     hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,
                       (unsigned long)argv);
     t->state = T_READY;

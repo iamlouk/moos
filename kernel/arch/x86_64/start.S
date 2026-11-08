@@ -48,10 +48,16 @@ stub_start:
     xor   %eax, %eax
     rep   stosl
 
-    /* PAE + PGE, boot tables, EFER.LME, paging on */
+    /* PAE + PGE, boot tables, EFER.LME, paging on.
+     * CR4 also gets OSFXSR (0x200) | OSXMMEXCPT (0x400): without them every
+     * SSE/FP insn (incl. the fxsave/fxrstor in task_switch/trap_entry)
+     * #UDs. CR0.TS is cleared below so FP is not trapped. */
     mov   %cr4, %eax
-    orl   $0xA0, %eax          /* PAE (0x20) | PGE (0x80) */
+    orl   $0x2A0, %eax         /* PAE | PGE | OSFXSR (fxsave/fxrstor need it) */
     mov   %eax, %cr4
+    mov   %cr0, %eax
+    andl  $~8, %eax           /* clear TS (task switched): FP usable now */
+    mov   %eax, %cr0
     mov   $boot_pml4, %eax
     mov   %eax, %cr3
     mov   $0xC0000080, %ecx    /* EFER */

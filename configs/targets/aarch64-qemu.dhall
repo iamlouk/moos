@@ -9,7 +9,7 @@ let base
 in        base
       //  { arch = "arm64"
           , archflags =
-              "--target=aarch64-unknown-elf -march=armv8-a -mgeneral-regs-only -mstrict-align"
+              "--target=aarch64-unknown-elf -march=armv8-a+fp -mstrict-align"
           , ldarchflags = "-m aarch64elf"
           , qemu =
             { binary = "qemu-system-aarch64"

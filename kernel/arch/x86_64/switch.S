@@ -7,8 +7,9 @@
  * interrupts/syscalls from user land land on the CURRENT task's kernel
  * stack. CR3 with global kernel leaves only flushes the per-task user
  * translations (CR4.PGE is on since boot).
- * Frame layout (also task_sp_init): [0]=ra, [8..48]=callee-saved, 56
- * bytes. */
+ * Frame layout (also task_sp_init): [0..512)=XMM state (fxsave area,
+ * * 16-byte aligned), [512..560)=callee-saved, [560]=ra, 568 bytes total.
+ * AVX (YMM) state is NOT saved yet — no AVX users in kernel/user today. */
     .text
     .balign 16
     .globl task_switch
@@ -19,6 +20,14 @@ task_switch:
     push  %r13
     push  %r14
     push  %r15
+    /* rsp is now 8 mod 16; sub 520 -> 16-aligned fxsave area below the
+     * gprs: [rsp..rsp+512) = XMM, [rsp+512..560) = gprs, [rsp+560] = ra */
+    sub   $520, %rsp
+    /* fxsave needs a 16-aligned address; the boot path has a latent 8B
+     * stack misalignment, so align explicitly instead of assuming rsp */
+    mov   %rsp, %rax
+    and   $-16, %rax
+    fxsave (%rax)
     mov   %rsp, (%rdi)     /* save the outgoing context */
     test  %r8, %r8         /* boot-context callers pass no saved flag */
     jz    1f
@@ -28,6 +37,10 @@ task_switch:
     mov   8(%rcx), %rax    /* per_cpu->kstack_top */
     mov   %rax, tss+4(%rip) /* TSS.RSP0 = incoming task's kstack top */
     mov   %rsi, %rsp
+    mov   %rsp, %rax
+    and   $-16, %rax
+    fxrstor (%rax)
+    add   $520, %rsp
     pop   %r15
     pop   %r14
     pop   %r13
@@ -37,19 +50,86 @@ task_switch:
     ret
 
 /* task_sp_init(stack_top, entry) -> fresh-task sp. Frame must match
- * task_switch: [0]=ra, [8..48]=callee-saved. */
+ * task_switch: [0..512)=XMM (zeroed), [512..560)=callee-saved,
+ * [560]=ra. */
     .balign 16
     .globl task_sp_init
 task_sp_init:
-    lea   -56(%rdi), %rax
+    lea   -568(%rdi), %rax
     and   $-16, %rax
-    /* frame low -> high: r15 r14 r13 r12 rbx rbp ra (push order in
-     * task_switch: the call pushes ra, then rbp..r15) */
+    /* frame low -> high: xmm[512], r15 r14 r13 r12 rbx rbp (at +512),
+     * ra (at +560; push order in task_switch: call pushes ra, then
+     * rbp..r15, then the fxsave area lands below) */
     movq  $0, 0(%rax)
     movq  $0, 8(%rax)
     movq  $0, 16(%rax)
     movq  $0, 24(%rax)
     movq  $0, 32(%rax)
     movq  $0, 40(%rax)
-    mov   %rsi, 48(%rax)    /* ra = entry */
+    movq  $0, 48(%rax)
+    movq  $0, 56(%rax)
+    movq  $0, 64(%rax)
+    movq  $0, 72(%rax)
+    movq  $0, 80(%rax)
+    movq  $0, 88(%rax)
+    movq  $0, 96(%rax)
+    movq  $0, 104(%rax)
+    movq  $0, 112(%rax)
+    movq  $0, 120(%rax)
+    movq  $0, 128(%rax)
+    movq  $0, 136(%rax)
+    movq  $0, 144(%rax)
+    movq  $0, 152(%rax)
+    movq  $0, 160(%rax)
+    movq  $0, 168(%rax)
+    movq  $0, 176(%rax)
+    movq  $0, 184(%rax)
+    movq  $0, 192(%rax)
+    movq  $0, 200(%rax)
+    movq  $0, 208(%rax)
+    movq  $0, 216(%rax)
+    movq  $0, 224(%rax)
+    movq  $0, 232(%rax)
+    movq  $0, 240(%rax)
+    movq  $0, 248(%rax)
+    movq  $0, 256(%rax)
+    movq  $0, 264(%rax)
+    movq  $0, 272(%rax)
+    movq  $0, 280(%rax)
+    movq  $0, 288(%rax)
+    movq  $0, 296(%rax)
+    movq  $0, 304(%rax)
+    movq  $0, 312(%rax)
+    movq  $0, 320(%rax)
+    movq  $0, 328(%rax)
+    movq  $0, 336(%rax)
+    movq  $0, 344(%rax)
+    movq  $0, 352(%rax)
+    movq  $0, 360(%rax)
+    movq  $0, 368(%rax)
+    movq  $0, 376(%rax)
+    movq  $0, 384(%rax)
+    movq  $0, 392(%rax)
+    movq  $0, 400(%rax)
+    movq  $0, 408(%rax)
+    movq  $0, 416(%rax)
+    movq  $0, 424(%rax)
+    movq  $0, 432(%rax)
+    movq  $0, 440(%rax)
+    movq  $0, 448(%rax)
+    movq  $0, 456(%rax)
+    movq  $0, 464(%rax)
+    movq  $0, 472(%rax)
+    movq  $0, 480(%rax)
+    movq  $0, 488(%rax)
+    movq  $0, 496(%rax)
+    movq  $0, 504(%rax)
+    movq  $0, 512(%rax)
+    movq  $0, 520(%rax)
+    movq  $0, 528(%rax)
+    movq  $0, 536(%rax)
+    movq  $0, 544(%rax)
+    movq  $0, 552(%rax)
+    movq  $0, 560(%rax)
+    mov   %rsi, 568(%rax)   /* ra = entry (sp+568 = stack_top-8 slot) */
     ret

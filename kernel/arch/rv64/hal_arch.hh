@@ -25,6 +25,9 @@ namespace hal {
 #define SSTATUS_SPIE (1UL << 5)
 #define SSTATUS_SPP (1UL << 8)
 #define SSTATUS_SUM (1UL << 18)
+#define SSTATUS_FS_OFF (0UL << 13)
+#define SSTATUS_FS_INITIAL (1UL << 13) /* FS field [14:13]: 01 = Initial */
+#define SSTATUS_FS_MASK (3UL << 13)
 #define SIE_SSIE (1UL << 1)
 #define SIE_STIE (1UL << 5)
 #define SIE_SEIE (1UL << 9)

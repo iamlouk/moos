@@ -398,8 +398,9 @@ void init(void) {
   hal_sysreg_write(vbar_el1, trap_vectors);
   hal_fence_i();
 
-  /* kernel code is -mgeneral-regs-only, but the AArch64 PCS makes
-     variadic functions (printk) spill q0-q7 — allow fp/simd access */
+  /* FP/SIMD enabled kernel-wide (CPACR_EL1.FPEN = 0b11): the kernel is
+     now built with -march=armv8-a+fp and task_switch/trap_entry save and
+     restore q0-q31+fpcr/fpsr (see trapframe.hh). */
   hal_sysreg_write(cpacr_el1, 3u << 20);
   hal_fence_i();
 

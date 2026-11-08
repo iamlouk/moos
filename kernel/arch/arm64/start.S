@@ -13,6 +13,12 @@ _entry:
     mov     x28, x0                /* dtb */
     msr     daifset, #0xf          /* mask irqs */
     msr     spsel, #1              /* kernel stack = SP_EL1 */
+    /* FP/SIMD on before ANY C code: the kernel is built -march=armv8-a+fp
+     * and task_switch/trap_entry save/restore q0-q31. hal::init() sets
+     * this too, but C code runs before it. */
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    isb
     ldr     x27, =__stack_top
     mov     sp, x27
 

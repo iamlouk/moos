@@ -98,10 +98,22 @@ trap_all:
     lea   200(%rsp), %rax
     mov   %rax, 144(%rsp)
 3:
+    /* XMM/SSE state: the C struct is { xmm[512]; gprs[15]; ... } = 688B,
+     * so the frame grows by exactly 512 below the gprs (rsp+512 = gprs).
+     * fxsave needs a 16-aligned address; align via rax (the slack lands
+     * below the frame, unused). AVX (YMM) not saved. */
+    sub   $512, %rsp
+    mov   %rsp, %rax
+    and   $-16, %rax
+    fxsave (%rax)
     mov   %rsp, %rdi
     call  trap_dispatch
     /* epilogue: mirror of the pushes; rax (syscall return value)
      * comes back from the gprs slot, untouched */
+    mov   %rsp, %rax
+    and   $-16, %rax
+    fxrstor (%rax)
+    add   $512, %rsp
     pop   %rax
     pop   %rbx
     pop   %rcx
@@ -124,33 +136,34 @@ trap_all:
 trap_all_end:
 
 /* First entry to U-mode: rdi = trapframe built by the loader (placed at
- * task kernel stack top - 288, the sched TRAPFRAME_MAX). Build the iretq
- * frame at the stack top and return into user. */
+ * task kernel stack top - TRAPFRAME_SIZE (688, x86_64 trapframe.hh)).
+ * Build the iretq frame at the stack top and return into user. */
     .balign 16
     .globl user_ret
 user_ret:
     mov   %rdi, %rax
-    lea   288(%rax), %rsp   /* task kernel stack top */
-    pushq 152(%rax)         /* ss */
-    pushq 144(%rax)         /* rsp */
-    pushq 136(%rax)         /* rflags */
-    pushq 128(%rax)         /* cs */
-    pushq 120(%rax)         /* rip */
-    mov   112(%rax), %r15
-    mov   104(%rax), %r14
-    mov   96(%rax), %r13
-    mov   88(%rax), %r12
-    mov   80(%rax), %r11
-    mov   72(%rax), %r10
-    mov   64(%rax), %r9
-    mov   56(%rax), %r8
-    mov   32(%rax), %rdi   /* argc */
-    mov   40(%rax), %rsi   /* argv */
-    mov   48(%rax), %rbp
-    mov   8(%rax), %rbx
-    mov   24(%rax), %rdx
-    mov   16(%rax), %rcx
-    mov   (%rax), %rax     /* rax LAST */
+    fxrstor (%rax)          /* XMM state at frame offset 0 */
+    lea   688(%rax), %rsp   /* task kernel stack top */
+    pushq 664(%rax)         /* ss */
+    pushq 656(%rax)         /* rsp */
+    pushq 648(%rax)         /* rflags */
+    pushq 640(%rax)         /* cs */
+    pushq 632(%rax)         /* rip */
+    mov   624(%rax), %r15
+    mov   616(%rax), %r14
+    mov   608(%rax), %r13
+    mov   600(%rax), %r12
+    mov   592(%rax), %r11
+    mov   584(%rax), %r10
+    mov   576(%rax), %r9
+    mov   568(%rax), %r8
+    mov   544(%rax), %rdi   /* argc */
+    mov   552(%rax), %rsi   /* argv */
+    mov   560(%rax), %rbp
+    mov   520(%rax), %rbx
+    mov   536(%rax), %rdx
+    mov   528(%rax), %rcx
+    mov   512(%rax), %rax   /* rax LAST */
     iretq
 
 /* dedicated stack for trap_loop_panic: the trapping sp may be unusable */

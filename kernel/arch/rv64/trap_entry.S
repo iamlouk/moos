@@ -39,7 +39,7 @@ trap_entry:
      * policy (user programs are built TLS-free; x4 is not preserved). */
     mv      tp, sp       /* tp = per-cpu ptr (kernel-owned) */
     ld      sp, 8(sp)    /* sp = this task's kernel stack top */
-    addi    sp, sp, -264 /* frame at the top of the kernel stack */
+    addi    sp, sp, -528 /* frame at the top of the kernel stack */
     sd      x1, 0(sp)    /* x1 (ra) is LIVE: save it before using x1 */
     csrr    x1, sscratch /* the user sp stashed by the swap */
     sd      x1, 8(sp)
@@ -55,9 +55,9 @@ trap_entry:
      * every per-cpu access in the nested handler then ran through user
      * memory, and the exit's csrw sscratch, tp made the poison sticky. */
     csrrw   sp, sscratch, sp /* sp = trapping sp, sscratch = 0 */
-    addi    sp, sp, -264
+    addi    sp, sp, -528
     sd      x1, 0(sp)    /* x1 (ra) is LIVE: save it before using x1 */
-    addi    x1, sp, 264  /* the addi clobbered x2 (== sp): record the */
+    addi    x1, sp, 528  /* the addi clobbered x2 (== sp): record the */
     sd      x1, 8(sp)    /* TRAPPING sp */
 3:  sd      x3, 16(sp)
     /* TRAPWIRE (permanent): tp must be &cpus[i]. A U-trap entered with a
@@ -122,6 +122,43 @@ trap_entry:
     sd      t0, 248(sp)
     csrr    t0, sstatus
     sd      t0, 256(sp)
+    /* FP state: saved unconditionally (mstatus.FS is on kernel-wide) so
+     * the C handler may use FP freely; restored on the exit path below.
+     * t0 (x5) is saved above, free as scratch. */
+    fsd     f0, 264(sp)
+    fsd     f1, 272(sp)
+    fsd     f2, 280(sp)
+    fsd     f3, 288(sp)
+    fsd     f4, 296(sp)
+    fsd     f5, 304(sp)
+    fsd     f6, 312(sp)
+    fsd     f7, 320(sp)
+    fsd     f8, 328(sp)
+    fsd     f9, 336(sp)
+    fsd     f10, 344(sp)
+    fsd     f11, 352(sp)
+    fsd     f12, 360(sp)
+    fsd     f13, 368(sp)
+    fsd     f14, 376(sp)
+    fsd     f15, 384(sp)
+    fsd     f16, 392(sp)
+    fsd     f17, 400(sp)
+    fsd     f18, 408(sp)
+    fsd     f19, 416(sp)
+    fsd     f20, 424(sp)
+    fsd     f21, 432(sp)
+    fsd     f22, 440(sp)
+    fsd     f23, 448(sp)
+    fsd     f24, 456(sp)
+    fsd     f25, 464(sp)
+    fsd     f26, 472(sp)
+    fsd     f27, 480(sp)
+    fsd     f28, 488(sp)
+    fsd     f29, 496(sp)
+    fsd     f30, 504(sp)
+    fsd     f31, 512(sp)
+    csrr    t0, fcsr
+    sd      t0, 520(sp)
     mv      a0, sp
     call    trap_dispatch
     /* TRAPWIRE (exit): tp must still be &cpus[i] here — the C handler
@@ -161,7 +198,41 @@ trap_entry:
     ld      t6, 256(sp)
     csrw    sstatus, t6
     csrw    sscratch, zero
-6:  ld      x1, 0(sp)
+6:  fld     f0, 264(sp)
+    fld     f1, 272(sp)
+    fld     f2, 280(sp)
+    fld     f3, 288(sp)
+    fld     f4, 296(sp)
+    fld     f5, 304(sp)
+    fld     f6, 312(sp)
+    fld     f7, 320(sp)
+    fld     f8, 328(sp)
+    fld     f9, 336(sp)
+    fld     f10, 344(sp)
+    fld     f11, 352(sp)
+    fld     f12, 360(sp)
+    fld     f13, 368(sp)
+    fld     f14, 376(sp)
+    fld     f15, 384(sp)
+    fld     f16, 392(sp)
+    fld     f17, 400(sp)
+    fld     f18, 408(sp)
+    fld     f19, 416(sp)
+    fld     f20, 424(sp)
+    fld     f21, 432(sp)
+    fld     f22, 440(sp)
+    fld     f23, 448(sp)
+    fld     f24, 456(sp)
+    fld     f25, 464(sp)
+    fld     f26, 472(sp)
+    fld     f27, 480(sp)
+    fld     f28, 488(sp)
+    fld     f29, 496(sp)
+    fld     f30, 504(sp)
+    fld     f31, 512(sp)
+    ld      x31, 520(sp)
+    csrw    fcsr, x31
+    ld      x1, 0(sp)
     ld      x3, 16(sp)
     /* x4 (tp) is NOT restored: it holds &cpus[cpu] and the frame's copy
      * is the per-cpu pointer of the cpu the trap was ENTERED on. A task
@@ -245,6 +316,40 @@ user_ret:
     csrw    sscratch, x30 /* arm LAST, while SIE=0: the frame restores
                            * the USER tp into x4 above and no trap can
                            * intervene between here and sret */
+    fld     f0, 264(sp)
+    fld     f1, 272(sp)
+    fld     f2, 280(sp)
+    fld     f3, 288(sp)
+    fld     f4, 296(sp)
+    fld     f5, 304(sp)
+    fld     f6, 312(sp)
+    fld     f7, 320(sp)
+    fld     f8, 328(sp)
+    fld     f9, 336(sp)
+    fld     f10, 344(sp)
+    fld     f11, 352(sp)
+    fld     f12, 360(sp)
+    fld     f13, 368(sp)
+    fld     f14, 376(sp)
+    fld     f15, 384(sp)
+    fld     f16, 392(sp)
+    fld     f17, 400(sp)
+    fld     f18, 408(sp)
+    fld     f19, 416(sp)
+    fld     f20, 424(sp)
+    fld     f21, 432(sp)
+    fld     f22, 440(sp)
+    fld     f23, 448(sp)
+    fld     f24, 456(sp)
+    fld     f25, 464(sp)
+    fld     f26, 472(sp)
+    fld     f27, 480(sp)
+    fld     f28, 488(sp)
+    fld     f29, 496(sp)
+    fld     f30, 504(sp)
+    fld     f31, 512(sp)
+    ld      t6, 520(sp)
+    csrw    fcsr, t6
     ld      x30, 232(sp)
     ld      x31, 240(sp)
     ld      x2, 8(sp) /* user sp; LAST: sp leaves the frame */

@@ -215,7 +215,9 @@ void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
    * user_ret loads this into sstatus, and the S-mode trap handler
    * builds its trapframe on the USER stack — without SUM every store
    * to a U-page faults in trap_entry's prologue (fault loop). */
-  tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM;
+  /* FS=Initial: user FP enabled (mstatus.FS is on kernel-wide too, see
+   * init()); trap frames carry f0-f31+fcsr */
+  tf->sstatus = SSTATUS_SPIE | SSTATUS_SUM | SSTATUS_FS_INITIAL;
 }
 
 void init(void) {
@@ -245,6 +247,11 @@ void init(void) {
   /* SUM: syscall handlers run in S-mode but touch user pages (write
    * buffers, trap frames on the user stack) */
   hal_csr_set(sstatus, SSTATUS_SUM);
+  /* FS=Initial: enable the F/D extension in S-mode. Without this every
+   * FP insn (incl. the fsd/fld in task_switch/trap_entry) faults. The
+   * hardware marks FS Dirty on first FP use. */
+  hal_csr_clear(sstatus, SSTATUS_FS_MASK);
+  hal_csr_set(sstatus, SSTATUS_FS_INITIAL);
   hal_csr_write(stvec, (unsigned long)trap_entry);
 }
 

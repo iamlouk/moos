@@ -33,7 +33,8 @@ trap_vectors:
     VEC trap_hang     /* 0x700: fiq,     64-bit lower EL       */
     VEC trap_hang     /* 0x780: serror,  64-bit lower EL       */
 
-/* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr; 272B
+/* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr,
+ * [272..784]=q0..q31 (FP/SIMD), [784]=fpcr, [792]=fpsr; 800B.
  * x18 is NOT preserved across traps: the entry guards use it as scratch
  * before anything is stored (user code must not keep live state in x18). */
 .macro SAVE_REGS sync=1
@@ -60,7 +61,7 @@ trap_vectors:
     bl      trap_loop_panic
 2:
 .endif
-    sub     sp, sp, #272
+    sub     sp, sp, #800
     stp     x0, x1,   [sp, #0]
 .if \sync
     /* trap-loop guard: a fault whose elr lies inside the trap-handler
@@ -107,12 +108,35 @@ trap_vectors:
     cbnz    x18, 3f
     mrs     x18, sp_el0
     b       4f
-3:  add     x18, sp, #272
+3:  add     x18, sp, #800
 4:  str     x18,      [sp, #248]
     mrs     x18, elr_el1
     str     x18,      [sp, #256]
     mrs     x18, spsr_el1
     str     x18,      [sp, #264]
+    /* FP/SIMD state: saved unconditionally (CPACR_EL1.FPEN is on
+     * kernel-wide) so the C handler may use q0-q31 freely; restored by
+     * RESTORE_REGS. x18 is saved above, free as scratch. */
+    stp     q0, q1,   [sp, #272]
+    stp     q2, q3,   [sp, #304]
+    stp     q4, q5,   [sp, #336]
+    stp     q6, q7,   [sp, #368]
+    stp     q8, q9,   [sp, #400]
+    stp     q10, q11, [sp, #432]
+    stp     q12, q13, [sp, #464]
+    stp     q14, q15, [sp, #496]
+    stp     q16, q17, [sp, #528]
+    stp     q18, q19, [sp, #560]
+    stp     q20, q21, [sp, #592]
+    stp     q22, q23, [sp, #624]
+    stp     q24, q25, [sp, #656]
+    stp     q26, q27, [sp, #688]
+    stp     q28, q29, [sp, #720]
+    stp     q30, q31, [sp, #752]
+    mrs     x18, fpcr
+    str     x18,      [sp, #784]
+    mrs     x18, fpsr
+    str     x18,      [sp, #792]
 .endm
 
 .macro RESTORE_REGS
@@ -126,7 +150,28 @@ trap_vectors:
     cbnz    x18, 5f
     ldr     x18,      [sp, #248]
     msr     sp_el0, x18
-5:  ldr     x30,      [sp, #240]
+5:  /* FP/SIMD restore: x18 is scratch until the ldp below reloads it */
+    ldr     x18,      [sp, #784]
+    msr     fpcr, x18
+    ldr     x18,      [sp, #792]
+    msr     fpsr, x18
+    ldp     q0, q1,   [sp, #272]
+    ldp     q2, q3,   [sp, #304]
+    ldp     q4, q5,   [sp, #336]
+    ldp     q6, q7,   [sp, #368]
+    ldp     q8, q9,   [sp, #400]
+    ldp     q10, q11, [sp, #432]
+    ldp     q12, q13, [sp, #464]
+    ldp     q14, q15, [sp, #496]
+    ldp     q16, q17, [sp, #528]
+    ldp     q18, q19, [sp, #560]
+    ldp     q20, q21, [sp, #592]
+    ldp     q22, q23, [sp, #624]
+    ldp     q24, q25, [sp, #656]
+    ldp     q26, q27, [sp, #688]
+    ldp     q28, q29, [sp, #720]
+    ldp     q30, q31, [sp, #752]
+    ldr     x30,      [sp, #240]
     ldp     x28, x29, [sp, #224]
     ldp     x26, x27, [sp, #208]
     ldp     x24, x25, [sp, #192]
@@ -142,7 +187,7 @@ trap_vectors:
     ldp     x4, x5,   [sp, #32]
     ldp     x2, x3,   [sp, #16]
     ldp     x0, x1,   [sp, #0]
-    add     sp, sp, #272
+    add     sp, sp, #800
 .endm
 
     .globl trap_handlers_begin
