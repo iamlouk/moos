@@ -8,26 +8,10 @@ namespace wasm {
 
 wasm_alloc wasm_alloc_libc; /* zeroed = "libc"; the tool sets up real fns */
 
-/* freestanding msg formatting: literal text, optional single %s */
-static void wmsg(char *dst, size_t cap, const char *fmt, const char *s) {
-  size_t i = 0;
-  while (*fmt && i + 1 < cap) {
-    if (fmt[0] == '%' && fmt[1] == 's') {
-      const char *q = s;
-      while (*q && i + 1 < cap)
-        dst[i++] = *q++;
-      fmt += 2;
-    } else {
-      dst[i++] = *fmt++;
-    }
-  }
-  dst[i] = 0;
-}
-
 #define FAIL(msg)                                                              \
   do {                                                                         \
     if (err)                                                                   \
-      wmsg(err, errsz, "%s", (msg));                                           \
+      wasm_err_set(err, errsz, (msg));                                       \
     if (m)                                                                     \
       wasm_module_free(m);                                                     \
     return NULL;                                                               \

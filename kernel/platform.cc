@@ -124,21 +124,23 @@ void platform_init(const struct dtb_node *root) {
   probe_uart(root);
 }
 
+static int do_poweroff(struct console *con, const char *msg) {
+  moos::sh_printf(con, "moosk: %s\n", msg);
+  hal::poweroff();
+  return 0;
+}
+
 static int cmd_poweroff(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
-  moos::sh_printf(con, "moosk: powering off\n");
-  hal::poweroff();
-  return 0;
+  return do_poweroff(con, "powering off");
 }
 SHELL_CMD("poweroff", "power off moosk", cmd_poweroff);
 
 static int cmd_bye(struct console *con, int argc, const char *const *argv) {
   (void)argc;
   (void)argv;
-  moos::sh_printf(con, "moosk: bye\n");
-  hal::poweroff();
-  return 0;
+  return do_poweroff(con, "bye");
 }
 SHELL_CMD("bye", "power off moosk", cmd_bye);
 } /* namespace moos */

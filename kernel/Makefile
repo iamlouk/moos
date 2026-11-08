@@ -30,9 +30,12 @@ LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 
 # SRC_EXTRA comes from the generated config.mk (drivers gated at compile
 # time via the dhall config); fall back to everything if unset.
+# virtio_pci.cc is x86_64-only (#error elsewhere) — include it in the
+# fallback only on x86_64.
 SRC_EXTRA ?= drivers/uart/ns16550a/ns16550a.cc drivers/uart/ns16550a_pio/ns16550a_pio.cc \
             drivers/uart/pl011/pl011.cc drivers/virtio/virtio.cc drivers/virtio/virtio_mmio.cc \
-            drivers/virtio/virtio_pci.cc drivers/virtio/vserial.cc fs/9p/9p.cc
+            drivers/virtio/vserial.cc fs/9p/9p.cc \
+            $(if $(filter x86_64,$(ARCH)),drivers/virtio/virtio_pci.cc)
 CSRCS := $(wildcard *.cc) \
          $(wildcard arch/$(ARCH)/*.cc) \
          $(SRC_EXTRA)

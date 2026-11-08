@@ -770,19 +770,7 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
    * sched_current() in that window — or a switch that never happens —
    * makes every per-task decision (irq depth, idle checks, console tx
    * ownership) act on the wrong task. */
-  {
-    uintptr_t sp = (uintptr_t)&prev;
-    if (sp < (uintptr_t)prev->stack ||
-        sp >= (uintptr_t)prev->stack + STACK_SIZE)
-      panic("sched: stale current %s (state %d, stack %p), real %s "
-            "(cpu %u, wq %p, lastsw %s->%s@%u#%u/%s)\n",
-            prev->name, (int)prev->state, (void *)prev->stack,
-            sched_stack_owner(&prev), pc->id, (void *)w,
-            sw_log[pc->id].prev ? sw_log[pc->id].prev : "-",
-            sw_log[pc->id].next ? sw_log[pc->id].next : "-", pc->id,
-            sw_log[pc->id].seq,
-            sw_log[pc->id].where ? sw_log[pc->id].where : "-");
-  }
+  sched_check_current("wait_until");
   if (prev->is_idle)
     panic("sched: idle task blocked on waitq %p (cpu %u, caller %p)\n",
           (void *)w, pc->id, __builtin_return_address(0));

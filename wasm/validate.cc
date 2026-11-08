@@ -44,15 +44,6 @@ typedef struct {
   size_t errsz;
 } vst;
 
-static void wmsg_set(char *dst, size_t cap, const char *s) {
-  size_t i = 0;
-  while (s[i] && i + 1 < cap) {
-    dst[i] = s[i];
-    i++;
-  }
-  dst[i] = 0;
-}
-
 #ifdef MOOSK_WASM_NOFP
 /* Kernel build has no fp support (TODO(fp): enable hardware FP kernel-
  * wide — rv64 mstatus.FS + lp64d objects, arm64 drop -mgeneral-regs-
@@ -66,7 +57,7 @@ static int nofp_type(uint8_t t) { return t == WT_F32 || t == WT_F64; }
 #define VERR(msg)                                                              \
   do {                                                                         \
     if (v->err)                                                                \
-      wmsg_set(v->err, v->errsz, (msg));                                       \
+      wasm_err_set(v->err, v->errsz, (msg));                                   \
     return -1;                                                                 \
   } while (0)
 
@@ -203,7 +194,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
   for (;;) {
     uint8_t op;
     if (c.p >= c.end) {
-      wmsg_set(err, errsz, "unexpected end");
+      wasm_err_set(err, errsz, "unexpected end");
       return -1;
     }
     op = *c.p++;
@@ -228,7 +219,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
     }
     case WOP_F32_CONST:
 #ifdef MOOSK_WASM_NOFP
-      wmsg_set(err, errsz, NOFP_MSG);
+      wasm_err_set(err, errsz, NOFP_MSG);
       return -1;
 #endif
       if (w_skip_bytes(&c, 4))
@@ -239,7 +230,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
       break;
     case WOP_F64_CONST:
 #ifdef MOOSK_WASM_NOFP
-      wmsg_set(err, errsz, NOFP_MSG);
+      wasm_err_set(err, errsz, NOFP_MSG);
       return -1;
 #endif
       if (w_skip_bytes(&c, 8))
@@ -260,7 +251,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
         const wimport *gi = NULL;
         global_import_by_idx(m, idx, &gi);
         if (gi->mut) {
-          wmsg_set(err, errsz,
+          wasm_err_set(err, errsz,
                    "constant expression "
                    "required");
           return -1;
@@ -271,7 +262,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
       } else {
         const wglobal *g = &m->globals[idx - nimp];
         if (g->mut) {
-          wmsg_set(err, errsz,
+          wasm_err_set(err, errsz,
                    "constant expression "
                    "required");
           return -1;
@@ -311,7 +302,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
     case WOP_I32_MUL:
       if (depth < 2 || stack[depth - 1] != WT_I32 ||
           stack[depth - 2] != WT_I32) {
-        wmsg_set(err, errsz, "type mismatch");
+        wasm_err_set(err, errsz, "type mismatch");
         return -1;
       }
       stack[depth - 2] = WT_I32;
@@ -322,7 +313,7 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
     case WOP_I64_MUL:
       if (depth < 2 || stack[depth - 1] != WT_I64 ||
           stack[depth - 2] != WT_I64) {
-        wmsg_set(err, errsz, "type mismatch");
+        wasm_err_set(err, errsz, "type mismatch");
         return -1;
       }
       stack[depth - 2] = WT_I64;
@@ -331,22 +322,22 @@ static int check_const_expr(const wasm_module *m, const uint8_t *p, size_t len,
     case WOP_END:
       goto done;
     default:
-      wmsg_set(err, errsz, "constant expression required");
+      wasm_err_set(err, errsz, "constant expression required");
       return -1;
     }
   }
 done:
   if (c.p != c.end) {
-    wmsg_set(err, errsz, "unexpected end");
+    wasm_err_set(err, errsz, "unexpected end");
     return -1;
   }
   if (depth != 1 || stack[0] != want) {
-    wmsg_set(err, errsz, "type mismatch");
+    wasm_err_set(err, errsz, "type mismatch");
     return -1;
   }
   return 0;
 overflow:
-  wmsg_set(err, errsz, "constant expression too deeply nested");
+  wasm_err_set(err, errsz, "constant expression too deeply nested");
   return -1;
 }
 
@@ -1198,11 +1189,11 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
     uint8_t op;
     int r;
     if (v->fatal) {
-      wmsg_set(v->err, v->errsz, "too many locals");
+      wasm_err_set(v->err, v->errsz, "too many locals");
       return -1;
     }
     if (c.p >= c.end) {
-      wmsg_set(v->err, v->errsz, "unexpected end");
+      wasm_err_set(v->err, v->errsz, "unexpected end");
       return -1;
     }
     op = *c.p;
@@ -1266,11 +1257,11 @@ static int validate_body(vst *v, const wfunc *f, uint32_t nparams,
       done = 1;
   }
   if (v->fatal) {
-    wmsg_set(v->err, v->errsz, "too many locals");
+    wasm_err_set(v->err, v->errsz, "too many locals");
     return -1;
   }
   if (c.p != c.end) {
-    wmsg_set(v->err, v->errsz, "unexpected end");
+    wasm_err_set(v->err, v->errsz, "unexpected end");
     return -1;
   }
   return 0;
@@ -1302,12 +1293,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     const wfunctype *ft = &m->types[i];
     for (uint32_t j = 0; j < ft->nparams; j++)
       if (nofp_type(ft->params[j])) {
-        wmsg_set(err, errsz, NOFP_MSG);
+        wasm_err_set(err, errsz, NOFP_MSG);
         goto bad;
       }
     for (uint32_t j = 0; j < ft->nresults; j++)
       if (nofp_type(ft->results[j])) {
-        wmsg_set(err, errsz, NOFP_MSG);
+        wasm_err_set(err, errsz, NOFP_MSG);
         goto bad;
       }
   }
@@ -1318,17 +1309,17 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     switch (im->kind) {
     case WK_FUNC:
       if (im->typeidx >= m->ntypes) {
-        wmsg_set(err, errsz, "unknown type");
+        wasm_err_set(err, errsz, "unknown type");
         goto bad;
       }
       break;
     case WK_TABLE:
       if (!wt_is_ref(im->reftype)) {
-        wmsg_set(err, errsz, "malformed reference type");
+        wasm_err_set(err, errsz, "malformed reference type");
         goto bad;
       }
       if (im->table.has_max && im->table.min > im->table.max) {
-        wmsg_set(err, errsz,
+        wasm_err_set(err, errsz,
                  "size minimum must not be greater "
                  "than maximum");
         goto bad;
@@ -1336,13 +1327,13 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
       break;
     case WK_MEMORY:
       if (im->mem.min > 65536u || (im->mem.has_max && im->mem.max > 65536u)) {
-        wmsg_set(err, errsz,
+        wasm_err_set(err, errsz,
                  "memory size must be at most 65536 "
                  "pages (4GiB)");
         goto bad;
       }
       if (im->mem.has_max && im->mem.min > im->mem.max) {
-        wmsg_set(err, errsz,
+        wasm_err_set(err, errsz,
                  "size minimum must not be greater "
                  "than maximum");
         goto bad;
@@ -1351,12 +1342,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     case WK_GLOBAL:
 #ifdef MOOSK_WASM_NOFP
       if (nofp_type(im->gt)) {
-        wmsg_set(err, errsz, NOFP_MSG);
+        wasm_err_set(err, errsz, NOFP_MSG);
         goto bad;
       }
 #endif
       if (im->mut != 0 && im->mut != 1) {
-        wmsg_set(err, errsz, "malformed mutability");
+        wasm_err_set(err, errsz, "malformed mutability");
         goto bad;
       }
       break;
@@ -1367,19 +1358,19 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
 
   for (i = 0; i < w_total_funcs(m); i++)
     if (m->func_types[i] >= m->ntypes) {
-      wmsg_set(err, errsz, "unknown type");
+      wasm_err_set(err, errsz, "unknown type");
       goto bad;
     }
 
   /* table/memory limits */
   for (i = 0; i < m->ntables; i++) {
     if (!wt_is_ref(m->tables[i].reftype)) {
-      wmsg_set(err, errsz, "unsupported table reference type");
+      wasm_err_set(err, errsz, "unsupported table reference type");
       goto bad;
     }
     if (m->tables[i].lim.has_max &&
         m->tables[i].lim.min > m->tables[i].lim.max) {
-      wmsg_set(err, errsz,
+      wasm_err_set(err, errsz,
                "size minimum must not be greater than "
                "maximum");
       goto bad;
@@ -1393,13 +1384,13 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   for (i = 0; i < m->nmems; i++) {
     if (m->mems[i].min > 65536u ||
         (m->mems[i].has_max && m->mems[i].max > 65536u)) {
-      wmsg_set(err, errsz,
+      wasm_err_set(err, errsz,
                "memory size must be at most 65536 pages "
                "(4GiB)");
       goto bad;
     }
     if (m->mems[i].has_max && m->mems[i].min > m->mems[i].max) {
-      wmsg_set(err, errsz,
+      wasm_err_set(err, errsz,
                "size minimum must not be greater than "
                "maximum");
       goto bad;
@@ -1411,12 +1402,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     const wglobal *g = &m->globals[i];
 #ifdef MOOSK_WASM_NOFP
     if (nofp_type(g->type)) {
-      wmsg_set(err, errsz, NOFP_MSG);
+      wasm_err_set(err, errsz, NOFP_MSG);
       goto bad;
     }
 #endif
     if (g->mut != 0 && g->mut != 1) {
-      wmsg_set(err, errsz, "malformed mutability");
+      wasm_err_set(err, errsz, "malformed mutability");
       goto bad;
     }
     if (check_const_expr(m, g->init, g->init_len, g->type, nimp_g + i, v.decl,
@@ -1431,7 +1422,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     for (uint32_t j = i + 1; j < m->nexports; j++) {
       if (e->name.len == m->exports[j].name.len && e->name.len &&
           memcmp(e->name.ptr, m->exports[j].name.ptr, e->name.len) == 0) {
-        wmsg_set(err, errsz, "duplicate export name");
+        wasm_err_set(err, errsz, "duplicate export name");
         goto bad;
       }
     }
@@ -1449,11 +1440,11 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
       ok = e->idx < nimp_g + m->nglobals;
       break;
     default:
-      wmsg_set(err, errsz, "malformed export kind");
+      wasm_err_set(err, errsz, "malformed export kind");
       goto bad;
     }
     if (!ok) {
-      wmsg_set(err, errsz, "unknown export index");
+      wasm_err_set(err, errsz, "unknown export index");
       goto bad;
     }
   }
@@ -1461,12 +1452,12 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   /* start */
   if (m->has_start) {
     if (m->start >= w_total_funcs(m)) {
-      wmsg_set(err, errsz, "unknown function");
+      wasm_err_set(err, errsz, "unknown function");
       goto bad;
     }
     const wfunctype *ft = &m->types[m->func_types[m->start]];
     if (ft->nparams != 0 || ft->nresults != 0) {
-      wmsg_set(err, errsz, "start function must have type [] -> []");
+      wasm_err_set(err, errsz, "start function must have type [] -> []");
       goto bad;
     }
   }
@@ -1476,11 +1467,11 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     const welem *e = &m->elems[i];
     if (e->mode == WELEM_ACTIVE) {
       if (e->tableidx >= m->ntables) {
-        wmsg_set(err, errsz, "unknown table");
+        wasm_err_set(err, errsz, "unknown table");
         goto bad;
       }
       if (m->tables[e->tableidx].reftype != WT_FUNCREF) {
-        wmsg_set(err, errsz, "type mismatch");
+        wasm_err_set(err, errsz, "type mismatch");
         goto bad;
       }
       if (check_const_expr(m, e->offset, e->offset_len, WT_I32,
@@ -1494,32 +1485,32 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
         break;
       case WEK_FUNC:
         if (en->idx >= w_total_funcs(m)) {
-          wmsg_set(err, errsz, "unknown function");
+          wasm_err_set(err, errsz, "unknown function");
           goto bad;
         }
         break;
       case WEK_GLOBAL: {
         uint32_t nimp = nimp_globals(m);
         if (en->idx >= nimp + m->nglobals) {
-          wmsg_set(err, errsz, "unknown global");
+          wasm_err_set(err, errsz, "unknown global");
           goto bad;
         }
         if (en->idx < nimp) {
           const wimport *gi = NULL;
           global_import_by_idx(m, en->idx, &gi);
           if (gi->mut || gi->gt != WT_FUNCREF) {
-            wmsg_set(err, errsz, "type mismatch");
+            wasm_err_set(err, errsz, "type mismatch");
             goto bad;
           }
         } else if (m->globals[en->idx - nimp].mut ||
                    m->globals[en->idx - nimp].type != WT_FUNCREF) {
-          wmsg_set(err, errsz, "type mismatch");
+          wasm_err_set(err, errsz, "type mismatch");
           goto bad;
         }
         break;
       }
       default:
-        wmsg_set(err, errsz, "type mismatch");
+        wasm_err_set(err, errsz, "type mismatch");
         goto bad;
       }
     }
@@ -1530,7 +1521,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
     const wdata *d = &m->datas[i];
     if (d->mode == WDATA_ACTIVE) {
       if (d->memidx >= m->nmems) {
-        wmsg_set(err, errsz, "unknown memory");
+        wasm_err_set(err, errsz, "unknown memory");
         goto bad;
       }
       if (check_const_expr(m, d->offset, d->offset_len, WT_I32,
@@ -1566,7 +1557,7 @@ int wasm_module_validate(const wasm_module *m, char *err, size_t errsz) {
   m->al->free(m->al->ctx, v.decl);
   return 0;
 oom:
-  wmsg_set(err, errsz, "out of memory");
+  wasm_err_set(err, errsz, "out of memory");
 bad:
   if (v.vals)
     m->al->free(m->al->ctx, v.vals);

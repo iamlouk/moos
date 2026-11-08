@@ -1211,17 +1211,6 @@ static void *jalloc(wasm_alloc *al, size_t n) {
   return al->alloc(al->ctx, n ? n : 1);
 }
 
-static void jerr(char *err, size_t errsz, const char *msg) {
-  size_t i = 0;
-  if (!err || !errsz)
-    return;
-  while (msg[i] && i + 1 < errsz) {
-    err[i] = msg[i];
-    i++;
-  }
-  err[i] = 0;
-}
-
 int wasm_jit_available(void) { return 1; }
 
 int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
@@ -1286,14 +1275,14 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
     lc.p = wf->locals;
     lc.end = wf->locals + wf->locals_len;
     if (w_u32(&lc, &nloc)) {
-      jerr(err, errsz, "jit: bad locals");
+      wasm_err_set(err, errsz, "jit: bad locals");
       goto fail_fn;
     }
     for (uint32_t k = 0; k < nloc; k++) {
       uint32_t cnt;
       uint8_t vt;
       if (w_u32(&lc, &cnt) || w_valtype(&lc, &vt)) {
-        jerr(err, errsz, "jit: bad locals");
+        wasm_err_set(err, errsz, "jit: bad locals");
         goto fail_fn;
       }
       for (uint32_t q = 0; q < cnt && li < c.lo; q++)
@@ -1352,7 +1341,7 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
   if (j->len) {
     j->exec = jit_publish(j->buf, (size_t)j->len * 4);
     if (!j->exec) {
-      jerr(err, errsz, "jit: publish failed");
+      wasm_err_set(err, errsz, "jit: publish failed");
       return -1;
     }
     j->exec_len = (size_t)j->len * 4;
@@ -1364,7 +1353,7 @@ int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
   }
   return 0;
 oom:
-  jerr(err, errsz, "out of memory");
+  wasm_err_set(err, errsz, "out of memory");
   return -1;
 }
 

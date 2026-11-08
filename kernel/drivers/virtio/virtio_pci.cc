@@ -20,8 +20,6 @@ namespace moos {
 namespace hal {
 namespace virtio {
 
-#if defined(__x86_64__)
-
 /* ---- PCI config cycles (0xCF8/0xCFC) ---- */
 #define PCI_ADDR 0xCF8
 #define PCI_DATA 0xCFC
@@ -35,6 +33,13 @@ namespace virtio {
 #define PCI_STATUS 0x06 /* bit 4: capabilities list */
 #define PCI_COMMAND 0x04
 #define PCI_CAP_PTR 0x34
+#define PCI_BAR0 0x10
+
+#define PCI_VENDOR_VIRTIO 0x1AF4
+#define VIRTIO_PCI_DEV_BASE 0x1040 /* device id = base + virtio device id */
+#define X86_LAPIC_BASE 0xFEE00000
+#define MSI_VEC_LAST 0xF0         /* highest LAPIC vector handed out */
+#define VIRTIO_QUEUE_SIZE_MAX 1024
 
 #define PCI_CAP_VNDR 0x09
 #define PCI_CAP_MSIX 0x11
@@ -101,7 +106,7 @@ static void pci_write16(uint16_t bdf, uint8_t off, uint16_t v) {
 /* decode a BAR: MMIO base is used directly (identity map covers it),
  * I/O BARs return their port number in the low 32 bits with is_io set */
 static uintptr_t bar_decode(uint16_t bdf, uint8_t bar, bool *is_io) {
-  uint32_t lo = pci_read32(bdf, (uint8_t)(0x10 + bar * 4));
+  uint32_t lo = pci_read32(bdf, (uint8_t)(PCI_BAR0 + bar * 4));
   if (lo & 1) { /* I/O space */
     *is_io = true;
     return lo & ~0x3;
@@ -109,7 +114,7 @@ static uintptr_t bar_decode(uint16_t bdf, uint8_t bar, bool *is_io) {
   *is_io = false;
   uintptr_t base = lo & ~0xF;
   if (lo & 4) /* 64-bit BAR: high dword from the next BAR */
-    base |= (uint64_t)pci_read32(bdf, (uint8_t)(0x10 + bar * 4 + 4)) << 32;
+    base |= (uint64_t)pci_read32(bdf, (uint8_t)(PCI_BAR0 + bar * 4 + 4)) << 32;
   return base;
 }
 
@@ -130,7 +135,7 @@ static int msix_setup(struct pci_state *st, uint16_t bdf) {
       /* entry 0: mask, set addr/data, unmask */
       uint32_t *entry = (uint32_t *)st->msix;
       entry[3] = 0x1;        /* vector control: masked */
-      entry[0] = 0xFEE00000; /* msg addr: local apic 0 */
+      entry[0] = X86_LAPIC_BASE; /* msg addr: local apic 0 */
       entry[1] = 0;
       entry[2] = st->msix_vec; /* msg data: vector */
       entry[3] = 0x0;          /* unmask */
@@ -196,11 +201,11 @@ static uint8_t next_vec = hal::vec_msi;
 
 int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
   for (uint16_t bdf = 0; bdf < 256; bdf++) { /* bus 0, dev 0..31, fn 0 */
-    if (pci_read16(bdf, PCI_VENDOR) != 0x1AF4)
+    if (pci_read16(bdf, PCI_VENDOR) != PCI_VENDOR_VIRTIO)
       continue;
-    if (pci_read16(bdf, PCI_DEVICE) != 0x1040 + devid)
+    if (pci_read16(bdf, PCI_DEVICE) != VIRTIO_PCI_DEV_BASE + devid)
       continue;
-    if (next_vec > 0xF0)
+    if (next_vec > MSI_VEC_LAST)
       return MOOSK_ENODEV; /* vectors exhausted */
     struct pci_state *st = (struct pci_state *)calloc(1, sizeof(*st));
     if (!st)
@@ -227,7 +232,7 @@ static volatile struct vpc_common *cmm(const struct virtio_dev *d) {
 static int pci_dev_init(struct virtio_dev *d, uint64_t feats) {
   volatile struct vpc_common *c = cmm(d);
   struct pci_state *st = (struct pci_state *)d->priv;
-  d->devid = (uint32_t)(pci_read16(st->bdf, PCI_DEVICE) - 0x1040);
+  d->devid = (uint32_t)(pci_read16(st->bdf, PCI_DEVICE) - VIRTIO_PCI_DEV_BASE);
 
   c->status = 0; /* reset */
   c->status = VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER;
@@ -249,7 +254,7 @@ static int pci_queue_init(struct virtio_dev *d, unsigned idx,
 
   c->queue_select = (uint16_t)idx;
   uint16_t size = c->queue_size; /* RO on pci: use the device's size */
-  if (!size || size > 1024)
+  if (!size || size > VIRTIO_QUEUE_SIZE_MAX)
     return MOOSK_EIO;
   (void)qsize;
 
@@ -300,8 +305,8 @@ const struct virtio_trans virtio_pci_trans = {
 /* ---- dump + count ---- */
 static bool is_virtio(uint16_t bdf) {
   uint16_t dev = pci_read16(bdf, PCI_DEVICE);
-  return pci_read16(bdf, PCI_VENDOR) == 0x1AF4 && dev >= 0x1040 &&
-         dev <= 0x107F;
+  return pci_read16(bdf, PCI_VENDOR) == PCI_VENDOR_VIRTIO &&
+         dev >= VIRTIO_PCI_DEV_BASE && dev <= VIRTIO_PCI_DEV_BASE + 0x3F;
 }
 
 void virtio_pci_dump(struct console *con) {
@@ -309,7 +314,7 @@ void virtio_pci_dump(struct console *con) {
     if (is_virtio(bdf))
       sh_printf(con, "virtio: pci %02x:%02x.%u devid %u\n", bdf >> 11,
                 (bdf >> 3) & 7, bdf & 7,
-                (uint32_t)(pci_read16(bdf, PCI_DEVICE) - 0x1040));
+                (uint32_t)(pci_read16(bdf, PCI_DEVICE) - VIRTIO_PCI_DEV_BASE));
 }
 
 unsigned virtio_pci_count(void) {
@@ -320,19 +325,6 @@ unsigned virtio_pci_count(void) {
   return n;
 }
 
-#else /* !__x86_64__ */
-
-int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
-  (void)devid;
-  (void)loc;
-  return MOOSK_ENODEV;
-}
-
-void virtio_pci_dump(struct console *con) { (void)con; }
-
-unsigned virtio_pci_count(void) { return 0; }
-
-#endif
 } /* namespace virtio */
 } /* namespace hal */
 } /* namespace moos */

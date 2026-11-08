@@ -9,20 +9,9 @@ namespace wasm {
 
 int wasm_jit_available(void) { return 0; }
 
-static void stub_err(char *err, size_t errsz, const char *msg) {
-  size_t i = 0;
-  if (!err || !errsz)
-    return;
-  while (msg[i] && i + 1 < errsz) {
-    err[i] = msg[i];
-    i++;
-  }
-  err[i] = 0;
-}
-
 int wasm_jit_compile_all(wasm_instance *in, char *err, size_t errsz) {
   (void)in;
-  stub_err(err, errsz, "no jit backend on this host");
+  wasm_err_set(err, errsz, "no jit backend on this host");
   return -1;
 }
 

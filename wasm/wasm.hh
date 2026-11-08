@@ -29,6 +29,18 @@ namespace wasm {
 // class enums!
 extern "C" {
 
+/* bounded err-string copy shared by the decode/validate/jit error paths */
+static inline void wasm_err_set(char *dst, size_t cap, const char *s) {
+  size_t i = 0;
+  if (!dst || !cap)
+    return;
+  while (s[i] && i + 1 < cap) {
+    dst[i] = s[i];
+    i++;
+  }
+  dst[i] = 0;
+}
+
 /* ---------------------------------------------------------------- values */
 
 enum {
