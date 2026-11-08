@@ -7,8 +7,9 @@ Relies a lot on VirtIO (the only drivers not VirtIO based are UARTs).
 The goal is to have something simple that I can play with that, even though a lot of code is from an LLM, is structured how I would have done
 it and where I can jump in and impl. features I like myself should I want to.
 I once started a from-scratch C compiler targeting RISC-V. That compiler is very very far away from being feature complete
-and was written without LLMs in Rust. Self-hosting is not really a goal but it would be cool if this project
-could be compiled (and then successfully boot) using my own compiler.
+and was written without LLMs in Rust. Self-hosting is not really a goal but it would be cool.
+One big goal is having the code structured in a way that components can be written in different languages (Rust, C++, JS via QuickJS),
+and be tested and used from user-space and kernel space (e.g. file systems via FUSE, WASM JITs via a CLI user-space test helper, ...).
 
 Currently my end goal is to impl. the interesting/relevant parts of [_WebAssembly System Interface_](https://wasi.dev/), and being able to
 run WASM binaries (JITed) in the kernel, and simple ELF binaries against a custom syscall interface in user-space.
@@ -168,6 +169,7 @@ Features still to be planned out in more detail and implemented:
   - [ ] Rust nostd user-space support.
 - [ ] VirtIO GPU support
   - [ ] Allow access to a frame buffer or whatever and have the game of life as a userspace app?
+- [ ] QuickJS based JS tasks
 
 ## Coding Style / Conventions
 
