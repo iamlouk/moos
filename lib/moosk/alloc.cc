@@ -88,7 +88,123 @@ static moosk::spinlock buddy_lock;
 /* weak no-op default: userspace has no irq/lock contexts to enforce */
 __attribute__((weak)) void moosk_alloc_may_alloc_check(void) {}
 
-void *moosk_alloc_aligned(size_t n, size_t align) {
+#if MOOSK_DEBUG
+/* Live-allocation registry for leak detection: open-addressing hash of
+ * ptr -> {requested size, caller}. Updated under buddy_lock (the impl
+ * fns below pass the real caller down, so wrappers stay thin). */
+#define HEAP_TRACK_CAP 4096 /* pow2 */
+#define HEAP_TOMBSTONE ((void *)(uintptr_t)1)
+struct heap_ent {
+  void *ptr; /* NULL = empty, HEAP_TOMBSTONE = deleted */
+  size_t size;
+  void *caller;
+};
+static struct heap_ent heap_tab[HEAP_TRACK_CAP];
+static size_t heap_out_bytes, heap_out_count;
+static uint64_t heap_allocs, heap_frees;
+
+static void track_add(void *p, size_t n, void *caller) {
+  unsigned i = (unsigned)(((uintptr_t)p >> 4) & (HEAP_TRACK_CAP - 1));
+  unsigned tomb = HEAP_TRACK_CAP;
+  for (unsigned k = 0; k < HEAP_TRACK_CAP; k++) {
+    unsigned j = (i + k) & (HEAP_TRACK_CAP - 1);
+    if (heap_tab[j].ptr == p)
+      return; /* duplicate alloc of same ptr: allocator bug, don't count */
+    if (heap_tab[j].ptr == HEAP_TOMBSTONE && tomb == HEAP_TRACK_CAP)
+      tomb = j;
+    if (heap_tab[j].ptr == NULL) {
+      if (tomb == HEAP_TRACK_CAP)
+        tomb = j;
+      heap_tab[tomb].ptr = p;
+      heap_tab[tomb].size = n;
+      heap_tab[tomb].caller = caller;
+      heap_out_bytes += n;
+      heap_out_count++;
+      heap_allocs++;
+      return;
+    }
+  }
+  /* table full: count the stats, drop the entry */
+  heap_out_bytes += n;
+  heap_out_count++;
+  heap_allocs++;
+}
+
+static void track_del(void *p) {
+  unsigned i = (unsigned)(((uintptr_t)p >> 4) & (HEAP_TRACK_CAP - 1));
+  for (unsigned k = 0; k < HEAP_TRACK_CAP; k++) {
+    unsigned j = (i + k) & (HEAP_TRACK_CAP - 1);
+    if (heap_tab[j].ptr == p) {
+      heap_out_bytes -= heap_tab[j].size;
+      heap_out_count--;
+      heap_frees++;
+      heap_tab[j].ptr = HEAP_TOMBSTONE;
+      return;
+    }
+    if (heap_tab[j].ptr == NULL)
+      return; /* not tracked (table full at insert) */
+  }
+}
+
+void moosk_heap_stats(struct moosk_heap_stats *out) {
+  moosk::guard<moosk::spinlock> g(buddy_lock);
+  out->outstanding_bytes = heap_out_bytes;
+  out->outstanding_count = heap_out_count;
+  out->total_allocs = heap_allocs;
+  out->total_frees = heap_frees;
+}
+
+unsigned moosk_heap_top(void **callers, size_t *bytes, unsigned *counts,
+                        unsigned cap) {
+  /* static aggregation buffers: too big for a kernel task stack */
+  static void *cs[HEAP_TRACK_CAP];
+  static size_t bs[HEAP_TRACK_CAP];
+  static unsigned ct[HEAP_TRACK_CAP];
+  unsigned m = 0;
+  moosk::guard<moosk::spinlock> g(buddy_lock);
+  for (unsigned j = 0; j < HEAP_TRACK_CAP; j++) {
+    if (!heap_tab[j].ptr || heap_tab[j].ptr == HEAP_TOMBSTONE)
+      continue;
+    unsigned m2 = 0;
+    while (m2 < m && cs[m2] != heap_tab[j].caller)
+      m2++;
+    if (m2 == m && m < HEAP_TRACK_CAP) {
+      cs[m] = heap_tab[j].caller;
+      bs[m] = 0;
+      ct[m] = 0;
+      m++;
+    }
+    if (m2 < m) {
+      bs[m2] += heap_tab[j].size;
+      ct[m2]++;
+    }
+  }
+  /* selection of the top `cap` sites by outstanding bytes */
+  unsigned n = m < cap ? m : cap;
+  for (unsigned i = 0; i < n; i++) {
+    unsigned best = i;
+    for (unsigned j = i + 1; j < m; j++)
+      if (bs[j] > bs[best])
+        best = j;
+    void *tc = cs[i];
+    size_t tb = bs[i];
+    unsigned tct = ct[i];
+    cs[i] = cs[best];
+    bs[i] = bs[best];
+    ct[i] = ct[best];
+    cs[best] = tc;
+    bs[best] = tb;
+    ct[best] = tct;
+    callers[i] = cs[i];
+    bytes[i] = bs[i];
+    counts[i] = ct[i];
+  }
+  return n;
+}
+#endif /* MOOSK_DEBUG */
+
+static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
+  (void)caller; /* only used by track_add under MOOSK_DEBUG */
   moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(buddy_lock);
   ensure_init();
@@ -102,7 +218,11 @@ void *moosk_alloc_aligned(size_t n, size_t align) {
       return 0;
     h->order = (uint32_t)o;
     h->block = (uint64_t)((uint8_t *)h - buddy.base);
-    return (uint8_t *)h + HDR;
+    uint8_t *ptr = (uint8_t *)h + HDR;
+#if MOOSK_DEBUG
+    track_add(ptr, n, caller);
+#endif
+    return ptr;
   }
 
   /* big align: reserve slack so the aligned pointer stays in-block */
@@ -117,21 +237,31 @@ void *moosk_alloc_aligned(size_t n, size_t align) {
   struct bhdr *h = (struct bhdr *)(ptr - HDR);
   h->order = (uint32_t)o;
   h->block = (uint64_t)(block - buddy.base);
+#if MOOSK_DEBUG
+  track_add(ptr, n, caller);
+#endif
   return ptr;
+}
+
+void *moosk_alloc_aligned(size_t n, size_t align) {
+  return alloc_aligned_impl(n, align, __builtin_return_address(0));
 }
 
 void *malloc(size_t n) {
   if (!n)
     return NULL; /* C11: malloc(0) may return NULL */
-  return moosk_alloc_aligned(n, 1);
+  return alloc_aligned_impl(n, 1, __builtin_return_address(0));
 }
 
-void free(void *p) {
+static void free_impl(void *p) {
   if (!p || buddy.state != 1)
     return;
   moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(buddy_lock);
 
+#if MOOSK_DEBUG
+  track_del(p);
+#endif
   struct bhdr *h = (struct bhdr *)((uint8_t *)p - HDR);
   int o = (int)h->order;
   size_t off = (size_t)h->block;
@@ -152,13 +282,15 @@ void free(void *p) {
   buddy.free[o] = b;
 }
 
+void free(void *p) { free_impl(p); }
+
 void *calloc(size_t n, size_t m) {
   if (m && n > (size_t)-1 / m)
     return 0;
   size_t tot = n * m;
   if (!tot)
     return NULL;
-  uint8_t *p = (uint8_t *)malloc(tot);
+  uint8_t *p = (uint8_t *)alloc_aligned_impl(tot, 1, __builtin_return_address(0));
   if (p)
     for (size_t i = 0; i < tot; i++)
       p[i] = 0;

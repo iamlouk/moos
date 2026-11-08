@@ -87,7 +87,9 @@ Agents may tick off TODO items in this file.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
 - [ ] Move `../dhall` into `./dhallx`
 - [ ] Replace `wasm` by a nostd rust lib with a extra target to test via CLI in userspace?
-- [ ] Add a memory leak detection mechanism.
+- [x] Add a memory leak detection mechanism (MOOSK_DEBUG heap registry in
+      lib/moosk/alloc.cc + `heap`/`heap top` shell command; test/heap.test
+      checks outstanding allocs return to baseline across a workload).
 
 Features still to be planned out in more detail and implemented:
 

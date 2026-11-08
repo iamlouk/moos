@@ -6,9 +6,11 @@
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
+#include "moosk/string.hh"
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
+#include "util.hh"
 
 namespace moos {
 #define PAGE hal::page_size
@@ -173,6 +175,41 @@ static int cmd_mem(struct console *con, int argc, const char *const *argv) {
   return 0;
 }
 SHELL_CMD("mem", "memory stats", cmd_mem);
+
+#if MOOSK_DEBUG
+#define HEAP_TOP_MAX 16
+static int cmd_heap(struct console *con, int argc, const char *const *argv) {
+  if (argc >= 2 && !strcmp(argv[1], "top")) {
+    unsigned cap = HEAP_TOP_MAX;
+    if (argc >= 3) {
+      uint32_t n;
+      if (u32_parse(argv[2], &n) || !n || n > HEAP_TOP_MAX)
+        n = HEAP_TOP_MAX;
+      cap = n;
+    }
+    void *callers[HEAP_TOP_MAX];
+    size_t bytes[HEAP_TOP_MAX];
+    unsigned counts[HEAP_TOP_MAX];
+    unsigned n = moosk_heap_top(callers, bytes, counts, cap);
+    sh_printf(con, "moosk: heap top %u sites (outstanding):\n", n);
+    for (unsigned i = 0; i < n; i++)
+      sh_printf(con, "moosk:   %p  %lu B  %u allocs\n", callers[i],
+                (unsigned long)bytes[i], counts[i]);
+    return 0;
+  }
+  struct moosk_heap_stats st;
+  moosk_heap_stats(&st);
+  sh_printf(con,
+            "moosk: heap outstanding %lu allocs, %lu bytes "
+            "(total %llu allocs / %llu frees)\n",
+            (unsigned long)st.outstanding_count,
+            (unsigned long)st.outstanding_bytes,
+            (unsigned long long)st.total_allocs,
+            (unsigned long long)st.total_frees);
+  return 0;
+}
+SHELL_CMD("heap", "heap allocation stats (debug builds)", cmd_heap);
+#endif
 } /* namespace moos */
 
 /* C-linkage provider hook, see moosk/alloc.h */

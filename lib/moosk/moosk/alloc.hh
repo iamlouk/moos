@@ -15,6 +15,10 @@
 
 #include "moosk/attrs.hh"
 
+#ifndef MOOSK_DEBUG
+#define MOOSK_DEBUG 0
+#endif
+
 // FIXME: Move this into the moosk::alloc namespace!
 
 /* provider hook: returns the backing arena, NULL if none */
@@ -44,5 +48,22 @@ void *calloc(size_t n, size_t m) MOOSK_MALLOC;
  * allocators: the -smp 2/4 wedge). Kernel-side rules enforced elsewhere:
  * alloc/free BEFORE taking sched_lock, never inside. */
 void moosk_alloc_may_alloc_check(void);
+
+#if MOOSK_DEBUG
+/* Debug heap-leak tracking: registry of live allocations at the malloc
+ * choke point (alloc.cc), updated under the buddy lock. Compare
+ * outstanding counts across a workload instead of expecting zero — the
+ * kernel intentionally retains some allocations (9p rpc, console). */
+struct moosk_heap_stats {
+  size_t outstanding_bytes; /* requested bytes currently allocated */
+  size_t outstanding_count;
+  uint64_t total_allocs, total_frees;
+};
+void moosk_heap_stats(struct moosk_heap_stats *out);
+/* top callsites by outstanding bytes: fills parallel arrays (caller
+ * address, bytes, alloc count), returns the number written (<= cap) */
+unsigned moosk_heap_top(void **callers, size_t *bytes, unsigned *counts,
+                        unsigned cap);
+#endif
 
 #endif /* MOOSK_ALLOC_H */
