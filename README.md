@@ -85,6 +85,7 @@ Agents may tick off TODO items in this file.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
 - [ ] Move `../dhall` into `./dhallx`
+- [ ] Replace `wasm` by a nostd rust lib with a extra target to test via CLI in userspace?
 - [ ] Add a memory leak detection mechanism.
 
 Features still to be planned out in more detail and implemented:
