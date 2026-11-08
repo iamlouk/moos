@@ -585,6 +585,36 @@ impl File {
         state.buf.clear();
         state.buf.push(first_char);
 
+        // Superset extension: `0x1A` hex natural literal (distinct from the
+        // `0x"..."` bytes literal, handled by the caller)
+        if first_char == '0' && self.peek_char() == Some('x') {
+            self.read_char(); // 'x'
+            let mut digits = String::new();
+            while let Some(c) = self.peek_char() {
+                if c.is_ascii_hexdigit() || c == '_' {
+                    self.read_char();
+                    if c != '_' {
+                        digits.push(c);
+                    }
+                } else {
+                    break;
+                }
+            }
+            if digits.is_empty() {
+                return Err(Error::Lex(
+                    sloc,
+                    "hex natural literal needs at least one digit after 0x".to_owned(),
+                ));
+            }
+            return match u64::from_str_radix(&digits, 16) {
+                Ok(n) => Ok((sloc, Tok::NaturalLit(n))),
+                Err(_) => Err(Error::Lex(
+                    sloc,
+                    format!("hex natural literal out of range: 0x{}", digits),
+                )),
+            };
+        }
+
         // Read the rest of the number
         while let Some(c) = self.peek_char() {
             if c.is_ascii_digit() || c == '.' || c == '_' {

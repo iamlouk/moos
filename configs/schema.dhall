@@ -5,6 +5,8 @@
 -- per-task env-like config namespace).
 let KeyValue = { key : Text, value : Text }
 
+let ArchDts = (./dts-types.dhall).ArchDts
+
 in  { toolchain : { linux : Text }
     , build : { opt : Text, debug : Bool }
     , arch : Text
@@ -30,26 +32,24 @@ in  { toolchain : { linux : Text }
         , p9 : Bool
         }
     , sched : { tick_hz : Natural }
-    , -- structured device tree (rendered to dts text by configs/dts.dhall);
-      -- hex numbers are bare Text ("10000000", rendered with 0x in reg), irq is the verbatim cell list body
+    , -- structured device tree (rendered to dts text by configs/dts.dhall)
       dev :
-        { -- arch-specific dts scaffolding (cpus, interrupt controller), a dhall
-          -- text block in the per-target file
-          -- TODO: Use a typed union or Optionals or whatever instead of just a raw string.
-          archdts : Text
+        { -- arch-specific dts scaffolding (cpus, interrupt controller)
+          archdts : ArchDts
         , model : Text
-          -- TODO: Why are the addresses here not Natural? Change that if possible or explain why.
-        , memory_base : Text
-        , memory_size : Text
+        , -- addresses/sizes are Naturals written as hex literals (dhallx 0x..
+          -- extension); irq is the typed cell list (PLIC: [n], GIC: [t n f])
+          memory_base : Natural
+        , memory_size : Natural
         , uart :
             { compatible : Text
-            , base : Text
-            , size : Text
-            , irq : Text
+            , base : Natural
+            , size : Natural
+            , irq : List Natural
             , clock : Natural
             }
         , -- virtio-mmio transports (empty on x86: virtio-pci there)
-          virtio : List { base : Text, size : Text, irq : Text }
+          virtio : List { base : Natural, size : Natural, irq : List Natural }
         , earlycon : Optional Text
         , stdout : Text
         }

@@ -33,67 +33,39 @@ in        base
             }
           , dev =
             { archdts =
-                ''
-                    cpus {
-                        #address-cells = <1>;
-                        #size-cells = <0>;
-
-                        cpu@0 {
-                            device_type = "cpu";
-                            compatible = "arm,armv8";
-                            reg = <0>;
-                            status = "okay";
-                        };
-
-                        cpu@1 {
-                            device_type = "cpu";
-                            compatible = "arm,armv8";
-                            reg = <1>;
-                            status = "okay";
-                        };
-
-                        cpu@2 {
-                            device_type = "cpu";
-                            compatible = "arm,armv8";
-                            reg = <2>;
-                            status = "okay";
-                        };
-
-                        cpu@3 {
-                            device_type = "cpu";
-                            compatible = "arm,armv8";
-                            reg = <3>;
-                            status = "okay";
-                        };
-                    };
-
-                    gic: interrupt-controller@8000000 {
-                        compatible = "arm,gic-v3";
-                        #interrupt-cells = <3>;
-                        interrupt-controller;
-                        reg = <0x0 0x8000000 0x0 0x10000>,
-                              <0x0 0x80a0000 0x0 0x80000>;
-                    };
-                ''
+              < AArch64 =
+                { cpu_address_cells = 1
+                , cpus =
+                  [ { reg = [ 0 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
+                  , { reg = [ 1 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
+                  , { reg = [ 2 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
+                  , { reg = [ 3 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
+                  ]
+                , gic =
+                  { base = 0x8000000, size = 0x10000
+                  , redist_base = 0x80a0000, redist_size = 0x80000
+                  }
+                }
+              >
             , model = "moos,virt"
-            , memory_base = "40000000"
-            , memory_size = "8000000"
+            , memory_base = 0x40000000
+            , memory_size = 0x8000000
             , uart =
               { compatible = "arm,pl011"
-              , base = "9000000"
-              , size = "1000"
-              , irq = "0 0x1 0x4"
+              , base = 0x9000000
+              , size = 0x1000
+              , irq = [ 0, 0x1, 0x4 ]
               , clock = 24000000
               }
             , virtio =
-              [ { base = "a000000", size = "200", irq = "0 0x10 0x4" }
-              , { base = "a000200", size = "200", irq = "0 0x11 0x4" }
-              , { base = "a000400", size = "200", irq = "0 0x12 0x4" }
-              , { base = "a000600", size = "200", irq = "0 0x13 0x4" }
-              , { base = "a000800", size = "200", irq = "0 0x14 0x4" }
-              , { base = "a000a00", size = "200", irq = "0 0x15 0x4" }
-              , { base = "a000c00", size = "200", irq = "0 0x16 0x4" }
-              , { base = "a000e00", size = "200", irq = "0 0x17 0x4" }
+              [ { base = 0xa000000, size = 0x200, irq = [ 0, 0x10, 0x4 ] }
+              , { base = 0xa000200, size = 0x200, irq = [ 0, 0x11, 0x4 ] }
+              , { base = 0xa000400, size = 0x200, irq = [ 0, 0x12, 0x4 ] }
+              , { base = 0xa000600, size = 0x200, irq = [ 0, 0x13, 0x4 ] }
+              , { base = 0xa000800, size = 0x200, irq = [ 0, 0x14, 0x4 ] }
+              , { base = 0xa000a00, size = 0x200, irq = [ 0, 0x15, 0x4 ] }
+              , { base = 0xa000c00, size = 0x200, irq = [ 0, 0x16, 0x4 ] }
+              , { base = 0xa000e00, size = 0x200, irq = [ 0, 0x17, 0x4 ] }
               ]
             , earlycon = Some "pl011"
             , stdout = "/uart@9000000"

@@ -1957,7 +1957,8 @@ impl Parser {
             }
             Some(Tok::Some) => {
                 self.advance();
-                let value = self.parse_expr_primary()?;
+                // select-level argument: `Some x.y` is `Some (x.y)`
+                let value = self.parse_expr_select()?;
                 Ok(Node::new(Expr::OptionalSome(Box::new(value)), sloc))
             }
             Some(Tok::None) => {
@@ -1966,7 +1967,7 @@ impl Parser {
                 // builtin constant so the checker can type it as
                 // `forall (a : Type) -> Optional a` (e.g. in `None : Optional T`)
                 if self.is_expr_primary() {
-                    let ty = self.parse_expr_primary()?;
+                    let ty = self.parse_expr_select()?;
                     Ok(Node::new(Expr::OptionalNone(Box::new(ty)), sloc))
                 } else {
                     Ok(Node::new(Expr::Builtin(Rc::from("None")), sloc))
@@ -2404,23 +2405,40 @@ impl Parser {
     /// application of the constructor.
     fn parse_union(&mut self, sloc: SLoc) -> Result<Node, Error> {
         let mut variants: Vec<(Rc<str>, Option<Box<Node>>)> = Vec::new();
+        // `< A = v >` — a union LITERAL: exactly one alternative carries a
+        // value with `=`
+        let mut literal: Option<(Rc<str>, Box<Node>)> = None;
 
         self.consume(Tok::VBar); // leading delimiter
         // Alternatives are parsed at parse_expr_concat level so the closing
         // `>` is not consumed as a comparison operator.
         while !matches!(self.current(), Some(Tok::Greater)) {
             let name = self.expect_label("union alternative name")?;
-            let payload = if self.consume(Tok::Colon) {
-                Some(Box::new(self.parse_expr_concat()?))
+            if self.consume(Tok::Assign) {
+                let value = Box::new(self.parse_expr_concat()?);
+                literal = Some((name.clone(), value));
+                variants.push((name, None));
+            } else if self.consume(Tok::Colon) {
+                variants.push((name, Some(Box::new(self.parse_expr_concat()?))));
             } else {
-                None // bare alternative
-            };
-            variants.push((name, payload));
+                variants.push((name, None)); // bare alternative
+            }
             if !self.consume(Tok::VBar) {
                 break;
             }
         }
         self.expect(Tok::Greater)?;
+
+        if let Some((constructor, value)) = literal {
+            return Ok(Node::new(
+                Expr::UnionLiteral {
+                    constructor,
+                    value: Some(value),
+                    union_type: Box::new(Node::new(Expr::UnionType(variants), sloc.clone())),
+                },
+                sloc,
+            ));
+        }
 
         let union_type = Node::new(Expr::UnionType(variants), sloc.clone());
 

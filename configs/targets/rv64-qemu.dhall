@@ -37,116 +37,39 @@ in        base
             }
           , dev =
             { archdts =
-                ''
-                    interrupt-parent = <&plic>;
-
-                    cpus {
-                        #address-cells = <1>;
-                        #size-cells = <0>;
-                        timebase-frequency = <10000000>;
-
-                        cpu@0 {
-                            device_type = "cpu";
-                            compatible = "riscv";
-                            reg = <0>;
-                            status = "okay";
-                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
-                            mmu-type = "riscv,sv48";
-
-                            cpu_intc0: interrupt-controller {
-                                #interrupt-cells = <1>;
-                                interrupt-controller;
-                                compatible = "riscv,cpu-intc";
-                            };
-                        };
-
-                        cpu@1 {
-                            device_type = "cpu";
-                            compatible = "riscv";
-                            reg = <1>;
-                            status = "okay";
-                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
-                            mmu-type = "riscv,sv48";
-
-                            cpu_intc1: interrupt-controller {
-                                #interrupt-cells = <1>;
-                                interrupt-controller;
-                                compatible = "riscv,cpu-intc";
-                            };
-                        };
-
-                        cpu@2 {
-                            device_type = "cpu";
-                            compatible = "riscv";
-                            reg = <2>;
-                            status = "okay";
-                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
-                            mmu-type = "riscv,sv48";
-
-                            cpu_intc2: interrupt-controller {
-                                #interrupt-cells = <1>;
-                                interrupt-controller;
-                                compatible = "riscv,cpu-intc";
-                            };
-                        };
-
-                        cpu@3 {
-                            device_type = "cpu";
-                            compatible = "riscv";
-                            reg = <3>;
-                            status = "okay";
-                            riscv,isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs";
-                            mmu-type = "riscv,sv48";
-
-                            cpu_intc3: interrupt-controller {
-                                #interrupt-cells = <1>;
-                                interrupt-controller;
-                                compatible = "riscv,cpu-intc";
-                            };
-                        };
-                    };
-
-                    clint: clint@2000000 {
-                        compatible = "sifive,clint0", "riscv,clint0";
-                        reg = <0x0 0x2000000 0x0 0x10000>;
-                        interrupts-extended = <&cpu_intc0 3 &cpu_intc0 7
-                                               &cpu_intc1 3 &cpu_intc1 7
-                                               &cpu_intc2 3 &cpu_intc2 7
-                                               &cpu_intc3 3 &cpu_intc3 7>;
-                    };
-
-                    plic: plic@c000000 {
-                        compatible = "riscv,plic0", "sifive,plic-1.0.0";
-                        reg = <0x0 0xc000000 0x0 0x600000>;
-                        riscv,ndev = <95>;
-                        interrupt-controller;
-                        #interrupt-cells = <1>;
-                        interrupts-extended = <&cpu_intc0 11 &cpu_intc0 9
-                                               &cpu_intc1 11 &cpu_intc1 9
-                                               &cpu_intc2 11 &cpu_intc2 9
-                                               &cpu_intc3 11 &cpu_intc3 9>;
-                    };
-                ''
+              < Riscv =
+                { cpu_address_cells = 1
+                , timebase = 10000000
+                , cpus =
+                  [ { reg = [ 0 ], compatible = "riscv", isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs", mmu_type = Some "riscv,sv48" }
+                  , { reg = [ 1 ], compatible = "riscv", isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs", mmu_type = Some "riscv,sv48" }
+                  , { reg = [ 2 ], compatible = "riscv", isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs", mmu_type = Some "riscv,sv48" }
+                  , { reg = [ 3 ], compatible = "riscv", isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs", mmu_type = Some "riscv,sv48" }
+                  ]
+                , clint = { base = 0x2000000, size = 0x10000 }
+                , plic = { base = 0xc000000, size = 0x600000, ndev = 95 }
+                }
+              >
             , model = "moos,virt"
-            , memory_base = "80000000"
-            , memory_size = "8000000"
+            , memory_base = 0x80000000
+            , memory_size = 0x8000000
             , uart =
               { compatible = "ns16550a"
-              , base = "10000000"
-              , size = "100"
-              , irq = "10"
+              , base = 0x10000000
+              , size = 0x100
+              , irq = [ 10 ]
               , clock = 3686400
               }
             , virtio =
-              [ { base = "10001000", size = "1000", irq = "1" }
-              , { base = "10002000", size = "1000", irq = "2" }
-              , { base = "10003000", size = "1000", irq = "3" }
-              , { base = "10004000", size = "1000", irq = "4" }
-              , { base = "10005000", size = "1000", irq = "5" }
-              , { base = "10006000", size = "1000", irq = "6" }
-              , { base = "10007000", size = "1000", irq = "7" }
-              , { base = "10008000", size = "1000", irq = "8" }
-              ]
+              [ { base = 0x10001000, size = 0x1000, irq = [ 1 ] }
+              , { base = 0x10002000, size = 0x1000, irq = [ 2 ] }
+              , { base = 0x10003000, size = 0x1000, irq = [ 3 ] }
+              , { base = 0x10004000, size = 0x1000, irq = [ 4 ] }
+              , { base = 0x10005000, size = 0x1000, irq = [ 5 ] }
+              , { base = 0x10006000, size = 0x1000, irq = [ 6 ] }
+              , { base = 0x10007000, size = 0x1000, irq = [ 7 ] }
+              , { base = 0x10008000, size = 0x1000, irq = [ 8 ] }
+                          ]
             , earlycon = Some "sbi"
             , stdout = "/uart@10000000"
             }

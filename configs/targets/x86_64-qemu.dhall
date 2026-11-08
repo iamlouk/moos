@@ -35,30 +35,23 @@ in        base
             }
           , dev =
             { archdts =
-                ''
-                    cpus {
-                        #address-cells = <2>;
-                        #size-cells = <0>;
-
-                        cpu@0 {
-                            device_type = "cpu";
-                            compatible = "x86";
-                            reg = <0x0 0x0>;
-                            status = "okay";
-                        };
-                    };
-                ''
+              < X86_64 =
+                { cpu_address_cells = 2
+                , cpus =
+                  [ { reg = [ 0, 0 ], compatible = "x86", isa = None Text, mmu_type = None Text } ]
+                }
+              >
             , model = "moos,pc"
-            , memory_base = "0"
-            , memory_size = "8000000"
+            , memory_base = 0x0
+            , memory_size = 0x8000000
             , uart =
               { compatible = "ns16550a-pio"
-              , base = "3f8"
-              , size = "8"
-              , irq = "4"
+              , base = 0x3f8
+              , size = 0x8
+              , irq = [ 4 ]
               , clock = 1843200
               }
-            , virtio = [] : List { base : Text, size : Text, irq : Text }
+            , virtio = [] : List { base : Natural, size : Natural, irq : List Natural }
             , earlycon = None Text
             , stdout = "/uart@3f8"
             }

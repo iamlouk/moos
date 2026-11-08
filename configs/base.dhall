@@ -29,18 +29,23 @@ let base
         }
       , sched.tick_hz = 100
       , dev =
-        { archdts = ""
+        { archdts =
+            < X86_64 =
+              { cpu_address_cells = 2
+              , cpus = [] : List ((./dts-types.dhall).Cpu)
+              }
+            >
         , model = "moos,virt"
-        , memory_base = "80000000"
-        , memory_size = "8000000"
+        , memory_base = 0x80000000
+        , memory_size = 0x8000000
         , uart =
           { compatible = "ns16550a"
-          , base = "10000000"
-          , size = "100"
-          , irq = "10"
+          , base = 0x10000000
+          , size = 0x100
+          , irq = [ 10 ]
           , clock = 3686400
           }
-        , virtio = [] : List { base : Text, size : Text, irq : Text }
+        , virtio = [] : List { base : Natural, size : Natural, irq : List Natural }
         , earlycon = Some "sbi"
         , stdout = "/uart@10000000"
         }

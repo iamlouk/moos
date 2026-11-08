@@ -86,6 +86,18 @@ pub fn node_to_value(node: &Node) -> Result<OutValue, Error> {
         }
         // `[] : List T` is the empty list value once checked
         Expr::EmptyList(_) => Ok(OutValue::List(Vec::new())),
+        // union literal: `< A = v >` -> {"A": v}, bare `< A >` -> "A"
+        Expr::UnionLiteral {
+            constructor,
+            value,
+            ..
+        } => match value {
+            Some(v) => Ok(OutValue::Record(vec![(
+                constructor.to_string(),
+                node_to_value(v)?,
+            )])),
+            None => Ok(OutValue::Text(constructor.to_string())),
+        },
         // Some x / None T: the optional wrapper is transparent in output
         Expr::OptionalSome(value) => node_to_value(value),
         Expr::OptionalNone(_) => Ok(OutValue::Null),

@@ -145,7 +145,7 @@ impl TypeChecker {
                             .as_ref()
                             .ok_or_else(|| missing_annotation("forall", &sloc))?;
                         let arg_ty = self.infer(arg)?;
-                        if !judgmental_eq(&arg_ty, dom) {
+                        if !self.is_subtype(&arg_ty, dom) {
                             return Err(Error::TypeError(
                                 arg.sloc.clone(),
                                 format!("type mismatch: expected {}, found {}", dom, arg_ty),
@@ -170,7 +170,7 @@ impl TypeChecker {
                 let value_ty = self.infer(value)?;
                 if let Some(annot) = &binder.declared_type {
                     self.check_is_type(annot)?;
-                    if !judgmental_eq(&value_ty, annot) {
+                    if !self.is_subtype(&value_ty, annot) {
                         return Err(Error::TypeError(
                             binder.sloc.clone(),
                             format!(
@@ -236,7 +236,7 @@ impl TypeChecker {
                 }
                 self.check_is_type(type_annotation)?;
                 let expr_ty = self.infer(expr)?;
-                if !judgmental_eq(&expr_ty, type_annotation) {
+                if !self.is_subtype(&expr_ty, type_annotation) {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
@@ -329,13 +329,20 @@ impl TypeChecker {
             } => {
                 self.check_is_type(union_type)?;
                 let ut = normalize(union_type);
-                // Check the payload against the alternative's declared type
-                if let (Some(v), Expr::UnionType(variants)) = (&value, &ut.expr) {
-                    if let Some((_, Some(payload))) =
-                        variants.iter().find(|(k, _)| k == constructor)
-                    {
+                let variants = match &ut.expr {
+                    Expr::UnionType(variants) => variants.clone(),
+                    _ => {
+                        return Err(Error::TypeError(
+                            sloc,
+                            "union literal's type is not a union".to_string(),
+                        ))
+                    }
+                };
+                match (&value, variants.iter().find(|(k, _)| k == constructor).cloned()) {
+                    // Payload declared in the union type: check against it
+                    (Some(v), Some((_, Some(payload)))) => {
                         let vt = self.infer(v)?;
-                        if !judgmental_eq(&vt, payload) {
+                        if !judgmental_eq(&vt, payload.as_ref()) {
                             return Err(Error::TypeError(
                                 sloc,
                                 format!(
@@ -344,9 +351,24 @@ impl TypeChecker {
                                 ),
                             ));
                         }
+                        Ok(Rc::new(ut))
                     }
+                    // `< A = v >` parsed with a bare alternative: infer the
+                    // payload type from the value and return the full union
+                    (Some(v), Some((name, None))) => {
+                        let vt = self.infer(v)?;
+                        let mut out = variants;
+                        let entry = out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()).unwrap();
+                        entry.1 = Some(Box::new((*vt).clone()));
+                        Ok(t(Expr::UnionType(out), &sloc))
+                    }
+                    (None, Some((_, None))) => Ok(Rc::new(ut)),
+                    (None, Some((_, Some(_)))) => Ok(Rc::new(ut)),
+                    (_, None) => Err(Error::TypeError(
+                        sloc,
+                        format!("union type has no alternative `{}`", constructor),
+                    )),
                 }
-                Ok(Rc::new(ut))
             }
 
             // --- Field access ---
@@ -806,7 +828,7 @@ impl TypeChecker {
             } => {
                 self.check_is_type(type_annotation)?;
                 let expr_ty = self.infer(expr)?;
-                if !judgmental_eq(&expr_ty, type_annotation) {
+                if !self.is_subtype(&expr_ty, type_annotation) {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
@@ -937,6 +959,33 @@ impl TypeChecker {
 
     fn check_is_type(&self, node: &Node) -> Result<(), Error> {
         self.universe_of(node).map(|_| ())
+    }
+
+    /// Subtype check with union width subtyping: `< A : T >` <: `< A : T | B : U >`
+    fn is_subtype(&self, sub: &Node, sup: &Node) -> bool {
+        let s = normalize(sub);
+        let p = normalize(sup);
+        match (&s.expr, &p.expr) {
+            (Expr::UnionType(sv), Expr::UnionType(pv)) => sv.iter().all(|(k, sp)| {
+                match pv.iter().find(|(k2, _)| k2 == k) {
+                    Some((_, pp)) => match (sp, pp) {
+                        (Some(a), Some(b)) => judgmental_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    },
+                    None => false,
+                }
+            }),
+            // record width + depth subtyping: left fields must all be present
+            // on the right with subtypes
+            (Expr::RecordType(sf), Expr::RecordType(pf)) => sf.iter().all(|(k, sv)| {
+                match pf.iter().find(|(k2, _)| k2 == k) {
+                    Some((_, pv)) => self.is_subtype(sv, pv),
+                    None => false,
+                }
+            }),
+            _ => judgmental_eq(sub, sup),
+        }
     }
 
     /// Type of `record_ty with path = value` where `value : value_ty`:
