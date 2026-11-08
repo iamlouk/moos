@@ -78,40 +78,12 @@ static uint32_t p9_msize = P9_MSIZE;
 /* forward declaration for p9_ops */
 extern const struct vfs_ops p9_ops;
 
-/* ---- client lock: one rpc in flight at a time ---- */
-static bool p9_locked;
-static struct waitq p9_lock_wq;
+/* ---- client lock: one rpc in flight at a time (shared sleep_lock) ---- */
+static struct sleep_lock p9_lk("9p");
 
-/* pred: acquire the client lock (side effect!) — runs under sched_lock,
- * so the acquire and the sleep are one critical section */
-static bool p9_acquire(void *ctx) {
-  (void)ctx;
-  if (p9_locked)
-    return false;
-  p9_locked = true;
-  return true;
-}
+static void p9_lock(void) { p9_lk.lock("p9_lock"); }
 
-static void p9_lock(void) {
-  if (!sched_started()) { /* boot ctx: single hart, no contention */
-    p9_locked = true;
-    return;
-  }
-  hal::hal_irq_disable();
-  sched_wait_until(&p9_lock_wq, p9_acquire, nullptr);
-  hal::hal_irq_enable();
-}
-
-static void p9_unlock(void) {
-  if (!sched_started()) {
-    p9_locked = false;
-    return;
-  }
-  hal::hal_irq_disable();
-  p9_locked = false;
-  sched_wake_all(&p9_lock_wq);
-  hal::hal_irq_enable();
-}
+static void p9_unlock(void) { p9_lk.unlock("p9_unlock"); }
 
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;

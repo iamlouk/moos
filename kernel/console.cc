@@ -31,8 +31,7 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base) {
   c->ops = ops;
   c->base = base;
   c->rx_wq.head = NULL;
-  c->tx = {};
-  c->tx.name = "console tx";
+  c->tx = sleep_lock("console tx");
   return c;
 }
 

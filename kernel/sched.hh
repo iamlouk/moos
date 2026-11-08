@@ -40,7 +40,9 @@ struct sleep_lock {
   bool busy = false;         /* held */
   struct task *owner = NULL; /* holder, recorded with the claim */
   unsigned depth = 0;        /* nested acquires (diagnostics) */
-  const char *name = "lock"; /* for tripwire messages */
+  const char *name;          /* for tripwire messages */
+
+  sleep_lock(const char *n = "lock") : name(n) {}
 
   void lock(const char *where);
   void unlock(const char *where);
