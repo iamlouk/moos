@@ -16,6 +16,11 @@ endif
 BUILD := $(CURDIR)/build/$(CONFIG)
 .DEFAULT_GOAL := all
 
+# host LLVM toolchain (not part of the per-target dhall configs — this is a
+# property of the build host, overridable from the environment)
+LLVM_PREFIX ?= /opt/homebrew/opt/llvm
+LLVM_BUILD ?= $(abspath $(CURDIR)/../llvm-project/build/rel+deb)
+
 # dhallx — the in-tree Dhall implementation (dhallx/), built with cargo into
 # build/dhallx; replaces the external `dhall` binary everywhere
 DHALLX_DIR := $(CURDIR)/build/dhallx
@@ -152,7 +157,7 @@ size disasm headers symbols: build
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
 test: dhallx wasm-tool $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
 	$(LLVM_BUILD)/bin/llvm-lit -v test/
-	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo test --manifest-path dhallx/Cargo.toml --test lit
+	DHALL_BIN=$(DHALLX) DHALL_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v dhallx/tests/lit
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)

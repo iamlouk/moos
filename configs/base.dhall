@@ -4,11 +4,7 @@ let Schema = ./schema.dhall
 
 let base
     : Schema
-    = { toolchain =
-        { llvm_prefix = "/opt/homebrew/opt/llvm"
-        , llvm_build = "../llvm-project/build/rel+deb"
-        , linux = "../linux"
-        }
+    = { toolchain = { linux = "../linux" }
       , build = { opt = "O2", debug = True }
       , arch = "unset"
       , archflags = ""

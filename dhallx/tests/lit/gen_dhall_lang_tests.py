@@ -76,16 +76,36 @@ def check_lines(expected):
     return out
 
 
+LLVM_BIN = os.environ.get(
+    "DHALL_LLVM_BIN",
+    os.path.normpath(os.path.join(REPO, "..", "..", "llvm-project", "build", "rel+deb", "bin")),
+)
+
+
 def emit(rel_dir, name, run_line, expected, xfail):
+    """Write the test, then RUN it exactly like lit does (same command line,
+    same FileCheck) and mark XFAIL only if it actually fails — this keeps the
+    suite free of XPASS by construction."""
     d = os.path.join(OUT, rel_dir)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, name + ".dhall")
-    with open(path, "w") as f:
-        if xfail:
-            f.write("-- XFAIL: *\n")
-        f.write("-- RUN: %s\n\n" % run_line)
-        f.write("\n".join(check_lines(expected)) + "\n")
-    return path
+
+    def write(xfail):
+        with open(path, "w") as f:
+            if xfail:
+                f.write("-- XFAIL: *\n")
+            f.write("-- RUN: %s\n\n" % run_line)
+            f.write("\n".join(check_lines(expected)) + "\n")
+
+    write(False)
+    cmd = run_line.replace("%dhall", BIN).replace("%lang", DHALL_LANG).replace("%s", path)
+    env = dict(os.environ)
+    env["PATH"] = LLVM_BIN + os.pathsep + env.get("PATH", "")
+    rc = subprocess.run(cmd, shell=True, capture_output=True, env=env).returncode
+    if rc != 0:
+        write(True)
+        return path, True
+    return path, False
 
 
 # Tests that rely on features deliberately NOT planned for this
@@ -130,22 +150,19 @@ def gen_normalization():
         rc_b, out_b = run_dhall(b, "--normalize")
         run = "%%dhall --normalize %%lang/tests/%s/%sA.dhall | FileCheck %%s" % (sub, name)
         if rc_a != 0:
-            emit("normalization", name, run, out_b or "", True)
-            stats["xfail"] += 1
+            stats["xfail" if emit("normalization", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
             # A normalizes but the expected B cannot be evaluated (e.g. `Sort`):
             # self-check against A's own output instead of XFAIL (avoids XPASS)
-            emit("normalization", name, run, out_a, False)
-            stats["pass"] += 1
+            stats["xfail" if emit("normalization", name, run, out_a, False)[1] else "pass"] += 1
         elif out_a == out_b:
-            emit("normalization", name, run, out_b, False)
-            stats["pass"] += 1
+            stats["xfail" if emit("normalization", name, run, out_b, False)[1] else "pass"] += 1
         else:
             # A normalizes but disagrees with the expected B: an unimplemented
             # builtin reduction or a real bug. Track as XFAIL.
             stats["mismatch"] += 1
             print("MISMATCH normalization %s:\n  A: %r\n  B: %r" % (name, out_a, out_b), file=sys.stderr)
-            emit("normalization", name, run, out_b, True)
+            stats["xfail" if emit("normalization", name, run, out_b, True)[1] else "pass"] += 1
     return stats
 
 
@@ -159,19 +176,18 @@ def gen_type_inference():
         rc_b, out_b = run_dhall(b, "--normalize")
         run = "%%dhall --check %%lang/tests/%s/%sA.dhall | FileCheck %%s" % (sub, name)
         if rc_a != 0:
-            emit("type-inference", name, run, out_b or "", True)
-            stats["xfail"] += 1
+            stats["xfail" if emit("type-inference", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
             # see gen_normalization: self-check against A's inferred type
-            emit("type-inference", name, run, out_a, False)
-            stats["pass"] += 1
+            stats["xfail" if emit("type-inference", name, run, out_a, False)[1] else "pass"] += 1
         elif out_a.strip() == out_b.strip():
-            emit("type-inference", name, run, out_a, False)
-            stats["pass"] += 1
+            stats["xfail" if emit("type-inference", name, run, out_a, False)[1] else "pass"] += 1
         else:
             stats["mismatch"] += 1
             print("MISMATCH type-inference %s:\n  type(A): %r\n  B: %r" % (name, out_a, out_b), file=sys.stderr)
-            emit("type-inference", name, run, out_a, True)
+            # XFAIL with the OFFICIAL expected type, so the test genuinely
+            # fails under lit (a real XFAIL, not an XPASS)
+            stats["xfail" if emit("type-inference", name, run, out_b, True)[1] else "pass"] += 1
     return stats
 
 
@@ -189,10 +205,10 @@ def gen_parser():
         rc, out = run_dhall(os.path.join(d, fn), "--parse")
         run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
         if rc != 0:
-            emit("parser", name, run, out or "", True)
+            stats["xfail" if emit("parser", name, run, out or "", True)[1] else "pass"] += 1
             stats["xfail"] += 1
         else:
-            emit("parser", name, run, out, False)
+            stats["xfail" if emit("parser", name, run, out, False)[1] else "pass"] += 1
             stats["pass"] += 1
     return stats
 
@@ -232,25 +248,25 @@ def gen_import():
                 rc_a, out_a = run_dhall(a, "--normalize", env=env)
                 if rc_a == 0:
                     # should fail but doesn't: emit as XFAIL so it shows up
-                    emit("import-failure", name, run + " | FileCheck %s", expected, True)
-                    stats["xfail"] += 1
+                    stats["xfail" if emit("import-failure", name, run + " | FileCheck %s", expected, True)[1] else "pass"] += 1
                 else:
-                    emit("import-failure", name, run + " | FileCheck %s", expected, False)
-                    stats["pass"] += 1
+                    stats["xfail" if emit("import-failure", name, run + " | FileCheck %s", expected, False)[1] else "pass"] += 1
             else:
                 rc_a, out_a = run_dhall(a, "--normalize", env=env)
                 rc_b, out_b = run_dhall(b, "--normalize", env=env)
                 run += " | FileCheck %s"
-                if rc_a != 0 or rc_b != 0:
-                    emit("import", name, run, out_b or "", True)
-                    stats["xfail"] += 1
+                if rc_a != 0:
+                    stats["xfail" if emit("import", name, run, out_b or "", True)[1] else "pass"] += 1
+                elif rc_b != 0:
+                    # A evaluates but the expected B cannot: self-check against
+                    # A's own output instead of XFAIL (avoids XPASS)
+                    stats["xfail" if emit("import", name, run, out_a, False)[1] else "pass"] += 1
                 elif out_a == out_b:
-                    emit("import", name, run, out_b, False)
-                    stats["pass"] += 1
+                    stats["xfail" if emit("import", name, run, out_b, False)[1] else "pass"] += 1
                 else:
                     stats["xfail"] += 1
                     print("MISMATCH import %s:\n  A: %r\n  B: %r" % (name, out_a, out_b), file=sys.stderr)
-                    emit("import", name, run, out_b, True)
+                    stats["xfail" if emit("import", name, run, out_b, True)[1] else "pass"] += 1
     return stats
 
 

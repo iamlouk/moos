@@ -5,7 +5,7 @@
 -- per-task env-like config namespace).
 let KeyValue = { key : Text, value : Text }
 
-in  { toolchain : { llvm_prefix : Text, llvm_build : Text, linux : Text }
+in  { toolchain : { linux : Text }
     , build : { opt : Text, debug : Bool }
     , arch : Text
     , archflags : Text

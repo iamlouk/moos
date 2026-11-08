@@ -30,7 +30,6 @@ in  λ(cfg : Schema) →
 
       in  ''
           # generated from a configs/*.dhall file by `dhall text` — do not edit
-          LLVM_PREFIX ?= ${t.llvm_prefix}
           LLVM_BINDIR := $(LLVM_PREFIX)/bin
 
           CC      := $(LLVM_BINDIR)/clang
@@ -47,7 +46,6 @@ in  λ(cfg : Schema) →
 
           MOOSK_DEBUG ?= ${if b.debug then "1" else "0"}
 
-          LLVM_BUILD ?= ${t.llvm_build}
           LINUX      ?= ${t.linux}
           DTC        ?= $(LINUX)/scripts/dtc/dtc
 

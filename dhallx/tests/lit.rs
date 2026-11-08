@@ -41,18 +41,22 @@ fn lit_filecheck_suite() {
     print!("{}", stdout);
     eprint!("{}", stderr);
 
-    // lit exits non-zero on XPASS (unexpectedly passed XFAIL) too, which we
-    // want to tolerate here; only real failures fail the suite. The suite
-    // must also have discovered tests at all.
+    // Both real failures and XPASS (XFAIL-marked tests that pass) fail the
+    // suite: the generator marks XFAIL only after running the emitted test
+    // through FileCheck, so an XPASS means generator and lit disagree.
     // A "Failed  : N" summary line is only printed when N > 0; absence = 0.
-    let failed = stdout
-        .lines()
-        .find_map(|l| {
-            let rest = l.trim().strip_prefix("Failed")?.trim_start();
-            let rest = rest.strip_prefix(':')?;
-            rest.split_whitespace().next()?.parse::<u64>().ok()
-        })
-        .unwrap_or(0);
+    let parse_count = |prefix: &str| {
+        stdout
+            .lines()
+            .find_map(|l| {
+                let rest = l.trim().strip_prefix(prefix)?.trim_start();
+                let rest = rest.strip_prefix(':')?;
+                rest.split_whitespace().next()?.parse::<u64>().ok()
+            })
+            .unwrap_or(0)
+    };
+    let failed = parse_count("Failed");
+    let xpass = parse_count("Unexpectedly Passed");
     let discovered = stdout
         .lines()
         .find_map(|l| {
@@ -64,4 +68,5 @@ fn lit_filecheck_suite() {
 
     assert!(discovered > 0, "lit discovered no tests");
     assert_eq!(failed, 0, "lit suite has {} failing test(s)", failed);
+    assert_eq!(xpass, 0, "lit suite has {} XPASS test(s)", xpass);
 }

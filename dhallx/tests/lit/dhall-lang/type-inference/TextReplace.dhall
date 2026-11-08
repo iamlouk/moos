@@ -1,4 +1,4 @@
 -- XFAIL: *
 -- RUN: %dhall --check %lang/tests/type-inference/success/unit/TextReplaceA.dhall | FileCheck %s
 
--- CHECK: {{forall _ : Text -> forall _ : Text -> forall _ : Text -> Text}}
+-- CHECK: {{forall needle : Text -> forall replacement : Text -> forall haystack : Text -> Text}}
