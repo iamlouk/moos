@@ -625,8 +625,10 @@ typedef struct wasi_backend {
   uint32_t nenvs;
 } wasi_backend;
 
-/* Installs imports for module->imports named "wasi_snapshot_preview1".
- * Returns -1 if the module does not import that module (fine: leave 0). */
+/* Installs handlers for the module's "wasi_snapshot_preview1" FUNC
+ * imports. hi->fns/ctxs are indexed by FUNC-IMPORT index (matching the
+ * engine's hosts[]); slots for other imports are left untouched (the
+ * caller fills them). */
 int wasi_p1_install(const wasm_module *m, wasm_host_imports *hi,
                     const wasi_backend *be);
 }

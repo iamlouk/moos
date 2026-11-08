@@ -288,28 +288,30 @@ int wasi_p1_install(const wasm_module *m, wasm_host_imports *hi,
       {"environ_get", hf_environ_get},
       {"environ_sizes_get", hf_environ_sizes_get},
   };
+  /* fns[]/ctxs[] are indexed by FUNC-IMPORT index (the engine's hosts[]
+   * is), so k advances on EVERY func import — counting only wasi imports
+   * here would shift handlers when the module imports a non-wasi func
+   * first (silent misdispatch) */
   uint32_t k = 0;
-  int any = 0;
-
   for (uint32_t i = 0; i < m->nimports; i++) {
     const wimport *im = &m->imports[i];
-    if (im->kind != WK_FUNC || im->mod.len != sizeof(P1_MOD) - 1 ||
-        memcmp(im->mod.ptr, P1_MOD, sizeof(P1_MOD) - 1) != 0)
+    if (im->kind != WK_FUNC)
       continue;
-    any = 1;
-    wasm_hostfn fn = hf_enosys;
-    for (size_t j = 0; j < sizeof(tab) / sizeof(tab[0]); j++) {
-      if (im->field.len == strlen(tab[j].name) &&
-          memcmp(im->field.ptr, tab[j].name, im->field.len) == 0) {
-        fn = tab[j].fn;
-        break;
+    if (im->mod.len == sizeof(P1_MOD) - 1 &&
+        memcmp(im->mod.ptr, P1_MOD, sizeof(P1_MOD) - 1) == 0) {
+      wasm_hostfn fn = hf_enosys;
+      for (size_t j = 0; j < sizeof(tab) / sizeof(tab[0]); j++) {
+        if (im->field.len == strlen(tab[j].name) &&
+            memcmp(im->field.ptr, tab[j].name, im->field.len) == 0) {
+          fn = tab[j].fn;
+          break;
+        }
       }
+      hi->fns[k] = fn;
+      hi->ctxs[k] = (void *)be;
     }
-    hi->fns[k] = fn;
-    hi->ctxs[k] = (void *)be;
     k++;
   }
-  (void)any;
   return 0;
 }
 
