@@ -4,4 +4,4 @@
 # CHECK: dtb at 0x{{[0-9a-f]+}}
 # CHECK: timebase: {{[0-9]+}} Hz
 # CHECK: uart: ns16550a-pio @ 0x3f8 (irq 52)
-# CHECK: virtio devices: 0
+# CHECK: virtio devices: 1

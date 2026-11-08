@@ -18,7 +18,7 @@ in        base
             , smp = 1
             , -- -kernel takes the FLAT image (moosk.bin); the dtb is passed via fw_cfg.
               flags =
-                "-machine pc -smp 1 -m 128M -nographic -kernel \$(BUILD)/moosk.bin -fw_cfg name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
+                "-machine pc -smp 1 -m 128M -nographic -device virtio-rng-pci,disable-legacy=on -kernel \$(BUILD)/moosk.bin -fw_cfg name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
             , vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off -device virtio-serial-pci,disable-legacy=on -device virtconsole,chardev=vs0"
             }
@@ -30,6 +30,7 @@ in        base
             , virtio_mmio = False
             , virtio_pci = True
             , vserial = True
+            , rng = True
             , p9 = True
             }
           , dev =

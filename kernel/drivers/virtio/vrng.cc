@@ -1,0 +1,162 @@
+/* virtio-rng (device id 4): the device fills posted writable buffers with
+ * host entropy. One request virtqueue. Buffers are posted lazily (only when
+ * the pool has room and a reader is waiting), NOT reposted in the isr —
+ * reposting on completion makes the device complete instantly again and
+ * re-assert the level irq forever (interrupt storm, starves everything).
+ * The isr only drains completions into the pool ring and wakes readers. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "drivers/rxring.hh"
+#include "drivers/virtio/virtio.hh"
+#include "hal.hh"
+#include "printk.hh"
+#include "sched.hh"
+#include "shell.hh"
+#include "trap.hh"
+#include "util.hh"
+
+namespace moos {
+namespace hal {
+namespace virtio_rng {
+
+#define VIRTIO_DEVID_RNG 4
+
+#define RNG_BUFS 8     /* posted buffers max */
+#define RNG_BUFSZ 512  /* bytes per buffer */
+#define RNG_POOL 4096  /* entropy pool ring capacity */
+
+static struct virtio::virtio_dev dev;
+static struct virtio::virtqueue q;
+static struct virtio::virtio_loc loc;
+static bool ready;
+
+static uint8_t bufs[RNG_BUFS][RNG_BUFSZ] __attribute__((aligned(8)));
+static volatile char poolbuf[RNG_POOL];
+static struct rxring pool;
+static struct waitq wq;        /* readers waiting for pool bytes */
+static uint8_t freestk[RNG_BUFS]; /* free buffer ids */
+static unsigned nfree;         /* free buffer count */
+static uint64_t total_in;      /* lifetime entropy harvested (diagnostics) */
+
+static bool pool_has(void *ctx) {
+  (void)ctx;
+  return pool.pending();
+}
+
+static unsigned pool_space(void) {
+  unsigned used = pool.head >= pool.tail ? pool.head - pool.tail
+                                         : pool.cap - (pool.tail - pool.head);
+  return pool.cap - used - 1; /* keep one slot free (ring convention) */
+}
+
+/* post one free buffer to the device (call with irqs off or task ctx) */
+static void post_one(void) {
+  if (!nfree || pool_space() < RNG_BUFSZ)
+    return;
+  unsigned id = freestk[--nfree];
+  q.desc[id].addr = (uintptr_t)bufs[id];
+  q.desc[id].len = RNG_BUFSZ;
+  q.desc[id].flags = VQ_DESC_F_WRITE;
+  q.desc[id].next = 0;
+  hal_fence_io();
+  q.avail->ring[q.avail->idx % q.size] = (uint16_t)id;
+  volatile uint16_t *idx = &q.avail->idx;
+  *idx = *idx + 1;
+  hal_fence_io();
+  virtio::virtio_notify(&q);
+}
+
+/* device irq: ack FIRST (level-triggered line, see vserial), then drain
+ * completed buffers into the pool. Never repost here (see file header). */
+static void vrng_isr(void) {
+  if (!dev.trans->int_ack(&dev, 1))
+    return;
+  while (q.used->idx != q.last_used) {
+    volatile struct virtio::virtq_used_elem *e =
+        &q.used->ring[q.last_used % q.size];
+    uint32_t id = e->id, n = e->len;
+    q.last_used++;
+    if (id < RNG_BUFS) {
+      for (uint32_t i = 0; i < n; i++)
+        pool.push((char)bufs[id][i]);
+      total_in += n;
+      freestk[nfree++] = (uint8_t)id; /* buffer free again */
+    }
+  }
+  sched_wake_all(&wq);
+}
+
+/* read len bytes of entropy; blocks (task ctx) until pooled */
+void vrng_read(uint8_t *out, uint32_t len) {
+  while (len) {
+    /* keep the device fed: post while there is pool room */
+    while (nfree && pool_space() >= RNG_BUFSZ)
+      post_one();
+    if (!pool.pending()) {
+      if (sched_may_block()) {
+        hal_irq_disable();
+        sched_wait_until(&wq, pool_has, nullptr);
+        hal_irq_enable();
+      } else {
+        while (!pool.pending())
+          hal_idle(); /* boot ctx: bounded poll */
+      }
+      continue;
+    }
+    *out++ = (uint8_t)pool.pop();
+    len--;
+  }
+}
+
+bool vrng_available(void) { return ready; }
+
+static int cmd_rng(struct console *con, int argc, const char *const *argv) {
+  uint32_t n = 16;
+  if (argc > 1)
+    u32_parse(argv[1], &n);
+  if (!n)
+    n = 16;
+  if (n > 256)
+    n = 256;
+  uint8_t b[256];
+  if (!ready) {
+    sh_printf(con, "moosk: rng: no virtio-rng device\n");
+    return 0;
+  }
+  vrng_read(b, n);
+  sh_printf(con, "moosk: rng %u bytes:", n);
+  for (uint32_t i = 0; i < n; i++)
+    sh_printf(con, " %02x", b[i]);
+  sh_printf(con, " (total %lu)\n", (unsigned long)total_in);
+  return 0;
+}
+SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)", cmd_rng);
+
+int vrng_init(void) {
+  if (ready)
+    return 0;
+  if (virtio::virtio_find(VIRTIO_DEVID_RNG, &loc))
+    return -1;
+  if (virtio::virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1))
+    return -1;
+  if (virtio::virtio_queue_init(&dev, 0, &q, RNG_BUFS))
+    return -1;
+  pool.init(poolbuf, RNG_POOL);
+  for (unsigned i = 0; i < RNG_BUFS; i++)
+    freestk[nfree++] = (uint8_t)i;
+  /* ready BEFORE the irq can fire: the device fills posted buffers
+   * immediately, so an ISR hitting ready==false would ack and drop the
+   * first completions (level line: no re-raise) */
+  ready = true;
+  trap_irq_register(loc.irq, vrng_isr);
+  irq_enable(loc.irq);
+  /* initial fill: post everything while the pool is empty */
+  while (nfree && pool_space() >= RNG_BUFSZ)
+    post_one();
+  return 0;
+}
+
+} /* namespace virtio_rng */
+} /* namespace hal */
+} /* namespace moos */

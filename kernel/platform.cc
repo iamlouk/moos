@@ -13,6 +13,7 @@
 #if MOOSK_CFG_DRIVERS_VIRTIO
 #include "drivers/virtio/virtio.hh"
 #endif
+#include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "platform.hh"
 #include "printk.hh"
@@ -122,6 +123,7 @@ void platform_init(const struct dtb_node *root) {
 #endif
 
   probe_uart(root);
+
 }
 
 static int do_poweroff(struct console *con, const char *msg) {

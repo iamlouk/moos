@@ -16,7 +16,7 @@ in        base
             , mem = "128M"
             , smp = 4
             , flags =
-                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -kernel \$(BUILD)/moosk"
+                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -kernel \$(BUILD)/moosk"
             , vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
             }
@@ -28,6 +28,7 @@ in        base
             , virtio_mmio = True
             , virtio_pci = False
             , vserial = True
+            , rng = True
             , p9 = True
             }
           , dev =

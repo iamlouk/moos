@@ -26,6 +26,7 @@ in  λ(cfg : Schema) →
           #define MOOSK_CFG_DRIVERS_VIRTIO_PCI ${if    cfg.drivers.virtio_pci
                                                  then  "1"
                                                  else  "0"}
+          #define MOOSK_CFG_DRIVERS_VRNG ${if cfg.drivers.rng then "1" else "0"}
           #define MOOSK_CFG_DRIVERS_VSERIAL ${if    cfg.drivers.vserial
                                               then  "1"
                                               else  "0"}

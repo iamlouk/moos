@@ -164,7 +164,8 @@ Features still to be planned out in more detail and implemented:
   - [ ] Whatever is still missing test-suite wise.
   - [ ] WASM memory management related ops.
   - [ ] Floating-Point support (via hard float): That also means saving/restoring all FP regs on traps/interrupts/task-switches.
-- [ ] VirtIO RNG and a pseudo random number generator.
+- [x] VirtIO RNG (drivers/virtio/vrng.cc, `rng` shell cmd, test/rng.test;
+      WASI random_get now uses it when present, xorshift HACK as fallback).
 - [ ] A proper FS
   - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...?
   - [ ] On top of a block device layer (which itself may just be VirtIO).

@@ -26,6 +26,7 @@ in  { toolchain : { llvm_prefix : Text, llvm_build : Text, linux : Text }
         , virtio_mmio : Bool
         , virtio_pci : Bool
         , vserial : Bool
+        , rng : Bool
         , p9 : Bool
         }
     , sched : { tick_hz : Natural }

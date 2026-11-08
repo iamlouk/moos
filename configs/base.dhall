@@ -28,6 +28,7 @@ let base
         , virtio_mmio = True
         , virtio_pci = False
         , vserial = True
+        , rng = True
         , p9 = True
         }
       , sched.tick_hz = 100

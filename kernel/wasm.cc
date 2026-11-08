@@ -11,6 +11,7 @@
 #include "wasm.hh"
 
 #include "console.hh"
+#include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
@@ -128,10 +129,16 @@ static uint64_t k_clock(void *ctx, uint32_t id) {
   return time_uptime_ms() * 1000000ull;
 }
 
-/* HACK: fixed-seed xorshift, NOT real entropy — until VirtIO RNG lands */
 static void k_random(void *ctx, uint8_t *buf, uint32_t len) {
-  static uint32_t seed = 0x9e3779b9u;
   (void)ctx;
+#if MOOSK_CFG_DRIVERS_VRNG
+  if (hal::virtio_rng::vrng_available()) {
+    hal::virtio_rng::vrng_read(buf, len);
+    return;
+  }
+#endif
+  /* HACK: fixed-seed xorshift fallback when no virtio-rng device is present */
+  static uint32_t seed = 0x9e3779b9u;
   for (uint32_t i = 0; i < len; i++) {
     seed ^= seed << 13;
     seed ^= seed >> 17;

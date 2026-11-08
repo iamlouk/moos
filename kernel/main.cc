@@ -5,6 +5,7 @@
 #include "console.hh"
 #include "dtb.hh"
 #include "earlycon.hh"
+#include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "platform.hh"
@@ -89,6 +90,10 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::trap_irqs_enable();
 
   moos::sched_init();
+#if MOOSK_CFG_DRIVERS_VRNG
+  if (moos::hal::virtio_rng::vrng_init() == 0)
+    moos::printk("moosk: virtio-rng up\n");
+#endif
   moos::task_create("shell", shell_task);
 
   // FIXME: Don't do this by default. This should be a config option and
