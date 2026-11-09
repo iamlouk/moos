@@ -11,14 +11,15 @@ path = "lib.rs"
 
 [[bin]]
 name = "moos-wasm"
-path = "tool.rs"
-# The CLI tool needs std; the library itself is nostd+alloc.
+path = "cli.rs"
+# The CLI needs std (filesystem, clap); the library works without it.
 required-features = ["std"]
 
 [features]
 default = ["std"]
-# std enables the host CLI tool (tool.rs) and std-only test helpers.
-std = []
+# std enables the host CLI tool (cli.rs).
+std = ["dep:clap"]
 
 [dependencies]
 hashbrown = "0.15"
+clap = { version = "4.6.7", features = ["derive"], optional = true }
