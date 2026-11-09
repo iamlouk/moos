@@ -236,6 +236,9 @@ impl Module {
         for (i, f) in self.funcs.iter().enumerate() {
             let (nf, _, _, _) = self.import_counts();
             s.push_str(&format!("  func[{}] type {} ({} ops)\n", nf as usize + i, f, self.codes[i].body.len()));
+            for (n, op) in self.codes[i].body.iter().enumerate() {
+                s.push_str(&format!("    op[{}] {:?}\n", n, op));
+            }
         }
         for e in &self.exports {
             s.push_str(&format!("  export \"{}\" {:?} {}\n", e.name, e.kind, e.idx));
@@ -568,7 +571,7 @@ impl<'a> Cursor<'a> {
             let shift = i * 7;
             result |= ((b & 0x7F) as u64) << shift;
             if b & 0x80 == 0 {
-                if i == max_bytes - 1 && bits < 64 {
+                if i == max_bytes - 1 {
                     let sign = (result >> (bits - 1)) & 1;
                     for j in 0..7usize {
                         let vbit = shift + j;

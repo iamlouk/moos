@@ -1,0 +1,16 @@
+# Validator smoke tests: valid modules pass, invalid ones are rejected.
+# RUN: printf '(module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add) (memory 1) (func (export "ld") (param i32) (result i32) local.get 0 i32.load))' > %t.wat
+# RUN: wat2wasm %t.wat -o %t.wasm
+# RUN: %moos-wasm validate %t.wasm | %FileCheck %s --check-prefix=OK
+# OK: ok
+
+# invalid module (br 1 with no such label), raw bytes since wat2wasm type-checks
+# RUN: python3 -c "open('%t.bad.wasm','wb').write(bytes([0,0x61,0x73,0x6d,1,0,0,0, 1,4,1,0x60,0,0, 3,2,1,0, 10,6,1,4,0,0x0c,1,0x0b]))"
+# RUN: %not %moos-wasm validate %t.bad.wasm 2>&1 | %FileCheck %s --check-prefix=BAD
+# BAD: validation error
+
+# fp modules are accepted (FP is supported from day one)
+# RUN: printf '(module (func (export "sq") (param f64) (result f64) local.get 0 local.get 0 f64.mul))' > %t.fp.wat
+# RUN: wat2wasm %t.fp.wat -o %t.fp.wasm
+# RUN: %moos-wasm validate %t.fp.wasm | %FileCheck %s --check-prefix=FP
+# FP: ok
