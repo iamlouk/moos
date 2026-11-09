@@ -7,6 +7,9 @@ let base
 
 in        base
       //  { arch = "rv64"
+          , toolchain =
+              base.toolchain
+            //  { rust = base.toolchain.rust // { target = "riscv64gc-unknown-none-elf" } }
           , archflags =
               "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64 -mcmodel=medany -ffixed-x4"
               -- -ffixed-x4: x4/tp holds &cpus[cpu] (per-cpu, asm-visible);

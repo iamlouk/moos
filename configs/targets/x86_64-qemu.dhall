@@ -9,6 +9,9 @@ let base
 
 in        base
       //  { arch = "x86_64"
+          , toolchain =
+              base.toolchain
+            //  { rust = base.toolchain.rust // { target = "x86_64-unknown-none" } }
           , archflags =
               "--target=x86_64-unknown-elf -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -msoft-float"
           , ldarchflags = "-m elf_x86_64"

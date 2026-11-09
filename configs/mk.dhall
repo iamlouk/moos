@@ -49,6 +49,10 @@ in  λ(cfg : Schema) →
           LINUX      ?= ${t.linux}
           DTC        ?= $(LINUX)/scripts/dtc/dtc
 
+          CARGO       ?= ${t.rust.cargo}
+          RUSTC       ?= ${t.rust.rustc}
+          RUST_TARGET := ${t.rust.target}
+
           OPT   ?= ${if b.debug then "Og" else b.opt}
           WARNFLAGS  := -Wall -Wextra -Werror
           BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \

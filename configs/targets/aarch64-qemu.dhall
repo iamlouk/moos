@@ -8,6 +8,9 @@ let base
 
 in        base
       //  { arch = "arm64"
+          , toolchain =
+              base.toolchain
+            //  { rust = base.toolchain.rust // { target = "aarch64-unknown-none" } }
           , archflags =
               "--target=aarch64-unknown-elf -march=armv8-a+fp -mstrict-align"
           , ldarchflags = "-m aarch64elf"

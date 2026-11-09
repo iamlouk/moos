@@ -1,0 +1,24 @@
+[package]
+name = "moos-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "moos(k) WebAssembly engine — nostd Rust lib + host CLI tool"
+license = "BSD-3-Clause"
+
+[lib]
+name = "moos_wasm"
+path = "lib.rs"
+
+[[bin]]
+name = "moos-wasm"
+path = "tool.rs"
+# The CLI tool needs std; the library itself is nostd+alloc.
+required-features = ["std"]
+
+[features]
+default = ["std"]
+# std enables the host CLI tool (tool.rs) and std-only test helpers.
+std = []
+
+[dependencies]
+hashbrown = "0.15"

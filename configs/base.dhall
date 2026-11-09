@@ -4,7 +4,10 @@ let Schema = ./schema.dhall
 
 let base
     : Schema
-    = { toolchain = { linux = "../linux" }
+    = { toolchain =
+          { linux = "../linux"
+          , rust = { cargo = "cargo", rustc = "rustc", target = "" }
+          }
       , build = { opt = "O2", debug = True }
       , arch = "unset"
       , archflags = ""
