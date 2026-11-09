@@ -1,0 +1,13 @@
+# Decoder smoke tests: wat2wasm -> moos-wasm dump -> FileCheck.
+# RUN: printf '(module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))' > %t.wat
+# RUN: wat2wasm %t.wat -o %t.wasm
+# RUN: %moos-wasm dump %t.wasm | %FileCheck %s --check-prefix=OK
+# OK: module: 1 types, 0 imports, 1 funcs, 0 tables, 0 mems, 0 globals, 1 exports, 0 elems, 1 codes, 0 datas
+# OK: type[0] (i32 i32) -> (i32)
+# OK: func[0] type 0 (4 ops)
+# OK: export "add" Func 0
+
+# A truncated module must be rejected, not crash.
+# RUN: printf '\0asm\1\0\0' > %t.bad.wasm
+# RUN: %not %moos-wasm dump %t.bad.wasm 2>&1 | %FileCheck %s --check-prefix=BAD
+# BAD: decode error
