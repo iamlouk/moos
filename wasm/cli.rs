@@ -43,6 +43,12 @@ enum Cmd {
         /// wasm module file
         file: PathBuf,
     },
+    /// Load + instantiate a .wasm file and invoke its `_start` export
+    /// (WASI preview1); exit code is the guest's `proc_exit` code
+    Run {
+        /// wasm module file
+        file: PathBuf,
+    },
     /// Resident line protocol on stdio, driven by runwast.py
     /// (`load ID FILE`, `invoke ID FIELD ARGS`, `validate FILE`, ...)
     Serve {
@@ -85,6 +91,7 @@ fn run(cli: &Cli) -> Result<(), Error> {
             println!("ok");
             Ok(())
         }
+        Cmd::Run { file } => run_module(file),
         Cmd::Serve { backend } => serve(*backend),
     }
 }
@@ -98,6 +105,85 @@ fn read(file: &PathBuf) -> Result<Vec<u8>, Error> {
 // serve — resident line protocol
 // ============================================================================
 
+/// std WASI preview1 backend for the host tool: fd 1/2 to stdout/stderr,
+/// fd 0 from stdin, clock from the system, random from /dev/urandom,
+/// empty args/environ (quiet, like the C tool's serve mode).
+struct StdWasi;
+
+impl moos_wasm::wasi::WasiBackend for StdWasi {
+    fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
+        use std::io::Write;
+        let r = match fd {
+            1 => std::io::stdout().write_all(buf),
+            2 => std::io::stderr().write_all(buf),
+            _ => return 8, // EBADF
+        };
+        match r {
+            Ok(()) => 0,
+            Err(_) => 29, // EIO
+        }
+    }
+
+    fn read(&mut self, fd: u32, buf: &mut [u8]) -> u32 {
+        use std::io::Read;
+        if fd != 0 {
+            return 8; // EBADF
+        }
+        match std::io::stdin().read(buf) {
+            Ok(_) => 0,
+            Err(_) => 29, // EIO
+        }
+    }
+
+    fn close(&mut self, _fd: u32) -> u32 {
+        0
+    }
+
+    fn seek(&mut self, _fd: u32, _offset: i64, _whence: u8, _new_offset: &mut u64) -> u32 {
+        52 // ENOSYS
+    }
+
+    fn now_nanos(&mut self, _clock_id: u32) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    }
+
+    fn random(&mut self, buf: &mut [u8]) {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let _ = f.read_exact(buf);
+        }
+    }
+
+    fn args(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
+    fn environ(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+}
+
+fn std_wasi() -> moos_wasm::wasi::SharedBackend {
+    std::rc::Rc::new(std::cell::RefCell::new(StdWasi))
+}
+
+/// One-shot: load + instantiate + invoke `_start`.
+fn run_module(file: &PathBuf) -> Result<(), Error> {
+    let bytes = read(file)?;
+    let mut store = Store::new();
+    store.set_wasi(std_wasi());
+    store.load_module("main", &bytes)?;
+    let inst = store.get_instance("main").unwrap().clone();
+    match store.invoke_export(&inst, "_start", &[]) {
+        Ok(_) => Ok(()),
+        Err(Error::Exit(code)) => std::process::exit(code as i32),
+        Err(e) => Err(e),
+    }
+}
+
 fn serve(backend: Backend) -> Result<(), Error> {
     if matches!(backend, Backend::JIT) {
         return Err(Error::Host("jit backend is not implemented yet".into()));
@@ -106,6 +192,7 @@ fn serve(backend: Backend) -> Result<(), Error> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut store = Store::new();
+    store.set_wasi(std_wasi());
     let io_err = |e: std::io::Error| Error::Host(format!("io: {}", e));
     let mut line = String::new();
     loop {
@@ -174,6 +261,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                     s
                 }
                 Err(Error::Trap(t)) => format!("trap {}", t),
+                Err(Error::Exit(code)) => format!("exit {}", code),
                 Err(e) => format!("err {}", e),
             }
         }

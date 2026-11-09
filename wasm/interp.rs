@@ -360,6 +360,11 @@ pub enum HostFunc {
     /// stderr, the kernel drops it)
     Print,
     Link { inst: Rc<Instance>, func: u32 },
+    /// WASI preview1 host call (ops table in wasi.rs)
+    Wasi {
+        op: crate::wasi::WasiOp,
+        be: crate::wasi::SharedBackend,
+    },
 }
 
 #[derive(Clone)]
@@ -389,6 +394,7 @@ pub struct Instance {
 pub struct Store {
     instances: Vec<(String, Rc<Instance>)>,
     registered: HashMap<Rc<str>, Rc<Instance>>,
+    wasi: Option<crate::wasi::SharedBackend>,
 }
 
 impl Store {
@@ -396,7 +402,12 @@ impl Store {
         Store {
             instances: Vec::new(),
             registered: HashMap::new(),
+            wasi: None,
         }
+    }
+
+    pub fn set_wasi(&mut self, be: crate::wasi::SharedBackend) {
+        self.wasi = Some(be);
     }
 
     pub fn add_instance(&mut self, id: &str, inst: Rc<Instance>) {
@@ -533,6 +544,14 @@ impl Store {
         }
         if module == "spectest" {
             HostFunc::Print
+        } else if module == crate::wasi::P1_MODULE {
+            match self.wasi.clone() {
+                Some(be) => HostFunc::Wasi {
+                    op: crate::wasi::wasi_op(name),
+                    be,
+                },
+                None => HostFunc::Nop,
+            }
         } else {
             HostFunc::Nop
         }
@@ -758,7 +777,7 @@ struct Frame {
 /// Where a call ends up after resolving host links.
 enum CallTarget {
     Wasm(Rc<Instance>, u32),
-    Host(HostFunc, Vec<ValType>),
+    Host(HostFunc, usize, Vec<ValType>),
 }
 
 pub struct Vm {
@@ -798,7 +817,7 @@ impl Vm {
                 });
                 Ok(())
             }
-            CallTarget::Host(host, results) => self.call_host(host, &results),
+            CallTarget::Host(host, nparams, results) => self.call_host(inst, host, nparams, &results),
         }
     }
 
@@ -812,19 +831,26 @@ impl Vm {
                         func = f;
                     }
                     leaf => {
-                        let results = inst.module.types[typeidx as usize].results.clone();
-                        return CallTarget::Host(leaf, results);
+                        let ty = &inst.module.types[typeidx as usize];
+                        return CallTarget::Host(leaf, ty.params.len(), ty.results.clone());
                     }
                 },
             }
         }
     }
 
-    fn call_host(&mut self, host: HostFunc, results: &[ValType]) -> Result<(), Error> {
+    fn call_host(
+        &mut self,
+        inst: Rc<Instance>,
+        host: HostFunc,
+        nparams: usize,
+        results: &[ValType],
+    ) -> Result<(), Error> {
         match host {
             // spectest print_* / unresolved imports: no observable effect on
             // the protocol; results (if any) are type-correct zeros
             HostFunc::Nop | HostFunc::Print => {
+                self.stack.truncate(self.stack.len() - nparams);
                 for ty in results {
                     let v = Val::default(*ty);
                     self.stack.push(v);
@@ -832,6 +858,10 @@ impl Vm {
                 Ok(())
             }
             HostFunc::Link { .. } => unreachable!("links are resolved"),
+            HostFunc::Wasi { op, be } => {
+                // wasi::call pops the params and pushes the results itself
+                crate::wasi::call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
+            }
         }
     }
 

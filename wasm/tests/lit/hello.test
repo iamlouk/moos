@@ -1,0 +1,4 @@
+# RUN: wat2wasm %S/hello.wat -o %t.wasm
+# RUN: sh -c '%moos-wasm run %t.wasm > %t.out 2>&1; test $? -eq 42'
+# RUN: %FileCheck %s < %t.out
+# CHECK: Hello from moos-wasm Rust!

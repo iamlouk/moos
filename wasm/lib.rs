@@ -34,6 +34,8 @@ pub enum Error {
     Trap(Trap),
     /// Host-side error (WASI calls, imports/linking, ...).
     Host(String),
+    /// `proc_exit` — unwinds the guest with this exit code (not a failure).
+    Exit(u32),
 }
 
 impl Display for Error {
@@ -43,6 +45,7 @@ impl Display for Error {
             Error::Validate(msg) => write!(f, "validation error: {}", msg),
             Error::Trap(trap) => write!(f, "trap: {}", trap),
             Error::Host(msg) => write!(f, "host error: {}", msg),
+            Error::Exit(code) => write!(f, "exit {}", code),
         }
     }
 }
