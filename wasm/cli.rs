@@ -185,14 +185,16 @@ fn run_module(file: &PathBuf) -> Result<(), Error> {
 }
 
 fn serve(backend: Backend) -> Result<(), Error> {
-    if matches!(backend, Backend::JIT) {
-        return Err(Error::Host("jit backend is not implemented yet".into()));
+    if matches!(backend, Backend::JIT) && cfg!(not(target_arch = "aarch64")) {
+        return Err(Error::Host("jit backend: arm64 only for now".into()));
     }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut store = Store::new();
     store.set_wasi(std_wasi());
+    store.set_jit(matches!(backend, Backend::JIT));
+    store.set_jit(matches!(backend, Backend::JIT));
     let io_err = |e: std::io::Error| Error::Host(format!("io: {}", e));
     let mut line = String::new();
     loop {

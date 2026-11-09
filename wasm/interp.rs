@@ -369,7 +369,12 @@ pub enum HostFunc {
 
 #[derive(Clone)]
 pub enum FuncInst {
-    Wasm { typeidx: u32, func: Rc<Func> },
+    Wasm {
+        typeidx: u32,
+        func: Rc<Func>,
+        /// JIT-compiled blocks (Some when the JIT backend compiled this func)
+        jit: Option<Rc<dyn crate::jit::CompiledFunc>>,
+    },
     Host { typeidx: u32, host: HostFunc },
 }
 
@@ -395,6 +400,8 @@ pub struct Store {
     instances: Vec<(String, Rc<Instance>)>,
     registered: HashMap<Rc<str>, Rc<Instance>>,
     wasi: Option<crate::wasi::SharedBackend>,
+    /// compile functions with the JIT at instantiation (serve --backend jit)
+    use_jit: bool,
 }
 
 impl Store {
@@ -403,7 +410,12 @@ impl Store {
             instances: Vec::new(),
             registered: HashMap::new(),
             wasi: None,
+            use_jit: false,
         }
+    }
+
+    pub fn set_jit(&mut self, on: bool) {
+        self.use_jit = on;
     }
 
     pub fn set_wasi(&mut self, be: crate::wasi::SharedBackend) {
@@ -490,14 +502,18 @@ impl Store {
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
             let func = Rc::new(compile_func(&module, n_imp_funcs + i as u32)?);
-            funcs.push(FuncInst::Wasm { typeidx, func });
+            funcs.push(FuncInst::Wasm {
+                typeidx,
+                func,
+                jit: None,
+            });
         }
         let tables: Vec<Table> = module.tables.iter().map(|t| Table::new(*t)).collect();
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;
             globals.push((v, g.ty.mutable));
         }
-        let inst = Rc::new(Instance {
+        let mut inst = Rc::new(Instance {
             module: module.clone(),
             funcs,
             tables: RefCell::new(tables),
@@ -510,6 +526,11 @@ impl Store {
         // implicitly dropped per spec
         self.init_elems(&inst)?;
         self.init_datas(&inst)?;
+        // note: inst is still uniquely owned here (not yet shared)
+        if self.use_jit {
+            let inst_mut = Rc::get_mut(&mut inst).expect("fresh instance");
+            crate::jit::compile_module(self, inst_mut)?;
+        }
         if let Some(start) = module.start {
             self.invoke(&inst, start, &[])?;
         }
@@ -664,11 +685,13 @@ impl Store {
 
     /// Invoke a function by module-wide index.
     pub fn invoke(&self, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Result<Vec<Val>, Error> {
-        let mut vm = Vm {
-            stack: Vec::new(),
-            frames: Vec::new(),
-        };
-        vm.stack.extend_from_slice(args);
+        if self.use_jit {
+            if let FuncInst::Wasm { jit: Some(_), .. } = &inst.funcs[func as usize] {
+                return crate::jit::run(self, inst, func, args);
+            }
+        }
+        let mut vm = Vm::new();
+        vm.stack_mut().extend_from_slice(args);
         vm.call(inst.clone(), func)?;
         vm.run()
     }
@@ -758,7 +781,7 @@ fn eval_const(expr: &ConstExpr, globals: &[(Val, bool)]) -> Result<Val, Error> {
 /// One runtime control-frame entry (one per open block/loop/if): records the
 /// operand height at entry so a branch can truncate the stack correctly.
 #[derive(Clone, Copy)]
-struct Ctrl {
+pub(crate) struct Ctrl {
     height: usize,
     arity: u32,
     end_pc: usize,
@@ -766,12 +789,13 @@ struct Ctrl {
     is_loop: bool,
 }
 
-struct Frame {
-    inst: Rc<Instance>,
-    code: Rc<Func>,
-    pc: usize,
-    base: usize,
-    ctrl: Vec<Ctrl>,
+pub(crate) struct Frame {
+    pub inst: Rc<Instance>,
+    pub code: Rc<Func>,
+    pub funcidx: u32,
+    pub pc: usize,
+    pub base: usize,
+    pub(crate) ctrl: Vec<Ctrl>,
 }
 
 /// Where a call ends up after resolving host links.
@@ -783,6 +807,59 @@ enum CallTarget {
 pub struct Vm {
     stack: Vec<Val>,
     frames: Vec<Frame>,
+    /// set by a JIT helper when a trap must unwind the run
+    trap: Option<Trap>,
+}
+
+impl Vm {
+    pub(crate) fn new() -> Vm {
+        Vm {
+            stack: Vec::new(),
+            frames: Vec::new(),
+            trap: None,
+        }
+    }
+
+    pub(crate) fn stack_mut(&mut self) -> &mut Vec<Val> {
+        &mut self.stack
+    }
+
+    pub(crate) fn frames_mut(&mut self) -> &mut Vec<Frame> {
+        &mut self.frames
+    }
+
+    pub(crate) fn set_trap(&mut self, t: Trap) {
+        self.trap = Some(t);
+    }
+
+    pub(crate) fn take_trap(&mut self) -> Option<Trap> {
+        self.trap.take()
+    }
+
+    /// Frame protocol entry points shared by interp and JIT.
+    pub(crate) fn push_call(&mut self, inst: Rc<Instance>, func: u32) -> Result<(), Error> {
+        self.call(inst, func)
+    }
+
+    pub(crate) fn call_pub(&mut self, inst: Rc<Instance>, func: u32) -> Result<(), Error> {
+        self.call(inst, func)
+    }
+
+    pub(crate) fn ret_pub(&mut self) {
+        self.ret()
+    }
+
+    pub(crate) fn branch_pub(&mut self, depth: u32) {
+        self.branch(depth)
+    }
+
+    pub(crate) fn exec_num_pub(&mut self, op: NumOp) -> Result<(), Error> {
+        self.exec_num(op)
+    }
+
+    pub(crate) fn exec_pub(&mut self, inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
+        self.exec(inst, instr)
+    }
 }
 
 impl Vm {
@@ -804,6 +881,7 @@ impl Vm {
                 self.frames.push(Frame {
                     inst,
                     code: f.clone(),
+                    funcidx: func,
                     pc: 0,
                     base,
                     // function-level label: branches to it return
