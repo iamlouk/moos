@@ -80,6 +80,9 @@ impl Display for Trap {
 
 /// One runtime value. Floats are raw bit patterns so that bit-ops
 /// (abs/neg/copysign/reinterpret) never canonicalize.
+/// repr(C): fixed 16-byte slot — tag u32 at +0, payload at +8 — so JIT code
+/// can address slots via the `layout` constants (pinned by a unit test).
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
     I32(i32),
@@ -122,6 +125,146 @@ impl Val {
             _ => unreachable!("not a reference"),
         }
     }
+}
+
+/// The VM operand stack as a fixed-layout (repr(C)) buffer so JIT-generated
+/// code can address slots directly through the `layout` constants below —
+/// a Rust `Vec` has no stable layout to encode against.
+#[repr(C)]
+pub struct Stack {
+    pub ptr: *mut Val,
+    pub cap: usize,
+    pub len: usize,
+}
+
+impl Stack {
+    pub fn new() -> Stack {
+        Stack { ptr: core::ptr::null_mut(), cap: 0, len: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.cap == 0 { 8 } else { self.cap * 2 };
+        let layout = alloc::alloc::Layout::array::<Val>(new_cap).unwrap();
+        let p = if self.cap == 0 {
+            unsafe { alloc::alloc::alloc(layout) }
+        } else {
+            let old = alloc::alloc::Layout::array::<Val>(self.cap).unwrap();
+            unsafe { alloc::alloc::realloc(self.ptr as *mut u8, old, layout.size()) }
+        };
+        assert!(!p.is_null(), "stack alloc failed");
+        self.ptr = p as *mut Val;
+        self.cap = new_cap;
+    }
+
+    pub fn push(&mut self, v: Val) {
+        if self.len == self.cap {
+            self.grow();
+        }
+        unsafe { *self.ptr.add(self.len) = v };
+        self.len += 1;
+    }
+
+    pub fn pop(&mut self) -> Option<Val> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        Some(unsafe { *self.ptr.add(self.len) })
+    }
+
+    pub fn truncate(&mut self, n: usize) {
+        self.len = self.len.min(n);
+    }
+
+    pub fn last(&self) -> Option<&Val> {
+        let n = self.len;
+        if n == 0 { None } else { Some(&self.as_slice()[n - 1]) }
+    }
+
+    pub fn last_mut(&mut self) -> Option<&mut Val> {
+        let n = self.len;
+        if n == 0 { None } else { Some(&mut self[n - 1]) }
+    }
+
+    pub fn extend(&mut self, iter: impl IntoIterator<Item = Val>) {
+        for v in iter {
+            self.push(v);
+        }
+    }
+
+    pub fn extend_from_slice(&mut self, s: &[Val]) {
+        for v in s {
+            self.push(*v);
+        }
+    }
+
+    pub fn as_slice(&self) -> &[Val] {
+        if self.len == 0 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    /// Drain the stack into a Vec (used at the end of a run).
+    pub fn take(&mut self) -> Vec<Val> {
+        let v = self.as_slice().to_vec();
+        self.truncate(0);
+        v
+    }
+}
+
+impl core::ops::Index<usize> for Stack {
+    type Output = Val;
+    fn index(&self, i: usize) -> &Val {
+        &self.as_slice()[i]
+    }
+}
+
+impl core::ops::IndexMut<usize> for Stack {
+    fn index_mut(&mut self, i: usize) -> &mut Val {
+        unsafe { &mut *self.ptr.add(i) }
+    }
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        if self.cap > 0 {
+            unsafe {
+                alloc::alloc::dealloc(
+                    self.ptr as *mut u8,
+                    alloc::alloc::Layout::array::<Val>(self.cap).unwrap(),
+                )
+            }
+        }
+    }
+}
+
+/// Byte offsets JIT-generated code relies on. `Val`'s internal layout is not
+/// nameable via offset_of! (enum), so VAL_PAYLOAD_OFF and the tag values are
+/// pinned by the layout test at the bottom of this file.
+pub(crate) mod layout {
+    pub const VAL_SIZE: usize = core::mem::size_of::<super::Val>();
+    pub const VAL_TAG_OFF: usize = 0;
+    pub const VAL_PAYLOAD_OFF: usize = 8;
+    pub const VM_STACK: usize = core::mem::offset_of!(super::Vm, stack);
+    pub const VM_CUR: usize = core::mem::offset_of!(super::Vm, cur);
+    pub const STACK_PTR: usize = core::mem::offset_of!(super::Stack, ptr);
+    pub const STACK_LEN: usize = core::mem::offset_of!(super::Stack, len);
+    pub const FRAME_PC: usize = core::mem::offset_of!(super::Frame, pc);
+    pub const FRAME_BASE: usize = core::mem::offset_of!(super::Frame, base);
+    pub const FRAME_INST: usize = core::mem::offset_of!(super::Frame, inst_ptr);
+    pub const INST_GLOBALS: usize = core::mem::offset_of!(super::Instance, globals_ptr);
+    pub const INST_MEM_PTR: usize = core::mem::offset_of!(super::Instance, mem0_ptr);
+    pub const INST_MEM_LEN: usize = core::mem::offset_of!(super::Instance, mem0_len);
+    pub const GLOBAL_VAL: usize = core::mem::offset_of!(super::Global, val);
 }
 
 // ============================================================================
@@ -378,18 +521,32 @@ pub enum FuncInst {
     Host { typeidx: u32, host: HostFunc },
 }
 
+/// One global: fixed layout so JIT code can address it via `layout` offsets.
+#[repr(C)]
+pub struct Global {
+    pub val: Val,
+    pub mutable: bool,
+}
+
 pub struct Instance {
     pub module: Rc<Module>,
     /// imported functions first
     pub funcs: Vec<FuncInst>,
     pub tables: RefCell<Vec<Table>>,
     pub mems: RefCell<Vec<Memory>>,
-    /// (value, mutable)
-    pub globals: RefCell<Vec<(Val, bool)>>,
+    pub globals: RefCell<Vec<Global>>,
     /// elem segments; dropped segments are empty
     pub elems: RefCell<Vec<Vec<Val>>>,
     /// data segments; dropped segments are empty
     pub datas: RefCell<Vec<Vec<u8>>>,
+    // --- raw caches for JIT-generated code (kept in sync at the few mutation
+    // points: instantiation and memory.grow) ---
+    /// buffer of `globals` (globals are never resized after instantiation)
+    pub globals_ptr: *mut Global,
+    /// buffer + byte length of mems[0] (updated on grow); Cell so the cache
+    /// can be refreshed through a shared &Instance
+    pub mem0_ptr: core::cell::Cell<*mut u8>,
+    pub mem0_len: core::cell::Cell<usize>,
 }
 
 // ============================================================================
@@ -461,7 +618,7 @@ impl Store {
     pub fn instantiate(&self, module: Rc<Module>) -> Result<Rc<Instance>, Error> {
         let (n_imp_funcs, _, _, _) = module.import_counts();
         let mut funcs: Vec<FuncInst> = Vec::new();
-        let mut globals: Vec<(Val, bool)> = Vec::new();
+        let mut globals: Vec<Global> = Vec::new();
         let mut mems: Vec<Memory> = Vec::new();
         for imp in &module.imports {
             match &imp.desc {
@@ -474,7 +631,7 @@ impl Store {
                 }
                 ImportDesc::Global(gt) => {
                     let v = self.resolve_global_import(&imp.module, &imp.name, gt);
-                    globals.push((v, gt.mutable));
+                    globals.push(Global { val: v, mutable: gt.mutable });
                 }
                 ImportDesc::Mem(mt) => {
                     // host backing memory with the declared limits; the
@@ -511,8 +668,13 @@ impl Store {
         let tables: Vec<Table> = module.tables.iter().map(|t| Table::new(*t)).collect();
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;
-            globals.push((v, g.ty.mutable));
+            globals.push(Global { val: v, mutable: g.ty.mutable });
         }
+        let globals_ptr = globals.as_ptr() as *mut Global;
+        let (mem0_ptr, mem0_len) = match mems.first() {
+            Some(m) => (m.data.as_ptr() as *mut u8, m.data.len()),
+            None => (core::ptr::null_mut(), 0),
+        };
         let mut inst = Rc::new(Instance {
             module: module.clone(),
             funcs,
@@ -521,6 +683,9 @@ impl Store {
             globals: RefCell::new(globals),
             elems: RefCell::new(Vec::new()),
             datas: RefCell::new(Vec::new()),
+            globals_ptr,
+            mem0_ptr: core::cell::Cell::new(mem0_ptr),
+            mem0_len: core::cell::Cell::new(mem0_len),
         });
         // active elem/data segments: bounds-checked and applied, then
         // implicitly dropped per spec
@@ -704,7 +869,7 @@ impl Store {
         if e.kind != ExportKind::Global {
             return Err(Error::Host(alloc::format!("'{}' is not a global", name)));
         }
-        Ok(inst.globals.borrow()[e.idx as usize].0)
+        Ok(inst.globals.borrow()[e.idx as usize].val)
     }
 
     pub fn set_global_export(&self, inst: &Rc<Instance>, name: &str, v: Val) -> Result<(), Error> {
@@ -717,20 +882,20 @@ impl Store {
         }
         let mut globals = inst.globals.borrow_mut();
         let g = &mut globals[e.idx as usize];
-        if !g.1 {
+        if !g.mutable {
             return Err(Error::Host(alloc::format!("global '{}' is immutable", name)));
         }
-        if g.0.ty() != v.ty() {
+        if g.val.ty() != v.ty() {
             return Err(Error::Host(alloc::format!("global '{}' type mismatch", name)));
         }
-        g.0 = v;
+        g.val = v;
         Ok(())
     }
 }
 
 /// Evaluate a constant expression (global/elem/data offsets, elem entries).
 /// `global.get` may only reference imported globals (validation guarantees).
-fn eval_const(expr: &ConstExpr, globals: &[(Val, bool)]) -> Result<Val, Error> {
+fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
     let mut stack: Vec<Val> = Vec::new();
     for op in &expr.0 {
         match op {
@@ -738,7 +903,7 @@ fn eval_const(expr: &ConstExpr, globals: &[(Val, bool)]) -> Result<Val, Error> {
             ConstOp::I64Const(v) => stack.push(Val::I64(*v)),
             ConstOp::F32Const(v) => stack.push(Val::F32(*v)),
             ConstOp::F64Const(v) => stack.push(Val::F64(*v)),
-            ConstOp::GlobalGet(i) => stack.push(globals[*i as usize].0),
+            ConstOp::GlobalGet(i) => stack.push(globals[*i as usize].val),
             ConstOp::RefNull(r) => stack.push(Val::default(r.valtype())),
             ConstOp::RefFunc(f) => stack.push(Val::FuncRef(Some(*f))),
             ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
@@ -791,6 +956,9 @@ pub(crate) struct Ctrl {
 
 pub(crate) struct Frame {
     pub inst: Rc<Instance>,
+    /// raw view of `inst` for JIT code (RcBox header makes `inst` itself
+    /// unusable as a machine-code pointer)
+    pub inst_ptr: *const Instance,
     pub code: Rc<Func>,
     pub funcidx: u32,
     pub pc: usize,
@@ -805,8 +973,10 @@ enum CallTarget {
 }
 
 pub struct Vm {
-    stack: Vec<Val>,
+    stack: Stack,
     frames: Vec<Frame>,
+    /// raw pointer to `frames.last()` for JIT code (Vec layout is opaque)
+    cur: *mut Frame,
     /// set by a JIT helper when a trap must unwind the run
     trap: Option<Trap>,
 }
@@ -814,13 +984,14 @@ pub struct Vm {
 impl Vm {
     pub(crate) fn new() -> Vm {
         Vm {
-            stack: Vec::new(),
+            stack: Stack::new(),
             frames: Vec::new(),
+            cur: core::ptr::null_mut(),
             trap: None,
         }
     }
 
-    pub(crate) fn stack_mut(&mut self) -> &mut Vec<Val> {
+    pub(crate) fn stack_mut(&mut self) -> &mut Stack {
         &mut self.stack
     }
 
@@ -878,8 +1049,10 @@ impl Vm {
                     let v = Val::default(*t);
                     self.stack.push(v);
                 }
+                let inst_ptr = Rc::as_ptr(&inst);
                 self.frames.push(Frame {
                     inst,
+                    inst_ptr,
                     code: f.clone(),
                     funcidx: func,
                     pc: 0,
@@ -893,6 +1066,7 @@ impl Vm {
                         is_loop: false,
                     }],
                 });
+                self.cur = self.frames.last_mut().unwrap() as *mut Frame;
                 Ok(())
             }
             CallTarget::Host(host, nparams, results) => self.call_host(inst, host, nparams, &results),
@@ -947,10 +1121,14 @@ impl Vm {
         if let Some(frame) = self.frames.pop() {
             let n = frame.code.results.len();
             let base = frame.base;
-            let results: Vec<Val> = self.stack[self.stack.len() - n..].to_vec();
+            let results: Vec<Val> = self.stack.as_slice()[self.stack.len() - n..].to_vec();
             self.stack.truncate(base);
             self.stack.extend(results);
         }
+        self.cur = match self.frames.last_mut() {
+            Some(f) => f as *mut Frame,
+            None => core::ptr::null_mut(),
+        };
     }
 
     /// Branch to the label `depth` levels out: keep the top `arity` values,
@@ -962,7 +1140,7 @@ impl Vm {
         };
         let c = self.frames.last().unwrap().ctrl[ci];
         let arity = c.arity as usize;
-        let results: Vec<Val> = self.stack[self.stack.len() - arity..].to_vec();
+        let results: Vec<Val> = self.stack.as_slice()[self.stack.len() - arity..].to_vec();
         self.stack.truncate(c.height);
         self.stack.extend(results);
         let f = self.frames.last_mut().unwrap();
@@ -989,7 +1167,7 @@ impl Vm {
             let instr = code.code[pc].clone();
             self.exec(&inst, instr)?;
         }
-        Ok(core::mem::take(&mut self.stack))
+        Ok(self.stack.take())
     }
 
     fn exec(&mut self, inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
@@ -1103,12 +1281,12 @@ impl Vm {
                 self.stack[base + i as usize] = v;
             }
             Instr::GlobalGet(i) => {
-                let v = inst.globals.borrow()[i as usize].0;
+                let v = inst.globals.borrow()[i as usize].val;
                 self.stack.push(v);
             }
             Instr::GlobalSet(i) => {
                 let v = self.stack.pop().unwrap();
-                inst.globals.borrow_mut()[i as usize].0 = v;
+                inst.globals.borrow_mut()[i as usize].val = v;
             }
             Instr::TableGet(t) => {
                 let i = self.pop_i32() as u32 as usize;
@@ -1310,9 +1488,16 @@ impl Vm {
             }
             Instr::MemoryGrow => {
                 let delta = self.pop_i32() as u32;
-                let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
-                self.push_i32(mem.grow(delta));
+                let old = {
+                    let mut mems = inst.mems.borrow_mut();
+                    let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                    mem.grow(delta)
+                };
+                if let Some(m) = inst.mems.borrow().first() {
+                    inst.mem0_ptr.set(m.data.as_ptr() as *mut u8);
+                    inst.mem0_len.set(m.data.len());
+                }
+                self.push_i32(old);
             }
             Instr::MemoryInit { data } => {
                 let n = self.pop_i32() as u32 as usize;
@@ -1883,5 +2068,38 @@ impl Vm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    /// Pin the facts JIT-generated code relies on: Val is one 16-byte slot,
+    /// discriminant at offset 0 (declaration order), payload at offset 8.
+    #[test]
+    fn val_slot_layout() {
+        assert_eq!(core::mem::size_of::<Val>(), 16);
+        let cases = [
+            (Val::I32(0x11223344), 0u64, 0x11223344u64),
+            (Val::I64(-2), 1, (-2i64) as u64),
+            (Val::F32(0xAABBCCDD), 2, 0xAABBCCDD),
+            (Val::F64(0x1122334455667788), 3, 0x1122334455667788),
+            (Val::ExternRef(9), 5, 9),
+        ];
+        for (v, tag, payload) in cases {
+            let w: [u64; 2] = unsafe { core::mem::transmute(v) };
+            assert_eq!(w[0] & 0xFFFF_FFFF, tag, "tag mismatch for {:?}", v);
+            assert_eq!(w[1], payload, "payload mismatch for {:?}", v);
+        }
+        // reference slots are moved as opaque 16 bytes by JIT code; only the
+        // tag is part of the contract
+        for (v, tag) in [(Val::FuncRef(Some(7)), 4u64), (Val::FuncRef(None), 4)] {
+            let w: [u64; 2] = unsafe { core::mem::transmute(v) };
+            assert_eq!(w[0] & 0xFFFF_FFFF, tag);
+        }
+        assert_eq!(layout::VAL_SIZE, 16);
+        assert_eq!(layout::VAL_PAYLOAD_OFF, 8);
+        assert_eq!(core::mem::size_of::<Global>(), 24);
+        assert_eq!(layout::GLOBAL_VAL, 0);
     }
 }

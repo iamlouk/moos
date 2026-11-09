@@ -84,7 +84,7 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
             break;
         }
     }
-    Ok(core::mem::take(vm.stack_mut()))
+    Ok(vm.stack_mut().take())
 }
 
 // ============================================================================
@@ -241,7 +241,7 @@ pub extern "C" fn jh_local_tee(vm: *mut Vm, i: u32, v: RawVal) -> RawVal {
 #[no_mangle]
 pub extern "C" fn jh_global_get(vm: *mut Vm, i: u32) -> RawVal {
     let vm = unsafe { &mut *vm };
-    let g = vm.frames_mut().last().unwrap().inst.globals.borrow()[i as usize].0;
+    let g = vm.frames_mut().last().unwrap().inst.globals.borrow()[i as usize].val;
     RawVal::from_val(g)
 }
 
@@ -251,7 +251,7 @@ pub extern "C" fn jh_global_get(vm: *mut Vm, i: u32) -> RawVal {
 pub extern "C" fn jh_global_set(vm: *mut Vm, i: u32, v: RawVal) {
     let vm = unsafe { &mut *vm };
     let inst = vm.frames_mut().last().unwrap().inst.clone();
-    inst.globals.borrow_mut()[i as usize].0 = v.to_val();
+    inst.globals.borrow_mut()[i as usize].val = v.to_val();
 }
 
 /// Branch: returns 0. # Safety: JIT-generated code.
@@ -469,6 +469,11 @@ pub extern "C" fn jh_memory_grow(vm: *mut Vm) -> u64 {
         return 1;
     };
     let old = mem.grow(delta);
+    drop(mems);
+    if let Some(m) = inst.mems.borrow().first() {
+        inst.mem0_ptr.set(m.data.as_ptr() as *mut u8);
+        inst.mem0_len.set(m.data.len());
+    }
     vm.stack_mut().push(Val::I32(old));
     0
 }

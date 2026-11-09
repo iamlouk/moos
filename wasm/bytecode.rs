@@ -728,3 +728,253 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
     Ok(code)
 }
 
+
+// ============================================================================
+// Static stack layout analysis (shared by the JIT backends)
+// ============================================================================
+
+/// Operand-slot kind for JIT register-window allocation (which reg file a
+/// slot's value lives in). The validator guarantees the type — hence the
+/// kind — of every operand slot at every pc.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Int,
+    Float,
+    Ref,
+}
+
+impl Kind {
+    pub fn of(ty: ValType) -> Kind {
+        match ty {
+            ValType::I32 | ValType::I64 => Kind::Int,
+            ValType::F32 | ValType::F64 => Kind::Float,
+            ValType::FuncRef | ValType::ExternRef => Kind::Ref,
+        }
+    }
+}
+
+/// Per-pc operand-stack layout: `depth[pc]` = operand depth at entry to the
+/// instruction at `pc` (locals live below, at `frame.base + i`), `types[pc]`
+/// = type of each operand slot (drives the spill tag + reg file), `starts[pc]`
+/// = pc begins a fused block, `reachable[pc]` = pc is not dead after a br.
+pub struct FuncLayout {
+    pub depth: Vec<u32>,
+    pub types: Vec<Vec<ValType>>,
+    pub starts: Vec<bool>,
+    pub reachable: Vec<bool>,
+}
+
+/// Is this instruction a block boundary (fused blocks end at/after it)?
+pub fn is_control(i: &Instr) -> bool {
+    matches!(
+        i,
+        Instr::Block { .. }
+            | Instr::Loop { .. }
+            | Instr::If { .. }
+            | Instr::Jmp { .. }
+            | Instr::End
+            | Instr::Br { .. }
+            | Instr::BrIf { .. }
+            | Instr::BrTable { .. }
+            | Instr::Return
+            | Instr::Call { .. }
+            | Instr::CallIndirect { .. }
+            | Instr::Unreachable
+    )
+}
+
+fn func_typeidx(m: &Module, funcidx: u32) -> u32 {
+    let (n_imp, _, _, _) = m.import_counts();
+    if funcidx < n_imp {
+        match &m.imports[funcidx as usize].desc {
+            crate::binary::ImportDesc::Func(t) => *t,
+            _ => unreachable!("func import"),
+        }
+    } else {
+        m.funcs[funcidx as usize - n_imp as usize]
+    }
+}
+
+fn global_valtype(m: &Module, gidx: u32) -> ValType {
+    let (_, _, _, n_imp) = m.import_counts();
+    if gidx < n_imp {
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                crate::binary::ImportDesc::Global(g) => Some(g.val),
+                _ => None,
+            })
+            .nth(gidx as usize)
+            .expect("global import")
+    } else {
+        m.globals[gidx as usize - n_imp as usize].ty.val
+    }
+}
+
+/// (pops, pushed type) of a numeric op.
+fn numop_sig(op: NumOp) -> (u32, ValType) {
+    use NumOp::*;
+    match op {
+        I32Eqz | I32Clz | I32Ctz | I32Popcnt | I64Eqz | I64Clz | I64Ctz | I64Popcnt
+        | I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S => (1, ValType::I32),
+        I32WrapI64 | I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
+        | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
+        | I32TruncSatF32S | I32TruncSatF32U | I32TruncSatF64S | I32TruncSatF64U
+        | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U
+        | I32ReinterpretF32 | I64ReinterpretF64 => (1, ValType::I32),
+        F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F32DemoteF64
+        | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
+        | F32ReinterpretI32 | F64ReinterpretI64 => (1, ValType::F64),
+        F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge | F64Eq | F64Ne | F64Lt | F64Gt
+        | F64Le | F64Ge => (2, ValType::I32),
+        F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt
+        | F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt => {
+            (1, ValType::F64)
+        }
+        F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign
+        | F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => {
+            (2, ValType::F64)
+        }
+        _ => (2, ValType::I32), // remaining i32/i64 binary ops
+    }
+}
+
+/// Static per-pc operand layout of a compiled function (mirrors the
+/// interpreter's control-stack semantics; block params are MVP-style empty,
+/// exactly like the runtime).
+pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
+    let n = f.code.len();
+    // block starts: 0, after every control instr, and every jump target
+    let mut starts = alloc::vec![false; n];
+    if n > 0 {
+        starts[0] = true;
+    }
+    for pc in 0..n {
+        if is_control(&f.code[pc]) && pc + 1 < n {
+            starts[pc + 1] = true;
+        }
+        match &f.code[pc] {
+            Instr::Block { end, .. } | Instr::If { end, .. } => {
+                if (*end as usize) < n {
+                    starts[*end as usize] = true;
+                }
+            }
+            _ => {}
+        }
+        if let Instr::If { else_pc, .. } = &f.code[pc] {
+            if (*else_pc as usize) < n {
+                starts[*else_pc as usize] = true;
+            }
+        }
+        if let Instr::Jmp { target } = &f.code[pc] {
+            if (*target as usize) < n {
+                starts[*target as usize] = true;
+            }
+        }
+    }
+    let mut depth = alloc::vec![0u32; n];
+    let mut types: Vec<Vec<ValType>> = Vec::with_capacity(n);
+    let mut reachable = alloc::vec![true; n];
+    let locals: Vec<ValType> = f.params.iter().chain(f.locals.iter()).copied().collect();
+    let mut d = 0u32;
+    let mut ts: Vec<ValType> = Vec::new();
+    // static ctrl stack: (height, arity, is_loop); func-level frame first
+    let mut ctrl: Vec<(u32, u32, bool)> = alloc::vec![(0, f.results.len() as u32, false)];
+    let mut unreach = false;
+    for pc in 0..n {
+        if starts[pc] {
+            unreach = false;
+        }
+        reachable[pc] = !unreach;
+        depth[pc] = d;
+        types.push(ts.clone());
+        let instr = &f.code[pc];
+        // (pops, pushed type); Call/CallIndirect handled inline (need module)
+        let (pops, push): (u32, Option<ValType>) = match instr {
+            Instr::Unreachable | Instr::Block { .. } | Instr::Loop { .. } | Instr::End
+            | Instr::Jmp { .. } | Instr::Br { .. } | Instr::Return => (0, None),
+            Instr::If { .. } | Instr::BrIf { .. } | Instr::BrTable { .. } | Instr::Drop => {
+                (1, None)
+            }
+            Instr::Select => (3, ts.get(d as usize - 3).copied()),
+            Instr::Call { .. } | Instr::CallIndirect { .. } => (0, None),
+            Instr::LocalGet(i) => (0, Some(locals[*i as usize])),
+            Instr::LocalSet(_) => (1, None),
+            Instr::LocalTee(i) => {
+                let t = locals[*i as usize];
+                (1, Some(t))
+            }
+            Instr::GlobalGet(i) => (0, Some(global_valtype(m, *i))),
+            Instr::GlobalSet(_) => (1, None),
+            Instr::TableGet(_) | Instr::RefFunc(_) => (0, Some(ValType::FuncRef)),
+            Instr::TableSet(_) => (2, None),
+            Instr::TableInit { .. } | Instr::TableCopy { .. } | Instr::TableFill(_)
+            | Instr::MemoryInit { .. } | Instr::MemoryCopy | Instr::MemoryFill => (3, None),
+            Instr::ElemDrop(_) | Instr::DataDrop(_) => (0, None),
+            Instr::TableGrow(_) => (2, Some(ValType::I32)),
+            Instr::TableSize(_) | Instr::MemorySize => (0, Some(ValType::I32)),
+            Instr::MemoryGrow => (1, Some(ValType::I32)),
+            Instr::Load { ty, .. } => (1, Some(*ty)),
+            Instr::Store { .. } => (2, None),
+            Instr::I32Const(_) => (0, Some(ValType::I32)),
+            Instr::I64Const(_) => (0, Some(ValType::I64)),
+            Instr::F32Const(_) => (0, Some(ValType::F32)),
+            Instr::F64Const(_) => (0, Some(ValType::F64)),
+            Instr::RefNull(r) => (0, Some(r.valtype())),
+            Instr::RefIsNull => (1, Some(ValType::I32)),
+            Instr::Num(op) => {
+                let (p, t) = numop_sig(*op);
+                (p, Some(t))
+            }
+        };
+        let callty: Option<&crate::binary::FuncType> = match instr {
+            Instr::Call { func } => Some(&m.types[func_typeidx(m, *func) as usize]),
+            Instr::CallIndirect { typeidx, .. } => Some(&m.types[*typeidx as usize]),
+            _ => None,
+        };
+        if let Some(t) = callty {
+            for _ in 0..t.params.len() {
+                if d > 0 {
+                    d -= 1;
+                    ts.pop();
+                }
+            }
+            for r in &t.results {
+                d += 1;
+                ts.push(*r);
+            }
+        } else {
+            for _ in 0..pops {
+                if d > 0 {
+                    d -= 1;
+                    ts.pop();
+                }
+            }
+            if let Some(t) = push {
+                d += 1;
+                ts.push(t);
+            }
+        }
+        // control-stack bookkeeping
+        match instr {
+            Instr::Block { arity, .. } => ctrl.push((d, *arity, false)),
+            Instr::Loop { arity } => ctrl.push((d, *arity, true)),
+            Instr::If { arity, .. } => ctrl.push((d, *arity, false)),
+            Instr::End => {
+                if ctrl.len() > 1 {
+                    ctrl.pop();
+                }
+            }
+            Instr::Jmp { .. } => {
+                // else-branch entry: stack = the if's height
+                let c = *ctrl.last().unwrap();
+                d = c.0;
+                ts.truncate(d as usize);
+                unreach = false;
+            }
+            Instr::Br { .. } | Instr::Return => unreach = true,
+            _ => {}
+        }
+    }
+    FuncLayout { depth, types, starts, reachable }
+}

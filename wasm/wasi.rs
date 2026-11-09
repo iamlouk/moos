@@ -122,14 +122,14 @@ fn wr_u64(inst: &Instance, addr: u32, v: u64) -> bool {
     mem_write(inst, addr, &v.to_le_bytes())
 }
 
-fn pop_i32(stack: &mut Vec<Val>) -> i32 {
+fn pop_i32(stack: &mut crate::interp::Stack) -> i32 {
     match stack.pop() {
         Some(Val::I32(v)) => v,
         _ => unreachable!("validated wasi signature"),
     }
 }
 
-fn push_i32(stack: &mut Vec<Val>, v: i32) {
+fn push_i32(stack: &mut crate::interp::Stack, v: i32) {
     stack.push(Val::I32(v));
 }
 
@@ -139,7 +139,7 @@ fn push_i32(stack: &mut Vec<Val>, v: i32) {
 pub fn call(
     op: WasiOp,
     inst: &Instance,
-    stack: &mut Vec<Val>,
+    stack: &mut crate::interp::Stack,
     be: &mut dyn WasiBackend,
 ) -> Result<(), Error> {
     use errno::*;
