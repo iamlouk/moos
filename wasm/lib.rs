@@ -1,17 +1,16 @@
 //! moos-wasm — the moos(k) WebAssembly engine: `no_std`+`alloc` lib (flat crate
-//! root, big enums+match, embedder provides the allocator); std host CLI
-//! `moos-wasm`; kernel C API in `ffi` (cbindgen header).
 
 #![allow(dead_code)]
+// project style: acronyms fully capitalized (JIT, WASM, WASI), not clippy default
+#![allow(clippy::upper_case_acronyms)]
 #![cfg_attr(not(feature = "std"), no_std)]
 extern crate alloc;
 
 pub mod arch;
 pub mod binary;
 pub mod bytecode;
-pub mod ffi;
 pub mod interp;
-// also compiled under `test` so host unit tests can exercise KernelWasi with
+// also compiled under `test` so host unit tests can exercise KernelWASI with
 // mock ops (the allocator/panic handler inside stay kernel-build-only)
 #[cfg(any(feature = "kernel", test))]
 pub mod kernel;

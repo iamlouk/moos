@@ -1,9 +1,5 @@
 //! Drive the lit/FileCheck suite under `tests/lit` from `cargo test`.
 //!
-//! Locates lit in the sibling LLVM checkout (`../../llvm-project`, overridable
-//! with the `MOOS_LLVM_DIR` env var) and runs it against `tests/lit`, pointing
-//! `%moos-wasm` at the binary cargo built for this package
-//! (`CARGO_BIN_EXE_moos-wasm`).
 
 use std::path::PathBuf;
 use std::process::Command;

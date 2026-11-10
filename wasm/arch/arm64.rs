@@ -1,16 +1,4 @@
 //! arm64 JIT backend: fused basic blocks with a register window over the
-//! operand stack. Encodings are named-enum helpers, never raw hex (verified vs
-//! llvm-mc; C-engine pitfalls apply: STP/LDP imm7 scaled, ADD imm12 unscaled
-//! vs LDR/STR imm12 scaled, cond at bits 3:0 of b.cond).
-//! Block ABI `extern "C" fn(vm)`; next pc left in `frame.pc`. Registers
-//! (callee-saved, survive helper calls): x19=vm, x28=frame.base, x20-x27 int
-//! window, d8-d15 FP window; x0-x8 helper args, x9/x14 scratch, x10 int staging,
-//! d0 FP staging, x16 helper target. All intra-function control flow (block/
-//! loop/if/end/jmp/br/br_if/br_table and block fallthrough) is native direct `b`
-//! to the target block's body (offsets known after emission via fixups), so one
-//! call into a function runs its whole body; the operand-stack fixup at branches
-//! is the cold jh_br_stack helper. jh_* helpers remain only for real exits:
-//! calls, return/func-level br, traps, stack grow, table/bulk, not-yet-native ops.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -147,7 +135,7 @@ impl Enc {
 
     fn movk_w(&mut self, rd: Reg, imm: u32, shift: u32) {
         let hw = shift / 16;
-        self.word(0x7280_0000 | (hw << 21) | (((imm >> shift) & 0xFFFF) as u32) << 5 | rd.w());
+        self.word(0x7280_0000 | (hw << 21) | ((imm >> shift) & 0xFFFF) << 5 | rd.w());
     }
 
     /// mov xd, xm (orr xd, xzr, xm)
@@ -345,8 +333,6 @@ impl Enc {
     }
 
     /// float->int: FCVTZS/ZU (caller trap-checks) or FCVTAS/AU (sat, NaN->0).
-    /// src_d=64-bit float src, dst_x=64-bit int dst; bit22=float width,
-    /// bit31=int width, 0x10000=unsigned, AS/AU instead of ZS/ZU when sat.
     fn fcvtfi(&mut self, rd: Reg, rn: Reg, src_d: bool, dst_x: bool, unsigned: bool, sat: bool) {
         let mut base = match (unsigned, sat) {
             (false, false) => 0x1E38_0000, // FCVTZS
@@ -406,7 +392,7 @@ impl Enc {
             0x7900_0000 | 0x7940_0000 | 0x7980_0000 | 0x79C0_0000 => 2,
             _ => 1,
         };
-        assert!(off % scale == 0 && off / scale < 4096, "ldst offset out of range");
+        assert!(off.is_multiple_of(scale) && off / scale < 4096, "ldst offset out of range");
         self.word(base | ((off / scale) << 10) | (rn.x() << 5) | rt.x());
     }
 
@@ -582,8 +568,6 @@ const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
 const F64_CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
 
 /// Trapping float->int trunc bounds (hi, lo, lo_cond) as source-width bit
-/// patterns; valid iff !lo_cond(a,lo) && a<hi. Signed i32 from f64: trap on
-/// a<=lo-1 (a=lo-0.5 truncs to lo, valid); other combos trap on a<lo.
 fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, Cond) {
     let (hi_f, lo_f, lo_le): (f64, f64, bool) = match (dst_x, unsigned) {
         (false, false) => (
@@ -804,7 +788,7 @@ impl<'a> Cx<'a> {
         e.cmp(SCRATCH_A, SCRATCH_B, false);
         let done = e.b_cond_fix(Cond::Hs); // cap >= base+needed -> done
         e.mov(ARG0, VM);
-        e.call_helper(haddr!(jit::jh_stack_grow as extern "C" fn(*mut crate::interp::Vm)));
+        e.call_helper(haddr!(jit::jh_stack_grow as unsafe extern "C" fn(*mut crate::interp::Vm)));
         let back = e.b_fix();
         e.patch_fix(back, loop_at);
         let here = e.pc();
@@ -844,8 +828,6 @@ impl<'a> Cx<'a> {
     }
 
     /// pop the top. If it was spilled (stack deeper than the window) return
-    /// Loc::Mem — pop must NOT alloc a window reg here (it would alias a reg a
-    /// previous pop's caller still holds); callers materialize via to_reg/to_d.
     fn pop(&mut self) -> (Loc, ValType) {
         let d = self.depth - 1;
         let ty = self.lay.types[self.pc].get(d as usize).copied().unwrap_or(ValType::I32);
@@ -864,7 +846,7 @@ impl<'a> Cx<'a> {
 
     /// materialize a loc into a concrete register (loads from memory into
     /// `scratch` if needed)
-    fn to_reg(&mut self, loc: Loc, scratch: Reg) -> Reg {
+    fn loc_to_reg(&mut self, loc: Loc, scratch: Reg) -> Reg {
         match loc {
             Loc::X(r) | Loc::D(r) => r,
             Loc::Mem(d) => {
@@ -877,7 +859,7 @@ impl<'a> Cx<'a> {
 
     /// materialize a float loc into a D reg. Loc::X here only in dead
     /// polymorphic code; bits moved as-is (never executed).
-    fn to_d(&mut self, loc: Loc, scratch: Reg) -> Reg {
+    fn loc_to_d(&mut self, loc: Loc, scratch: Reg) -> Reg {
         match loc {
             Loc::D(r) => r,
             Loc::Mem(d) => {
@@ -896,14 +878,12 @@ impl<'a> Cx<'a> {
     /// (int/ref -> x10, float -> d0), loading from memory if needed
     fn mat(&mut self, loc: Loc, ty: ValType) -> Reg {
         match Kind::of(ty) {
-            Kind::Float => self.to_d(loc, FP_STAGE),
-            _ => self.to_reg(loc, INT_STAGE),
+            Kind::Float => self.loc_to_d(loc, FP_STAGE),
+            _ => self.loc_to_reg(loc, INT_STAGE),
         }
     }
 
     /// branchless canonical-NaN fixup (fcmp sets V iff NaN, fcsel picks
-    /// canonical) — matches interp min/max bit-for-bit (hw FMIN/FMAX propagate
-    /// the quieted input NaN instead).
     fn fp_nan_canonical(&mut self, r: Reg, d: bool) {
         let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
         self.enc.fcmp(r, r, d);
@@ -936,7 +916,7 @@ impl<'a> Cx<'a> {
         self.enc.mov(ARG0, VM);
         self.enc.mov_imm_w(ARG1, pc as u32);
         self.enc
-            .call_helper(haddr!(jit::jh_exec_slow as extern "C" fn(*mut crate::interp::Vm, u32) -> u64));
+            .call_helper(haddr!(jit::jh_exec_slow as unsafe extern "C" fn(*mut crate::interp::Vm, u32) -> u64));
         self.trap_check();
         self.pc = pc + 1;
         self.reload(pc + 1);
@@ -965,8 +945,6 @@ impl<'a> Cx<'a> {
     fn emit_mem_check(&mut self, offset: u64, size: u8) {
         self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
         // TODO(perf): cache mem base+len in a block-local reg across several
-        // accesses instead of 4 loads per op
-        // ea = addr + offset; offset==0 (the common case) skips the imm+add
         let ea = if offset == 0 {
             MEM_ADDR
         } else {
@@ -1082,12 +1060,12 @@ impl<'a> Cx<'a> {
                     let (c, _) = self.pop();
                     let (b, _) = self.pop();
                     let (a, _) = self.pop();
-                    let rc = self.to_reg(c, MEM_ADDR);
+                    let rc = self.loc_to_reg(c, MEM_ADDR);
                     if rc != MEM_ADDR {
                         self.enc.mov_w(MEM_ADDR, rc);
                     }
-                    let rb = self.to_d(b, Reg::D1);
-                    let ra = self.to_d(a, Reg::D2);
+                    let rb = self.loc_to_d(b, Reg::D1);
+                    let ra = self.loc_to_d(a, Reg::D2);
                     self.enc.cmp(MEM_ADDR, Reg::ZR, true); // fcsel reads NZCV
                     self.enc.fcsel(FP_STAGE, ra, rb, Cond::Ne, ty == ValType::F64); // c != 0 -> a
                     self.push_val(Loc::D(FP_STAGE), ty);
@@ -1096,12 +1074,12 @@ impl<'a> Cx<'a> {
                 let (c, _) = self.pop();
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rc = self.to_reg(c, MEM_ADDR);
+                let rc = self.loc_to_reg(c, MEM_ADDR);
                 if rc != MEM_ADDR {
                     self.enc.mov_w(MEM_ADDR, rc);
                 }
-                let ra = self.to_reg(a, INT_STAGE);
-                let rb = self.to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
                 self.enc.cmp(MEM_ADDR, Reg::ZR, true); // csel reads NZCV flags
                 self.enc.csel(ra, ra, rb, Cond::Ne, true); // c != 0 -> a
                 if ra != INT_STAGE {
@@ -1125,7 +1103,7 @@ impl<'a> Cx<'a> {
 
     fn compile_load(&mut self, ty: ValType, size: u8, signed: bool, offset: u64) {
         let (aloc, _) = self.pop();
-        let a = self.to_reg(aloc, MEM_ADDR);
+        let a = self.loc_to_reg(aloc, MEM_ADDR);
         self.enc.mov_w(MEM_ADDR, a); // zero-extend i32 address
         self.emit_mem_check(offset, size);
         match (ty, size, signed) {
@@ -1163,16 +1141,16 @@ impl<'a> Cx<'a> {
     fn compile_store(&mut self, ty: ValType, size: u8, offset: u64) {
         let (vloc, vty) = self.pop();
         let (aloc, _) = self.pop();
-        let a = self.to_reg(aloc, MEM_ADDR);
+        let a = self.loc_to_reg(aloc, MEM_ADDR);
         self.enc.mov_w(MEM_ADDR, a); // zero-extend i32 address
         // value: keep D regs as-is; int values (incl. memory-resident) into x15
         let v = match vloc {
             Loc::D(r) => r,
             other => {
                 if Kind::of(vty) == Kind::Float {
-                    self.to_d(other, FP_STAGE) // Loc::Mem -> ldr_d d0
+                    self.loc_to_d(other, FP_STAGE) // Loc::Mem -> ldr_d d0
                 } else {
-                    let r = self.to_reg(other, Reg::X15);
+                    let r = self.loc_to_reg(other, Reg::X15);
                     if r != Reg::X15 {
                         self.enc.mov(Reg::X15, r);
                     }
@@ -1193,8 +1171,6 @@ impl<'a> Cx<'a> {
     }
 
     /// Native FP ops + conversions (d8-d15 window); false for int ops (int path
-    /// below). Trapping truncs check NaN/range inline -> cold trap path;
-    /// trunc_sat = one saturating FCVTAS/AU (NaN->0). Bit-for-bit vs interp.
     fn compile_fp(&mut self, op: NumOp) -> bool {
         use NumOp::*;
         // float relations -> i32. ARM fcmp sets V on unordered (NaN), so the
@@ -1205,8 +1181,8 @@ impl<'a> Cx<'a> {
             let d = matches!(op, F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge);
             let (b, _) = self.pop();
             let (a, _) = self.pop();
-            let rb = self.to_d(b, Reg::D1);
-            let ra = self.to_d(a, Reg::D2);
+            let rb = self.loc_to_d(b, Reg::D1);
+            let ra = self.loc_to_d(a, Reg::D2);
             self.enc.fcmp(ra, rb, d);
             let cc = match op {
                 F32Eq | F64Eq => Cond::Eq,
@@ -1227,7 +1203,7 @@ impl<'a> Cx<'a> {
             | F32Trunc | F64Trunc | F32Nearest | F64Nearest | F32Sqrt | F64Sqrt => {
                 let d = matches!(op, F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt);
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 match op {
                     F32Abs | F64Abs => self.enc.fabs(ra, ra, d),
                     F32Neg | F64Neg => self.enc.fneg(ra, ra, d),
@@ -1247,8 +1223,8 @@ impl<'a> Cx<'a> {
                 let d = matches!(op, F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign);
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_d(b, Reg::D1);
-                let ra = self.to_d(a, Reg::D2);
+                let rb = self.loc_to_d(b, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D2);
                 match op {
                     F32Add | F64Add => self.enc.fadd(ra, ra, rb, d),
                     F32Sub | F64Sub => self.enc.fsub(ra, ra, rb, d),
@@ -1284,7 +1260,7 @@ impl<'a> Cx<'a> {
                 let src_x = matches!(op, F32ConvertI64S | F32ConvertI64U | F64ConvertI64S | F64ConvertI64U);
                 let unsigned = matches!(op, F32ConvertI32U | F32ConvertI64U | F64ConvertI32U | F64ConvertI64U);
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 self.enc.scvtf(FP_STAGE, ra, src_x, dst_d, unsigned);
                 self.push_val(Loc::D(FP_STAGE), if dst_d { ValType::F64 } else { ValType::F32 });
                 true
@@ -1297,7 +1273,7 @@ impl<'a> Cx<'a> {
                 let dst_x = matches!(op, I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U);
                 let unsigned = matches!(op, I32TruncF32U | I32TruncF64U | I64TruncF32U | I64TruncF64U);
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 self.enc.fcmp(ra, ra, src_d); // V set iff NaN
                 self.inline_trap(crate::interp::Trap::InvalidConversionToInteger);
                 let fx = self.enc.b_cond_fix(Cond::Vs);
@@ -1327,7 +1303,7 @@ impl<'a> Cx<'a> {
                 let dst_x = matches!(op, I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U);
                 let unsigned = matches!(op, I32TruncSatF32U | I32TruncSatF64U | I64TruncSatF32U | I64TruncSatF64U);
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 self.enc.frintz(ra, ra, src_d);
                 self.enc.fcvtfi(INT_STAGE, ra, src_d, dst_x, unsigned, true);
                 self.push_val(Loc::X(INT_STAGE), if dst_x { ValType::I64 } else { ValType::I32 });
@@ -1337,7 +1313,7 @@ impl<'a> Cx<'a> {
             I32ReinterpretF32 | I64ReinterpretF64 => {
                 let d = op == I64ReinterpretF64;
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 self.enc.fmov_xf(INT_STAGE, ra, false, d);
                 self.push_val(Loc::X(INT_STAGE), if d { ValType::I64 } else { ValType::I32 });
                 true
@@ -1345,7 +1321,7 @@ impl<'a> Cx<'a> {
             F32ReinterpretI32 | F64ReinterpretI64 => {
                 let d = op == F64ReinterpretI64;
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 self.enc.fmov_xf(FP_STAGE, ra, true, d);
                 self.push_val(Loc::D(FP_STAGE), if d { ValType::F64 } else { ValType::F32 });
                 true
@@ -1354,14 +1330,14 @@ impl<'a> Cx<'a> {
             // matches the interpreter for quiet NaNs)
             F32DemoteF64 => {
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 self.enc.fcvt_pd(FP_STAGE, ra, false);
                 self.push_val(Loc::D(FP_STAGE), ValType::F32);
                 true
             }
             F64PromoteF32 => {
                 let (a, _) = self.pop();
-                let ra = self.to_d(a, Reg::D1);
+                let ra = self.loc_to_d(a, Reg::D1);
                 self.enc.fcvt_pd(FP_STAGE, ra, true);
                 self.push_val(Loc::D(FP_STAGE), ValType::F64);
                 true
@@ -1424,20 +1400,20 @@ impl<'a> Cx<'a> {
         match op {
             I32Eqz | I64Eqz => {
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 self.enc.cmp(ra, Reg::ZR, w);
                 self.enc.cset(ra, Cond::Eq, w);
                 push_res!(ra);
             }
             I32Clz | I64Clz => {
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 self.enc.clz(ra, ra, w);
                 push_res!(ra);
             }
             I32Ctz | I64Ctz => {
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 // ctz(x) = clz(rbit(x)); rbit is base ARMv8.0 (the CSSC ctz
                 // encoding is ARMv8.1), so this stays native
                 self.enc.rbit(ra, ra, w);
@@ -1447,7 +1423,7 @@ impl<'a> Cx<'a> {
             I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S
             | I64ExtendI32S | I64ExtendI32U | I32WrapI64 => {
                 let (a, _) = self.pop();
-                let ra = self.to_reg(a, INT_STAGE);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 match op {
                     I32Extend8S => self.enc.sxtb(ra, ra, true),
                     I32Extend16S => self.enc.sxth(ra, ra, true),
@@ -1462,8 +1438,8 @@ impl<'a> Cx<'a> {
             I32DivS | I32DivU | I32RemS | I32RemU | I64DivS | I64DivU | I64RemS | I64RemU => {
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_reg(b, Reg::X11);
-                let ra = self.to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 // divide by zero -> trap
                 self.inline_trap(crate::interp::Trap::IntegerDivideByZero);
                 let fx = self.enc.cb_fix(rb, false, w);
@@ -1508,8 +1484,8 @@ impl<'a> Cx<'a> {
             I32Rotl | I32Rotr | I64Rotl | I64Rotr => {
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_reg(b, Reg::X11);
-                let ra = self.to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 if matches!(op, I32Rotl | I64Rotl) {
                     self.enc.neg(rb, rb, w); // rotl(x,n) = ror(x,-n)
                 }
@@ -1519,8 +1495,8 @@ impl<'a> Cx<'a> {
             I32Shl | I32ShrS | I32ShrU | I64Shl | I64ShrS | I64ShrU => {
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_reg(b, Reg::X11);
-                let ra = self.to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 let kind = match op {
                     I32Shl | I64Shl => ShiftKind::Lsl,
                     I32ShrS | I64ShrS => ShiftKind::Asr,
@@ -1534,8 +1510,8 @@ impl<'a> Cx<'a> {
             | I64GeS | I64GeU => {
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_reg(b, Reg::X11);
-                let ra = self.to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 self.enc.cmp(ra, rb, w);
                 let cc = match op {
                     I32Eq | I64Eq => Cond::Eq,
@@ -1557,8 +1533,8 @@ impl<'a> Cx<'a> {
                 // binary ALU: add/sub/mul/and/orr/eor
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
-                let rb = self.to_reg(b, Reg::X11);
-                let ra = self.to_reg(a, INT_STAGE);
+                let rb = self.loc_to_reg(b, Reg::X11);
+                let ra = self.loc_to_reg(a, INT_STAGE);
                 match op {
                     I32Add | I64Add => self.enc.add(ra, ra, rb, w),
                     I32Sub | I64Sub => self.enc.sub(ra, ra, rb, w),
@@ -1586,8 +1562,6 @@ impl JITBackend for Arm64JIT {
             .any(|t| matches!(t, ValType::F32 | ValType::F64));
         let n = f.code.len();
         // pre-collect br_table side tables (stable pointers): `bte` holds the
-        // static per-target BrInfo (one entry per target + default), aligned
-        // with br_tables' (off, n)
         let mut bte: Vec<jit::BrTableEntry> = Vec::new();
         let mut br_tables: Vec<(usize, (usize, u32))> = Vec::new(); // pc -> (bte off, n)
         for (pc, instr) in f.code.iter().enumerate() {
@@ -1648,9 +1622,9 @@ impl JITBackend for Arm64JIT {
         let size = code.len().max(16);
         let base = jit::alloc_code(size)?;
         unsafe {
-            core::ptr::copy_nonoverlapping(code.as_ptr(), base as *mut u8, code.len());
+            core::ptr::copy_nonoverlapping(code.as_ptr(), base, code.len());
         }
-        jit::seal_exec(base, size)?;
+        unsafe { jit::seal_exec(base, size) }?;
         // per-pc runner entries (block prologue): nearest block start <= pc
         let mut entries: Vec<*const u8> = Vec::with_capacity(n);
         let mut last = 0usize;
@@ -1679,7 +1653,7 @@ fn compile_block(cx: &mut Cx, start: usize, end: usize) {
         // dead code after br/return: trap block
         cx.enc.mov(ARG0, VM);
         cx.enc
-            .call_helper(haddr!(jit::jh_unreachable as extern "C" fn(*mut crate::interp::Vm)));
+            .call_helper(haddr!(jit::jh_unreachable as unsafe extern "C" fn(*mut crate::interp::Vm)));
         let fx = cx.enc.b_fix();
         cx.end_fixups.push(fx);
     } else {
@@ -1725,7 +1699,7 @@ fn compile_block(cx: &mut Cx, start: usize, end: usize) {
     cx.enc.mov(ARG1, RET0);
     cx.enc.mov(ARG0, VM);
     cx.enc
-        .call_helper(haddr!(jit::jh_trap as extern "C" fn(*mut crate::interp::Vm, u64)));
+        .call_helper(haddr!(jit::jh_trap as unsafe extern "C" fn(*mut crate::interp::Vm, u64)));
     // epilogue
     let epi_at = cx.enc.pc();
     for fx in &cx.end_fixups {
@@ -1740,12 +1714,9 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
     match instr {
         Instr::Unreachable => {
             cx.enc.mov(ARG0, VM);
-            cx.enc.call_helper(haddr!(jit::jh_unreachable as extern "C" fn(*mut crate::interp::Vm)));
+            cx.enc.call_helper(haddr!(jit::jh_unreachable as unsafe extern "C" fn(*mut crate::interp::Vm)));
         }
         // Block/Loop/If/End/Jmp are native: ctrl is never read on the JIT path
-        // (branches use the static analyze layout), so these just fall through
-        // or branch directly to the target block's body — no helper, no runner
-        // round-trip.
         Instr::Block { .. } | Instr::Loop { .. } => {
             cx.flush();
             if pc + 1 < cx.lay.starts.len() {
@@ -1761,7 +1732,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
             let saved_int = cx.int_win;
             let saved_fp = cx.fp_win;
             let (loc, _) = cx.pop();
-            let rc = cx.to_reg(loc, MEM_ADDR);
+            let rc = cx.loc_to_reg(loc, MEM_ADDR);
             if rc != MEM_ADDR {
                 cx.enc.mov_w(MEM_ADDR, rc);
             }
@@ -1805,7 +1776,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 cx.enc.mov_imm_w(ARG2, bi.arity);
                 cx.enc.mov(ARG0, VM);
                 cx.enc.call_helper(
-                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32)),
+                    haddr!(jit::jh_br_stack as unsafe extern "C" fn(*mut crate::interp::Vm, u64, u32)),
                 );
                 let fx = cx.enc.b_fix();
                 cx.br_fixups.push((fx, bi.target));
@@ -1813,20 +1784,18 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 // func-level label = return
                 cx.flush();
                 cx.enc.mov(ARG0, VM);
-                cx.enc.call_helper(haddr!(jit::jh_ret as extern "C" fn(*mut crate::interp::Vm)));
+                cx.enc.call_helper(haddr!(jit::jh_ret as unsafe extern "C" fn(*mut crate::interp::Vm)));
             }
         }
         Instr::BrIf { .. } => {
             let bi = cx.lay.br[pc];
             let (loc, _) = cx.pop();
-            let rc = cx.to_reg(loc, MEM_ADDR);
+            let rc = cx.loc_to_reg(loc, MEM_ADDR);
             if rc != MEM_ADDR {
                 cx.enc.mov_w(MEM_ADDR, rc);
             }
             if let Some(bi) = bi {
                 // cond==0 falls through to pc+1; cond!=0 takes the native branch.
-                // flush() clears the window, so save/restore it around the taken
-                // path so the fallthrough can still spill its window.
                 let saved_int = cx.int_win;
                 let saved_fp = cx.fp_win;
                 let fall = cx.enc.cb_fix(MEM_ADDR, false, true);
@@ -1836,7 +1805,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 cx.enc.mov_imm_w(ARG2, bi.arity);
                 cx.enc.mov(ARG0, VM);
                 cx.enc.call_helper(
-                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32)),
+                    haddr!(jit::jh_br_stack as unsafe extern "C" fn(*mut crate::interp::Vm, u64, u32)),
                 );
                 let fx = cx.enc.b_fix();
                 cx.br_fixups.push((fx, bi.target));
@@ -1854,7 +1823,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 let saved_depth = cx.depth;
                 cx.flush();
                 cx.enc.mov(ARG0, VM);
-                cx.enc.call_helper(haddr!(jit::jh_ret as extern "C" fn(*mut crate::interp::Vm)));
+                cx.enc.call_helper(haddr!(jit::jh_ret as unsafe extern "C" fn(*mut crate::interp::Vm)));
                 let taken_end = cx.enc.b_fix();
                 cx.end_fixups.push(taken_end);
                 let fall_at = cx.enc.pc();
@@ -1882,13 +1851,13 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
             cx.enc.mov_imm(ARG1, ptr as u64);
             cx.enc.mov_imm_w(ARG2, n);
             cx.enc.call_helper(
-                haddr!(jit::jh_br_table_static as extern "C" fn(*mut crate::interp::Vm, *const jit::BrTableEntry, u32)),
+                haddr!(jit::jh_br_table_static as unsafe extern "C" fn(*mut crate::interp::Vm, *const jit::BrTableEntry, u32)),
             );
         }
         Instr::Return => {
             cx.flush();
             cx.enc.mov(ARG0, VM);
-            cx.enc.call_helper(haddr!(jit::jh_ret as extern "C" fn(*mut crate::interp::Vm)));
+            cx.enc.call_helper(haddr!(jit::jh_ret as unsafe extern "C" fn(*mut crate::interp::Vm)));
         }
         Instr::Call { func } => {
             cx.flush();
@@ -1896,7 +1865,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
             cx.enc.mov_imm_w(ARG1, pc as u32);
             cx.enc.mov_imm_w(ARG2, *func);
             cx.enc.call_helper(
-                haddr!(jit::jh_call as extern "C" fn(*mut crate::interp::Vm, u32, u32) -> u64),
+                haddr!(jit::jh_call as unsafe extern "C" fn(*mut crate::interp::Vm, u32, u32) -> u64),
             );
             cx.trap_check();
         }
@@ -1907,7 +1876,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
             cx.enc.mov_imm_w(ARG2, *typeidx);
             cx.enc.mov_imm_w(ARG3, *table);
             cx.enc.call_helper(
-                haddr!(jit::jh_call_indirect as extern "C" fn(*mut crate::interp::Vm, u32, u32, u32) -> u64),
+                haddr!(jit::jh_call_indirect as unsafe extern "C" fn(*mut crate::interp::Vm, u32, u32, u32) -> u64),
             );
             cx.trap_check();
         }

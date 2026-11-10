@@ -1,8 +1,5 @@
 //! Bytecode VM: match-dispatch over an explicit value stack + frame pools
 //! (never C-stack recursion — nothing >2 KiB on a kernel stack; a trap kills
-//! the guest, never the host). Frame `base` = first param's stack index; branch
-//! targets need no runtime ctrl stack. Instance is `Rc`-shared, mutable state
-//! behind `RefCell` (never borrowed across a call).
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -66,8 +63,6 @@ impl Display for Trap {
 
 
 /// One runtime value. Floats are raw bits so bit-ops never canonicalize.
-/// repr(C) 16-byte slot (tag@0, payload@8) so JIT can address via `layout`
-/// consts (pinned by a unit test).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
@@ -120,6 +115,12 @@ pub struct Stack {
     pub ptr: *mut Val,
     pub cap: usize,
     pub len: usize,
+}
+
+impl Default for Stack {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Stack {
@@ -360,7 +361,7 @@ fn f64_max(a: f64, b: f64) -> f64 {
 /// overflow" (toward zero, so -0.9 -> 0 is in range for unsigned).
 fn trunc_to_i32(t: f64, signed: bool) -> Result<i32, Trap> {
     if signed {
-        if t >= -2147483648.0 && t < 2147483648.0 {
+        if (-2147483648.0..2147483648.0).contains(&t) {
             Ok(t as i32)
         } else {
             Err(Trap::IntegerOverflow)
@@ -374,7 +375,7 @@ fn trunc_to_i32(t: f64, signed: bool) -> Result<i32, Trap> {
 
 fn trunc_to_i64(t: f64, signed: bool) -> Result<i64, Trap> {
     if signed {
-        if t >= -9223372036854775808.0 && t < 9223372036854775808.0 {
+        if (-9223372036854775808.0..9223372036854775808.0).contains(&t) {
             Ok(t as i64)
         } else {
             Err(Trap::IntegerOverflow)
@@ -506,15 +507,15 @@ pub enum HostFunc {
     Print,
     Link { inst: Rc<Instance>, func: u32 },
     /// WASI preview1 host call (ops table in wasi.rs)
-    Wasi {
-        op: crate::wasi::WasiOp,
+    WASI {
+        op: crate::wasi::WASIOp,
         be: crate::wasi::SharedBackend,
     },
 }
 
 #[derive(Clone)]
 pub enum FuncInst {
-    Wasm {
+    WASM {
         typeidx: u32,
         func: Rc<Func>,
         /// JIT-compiled blocks (Some when the JIT backend compiled this func)
@@ -558,6 +559,12 @@ pub struct Store {
     wasi: Option<crate::wasi::SharedBackend>,
     /// compile functions with the JIT at instantiation (serve --backend jit)
     use_jit: bool,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Store {
@@ -657,7 +664,7 @@ impl Store {
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
             let func = Rc::new(compile_func(&module, n_imp_funcs + i as u32)?);
-            funcs.push(FuncInst::Wasm {
+            funcs.push(FuncInst::WASM {
                 typeidx,
                 func,
                 jit: None,
@@ -730,7 +737,7 @@ impl Store {
             HostFunc::Print
         } else if module == crate::wasi::P1_MODULE {
             match self.wasi.clone() {
-                Some(be) => HostFunc::Wasi {
+                Some(be) => HostFunc::WASI {
                     op: crate::wasi::wasi_op(name),
                     be,
                 },
@@ -832,7 +839,7 @@ impl Store {
             return Err(Error::Host(alloc::format!("'{}' is not a function", name)));
         }
         let nparams = match &inst.funcs[e.idx as usize] {
-            FuncInst::Wasm { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
+            FuncInst::WASM { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
                 inst.module.types[*typeidx as usize].params.len()
             }
         };
@@ -849,7 +856,7 @@ impl Store {
     /// Invoke a function by module-wide index.
     pub fn invoke(&self, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Result<Vec<Val>, Error> {
         if self.use_jit {
-            if let FuncInst::Wasm { jit: Some(_), .. } = &inst.funcs[func as usize] {
+            if let FuncInst::WASM { jit: Some(_), .. } = &inst.funcs[func as usize] {
                 return crate::jit::run(self, inst, func, args);
             }
         }
@@ -963,7 +970,7 @@ pub(crate) struct Frame {
 
 /// Where a call ends up after resolving host links.
 enum CallTarget {
-    Wasm(Rc<Instance>, u32),
+    WASM(Rc<Instance>, u32),
     Host(HostFunc, usize, Vec<ValType>),
 }
 
@@ -1037,12 +1044,12 @@ impl Vm {
 impl Vm {
     fn call(&mut self, inst: Rc<Instance>, func: u32) -> Result<(), Error> {
         match self.resolve(inst.clone(), func) {
-            CallTarget::Wasm(inst, func) => {
+            CallTarget::WASM(inst, func) => {
                 if self.frames.len() >= MAX_CALL_DEPTH {
                     return Err(Error::Trap(Trap::CallStackExhausted));
                 }
                 let f = match &inst.funcs[func as usize] {
-                    FuncInst::Wasm { func, .. } => func.clone(),
+                    FuncInst::WASM { func, .. } => func.clone(),
                     _ => unreachable!(),
                 };
                 let base = self.stack.len() - f.params.len();
@@ -1077,7 +1084,7 @@ impl Vm {
     fn resolve(&self, mut inst: Rc<Instance>, mut func: u32) -> CallTarget {
         loop {
             match inst.funcs[func as usize].clone() {
-                FuncInst::Wasm { .. } => return CallTarget::Wasm(inst, func),
+                FuncInst::WASM { .. } => return CallTarget::WASM(inst, func),
                 FuncInst::Host { host, typeidx } => match host {
                     HostFunc::Link { inst: t, func: f } => {
                         inst = t;
@@ -1111,7 +1118,7 @@ impl Vm {
                 Ok(())
             }
             HostFunc::Link { .. } => unreachable!("links are resolved"),
-            HostFunc::Wasi { op, be } => {
+            HostFunc::WASI { op, be } => {
                 // wasi::call pops the params and pushes the results itself
                 crate::wasi::call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
             }
@@ -1151,20 +1158,14 @@ impl Vm {
     }
 
     fn run(&mut self) -> Result<Vec<Val>, Error> {
-        loop {
-            let (pc, len) = match self.frames.last() {
-                Some(f) => (f.pc, f.code.code.len()),
-                None => break,
-            };
+        while let Some(f) = self.frames.last() {
+            let (pc, len) = (f.pc, f.code.code.len());
             if pc >= len {
                 self.ret();
                 continue;
             }
             self.frames.last_mut().unwrap().pc = pc + 1;
             // one Instr copy per dispatch; inst/code are read from the frame
-            // in exec_instr — no Rc clone (atomic refcount) per instruction
-            // TODO(perf): dispatch by reference / make Instr Copy (BrTable via a
-            // per-func side table) to drop this per-instr copy
             let instr = self.frames.last().unwrap().code.code[pc].clone();
             self.exec_instr(instr)?;
         }
@@ -1259,7 +1260,7 @@ impl Vm {
                 // type check against the expected signature
                 let want = &inst.module.types[typeidx as usize];
                 let got = match &inst.funcs[func as usize] {
-                    FuncInst::Wasm { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
+                    FuncInst::WASM { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
                         &inst.module.types[*typeidx as usize]
                     }
                 };
@@ -1449,7 +1450,7 @@ impl Vm {
                             let raw = u32::from_le_bytes(a);
                             if signed && size < 4 {
                                 let shift = 32 - size as u32 * 8;
-                                Val::I32(((raw << shift) as i32 >> shift) as i32)
+                                Val::I32((raw << shift) as i32 >> shift)
                             } else {
                                 Val::I32(raw as i32)
                             }
@@ -1460,7 +1461,7 @@ impl Vm {
                             let raw = u64::from_le_bytes(a);
                             if signed && size < 8 {
                                 let shift = 64 - size as u32 * 8;
-                                Val::I64(((raw << shift) as i64 >> shift) as i64)
+                                Val::I64((raw << shift) as i64 >> shift)
                             } else {
                                 Val::I64(raw as i64)
                             }

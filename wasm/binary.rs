@@ -526,7 +526,7 @@ impl<'a> Cursor<'a> {
     /// Unsigned LEB128, spec-strict (unused high bits of the final byte
     /// must be zero, at most ceil(bits/7) bytes).
     pub fn uleb(&mut self, bits: u32) -> Result<u64, Error> {
-        let max_bytes = (bits as usize + 6) / 7;
+        let max_bytes = (bits as usize).div_ceil(7);
         let mut result: u64 = 0;
         for i in 0..max_bytes {
             let b = self.byte()?;
@@ -550,10 +550,8 @@ impl<'a> Cursor<'a> {
     }
 
     /// Signed LEB128, spec-strict: in the final byte, every value bit
-    /// >= `bits` must equal the sign bit (value bit `bits-1`) — for i32
-    /// that means the 5th byte is 0x00-0x07 or 0x78-0x7F.
     pub fn sleb(&mut self, bits: u32) -> Result<i64, Error> {
-        let max_bytes = (bits as usize + 6) / 7;
+        let max_bytes = (bits as usize).div_ceil(7);
         let mut result: u64 = 0;
         for i in 0..max_bytes {
             let b = self.byte()?;

@@ -1,11 +1,5 @@
+#![allow(clippy::upper_case_acronyms)]
 //! `moos-wasm` CLI: decode/validate one-shots + the resident `serve` line
-//! protocol for runwast.py (1 line in, 1 line out):
-//!   load ID FILE -> ok|err MSG     validate FILE -> ok|bad MSG
-//!   register NAME_HEX ID -> ok|err MSG
-//!   invoke ID FIELD_HEX ARGS -> ok t:v... | trap NAME | err MSG
-//!   get/set ID FIELD_HEX [t:v] -> ok|err MSG     free ID -> ok|err MSG
-//! Names hex-encoded ("--"=empty); ARGS "t:v,..." or "-"; i32/i64 unsigned
-//! decimal, f32/f64 raw bits, refs null|number.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -100,9 +94,9 @@ const STDERR_FD: u32 = 2;
 
 /// Host WASI backend: fd1/2 out, fd0 in, system clock, /dev/urandom, empty
 /// args/environ.
-struct StdWasi;
+struct StdWASI;
 
-impl moos_wasm::wasi::WasiBackend for StdWasi {
+impl moos_wasm::wasi::WASIBackend for StdWASI {
     fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
         use moos_wasm::wasi::errno;
         use std::io::Write;
@@ -161,11 +155,11 @@ impl moos_wasm::wasi::WasiBackend for StdWasi {
 }
 
 fn std_wasi() -> moos_wasm::wasi::SharedBackend {
-    std::rc::Rc::new(std::cell::RefCell::new(StdWasi))
+    std::rc::Rc::new(std::cell::RefCell::new(StdWASI))
 }
 
 /// One-shot: load + instantiate + invoke `_start`.
-fn run_module(file: &PathBuf) -> Result<(), Error> {
+fn run_module(file: &std::path::Path) -> Result<(), Error> {
     let bytes = read_file(file)?;
     let mut store = Store::new();
     store.set_wasi(std_wasi());
@@ -342,7 +336,7 @@ fn decode_field(tok: &str) -> Result<Vec<u8>, Error> {
         }
     }
     let b = tok.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return Err(Error::Host("bad field hex".into()));
     }
     let mut out = Vec::with_capacity(b.len() / 2);

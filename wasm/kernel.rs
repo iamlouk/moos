@@ -1,21 +1,22 @@
 //! Kernel glue (feature `kernel`): the embedder-provided allocator + panic
 //! handler and the ops-table-driven WASI backend — the only pieces of the
-//! crate that touch the outside world; the interp/JIT stay pure nostd+alloc.
-//! The extern "C" shims are defined by the thin kernel-side wrapper
-//! (kernel/wasm.cc). ffi.rs (ctx handle, step 3) embeds `MoosWasmWasiOps`.
 
 use alloc::vec::Vec;
 
-use crate::wasi::WasiBackend;
+use crate::wasi::WASIBackend;
 
-/// Version of the [`MoosWasmWasiOps`] table layout.
+/// Engine version string (NUL-terminated).
+#[no_mangle]
+pub extern "C" fn moos_wasm_version() -> *const core::ffi::c_char {
+    concat!("moos-wasm ", env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const core::ffi::c_char
+}
+
+/// Version of the [`MoosWASMWASIOps`] table layout.
 pub const WASI_OPS_VERSION: u32 = 1;
 
 /// Versioned WASI ops table filled in by the kernel and handed to the engine.
-/// All errnos are WASI errno values (0 = success); `read` returns the byte
-/// count >= 0 or `-errno`.
 #[repr(C)]
-pub struct MoosWasmWasiOps {
+pub struct MoosWASMWASIOps {
     pub version: u32,
     pub write: extern "C" fn(fd: u32, buf: *const u8, len: usize) -> u32,
     pub read: extern "C" fn(fd: u32, buf: *mut u8, len: usize) -> i64,
@@ -32,18 +33,18 @@ pub struct MoosWasmWasiOps {
 }
 
 /// WASI backend that forwards every host call to the kernel's ops table.
-pub struct KernelWasi {
-    ops: *const MoosWasmWasiOps,
+pub struct KernelWASI {
+    ops: *const MoosWASMWASIOps,
 }
 
-impl KernelWasi {
+impl KernelWASI {
     /// # Safety
-    /// `ops` must point to a live `MoosWasmWasiOps` with
+    /// `ops` must point to a live `MoosWASMWASIOps` with
     /// `version == WASI_OPS_VERSION` that outlives the engine.
-    pub unsafe fn new(ops: *const MoosWasmWasiOps) -> Self {
+    pub unsafe fn new(ops: *const MoosWASMWASIOps) -> Self {
         assert!(!ops.is_null());
         assert!(unsafe { (*ops).version } == WASI_OPS_VERSION);
-        KernelWasi { ops }
+        KernelWASI { ops }
     }
 
     fn strs(
@@ -62,7 +63,7 @@ impl KernelWasi {
     }
 }
 
-impl WasiBackend for KernelWasi {
+impl WASIBackend for KernelWASI {
     fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
         unsafe { ((*self.ops).write)(fd, buf.as_ptr(), buf.len()) }
     }
@@ -220,8 +221,8 @@ mod tests {
     }
     extern "C" fn mock_nop_copy(_i: u32, _buf: *mut u8, _len: usize) {}
 
-    fn mock_ops() -> MoosWasmWasiOps {
-        MoosWasmWasiOps {
+    fn mock_ops() -> MoosWASMWASIOps {
+        MoosWASMWASIOps {
             version: WASI_OPS_VERSION,
             write: mock_write,
             read: mock_read,
@@ -241,7 +242,7 @@ mod tests {
     #[test]
     fn kernel_wasi_forwards_to_ops() {
         let ops = mock_ops();
-        let mut be = unsafe { KernelWasi::new(&ops as *const _) };
+        let mut be = unsafe { KernelWASI::new(&ops as *const _) };
         assert_eq!(be.write(1, b"hi"), 0);
         let mut buf = [0u8; 8];
         assert_eq!(be.read(0, &mut buf), Ok(2));
@@ -261,7 +262,7 @@ mod tests {
     fn kernel_wasi_read_errno() {
         let mut ops = mock_ops();
         ops.read = mock_read_err;
-        let mut be = unsafe { KernelWasi::new(&ops as *const _) };
+        let mut be = unsafe { KernelWASI::new(&ops as *const _) };
         let mut buf = [0u8; 4];
         assert_eq!(be.read(9, &mut buf), Err(8));
     }

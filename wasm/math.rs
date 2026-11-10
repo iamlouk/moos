@@ -1,7 +1,5 @@
 //! nostd float math — core has no sqrt/floor/ceil/trunc/round_ties_even (they
 //! live in std/libm). Bit-level impls, IEEE-correct incl. NaN/inf/-0.0; sqrt
-//! uses the hardware instruction (all 3 targets have one). Host unit tests
-//! compare every function against std over edge cases + random bit patterns.
 
 macro_rules! float_math {
     ($pfx:ident, $f:ty, $u:ty, $EXP_BITS:expr, $MANT_BITS:expr) => {

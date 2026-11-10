@@ -1,8 +1,5 @@
 //! Fused-basic-block machine code driven by a pool-based runner: each block is
 //! `extern "C" fn(vm)` and leaves the next pc in `frame.pc`; wasm calls only
-//! push frames (no native recursion). Hot ops native in a register window; cold
-//! paths (traps, calls, table/bulk, not-yet-native) via the jh_* helpers here.
-//! Backend picked at build time behind [`JITBackend`]; interp stays as fallback.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -51,7 +48,7 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
             let f = vm.frames_mut().last_mut().ok_or(Error::Host("jit: no frame".into()))?;
             let pc = f.pc;
             let jit = match &f.inst.funcs[f.funcidx as usize] {
-                crate::interp::FuncInst::Wasm { jit: Some(j), .. } => j.clone(),
+                crate::interp::FuncInst::WASM { jit: Some(j), .. } => j.clone(),
                 _ => return Err(Error::Host("jit: function not compiled".into())),
             };
             (pc, jit)
@@ -79,24 +76,10 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
 // jh_* helpers: cold paths only (calls, traps, table/bulk, not-yet-native ops);
 // the block flushes its window to the stack before calling these
 
-/// Push a block label and fall through to pc+1. # Safety: JIT code.
-
-/// Push a loop label (branch target = pc+1) and fall through. # Safety: JIT.
-
-/// If: pop cond, push label, jump to pc+1 or else_pc. # Safety: JIT code.
-
-/// End: pop the label (keep the func-level one), fall through. # Safety: JIT.
-
-/// Jmp: unconditional jump. # Safety: JIT code.
-
-/// Branch: returns nothing; sets frame.pc. # Safety: JIT-generated code.
-
-/// Native-branch stack fixup: move the top `arity` operands to absolute stack
-/// `height` (compile-time values from `analyze`); does NOT set frame.pc (the
-/// JIT branches natively) and does NOT touch frame.ctrl (the JIT path never
-/// reads ctrl — branches use the static `analyze` layout). # Safety: JIT code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_br_stack(vm: *mut Vm, height: u64, arity: u32) {
+pub unsafe extern "C" fn jh_br_stack(vm: *mut Vm, height: u64, arity: u32) {
     let vm = unsafe { &mut *vm };
     vm.stack_mut().move_top(height as usize, arity as usize);
 }
@@ -110,9 +93,10 @@ pub struct BrTableEntry {
 }
 
 /// br_table dispatch with static per-target info (no ctrl read): pop index,
-/// pick entry (clamp to default), move_top, set frame.pc. # Safety: JIT code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_br_table_static(vm: *mut Vm, tbl: *const BrTableEntry, n: u32) {
+pub unsafe extern "C" fn jh_br_table_static(vm: *mut Vm, tbl: *const BrTableEntry, n: u32) {
     let vm = unsafe { &mut *vm };
     let i = match vm.stack_mut().pop() {
         Some(Val::I32(v)) => v as u32 as usize,
@@ -134,12 +118,14 @@ pub extern "C" fn jh_br_table_static(vm: *mut Vm, tbl: *const BrTableEntry, n: u
 }
 
 /// br_table: depths side-table (owned by the compiled func), default depth.
-/// # Safety: JIT code.
-
+/// # Safety
+/// JIT-generated code only
 /// Call: set the caller's pc to pc+1, then push the callee frame. Returns 0
-/// on success, or a trap ordinal+1 to unwind with. # Safety: JIT code.
+/// on success, or a trap ordinal+1 to unwind with.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_call(vm: *mut Vm, pc: u32, func: u32) -> u64 {
+pub unsafe extern "C" fn jh_call(vm: *mut Vm, pc: u32, func: u32) -> u64 {
     let vm = unsafe { &mut *vm };
     let inst = vm.frames_mut().last().unwrap().inst.clone();
     vm.frames_mut().last_mut().unwrap().pc = pc as usize + 1;
@@ -151,9 +137,10 @@ pub extern "C" fn jh_call(vm: *mut Vm, pc: u32, func: u32) -> u64 {
 }
 
 /// call_indirect: set caller pc, pop the table index, type-check, call.
-/// Returns trap ordinal+1 on failure. # Safety: JIT-generated code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, table: u32) -> u64 {
+pub unsafe extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, table: u32) -> u64 {
     let vm = unsafe { &mut *vm };
     let inst = vm.frames_mut().last().unwrap().inst.clone();
     vm.frames_mut().last_mut().unwrap().pc = pc as usize + 1;
@@ -173,7 +160,7 @@ pub extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, table: u3
         };
         let want = &inst.module.types[typeidx as usize];
         let got = match &inst.funcs[func as usize] {
-            crate::interp::FuncInst::Wasm { typeidx, .. }
+            crate::interp::FuncInst::WASM { typeidx, .. }
             | crate::interp::FuncInst::Host { typeidx, .. } => {
                 &inst.module.types[*typeidx as usize]
             }
@@ -192,37 +179,42 @@ pub extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, table: u3
     }
 }
 
-/// Grow the value stack (cold path: a JIT push found len == cap).
-/// # Safety: JIT-generated code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_stack_grow(vm: *mut Vm) {
+pub unsafe extern "C" fn jh_stack_grow(vm: *mut Vm) {
     unsafe { &mut *vm }.grow_stack_pub();
 }
 
-/// Record a trap for the runner to unwind with. # Safety: JIT-generated code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_trap(vm: *mut Vm, ordinal: u64) {
+pub unsafe extern "C" fn jh_trap(vm: *mut Vm, ordinal: u64) {
     if ordinal > 0 {
         unsafe { &mut *vm }.set_trap(trap_from_ordinal((ordinal - 1) as u8));
     }
 }
 
-/// Return from the current frame. # Safety: JIT-generated code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_ret(vm: *mut Vm) {
+pub unsafe extern "C" fn jh_ret(vm: *mut Vm) {
     unsafe { &mut *vm }.ret_pub();
 }
 
-/// Unreachable. # Safety: JIT-generated code.
+/// Unreachable.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_unreachable(vm: *mut Vm) {
+pub unsafe extern "C" fn jh_unreachable(vm: *mut Vm) {
     unsafe { &mut *vm }.set_trap(Trap::Unreachable);
 }
 
 /// Interp fallback for one JIT instr; returns trap ordinal+1 on trap.
-/// # Safety: JIT-generated code.
+/// # Safety
+/// JIT-generated code only
 #[no_mangle]
-pub extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
+pub unsafe extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
     let vm = unsafe { &mut *vm };
     let r = (|| -> Result<(), Error> {
         let f = vm.frames_mut().last().ok_or(Error::Host("no frame".into()))?;
@@ -307,8 +299,9 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
 }
 
 /// Flip a code buffer from RW to RX. Host: mprotect (after MAP_JIT write
-/// protect re-enable). Kernel embedders do their W^X remap here instead.
-pub fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
+/// # Safety
+/// `base`/`size` must describe a live code buffer from `alloc_code`.
+pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
     #[cfg(feature = "std")]
     {
         extern "C" {
@@ -346,7 +339,7 @@ pub fn compile_module(_store: &Store, inst: &mut Instance) -> Result<(), Error> 
     for (i, _) in module.funcs.iter().enumerate() {
         let f = crate::bytecode::compile_func(&module, n_imp as u32 + i as u32)?;
         let compiled = be.compile_func(&module, &f)?;
-        if let crate::interp::FuncInst::Wasm { jit, .. } = &mut inst.funcs[n_imp + i] {
+        if let crate::interp::FuncInst::WASM { jit, .. } = &mut inst.funcs[n_imp + i] {
             *jit = Some(Rc::from(compiled));
         }
     }

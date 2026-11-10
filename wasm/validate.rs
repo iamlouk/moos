@@ -183,7 +183,14 @@ pub fn validate(m: &Module) -> Result<(), Error> {
     // function bodies
     for (i, code) in m.codes.iter().enumerate() {
         let ftype = &m.types[m.funcs[i] as usize];
-        validate_func(m, code, ftype, nfuncs, ntables, nmems, &table_types, m.data_count.is_some())
+        let ctx = FuncCtx {
+            nfuncs,
+            ntables,
+            nmems,
+            table_types: &table_types,
+            has_data_count: m.data_count.is_some(),
+        };
+        validate_func(m, code, ftype, &ctx)
             .map_err(|e| Error::Validate(alloc::format!("func {}: {}", i, e)))?;
     }
 
@@ -394,16 +401,16 @@ struct FuncValidator<'a> {
     declared: BTreeSet<u32>,
 }
 
-fn validate_func(
-    m: &Module,
-    code: &Code,
-    ftype: &FuncType,
+/// Per-module counts/slices a function body is validated against.
+struct FuncCtx<'a> {
     nfuncs: usize,
     ntables: usize,
     nmems: usize,
-    table_types: &[RefType],
+    table_types: &'a [RefType],
     has_data_count: bool,
-) -> Result<(), Error> {
+}
+
+fn validate_func(m: &Module, code: &Code, ftype: &FuncType, ctx: &FuncCtx) -> Result<(), Error> {
     let mut locals: Vec<ValType> = ftype.params.clone();
     for (count, ty) in &code.locals {
         for _ in 0..*count {
@@ -428,12 +435,12 @@ fn validate_func(
         m,
         stack: Vec::new(),
         ctrl: Vec::new(),
-        nfuncs,
-        ntables,
-        nmems,
+        nfuncs: ctx.nfuncs,
+        ntables: ctx.ntables,
+        nmems: ctx.nmems,
         n_imported_funcs: m.import_counts().0,
-        table_types,
-        has_data_count,
+        table_types: ctx.table_types,
+        has_data_count: ctx.has_data_count,
         locals,
         global_types,
         declared: declared_refs(m),

@@ -1,6 +1,4 @@
 //! Validated bodies → flat `Vec<Instr>` (one big enum, grouped payloads); interp
-//! and JIT both lower from this. Branch labels resolve to pcs at compile time
-//! (validation already fixed the stack shape at every target).
 
 use alloc::vec::Vec;
 
@@ -481,8 +479,6 @@ impl Kind {
 }
 
 /// Per-pc operand layout: `depth[pc]`=entry depth (locals below at
-/// frame.base+i), `types[pc]`=slot type (drives spill tag+reg file),
-/// `starts[pc]`=begins a fused block, `reachable[pc]`=not dead after a br.
 pub struct FuncLayout {
     pub depth: Vec<u32>,
     pub types: Vec<Vec<ValType>>,
@@ -496,8 +492,6 @@ pub struct FuncLayout {
 }
 
 /// Resolved branch target: native jump goes to `target` pc, after moving the
-/// top `arity` operands to `height` and truncating the ctrl stack to
-/// `truncate_to` (mirrors the runtime `branch`).
 #[derive(Clone, Copy)]
 pub struct BrInfo {
     pub target: u32,
@@ -661,37 +655,26 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         starts[0] = true;
         targets[0] = true;
     }
+    fn mark(starts: &mut [bool], targets: &mut [bool], n: usize, p: u32) {
+        if (p as usize) < n {
+            starts[p as usize] = true;
+            targets[p as usize] = true;
+        }
+    }
     for pc in 0..n {
         if is_control(&f.code[pc]) && pc + 1 < n {
             starts[pc + 1] = true;
         }
         match &f.code[pc] {
-            Instr::Block { end, .. } | Instr::If { end, .. } => {
-                if (*end as usize) < n {
-                    starts[*end as usize] = true;
-                    targets[*end as usize] = true;
-                }
+            Instr::Block { end, .. } => mark(&mut starts, &mut targets, n, *end),
+            Instr::If { end, else_pc, .. } => {
+                mark(&mut starts, &mut targets, n, *end);
+                mark(&mut starts, &mut targets, n, *else_pc);
             }
+            Instr::Jmp { target } => mark(&mut starts, &mut targets, n, *target),
+            // br to a loop lands on the body start (mark is bounds-checked)
+            Instr::Loop { .. } => mark(&mut starts, &mut targets, n, pc as u32 + 1),
             _ => {}
-        }
-        if let Instr::If { else_pc, .. } = &f.code[pc] {
-            if (*else_pc as usize) < n {
-                starts[*else_pc as usize] = true;
-                targets[*else_pc as usize] = true;
-            }
-        }
-        if let Instr::Jmp { target } = &f.code[pc] {
-            if (*target as usize) < n {
-                starts[*target as usize] = true;
-                targets[*target as usize] = true;
-            }
-        }
-        if let Instr::Loop { .. } = &f.code[pc] {
-            // br to a loop lands on the body start
-            if pc + 1 < n {
-                starts[pc + 1] = true;
-                targets[pc + 1] = true;
-            }
         }
     }
     let mut depth = alloc::vec![0u32; n];
