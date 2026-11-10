@@ -139,7 +139,11 @@ pub struct Stack {
 
 impl Stack {
     pub fn new() -> Stack {
-        Stack { ptr: core::ptr::null_mut(), cap: 0, len: 0 }
+        // pre-allocate so the buffer pointer is always valid: JIT window
+        // spills write slots even when the interp never pushed anything
+        let mut s = Stack { ptr: core::ptr::null_mut(), cap: 0, len: 0 };
+        s.grow();
+        s
     }
 
     pub fn len(&self) -> usize {
@@ -150,7 +154,7 @@ impl Stack {
         self.len == 0
     }
 
-    fn grow(&mut self) {
+    pub(crate) fn grow(&mut self) {
         let new_cap = if self.cap == 0 { 8 } else { self.cap * 2 };
         let layout = alloc::alloc::Layout::array::<Val>(new_cap).unwrap();
         let p = if self.cap == 0 {
@@ -258,6 +262,7 @@ pub(crate) mod layout {
     pub const VM_CUR: usize = core::mem::offset_of!(super::Vm, cur);
     pub const STACK_PTR: usize = core::mem::offset_of!(super::Stack, ptr);
     pub const STACK_LEN: usize = core::mem::offset_of!(super::Stack, len);
+    pub const STACK_CAP: usize = core::mem::offset_of!(super::Stack, cap);
     pub const FRAME_PC: usize = core::mem::offset_of!(super::Frame, pc);
     pub const FRAME_BASE: usize = core::mem::offset_of!(super::Frame, base);
     pub const FRAME_INST: usize = core::mem::offset_of!(super::Frame, inst_ptr);
@@ -265,6 +270,7 @@ pub(crate) mod layout {
     pub const INST_MEM_PTR: usize = core::mem::offset_of!(super::Instance, mem0_ptr);
     pub const INST_MEM_LEN: usize = core::mem::offset_of!(super::Instance, mem0_len);
     pub const GLOBAL_VAL: usize = core::mem::offset_of!(super::Global, val);
+    pub const GLOBAL_SIZE: usize = core::mem::size_of::<super::Global>();
 }
 
 // ============================================================================
@@ -947,11 +953,11 @@ fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
 /// operand height at entry so a branch can truncate the stack correctly.
 #[derive(Clone, Copy)]
 pub(crate) struct Ctrl {
-    height: usize,
-    arity: u32,
-    end_pc: usize,
-    start_pc: usize,
-    is_loop: bool,
+    pub(crate) height: usize,
+    pub(crate) arity: u32,
+    pub(crate) end_pc: usize,
+    pub(crate) start_pc: usize,
+    pub(crate) is_loop: bool,
 }
 
 pub(crate) struct Frame {
@@ -1005,6 +1011,10 @@ impl Vm {
 
     pub(crate) fn take_trap(&mut self) -> Option<Trap> {
         self.trap.take()
+    }
+
+    pub(crate) fn grow_stack_pub(&mut self) {
+        self.stack.grow();
     }
 
     /// Frame protocol entry points shared by interp and JIT.
@@ -1173,8 +1183,8 @@ impl Vm {
     fn exec(&mut self, inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
         match instr {
             Instr::Unreachable => return Err(Error::Trap(Trap::Unreachable)),
-            Instr::Block { arity, end } => {
-                let height = self.stack.len();
+            Instr::Block { arity, end, params } => {
+                let height = self.stack.len() - params as usize;
                 self.frames.last_mut().unwrap().ctrl.push(Ctrl {
                     height,
                     arity,
@@ -1183,8 +1193,8 @@ impl Vm {
                     is_loop: false,
                 });
             }
-            Instr::Loop { arity } => {
-                let height = self.stack.len();
+            Instr::Loop { arity, .. } => {
+                let height = self.stack.len() - arity as usize;
                 // pc already points past the Loop marker: the body start
                 let start = self.frames.last().unwrap().pc;
                 self.frames.last_mut().unwrap().ctrl.push(Ctrl {
@@ -1195,9 +1205,9 @@ impl Vm {
                     is_loop: true,
                 });
             }
-            Instr::If { arity, else_pc, end } => {
+            Instr::If { arity, else_pc, end, params } => {
                 let cond = self.pop_i32();
-                let height = self.stack.len();
+                let height = self.stack.len() - params as usize;
                 let f = self.frames.last_mut().unwrap();
                 f.ctrl.push(Ctrl {
                     height,
@@ -2103,3 +2113,4 @@ mod layout_tests {
         assert_eq!(layout::GLOBAL_VAL, 0);
     }
 }
+

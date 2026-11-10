@@ -18,9 +18,9 @@ pub enum Instr {
     // runtime control stack (which records each label's operand height);
     // `end`/`else_pc` jump targets are resolved pcs
     Unreachable,
-    Block { arity: u32, end: u32 },
-    Loop { arity: u32 },
-    If { arity: u32, else_pc: u32, end: u32 },
+    Block { arity: u32, end: u32, params: u32 },
+    Loop { arity: u32, res: u32 },
+    If { arity: u32, else_pc: u32, end: u32, params: u32 },
     /// unconditional jump used for the then-branch of `if` (no ctrl change)
     Jmp { target: u32 },
     End,
@@ -595,8 +595,8 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
             Op::Unreachable => code.push(Instr::Unreachable),
             Op::Nop => {}
             Op::Block(bt) => {
-                let (_, results) = block_arity(m, *bt);
-                code.push(Instr::Block { arity: results, end: 0 });
+                let (params, results) = block_arity(m, *bt);
+                code.push(Instr::Block { arity: results, end: 0, params });
                 let idx = code.len() - 1;
                 ctrl.push(Ctrl {
                     is_loop: false,
@@ -607,8 +607,8 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 });
             }
             Op::Loop(bt) => {
-                let (params, _) = block_arity(m, *bt);
-                code.push(Instr::Loop { arity: params });
+                let (params, results) = block_arity(m, *bt);
+                code.push(Instr::Loop { arity: params, res: results });
                 ctrl.push(Ctrl {
                     is_loop: true,
                     start: (code.len() - 1) as u32,
@@ -618,11 +618,12 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 });
             }
             Op::If(bt) => {
-                let (_, results) = block_arity(m, *bt);
+                let (params, results) = block_arity(m, *bt);
                 code.push(Instr::If {
                     arity: results,
                     else_pc: 0,
                     end: 0,
+                    params,
                 });
                 let idx = code.len() - 1;
                 ctrl.push(Ctrl {
@@ -795,7 +796,24 @@ fn func_typeidx(m: &Module, funcidx: u32) -> u32 {
     }
 }
 
-fn global_valtype(m: &Module, gidx: u32) -> ValType {
+pub fn table_elem_valtype(m: &Module, tidx: u32) -> ValType {
+    let (_, n_imp_t, _, _) = m.import_counts();
+    let tt = if tidx < n_imp_t {
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                crate::binary::ImportDesc::Table(t) => Some(*t),
+                _ => None,
+            })
+            .nth(tidx as usize)
+            .expect("table import")
+    } else {
+        m.tables[tidx as usize - n_imp_t as usize]
+    };
+    tt.elem.valtype()
+}
+
+pub fn global_valtype(m: &Module, gidx: u32) -> ValType {
     let (_, _, _, n_imp) = m.import_counts();
     if gidx < n_imp {
         m.imports
@@ -815,27 +833,38 @@ fn global_valtype(m: &Module, gidx: u32) -> ValType {
 fn numop_sig(op: NumOp) -> (u32, ValType) {
     use NumOp::*;
     match op {
-        I32Eqz | I32Clz | I32Ctz | I32Popcnt | I64Eqz | I64Clz | I64Ctz | I64Popcnt
-        | I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S => (1, ValType::I32),
-        I32WrapI64 | I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
-        | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
+        I32Clz | I32Ctz | I32Popcnt | I32Extend8S | I32Extend16S | I32WrapI64
+        | I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
         | I32TruncSatF32S | I32TruncSatF32U | I32TruncSatF64S | I32TruncSatF64U
+        | I32ReinterpretF32 | I32Eqz | I64Eqz => (1, ValType::I32),
+        I64Clz | I64Ctz | I64Popcnt | I64Extend8S | I64Extend16S | I64Extend32S
+        | I64ExtendI32S | I64ExtendI32U
+        | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
         | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U
-        | I32ReinterpretF32 | I64ReinterpretF64 => (1, ValType::I32),
+        | I64ReinterpretF64 => (1, ValType::I64),
         F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F32DemoteF64
-        | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
-        | F32ReinterpretI32 | F64ReinterpretI64 => (1, ValType::F64),
+        | F32ReinterpretI32 => (1, ValType::F32),
+        F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
+        | F64ReinterpretI64 => (1, ValType::F64),
         F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge | F64Eq | F64Ne | F64Lt | F64Gt
-        | F64Le | F64Ge => (2, ValType::I32),
-        F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt
-        | F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt => {
+        | F64Le | F64Ge | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS
+        | I64LeU | I64GeS | I64GeU => (2, ValType::I32),
+        F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt => {
+            (1, ValType::F32)
+        }
+        F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt => {
             (1, ValType::F64)
         }
-        F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign
-        | F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => {
-            (2, ValType::F64)
+        F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign => (2, ValType::F32),
+        F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => (2, ValType::F64),
+        // i32 binary ops
+        I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
+        | I32GeU | I32Add | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU
+        | I32And | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr => {
+            (2, ValType::I32)
         }
-        _ => (2, ValType::I32), // remaining i32/i64 binary ops
+        // i64 binary ops
+        _ => (2, ValType::I64),
     }
 }
 
@@ -844,10 +873,13 @@ fn numop_sig(op: NumOp) -> (u32, ValType) {
 /// exactly like the runtime).
 pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     let n = f.code.len();
-    // block starts: 0, after every control instr, and every jump target
+    // block starts: 0, after every control instr, and every jump target;
+    // `targets` = pcs a branch can land on (clears dead-after-br code)
     let mut starts = alloc::vec![false; n];
+    let mut targets = alloc::vec![false; n];
     if n > 0 {
         starts[0] = true;
+        targets[0] = true;
     }
     for pc in 0..n {
         if is_control(&f.code[pc]) && pc + 1 < n {
@@ -857,6 +889,7 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             Instr::Block { end, .. } | Instr::If { end, .. } => {
                 if (*end as usize) < n {
                     starts[*end as usize] = true;
+                    targets[*end as usize] = true;
                 }
             }
             _ => {}
@@ -864,11 +897,20 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         if let Instr::If { else_pc, .. } = &f.code[pc] {
             if (*else_pc as usize) < n {
                 starts[*else_pc as usize] = true;
+                targets[*else_pc as usize] = true;
             }
         }
         if let Instr::Jmp { target } = &f.code[pc] {
             if (*target as usize) < n {
                 starts[*target as usize] = true;
+                targets[*target as usize] = true;
+            }
+        }
+        if let Instr::Loop { .. } = &f.code[pc] {
+            // br to a loop lands on the body start
+            if pc + 1 < n {
+                starts[pc + 1] = true;
+                targets[pc + 1] = true;
             }
         }
     }
@@ -878,14 +920,36 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     let locals: Vec<ValType> = f.params.iter().chain(f.locals.iter()).copied().collect();
     let mut d = 0u32;
     let mut ts: Vec<ValType> = Vec::new();
-    // static ctrl stack: (height, arity, is_loop); func-level frame first
-    let mut ctrl: Vec<(u32, u32, bool)> = alloc::vec![(0, f.results.len() as u32, false)];
+    // static ctrl stack: (operand height, branch arity, end arity, is_loop,
+    // end_pc, start_pc); func-level frame first
+    let mut ctrl: Vec<(u32, u32, u32, bool, u32, u32, u32)> =
+        alloc::vec![(0, f.results.len() as u32, f.results.len() as u32, false, n as u32, 0, 0)];
+    // branch-target overrides: pc -> (depth, types) per the runtime branch
+    // semantics (truncate to label height, keep top `arity` values)
+    let mut overrides: Vec<Option<(u32, Vec<ValType>)>> = (0..n).map(|_| None).collect();
+    let mut branch_only_pc: Vec<bool> = Vec::with_capacity(n);
     let mut unreach = false;
     for pc in 0..n {
-        if starts[pc] {
+        // a target that is dead by fallthrough is reached only via branch:
+        // its layout must follow the branch semantics (override below)
+        let branch_only = unreach && targets[pc];
+        if targets[pc] {
             unreach = false;
+            // a branch seen earlier already fixed this target's layout;
+            // continue the simulation from it
+            if let Some((dd, tt)) = &overrides[pc] {
+                d = *dd;
+                ts = tt.clone();
+            }
         }
-        reachable[pc] = !unreach;
+        reachable[pc] = !unreach || targets[pc];
+        branch_only_pc.push(branch_only);
+        // invariant: types[pc].len() == depth[pc] (pad in unreachable code,
+        // where the stack is polymorphic and the tag is never observed)
+        while ts.len() < d as usize {
+            ts.push(ValType::I32);
+        }
+        ts.truncate(d as usize);
         depth[pc] = d;
         types.push(ts.clone());
         let instr = &f.code[pc];
@@ -896,7 +960,7 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             Instr::If { .. } | Instr::BrIf { .. } | Instr::BrTable { .. } | Instr::Drop => {
                 (1, None)
             }
-            Instr::Select => (3, ts.get(d as usize - 3).copied()),
+            Instr::Select => (3, d.checked_sub(3).and_then(|i| ts.get(i as usize)).copied()),
             Instr::Call { .. } | Instr::CallIndirect { .. } => (0, None),
             Instr::LocalGet(i) => (0, Some(locals[*i as usize])),
             Instr::LocalSet(_) => (1, None),
@@ -906,7 +970,8 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             }
             Instr::GlobalGet(i) => (0, Some(global_valtype(m, *i))),
             Instr::GlobalSet(_) => (1, None),
-            Instr::TableGet(_) | Instr::RefFunc(_) => (0, Some(ValType::FuncRef)),
+            Instr::TableGet(t) => (1, Some(table_elem_valtype(m, *t))),
+            Instr::RefFunc(_) => (0, Some(ValType::FuncRef)),
             Instr::TableSet(_) => (2, None),
             Instr::TableInit { .. } | Instr::TableCopy { .. } | Instr::TableFill(_)
             | Instr::MemoryInit { .. } | Instr::MemoryCopy | Instr::MemoryFill => (3, None),
@@ -933,7 +998,12 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             _ => None,
         };
         if let Some(t) = callty {
-            for _ in 0..t.params.len() {
+            // CallIndirect also pops the table index
+            let extra = match instr {
+                Instr::CallIndirect { .. } => 1,
+                _ => 0,
+            };
+            for _ in 0..t.params.len() + extra {
                 if d > 0 {
                     d -= 1;
                     ts.pop();
@@ -957,24 +1027,71 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         }
         // control-stack bookkeeping
         match instr {
-            Instr::Block { arity, .. } => ctrl.push((d, *arity, false)),
-            Instr::Loop { arity } => ctrl.push((d, *arity, true)),
-            Instr::If { arity, .. } => ctrl.push((d, *arity, false)),
+            Instr::Block { arity, end, params } => {
+                ctrl.push((d - *params, *arity, *arity, false, *end, 0, *params))
+            }
+            Instr::Loop { arity, res } => {
+                ctrl.push((d - *arity, *arity, *res, true, 0, pc as u32 + 1, *arity))
+            }
+            Instr::If { arity, end, params, .. } => {
+                ctrl.push((d - *params, *arity, *arity, false, *end, 0, *params))
+            }
             Instr::End => {
                 if ctrl.len() > 1 {
-                    ctrl.pop();
+                    let c = ctrl.pop().unwrap();
+                    // post-block: label height (excl params) + the top
+                    // `res` values as results — matches runtime branch
+                    let h = (c.0 as usize).min(ts.len());
+                    let res = c.2 as usize;
+                    let mut nts = ts[..h].to_vec();
+                    nts.extend(ts[ts.len().saturating_sub(res)..].iter().copied());
+                    ts = nts;
+                    d = c.0 + c.2;
                 }
             }
             Instr::Jmp { .. } => {
-                // else-branch entry: stack = the if's height
+                // else-branch entry: the if's params (label height + params)
                 let c = *ctrl.last().unwrap();
-                d = c.0;
+                d = c.0 + c.6;
                 ts.truncate(d as usize);
-                unreach = false;
             }
-            Instr::Br { .. } | Instr::Return => unreach = true,
+            Instr::Br { depth } | Instr::BrIf { depth } => {
+                let ci = ctrl.len() - 1 - *depth as usize;
+                let c = ctrl[ci];
+                let tp = if c.3 { c.5 } else { c.4 } as usize;
+                if tp < n {
+                    let mut tts = ts[..(c.0 as usize).min(ts.len())].to_vec();
+                    tts.extend(ts[ts.len().saturating_sub(c.1 as usize)..].iter().copied());
+                    while tts.len() < (c.0 + c.1) as usize {
+                        tts.push(ValType::I32);
+                    }
+                    tts.truncate((c.0 + c.1) as usize);
+                    overrides[tp] = Some((c.0 + c.1, tts));
+                }
+                if matches!(instr, Instr::Br { .. }) {
+                    unreach = true;
+                }
+            }
+            Instr::BrTable { targets: tg, default } => {
+                for depth in tg.iter().copied().chain(core::iter::once(*default)) {
+                    let ci = ctrl.len() - 1 - depth as usize;
+                    let c = ctrl[ci];
+                    let tp = if c.3 { c.5 } else { c.4 } as usize;
+                    if tp < n {
+                        let mut tts = ts[..(c.0 as usize).min(ts.len())].to_vec();
+                        tts.extend(ts[ts.len().saturating_sub(c.1 as usize)..].iter().copied());
+                        while tts.len() < (c.0 + c.1) as usize {
+                            tts.push(ValType::I32);
+                        }
+                        tts.truncate((c.0 + c.1) as usize);
+                        overrides[tp] = Some((c.0 + c.1, tts));
+                    }
+                }
+            }
+            Instr::Return | Instr::Unreachable => unreach = true,
             _ => {}
         }
     }
+    let _ = &branch_only_pc;
     FuncLayout { depth, types, starts, reachable }
 }
