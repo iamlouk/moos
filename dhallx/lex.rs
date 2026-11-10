@@ -5,7 +5,6 @@ use alloc::vec::Vec;
 use core::fmt::{Display, Write};
 use hashbrown::{HashMap, HashSet};
 
-use crate::builtins;
 use crate::{Error, SLoc};
 
 #[cfg(not(feature = "std"))]
@@ -370,12 +369,6 @@ pub struct Lexer {
 }
 
 impl File {
-    fn next_u8(&mut self) -> Option<u8> {
-        self.sloc.col += 1;
-        self.pos += 1;
-        self.data.get(self.pos - 1).cloned()
-    }
-
     fn skip_whitespace(&mut self) -> bool {
         while self.pos < self.data.len() {
             match self.data[self.pos] {
@@ -1273,7 +1266,7 @@ impl Lexer {
             expand: true,
             ifdef_stack: vec![],
             include_paths: vec![],
-            builtin_modules: builtins::standard_builtin_modules(),
+            builtin_modules: crate::BuiltinRegistry::new().builtin_modules(),
         }
     }
 
@@ -2062,9 +2055,7 @@ mod test {
         assert_eq!(toks[2], Tok::Id(Rc::from("baz")));
     }
 
-    // ========================================================================
     // NEW FEATURE TESTS - Comprehensive tests for recently added features
-    // ========================================================================
 
     #[test]
     fn all_new_features_comprehensive() {

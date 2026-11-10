@@ -1,14 +1,7 @@
-//! Evaluation: shifting, substitution, alpha-equivalence, and normalization.
-//!
-//! Variables use the Dhall standard's name-based de Bruijn convention:
-//! `V(x, n)` counts intervening binders *of the same name* between an
-//! occurrence and its binder. Parsed variables always refer to the nearest
-//! same-name binder (index 0); substitution raises indices for references
-//! that point past a substituted binder.
-//!
-//! Substitution and normalization rebuild binder nodes with fresh `VarDef`s,
-//! so def-links (`Var.def`) are only guaranteed to be intact in parse trees;
-//! evaluated trees are compared structurally.
+//! Evaluation: shifting, substitution, alpha-equivalence, normalization.
+//! Variables use name-based de Bruijn: `V(x, n)` counts intervening same-name
+//! binders; parsed vars have index 0. Subst/normalize rebuild binders, so
+//! `Var.def` links are only intact in parse trees.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -23,13 +16,10 @@ use crate::ast::{Expr, InterpolationPart, Node, Var, VarDef};
 use crate::Context;
 use crate::SLoc;
 
-// ============================================================================
 // Free variable test
-// ============================================================================
 
-/// Does `node` contain a free occurrence of `name`?
-/// An occurrence `V(name, i)` is free iff `i >= number of same-name binders`
-/// passed at that point.
+/// Does `node` contain a free occurrence of `name` (`V(name, i)` with
+/// `i >= same-name binders passed`)?
 pub fn free_in(node: &Node, name: &str) -> bool {
     fn go(node: &Node, name: &str, depth: usize) -> bool {
         match &node.expr {
@@ -72,6 +62,44 @@ pub fn free_in(node: &Node, name: &str) -> bool {
         }
     }
     go(node, name, 0)
+}
+
+/// Would `subst(node, name, value)` insert `value` anywhere? (An occurrence
+/// `V(name, 0)` not under a same-name binder.)
+fn subst_inserts(node: &Node, name: &str) -> bool {
+    fn go(node: &Node, name: &str) -> bool {
+        match &node.expr {
+            Expr::Var(v) => v.name.as_ref() == name && v.index == 0,
+            Expr::Lambda { binder, body } => {
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
+                    || (binder.name.as_ref() != name && go(body, name))
+            }
+            Expr::Forall { binder, body } => {
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
+                    || (binder.name.as_ref() != name && go(body, name))
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
+                    || go(value, name)
+                    || (binder.name.as_ref() != name && go(body, name))
+            }
+            other => children(other).any(|c| go(c, name)),
+        }
+    }
+    go(node, name)
 }
 
 /// Iterate over a node's direct children
@@ -254,9 +282,7 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
     }
 }
 
-// ============================================================================
 // Shifting
-// ============================================================================
 
 /// Shift free occurrences of `name` in `node` by `d`.
 pub fn shift(node: &Node, d: usize, name: &str) -> Node {
@@ -326,9 +352,7 @@ impl Var {
     }
 }
 
-// ============================================================================
 // Substitution
-// ============================================================================
 
 /// Substitute `value` for free `V(name, 0)` occurrences in `node` (beta).
 /// References past the substituted binder (`V(name, i > 0)`) decrement.
@@ -436,10 +460,8 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
     go(node, name, value)
 }
 
-/// Re-link `Var.def` pointers to the enclosing binder. Tree-rebuilding passes
-/// (subst/normalize) clone binders, leaving `def` pointing at stale ones —
-/// the typechecker's cached-type lookup then reads unsubstituted annotations.
-/// Vars are re-resolved by name + de Bruijn index, like the parser does.
+/// Re-link `Var.def` pointers to the enclosing binder (tree-rebuilding passes
+/// leave them stale); re-resolved by name + de Bruijn index, like the parser.
 pub fn relink(node: &Node) -> Node {
     fn go(node: &Node, binders: &[Rc<VarDef>]) -> Node {
         let sloc = node.sloc.clone();
@@ -520,13 +542,10 @@ fn shift_under(value: &Node, binder_name: &str) -> Node {
     }
 }
 
-// ============================================================================
 // Alpha normalization / equivalence
-// ============================================================================
 
-/// Alpha-normalize: rename all binders to `_` and convert variables to pure
-/// de Bruijn positions (counting every binder). Free variables keep their
-/// names. Two terms are alpha-equivalent iff their normal forms are equal.
+/// Alpha-normalize: binders become `_`, vars become pure de Bruijn positions.
+/// Free vars keep their names.
 pub fn alpha_normalize(node: &Node) -> Node {
     fn go(node: &Node, binders: &[Rc<str>]) -> Node {
         // Locations are scrubbed so that derived structural equality of two
@@ -553,8 +572,17 @@ pub fn alpha_normalize(node: &Node) -> Node {
                         same += 1;
                     }
                 }
-                // Free variable: keep name and index, scrub location
-                Node::new(node.expr.clone(), sloc)
+                // Free variable: keep name and index, scrub location and
+                // the def pointer so the result compares structurally
+                Node::new(
+                    Var {
+                        name: v.name.clone(),
+                        index: v.index,
+                        def: None,
+                    }
+                    .into_expr(),
+                    sloc,
+                )
             }
             Expr::Lambda { binder, body } => {
                 let b = anon_binder(binder, |t| go(t, binders));
@@ -614,11 +642,10 @@ fn anon_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
     remap_binder(binder, Rc::from("_"), SLoc::unknown(), f)
 }
 
-/// Are two terms alpha-equivalent? Doubles compare by bit pattern, so
-/// `NaN ≡ NaN` holds (the standard compares binary encodings).
+/// Are two terms alpha-equivalent? (`NaN ≡ NaN`: doubles compare by bits.)
+/// alpha_normalize scrubs slocs/defs, so structural equality suffices.
 pub fn alpha_eq(a: &Node, b: &Node) -> bool {
-    let (a, b) = (alpha_normalize(a), alpha_normalize(b));
-    a == b || format!("{}", a) == format!("{}", b)
+    alpha_normalize(a) == alpha_normalize(b)
 }
 
 /// Judgmental equality: normalize both sides, then compare up to alpha.
@@ -626,57 +653,88 @@ pub fn judgmental_eq(ctx: &Context, a: &Node, b: &Node) -> bool {
     alpha_eq(&normalize(ctx, a), &normalize(ctx, b))
 }
 
-// ============================================================================
 // Normalization
-// ============================================================================
 
-/// If `node` is an application spine headed by a builtin (`f a b ...`),
-/// return the builtin name and the raw (unnormalized) arguments in order.
-fn builtin_spine<'a>(ctx: &Context, node: &'a Node) -> Option<(Rc<str>, Vec<&'a Node>)> {
-    let mut args = Vec::new();
-    let mut cur = node;
-    while let Expr::App { func, arg } = &cur.expr {
-        args.push(arg.as_ref());
+/// The builtin an application spine is headed by, if any (the head may be a
+/// free var resolving to a builtin).
+fn spine_head_builtin(ctx: &Context, mut cur: &Node) -> Option<Rc<str>> {
+    while let Expr::App { func, .. } = &cur.expr {
         cur = func;
     }
-    // The spine head may be a free variable that resolves to a builtin
-    let name = match &cur.expr {
-        Expr::Builtin(name) => name.clone(),
+    match &cur.expr {
+        Expr::Builtin(name) => Some(name.clone()),
         Expr::Var(v) if v.def.is_none() => match ctx.resolve_free_name(&v.name) {
-            Some(Expr::Builtin(name)) => name,
-            _ => return None,
+            Some(Expr::Builtin(name)) => Some(name),
+            _ => None,
         },
-        _ => return None,
-    };
-    args.reverse();
-    Some((name, args))
+        _ => None,
+    }
 }
 
-/// Does this expression contain an application headed by the registered
-/// `fix` builtin (the superset fixpoint)? Such subterms are recursive and
-/// must not be unfolded under a binder (see `normalize`).
+/// Does this expression contain a `fix`-headed application? Such subterms are
+/// recursive and must not be unfolded under a binder (see `normalize`).
 fn contains_fix_app(ctx: &Context, node: &Node) -> bool {
-    if !ctx.is_builtin_name("fix") {
+    if !ctx.builtins().has_fix() {
         return false;
     }
-    fn go(ctx: &Context, node: &Node) -> bool {
-        if let Some((name, _)) = builtin_spine(ctx, node) {
-            if &*name == "fix" {
-                return true;
-            }
+    // Is `node` an application spine headed by `fix`? (has_fix is true, so a
+    // free `fix` var resolves to the builtin.)
+    fn is_fix_spine(mut cur: &Node) -> bool {
+        while let Expr::App { func, .. } = &cur.expr {
+            cur = func;
         }
-        children(&node.expr).any(|c| go(ctx, c))
+        matches!(&cur.expr, Expr::Builtin(name) if &**name == "fix")
+            || matches!(&cur.expr, Expr::Var(v) if v.def.is_none() && &*v.name == "fix")
     }
-    go(ctx, node)
+    fn go(node: &Node) -> bool {
+        is_fix_spine(node) || children(&node.expr).any(go)
+    }
+    go(node)
 }
 
-/// Beta-normalize a node.
-///
-/// Reductions: fully-applied builtins with eval semantics, beta, let-inlining,
-/// record projection, `if` on literal conditions, `with` on record literals,
-/// recursive record combine and right-biased prefer, text concat, list append,
-/// natural arithmetic, and boolean operators. Free variables are resolved to
-/// builtins/type constants. Everything else stays stuck.
+/// One application step `f a` (`f` normalized): union ctor, type former,
+/// beta, or stuck app with the normalized arg.
+fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
+    // Union constructor application: `(<...>.k) v` is the union literal
+    if let Expr::FieldAccess { record, field } = &f.expr {
+        if let Expr::UnionType(variants) = &record.expr {
+            if variants.iter().any(|(k, p)| k == field && p.is_some()) {
+                return Node::new(
+                    Expr::UnionLiteral {
+                        constructor: field.clone(),
+                        value: Some(Box::new(normalize(ctx, arg))),
+                        union_type: Box::new(record.as_ref().clone()),
+                    },
+                    sloc.clone(),
+                );
+            }
+        }
+    }
+    match &f.expr {
+        // Type formers applied to their argument are values
+        Expr::Builtin(name) if &**name == "List" => {
+            Node::new(Expr::ListType(Box::new(normalize(ctx, arg))), sloc.clone())
+        }
+        Expr::Builtin(name) if &**name == "Optional" => {
+            Node::new(Expr::OptionalType(Box::new(normalize(ctx, arg))), sloc.clone())
+        }
+        Expr::Lambda { binder, body } => {
+            let reduced = subst(body, &binder.name, arg);
+            normalize(ctx, &reduced)
+        }
+        _ => Node::new(
+            Expr::App {
+                func: Box::new(f),
+                arg: Box::new(normalize(ctx, arg)),
+            },
+            sloc.clone(),
+        ),
+    }
+}
+
+/// Beta-normalize a node. Reductions: fully-applied builtins, beta, let-inlining,
+/// projection, `if`/`with` on literals, record combine/prefer, text concat,
+/// list append, arithmetic, booleans; free vars resolve to builtins.
 pub fn normalize(ctx: &Context, node: &Node) -> Node {
     let sloc = node.sloc.clone();
     match &node.expr {
@@ -686,90 +744,88 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             None => node.clone(),
         },
 
-        // Application: builtin spine first, then beta reduction
-        Expr::App { func, arg } => {
-            // If this is a fully-applied builtin with eval semantics, reduce it
-            if let Some((name, raw_args)) = builtin_spine(ctx, node) {
-                if let Some(arity) = ctx.builtin_arity(&name) {
-                    if raw_args.len() == arity {
-                        let args: Vec<Rc<Node>> =
-                            raw_args.iter().map(|a| Rc::new(normalize(ctx, a))).collect();
-                        if let Some(res) = ctx.try_eval_builtin(&name, &args) {
-                            return normalize(ctx, &res);
-                        }
-                    } else if &*name == "fix" && raw_args.len() > arity {
-                        // Superset recursion: `fix A f x…` delta-reduces to
-                        // `f (fix A f) x…` (one unfolding per application).
-                        // The inner `fix A f` stays stuck, so unapplied `fix`
-                        // is a normal form and recursion is driven by use.
-                        let fix_af = Node::app(
-                            Node::app(
-                                Node::new(Expr::Builtin(Rc::from("fix")), sloc.clone()),
-                                raw_args[0].clone(),
-                                sloc.clone(),
-                            ),
-                            raw_args[1].clone(),
+        // Application: walk the spine once, then either reduce a fully
+        // applied builtin or apply the arguments to the normalized head
+        // left to right (one spine walk per application chain, not one
+        // per App node)
+        Expr::App { .. } => {
+            let mut raw_args: Vec<&Node> = Vec::new();
+            let mut head = node;
+            while let Expr::App { func, arg } = &head.expr {
+                raw_args.push(arg.as_ref());
+                head = func;
+            }
+            raw_args.reverse();
+            let head_builtin = spine_head_builtin(ctx, head);
+            if let Some(name) = &head_builtin {
+                let arity = ctx.builtin_arity(name).unwrap_or(0);
+                if raw_args.len() == arity {
+                    // Fully applied builtin with eval semantics: reduce it
+                    let args: Vec<Rc<Node>> =
+                        raw_args.iter().map(|a| Rc::new(normalize(ctx, a))).collect();
+                    if let Some(res) = ctx.try_eval_builtin(name, &args) {
+                        return normalize(ctx, &res);
+                    }
+                } else if &**name == "fix" && raw_args.len() > arity {
+                    // `fix A f x…` delta-reduces to `f (fix A f) x…`; the inner
+                    // `fix A f` stays stuck, so recursion is driven by use
+                    let fix_af = Node::app(
+                        Node::app(
+                            Node::new(Expr::Builtin(Rc::from("fix")), sloc.clone()),
+                            raw_args[0].clone(),
                             sloc.clone(),
-                        );
-                        let mut term = Node::app(raw_args[1].clone(), fix_af, sloc.clone());
-                        for extra in &raw_args[2..] {
-                            term = Node::app(term, (*extra).clone(), sloc.clone());
+                        ),
+                        raw_args[1].clone(),
+                        sloc.clone(),
+                    );
+                    let mut term = Node::app(raw_args[1].clone(), fix_af, sloc.clone());
+                    for extra in &raw_args[2..] {
+                        term = Node::app(term, (*extra).clone(), sloc.clone());
+                    }
+                    return normalize(ctx, &term);
+                }
+            }
+            // Normalize the head once, apply args left to right; an
+            // over-applied builtin spine still reduces its full prefix
+            let mut f = normalize(ctx, head);
+            let mut spine: Option<(Rc<str>, usize)> = match &head_builtin {
+                Some(name) if &**name != "fix" => {
+                    let arity = ctx.builtin_arity(name).unwrap_or(0);
+                    (raw_args.len() > arity).then(|| (name.clone(), arity))
+                }
+                _ => None,
+            };
+            for (i, a) in raw_args.iter().enumerate() {
+                if let Some((name, arity)) = &spine {
+                    if i + 1 == *arity {
+                        let args: Vec<Rc<Node>> =
+                            raw_args[..=i].iter().map(|x| Rc::new(normalize(ctx, x))).collect();
+                        if let Some(res) = ctx.try_eval_builtin(name, &args) {
+                            f = normalize(ctx, &res);
+                            spine = None;
+                            continue;
                         }
-                        return normalize(ctx, &term);
                     }
                 }
+                f = apply_arg(ctx, f, a, &sloc);
             }
-            let f = normalize(ctx, func);
-            // Union constructor application: `(<...>.k) v` is the union literal
-            if let Expr::FieldAccess { record, field } = &f.expr {
-                if let Expr::UnionType(variants) = &record.expr {
-                    if variants
-                        .iter()
-                        .any(|(k, p)| k == field && p.is_some())
-                    {
-                        return Node::new(
-                            Expr::UnionLiteral {
-                                constructor: field.clone(),
-                                value: Some(Box::new(normalize(ctx, arg))),
-                                union_type: Box::new(record.as_ref().clone()),
-                            },
-                            sloc,
-                        );
-                    }
-                }
-            }
-            match &f.expr {
-                // Type formers applied to their argument are values
-                Expr::Builtin(name) if &**name == "List" => Node::new(
-                    Expr::ListType(Box::new(normalize(ctx, arg))),
-                    sloc,
-                ),
-                Expr::Builtin(name) if &**name == "Optional" => Node::new(
-                    Expr::OptionalType(Box::new(normalize(ctx, arg))),
-                    sloc,
-                ),
-                Expr::Lambda { binder: fb, body } => {
-                    let reduced = subst(body, &fb.name, arg);
-                    normalize(ctx, &reduced)
-                }
-                _ => Node::new(
-                    Expr::App {
-                        func: Box::new(f),
-                        arg: Box::new(normalize(ctx, arg)),
-                    },
-                    sloc,
-                ),
-            }
+            f
         }
 
-        // Let inlining
+        // Let inlining: normalize the value once before substituting
+        // (confluence); unused values stay dropped unnormalized (lazy)
         Expr::Let {
             binder,
             value,
             body,
         } => {
-            let reduced = subst(body, &binder.name, value);
-            normalize(ctx, &reduced)
+            if subst_inserts(body, &binder.name) {
+                let value = normalize(ctx, value);
+                let reduced = subst(body, &binder.name, &value);
+                normalize(ctx, &reduced)
+            } else {
+                normalize(ctx, body)
+            }
         }
 
         // Record projection
@@ -1122,10 +1178,8 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             else_branch,
         } => {
             let c = normalize(ctx, condition);
-            // Lazy branches: only the taken branch is normalized (the untaken
-            // one is discarded). In the stuck case both branches are
-            // normalized for the symbolic rules below — unless they contain
-            // a `fix` application, which must not be unfolded here.
+            // Lazy: only the taken branch normalizes. Stuck: both normalize,
+            // unless a branch contains `fix` (must not unfold here)
             match &c.expr {
                 Expr::Bool(true) => return normalize(ctx, then_branch),
                 Expr::Bool(false) => return normalize(ctx, else_branch),
@@ -1159,10 +1213,8 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         // `[] : List T` keeps its full annotation (standard normal form)
         Expr::EmptyList(t) => Node::new(Expr::EmptyList(Box::new(normalize(ctx, t))), sloc),
 
-        // `with` (standard rules): on a record literal, replace/add the
-        // field, recursing into nested paths and creating intermediate
-        // records; `?` descends into an `Optional`. Anything else stays
-        // stuck with normalized children.
+        // `with` on a record literal: replace/add the field, recursing into
+        // nested paths; `?` descends into an `Optional`; else stuck
         Expr::FieldModification { record, path, value } => {
             use crate::ast::PathComponent;
             let r = normalize(ctx, record);
@@ -1502,10 +1554,8 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             Expr::Modulo,
         ),
 
-        // Boolean operators (with identity/absorbing-element rules). The
-        // symbolic rules only fire when the other side could be a Bool —
-        // otherwise an ill-typed term like `1 && True` would reduce and hide
-        // the type error.
+        // Booleans; symbolic rules only fire when the other side could be a
+        // Bool (else `1 && True` would reduce and hide the type error)
         Expr::And(a, b) => {
             let a = normalize(ctx, a);
             let b = normalize(ctx, b);
@@ -1602,11 +1652,8 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             rebuild(a, b, &sloc)
         }
 
-        // Binders: rebuild with normalized annotations. A body containing a
-        // `fix` application is left unnormalized (lazy recursive body):
-        // full normalization would unfold the fixpoint under the binder and
-        // diverge even for productive recursion; the body is normalized once
-        // the lambda is applied and the argument is substituted.
+        // Binders: normalize annotations; a body containing `fix` stays
+        // unnormalized (unfolding under the binder would diverge)
         Expr::Lambda { binder, body } => {
             let b = rebuild_binder(binder, |n| normalize(ctx, n));
             let body = if contains_fix_app(ctx, body) {
@@ -1678,9 +1725,7 @@ fn nat_binop(
     }
 }
 
-// ============================================================================
 // Record operations
-// ============================================================================
 
 /// Fields of a record literal (accepting both `Record` and `EmptyRecord`)
 fn record_fields(expr: &Expr) -> Option<Vec<(Rc<str>, Box<Node>)>> {
@@ -1691,9 +1736,8 @@ fn record_fields(expr: &Expr) -> Option<Vec<(Rc<str>, Box<Node>)>> {
     }
 }
 
-/// Merge `right` fields into `left`: overlapping keys are combined with
-/// `overlap` (returning `None` makes the whole merge stuck), new keys are
-/// appended. Shared by record-literal and record-type combine/prefer.
+/// Merge `right` into `left`; `overlap` combines shared keys (`None` =
+/// stuck). Shared by record and record-type combine/prefer.
 pub(crate) fn merge_fields(
     mut left: Vec<(Rc<str>, Box<Node>)>,
     right: Vec<(Rc<str>, Box<Node>)>,
@@ -1716,9 +1760,7 @@ fn normalize_sorted_fields(
     mut fields: Vec<(Rc<str>, Box<Node>)>,
 ) -> Vec<(Rc<str>, Box<Node>)> {
     fields.sort_by(|a, b| a.0.cmp(&b.0));
-    // Fold each sorted entry into the accumulator; a non-record duplicate
-    // keeps a stuck `a ∧ b` combine as the field value. The overlap closure
-    // never returns `None`, so the merge always succeeds.
+    // Fold sorted entries in; a non-record duplicate keeps a stuck `a ∧ b`
     let mut out: Vec<(Rc<str>, Box<Node>)> = Vec::with_capacity(fields.len());
     for (k, v) in fields {
         out = merge_fields(core::mem::take(&mut out), vec![(k, v)], &mut |l, r| {
@@ -1753,9 +1795,8 @@ fn push_part(out: &mut Vec<InterpolationPart>, part: InterpolationPart) {
     }
 }
 
-/// Recursive combine of two record TYPES (`∧`/`⩓` at type level): overlapping
-/// field types are combined recursively with `op`; the empty record type is
-/// the identity. Returns `None` when either side is not a record type.
+/// Recursive combine of two record types with `op`; empty record type is the
+/// identity. `None` if either side is not a record type.
 fn combine_type_fields(
     ctx: &Context,
     l: &Node,
@@ -1784,9 +1825,8 @@ fn combine_type_fields(
     })
 }
 
-/// Recursive combine of two record literals: overlapping fields must both be
-/// records (merged recursively), otherwise the combine is stuck. Combining
-/// with the empty record is the identity.
+/// Recursive combine of two record literals: shared fields must both be
+/// records; empty record is the identity.
 fn combine_records(l: &Node, r: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
     if record_fields(&l.expr).is_some_and(|f| f.is_empty()) {
         return record_fields(&r.expr);
@@ -1892,9 +1932,7 @@ fn with_insert(
     }
 }
 
-// ============================================================================
 // Helpers
-// ============================================================================
 
 impl Var {
     fn into_expr(self) -> Expr {
@@ -2129,15 +2167,33 @@ mod tests {
     }
 
     #[test]
+    fn nested_repeated_lets() {
+        // Each let doubles the previous binder's occurrences; the let-value
+        // is normalized once before substitution, so this stays linear
+        // (x_n = 2^n) instead of re-normalizing per occurrence.
+        let mut src = String::from("let x0 = 1 in ");
+        for i in 1..=20 {
+            src.push_str(&format!("let x{i} = x{} + x{} in ", i - 1, i - 1));
+        }
+        src.push_str("x20");
+        assert_eq!(norm_str(&src), "1048576");
+        // An unused let value is dropped unnormalized (lazy), as before —
+        // even a divergent one (fix) must not be evaluated when unused
+        assert_eq!(norm_str("let unused = 1 + 1 in 42"), "42");
+        let mut ctx = Context::new();
+        crate::register_superset_builtins(&mut ctx);
+        let node = Parser::parse_source_with_ctx(
+            "let unused = fix Natural (\\r : Natural -> r) 0 in 42",
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(format!("{}", normalize(&ctx, &node)), "42");
+    }
+
+    #[test]
     fn shadowing_in_substitution() {
-        // Substituting a term with a free `x` under a binder `x` shifts it
+        // A free `x` substituted under a `y` binder survives as a free `x`
         let n = norm_str("(\\(x : Natural) -> \\(y : Natural) -> x) x");
-        // Result: \\(y : Natural) -> x (the free outer x, shifted to x@1 then decremented back)
-        // After beta: body = \\(y) -> x@1 -- no wait: substituting free `x` (V(x,0))
-        // into \\(y) -> x: y != x so value shifts: free x in value => shift by 1 under y.
-        // x@1 inside \\(y) refers past... there are no y binders between x and its target.
-        // V(x,1) after shift; then the outer x binder is consumed by beta, decrementing
-        // references beyond it: x@1 -> x@0 = the original free x. Normalize keeps it.
         assert!(n.contains("x"));
     }
 

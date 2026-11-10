@@ -1,10 +1,5 @@
-//! `dhall` command-line interface: parse -> typecheck -> normalize -> output.
-//!
-//! Reads a Dhall expression from FILE (or stdin), typechecks it, normalizes
-//! it, and prints the result as YAML (default), JSON (`--json`), or the
-//! normalized Dhall expression itself (`--normalize`). With `--check`, only
-//! typechecking is performed and the inferred type is printed. Errors are
-//! reported on stderr with a non-zero exit code.
+//! `dhall` CLI: parse -> resolve imports -> typecheck -> normalize -> output
+//! (YAML default, `--json`, `--normalize`, `--text`, `--check`, `--parse`).
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -15,7 +10,7 @@ use std::rc::Rc;
 use clap::Parser;
 
 use dhallrs::ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, Parser as DhallParser};
-use dhallrs::builtins::register_superset_builtins;
+use dhallrs::register_superset_builtins;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
 use dhallrs::{Context, Error, SLoc};
@@ -52,13 +47,93 @@ struct Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    // The dhall context: standard builtins + superset extensions
-    // (Natural/toHex, Natural/fromHex, fix, ...), plus the I/O callbacks
-    // (filesystem-backed imports, process environment for `env:`)
+    // Standard builtins + superset extensions + the I/O callbacks
     let mut ctx = Context::new();
     register_superset_builtins(&mut ctx);
-    ctx.set_env_lookup(Rc::new(|name| std::env::var(name).ok()));
-    ctx.set_fetch_import(Rc::new(CliResolver::fetch));
+    ctx.set_env_lookup(Box::new(|name| std::env::var(name).ok()));
+    ctx.set_fetch_import(Box::new(|ctx: &Context, import: &ImportExpr, base: &str| {
+        // `base` is the directory of the importing file ("." for stdin)
+        let resolve_local_path = |base: &str, path: &str| -> String {
+            // `~/x` via `$HOME`, `/x` absolute, else `base/x`; `.`/`..`
+            // segments normalized textually
+            let joined = if let Some(rest) = path.strip_prefix("~/") {
+                match std::env::var("HOME") {
+                    Ok(home) => format!("{}/{}", home.trim_end_matches('/'), rest),
+                    Err(_) => path.to_string(),
+                }
+            } else if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("{}/{}", base, path)
+            };
+            let mut out: Vec<&str> = Vec::new();
+            for seg in joined.split('/') {
+                match seg {
+                    "" if out.is_empty() => out.push(""), // keep a leading `/`
+                    "" | "." => {}
+                    ".." => {
+                        // pop the last segment; at the absolute root ([""]) stay,
+                        // in a relative path with nothing left keep the `..`
+                        if out.len() > 1 || (out.len() == 1 && !out[0].is_empty()) {
+                            out.pop();
+                        } else if out.is_empty() {
+                            out.push("..");
+                        }
+                    }
+                    s => out.push(s),
+                }
+            }
+            out.join("/")
+        };
+        let sloc = SLoc::new(base, 0, 0);
+        match &import.kind {
+            ImportKind::Missing => Err(Error::Import(
+                sloc,
+                "`missing` import has no value".to_string(),
+            )),
+            // unreachable through resolve_imports: `env:` is intercepted there
+            ImportKind::Env(_) => Err(Error::Import(
+                sloc,
+                "env: imports are resolved through the Context env lookup".to_string(),
+            )),
+            ImportKind::Remote(url) => Err(Error::Import(
+                sloc,
+                format!("remote imports are not supported by this CLI: {}", url),
+            )),
+            ImportKind::Local(path) => {
+                let full = resolve_local_path(base, path);
+                let bytes = std::fs::read(&full)
+                    .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
+                // NOTE: `sha256:` hashes cover the CBOR encoding (the
+                // `binary-decode` feature, not planned); accepted unchecked.
+                match import.mode {
+                    Some(ImportMode::Text) => {
+                        let s = String::from_utf8(bytes).map_err(|e| {
+                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
+                        })?;
+                        Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
+                    }
+                    Some(ImportMode::Bytes) => {
+                        let mut hex = String::with_capacity(bytes.len() * 2);
+                        for b in &bytes {
+                            let _ = write!(hex, "{:02x}", b);
+                        }
+                        Ok(Rc::new(Node::new(Expr::Bytes(Rc::from(hex.as_str())), sloc)))
+                    }
+                    Some(ImportMode::Location) => Err(Error::Import(
+                        sloc,
+                        "`as Location` imports are not supported yet".to_string(),
+                    )),
+                    None => {
+                        let src = String::from_utf8(bytes).map_err(|e| {
+                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
+                        })?;
+                        Ok(Rc::new(DhallParser::parse_with_label_ctx(&full, &src, ctx)?))
+                    }
+                }
+            }
+        }
+    }));
 
     let (source, path) = match &cli.file {
         Some(path) => match std::fs::read_to_string(path) {
@@ -142,99 +217,4 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
     } else {
         to_yaml(&value)
     }
-}
-
-/// The CLI's import fetch callback: local files from disk (relative to the
-/// importing file), `~` via `$HOME`. `env:` imports are resolved by the
-/// context's env lookup (see imports.rs). Remote imports and `as Location`
-/// are not supported by this CLI.
-struct CliResolver;
-
-impl CliResolver {
-    fn fetch(ctx: &Context, import: &ImportExpr, base: &str) -> Result<Rc<Node>, Error> {
-        let sloc = SLoc::new(base, 0, 0);
-        match &import.kind {
-            ImportKind::Missing => Err(Error::Import(
-                sloc,
-                "`missing` import has no value".to_string(),
-            )),
-            // unreachable through resolve_imports: `env:` is intercepted there
-            ImportKind::Env(_) => Err(Error::Import(
-                sloc,
-                "env: imports are resolved through the Context env lookup".to_string(),
-            )),
-            ImportKind::Remote(url) => Err(Error::Import(
-                sloc,
-                format!("remote imports are not supported by this CLI: {}", url),
-            )),
-            ImportKind::Local(path) => {
-                let full = resolve_local_path(base, path);
-                let bytes = std::fs::read(&full)
-                    .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
-                // NOTE: `sha256:` semantic hashes cover the CBOR encoding of
-                // the resolved expression (the `binary-decode` feature, not
-                // planned), so the hash is accepted but not verified here.
-                match import.mode {
-                    Some(ImportMode::Text) => {
-                        let s = String::from_utf8(bytes).map_err(|e| {
-                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
-                        })?;
-                        Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
-                    }
-                    Some(ImportMode::Bytes) => {
-                        let mut hex = String::with_capacity(bytes.len() * 2);
-                        for b in &bytes {
-                            let _ = write!(hex, "{:02x}", b);
-                        }
-                        Ok(Rc::new(Node::new(Expr::Bytes(Rc::from(hex.as_str())), sloc)))
-                    }
-                    Some(ImportMode::Location) => Err(Error::Import(
-                        sloc,
-                        "`as Location` imports are not supported yet".to_string(),
-                    )),
-                    None => {
-                        let src = String::from_utf8(bytes).map_err(|e| {
-                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
-                        })?;
-                        Ok(Rc::new(DhallParser::parse_with_label_ctx(&full, &src, ctx)?))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Resolve an import path against the importing file's directory (`base`,
-/// as computed by imports::base_dir; `"."` for stdin = cwd):
-/// `~/x` via `$HOME`, `/x` absolute, otherwise `base/x`; then normalize
-/// `.`/`..` segments textually.
-fn resolve_local_path(base: &str, path: &str) -> String {
-    let joined = if let Some(rest) = path.strip_prefix("~/") {
-        match std::env::var("HOME") {
-            Ok(home) => format!("{}/{}", home.trim_end_matches('/'), rest),
-            Err(_) => path.to_string(),
-        }
-    } else if path.starts_with('/') {
-        path.to_string()
-    } else {
-        format!("{}/{}", base, path)
-    };
-    let mut out: Vec<&str> = Vec::new();
-    for seg in joined.split('/') {
-        match seg {
-            "" if out.is_empty() => out.push(""), // keep a leading `/`
-            "" | "." => {}
-            ".." => {
-                // pop the last segment; at the absolute root ([""]) stay,
-                // in a relative path with nothing left keep the `..`
-                if out.len() > 1 || (out.len() == 1 && out[0] != "") {
-                    out.pop();
-                } else if out.is_empty() {
-                    out.push("..");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    out.join("/")
 }

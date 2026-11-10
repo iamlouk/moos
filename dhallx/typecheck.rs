@@ -1,11 +1,5 @@
-//! Basic type checking (type synthesis).
-//!
-//! Dhall lambdas and foralls carry mandatory annotations, so types are
-//! synthesized top-down without unification. Type equality is judgmental:
-//! both sides are normalized and compared up to alpha-equivalence.
-//!
-//! The universe hierarchy: `Type : Kind : Sort`, and the type of a forall is
-//! `cmax` of its parts. Bare `Sort` is not typeable.
+//! Type synthesis (annotations make unification unnecessary). Equality is
+//! judgmental: normalize both sides, compare up to alpha. `Type : Kind : Sort`.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -22,7 +16,7 @@ use alloc::vec;
 use crate::ast::{Expr, Node, Var, VarDef};
 use crate::Context;
 use crate::eval::{judgmental_eq, normalize, subst};
-use crate::{Error, SLoc, Type, TypePool};
+use crate::{Error, SLoc};
 
 /// Universe ranks for `cmax`: `Type` < `Kind` < `Sort`
 const RANK_TYPE: u8 = 0;
@@ -57,21 +51,17 @@ fn cmax(a: &Expr, b: &Expr) -> Expr {
 
 pub struct TypeChecker<'a> {
     ctx: &'a Context,
-    pool: TypePool,
 }
 
 impl<'a> TypeChecker<'a> {
     pub fn new(ctx: &'a Context) -> Self {
-        Self {
-            ctx,
-            pool: TypePool::new(),
-        }
+        Self { ctx }
     }
 
     /// Type check a node, returning its (pooled) type.
-    pub fn check(&self, node: &Node) -> Result<Rc<Type>, Error> {
+    pub fn check(&self, node: &Node) -> Result<Rc<Node>, Error> {
         let ty = self.infer(node)?;
-        Ok(self.pool.expr(ty))
+        Ok(self.ctx.intern_type(ty))
     }
 
     /// Infer the type of a node, as a normalized type expression.
@@ -111,7 +101,7 @@ impl<'a> TypeChecker<'a> {
                     .ok_or_else(|| missing_annotation("lambda", &sloc))?;
                 self.check_is_type(annot)?;
                 let annot_n = Rc::new(normalize(self.ctx, annot));
-                *binder.ty.borrow_mut() = Some(Rc::new(Type::Expr(annot_n.clone())));
+                *binder.ty.borrow_mut() = Some(annot_n.clone());
                 let body_ty = self.infer(body)?;
                 let binder2 = Rc::new(VarDef {
                     name: binder.name.clone(),
@@ -190,14 +180,9 @@ impl<'a> TypeChecker<'a> {
                         ));
                     }
                 }
-                *binder.ty.borrow_mut() = Some(Rc::new(Type::Expr(value_ty.clone())));
-                // Lets are transparent: inline the value into the body (like
-                // the evaluator does) so let-bound variables resolve inside
-                // annotations and types — and so symbolic eval rules fire on
-                // the actual value, preserving type errors.
-                // TODO: repeated use of a let-bound variable duplicates the
-                // value per occurrence (subst + normalize); a sharing-aware
-                // representation could avoid the blowup on deeply nested lets
+                *binder.ty.borrow_mut() = Some(value_ty.clone());
+                // Lets are transparent: check the body with the value inlined.
+                // TODO: repeated use duplicates the value per occurrence
                 let body_n = crate::eval::relink(&normalize(self.ctx, &crate::eval::subst(body, &binder.name, value)));
                 self.infer(&body_n)
             }
@@ -271,7 +256,7 @@ impl<'a> TypeChecker<'a> {
                 // the forall's kind, per the standard's kinding rule)
                 self.universe_of(annot)?;
                 let annot_n = Rc::new(normalize(self.ctx, annot));
-                *binder.ty.borrow_mut() = Some(Rc::new(Type::Expr(annot_n)));
+                *binder.ty.borrow_mut() = Some(annot_n);
                 let cod_universe = self.universe_of(body)?;
                 // Standard kinding: a forall has kind Type if its codomain
                 // has kind Type, Kind if the codomain has kind Kind, else Sort
@@ -866,7 +851,7 @@ impl<'a> TypeChecker<'a> {
             // --- Unresolved imports (resolve_imports must run first) ---
             Expr::Import(_) | Expr::ImportAlt { .. } => Err(Error::TypeError(
                 sloc,
-                "unresolved import — run imports::resolve_imports first".to_string(),
+                "unresolved import — run Context::resolve_imports first".to_string(),
             )),
 
             // Deferred AST shapes (parser never produces these today)
@@ -904,9 +889,7 @@ impl<'a> TypeChecker<'a> {
         if let Some(def) = &v.def {
             // Cached type (set when the enclosing binder was inferred)
             if let Some(cached) = def.ty.borrow().as_ref() {
-                if let Type::Expr(n) = cached.as_ref() {
-                    return Ok(n.clone());
-                }
+                return Ok(cached.clone());
             }
             if let Some(annot) = &def.declared_type {
                 return Ok(Rc::new(normalize(self.ctx, annot)));
@@ -998,11 +981,8 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Type of `record_ty with path = value` where `value : value_ty`:
-    /// a single-component path replaces the field (its type must match) or
-    /// adds a new one; longer paths recurse into the field's record type,
-    /// creating intermediate record types when absent; `?` descends into
-    /// an `Optional`'s element type.
+    /// Type of `record_ty with path = value`: single-component paths
+    /// replace/add the field; longer paths recurse; `?` descends into `Optional`.
     fn with_on_type(
         &self,
         record_ty: &Node,
@@ -1185,7 +1165,7 @@ fn func_ty_expr(expr: &Expr) -> String {
 /// Convenience: parse-free entry point is not provided here; use
 /// [`TypeChecker::check`] on a parsed node. This free function checks a
 /// source string directly.
-pub fn typecheck(ctx: &Context, node: &Node) -> Result<Rc<Type>, Error> {
+pub fn typecheck(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
     TypeChecker::new(ctx).check(node)
 }
 
@@ -1194,7 +1174,7 @@ mod tests {
     use super::*;
     use crate::ast::Parser;
 
-    fn check_str(s: &str) -> Result<Rc<Type>, Error> {
+    fn check_str(s: &str) -> Result<Rc<Node>, Error> {
         let ctx = Context::new();
         let node = Parser::parse_source(s).expect("parse failed");
         typecheck(&ctx, &node)

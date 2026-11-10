@@ -1,15 +1,6 @@
-//! dhallrs - A Dhall language implementation in Rust
-//!
-//! This library provides a complete Dhall implementation including:
-//! - Lexer/Tokenizer
-//! - Parser
-//! - Type checker
-//! - Evaluator
-//!
-//! The implementation follows the Dhall specification at:
-//! https://docs.dhall-lang.org/
+//! dhallrs - a Dhall implementation in Rust (lexer, parser, type checker,
+//! evaluator; see https://docs.dhall-lang.org/)
 
-#![allow(dead_code)]
 #![allow(clippy::mutable_key_type)]
 //! The library is `no_std` + `alloc` when the `std` feature is off; only the
 //! text output backends (`output` module) and filesystem `#include` require std.
@@ -20,21 +11,27 @@ extern crate alloc;
 extern crate alloc as _alloc_macros;
 
 pub mod ast;
-pub mod builtins;
 pub mod eval;
-pub mod imports;
 pub mod lex;
 #[cfg(feature = "std")]
 pub mod output;
 pub mod typecheck;
 
+use alloc::boxed::Box;
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::cell::RefCell;
 use core::fmt::Display;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 #[cfg(not(feature = "std"))]
 use alloc::format;
+#[cfg(not(feature = "std"))]
+use alloc::string::ToString;
+
+use ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, VarDef};
 
 /// Source location information
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
@@ -115,96 +112,8 @@ fn format_sloc(sloc: &SLoc) -> String {
     format!("{}:{}:{}", sloc.file, sloc.line, sloc.col)
 }
 
-// ============================================================================
-// Type System
-// ============================================================================
-
-/// A Dhall type, poolable
-///
-/// Real Dhall types are expressions (`List Natural`, `{ x : Natural }`,
-/// `∀(a : Type) → a`, ...), so a checked type is an `Rc<Node>` holding the
-/// type expression. `Unchecked` marks nodes the type checker hasn't visited yet.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Type {
-    /// Type not yet checked/inferred
-    Unchecked,
-    /// A checked type: a Dhall type expression
-    Expr(Rc<ast::Node>),
-}
-
-impl Display for Type {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Type::Unchecked => write!(f, "<Unchecked>"),
-            Type::Expr(node) => write!(f, "{}", node),
-        }
-    }
-}
-
-/// Type pool for deduplication of types.
-///
-/// Keyed by the type's printed form: two structurally equal types print the
-/// same and dedup to one pooled `Rc`. (`0.0` and `-0.0` print differently and
-/// so are pooled separately — a missed dedup, never a wrong hit, since equal
-/// keys imply equal structure.)
-#[derive(Debug)]
-pub struct TypePool {
-    // RefCell: the crate is single-threaded by design (Rc throughout)
-    pool: core::cell::RefCell<HashMap<String, Weak<Type>>>,
-}
-
-impl Default for TypePool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TypePool {
-    pub fn new() -> Self {
-        Self {
-            pool: core::cell::RefCell::new(HashMap::new()),
-        }
-    }
-
-    /// Intern a type, returning a pooled Rc if available
-    pub fn intern(&self, ty: Type) -> Rc<Type> {
-        let key = format!("{}", ty);
-
-        // Try to read existing entry
-        {
-            let pool = self.pool.borrow();
-            if let Some(weak) = pool.get(&key) {
-                if let Some(rc) = weak.upgrade() {
-                    return rc;
-                }
-            }
-        }
-
-        // Create new Rc and insert into pool
-        let rc = Rc::new(ty);
-        {
-            let mut pool = self.pool.borrow_mut();
-            pool.insert(key, Rc::downgrade(&rc));
-        }
-        rc
-    }
-
-    /// Get or create the Unchecked type
-    pub fn unchecked(&self) -> Rc<Type> {
-        self.intern(Type::Unchecked)
-    }
-
-    /// Intern a checked type expression
-    pub fn expr(&self, node: Rc<ast::Node>) -> Rc<Type> {
-        self.intern(Type::Expr(node))
-    }
-}
-
-/// Primitive type and constant names of the Dhall language.
-///
-/// Free variables with these names resolve to the given AST form (binders
-/// shadow them); they live here at the crate root, next to [`Context`],
-/// instead of as string literals scattered through the registry.
+/// Primitive type/constant names; free vars with these names resolve to the
+/// given AST form (binders shadow them).
 pub mod primitive {
     use crate::ast::Expr;
 
@@ -237,28 +146,31 @@ pub mod primitive {
     }
 }
 
-// ============================================================================
 // Context: the embedder-facing dhall context
-// ============================================================================
 
-/// Callback: fetch one non-`env:` import (`base` is the directory of the
-/// file currently being resolved, `"."` for stdin). Receives the [`Context`]
-/// so the embedder can e.g. parse fetched files with the same builtins.
+/// Callback: fetch one non-`env:` import (`base` = directory of the importing
+/// file, `"."` for stdin). Receives the [`Context`] so fetched files parse
+/// with the same builtins. Contract: the returned node's `sloc.file` must be
+/// a canonical per-source identifier — cycle detection keys on it.
 pub type FetchImportFn =
-    Rc<dyn Fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>>;
+    Box<dyn Fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>>;
 
 /// Callback: look up an environment variable for `env:` imports.
-pub type EnvLookupFn = Rc<dyn Fn(&str) -> Option<String>>;
+pub type EnvLookupFn = Box<dyn Fn(&str) -> Option<String>>;
 
-/// The dhall context: the builtin registry plus the embedder-supplied
-/// callbacks for import fetching and environment variable access.
-///
-/// Created and dropped by the embedding binary/lib (e.g. `cli.rs`) and
-/// threaded explicitly through [`imports::resolve_imports`],
-/// [`typecheck::typecheck`] and [`eval::normalize`] — the crate keeps no
-/// global state.
+/// The dhall context: builtin registry, type-interning pool, and the
+/// embedder-supplied import/env callbacks. Threaded explicitly through the
+/// pipeline — the crate keeps no global state.
 pub struct Context {
-    builtins: builtins::BuiltinRegistry,
+    builtins: BuiltinRegistry,
+    /// Type interning pool: printed form -> weak Rc; dead entries purged on
+    /// failed upgrade. RefCell: the crate is single-threaded (Rc throughout).
+    types: RefCell<HashMap<String, Weak<ast::Node>>>,
+    /// Embedder-specific state, downcast via [`Context::embedder`] by the
+    /// code-dispatched custom builtin arms in `eval_builtin`. Defaults to
+    /// `Box::new(())` — the unit type is the "empty" Any. core::any::Any +
+    /// alloc work in nostd.
+    pub embedder: Box<dyn Any>,
     fetch_import: Option<FetchImportFn>,
     env_lookup: Option<EnvLookupFn>,
 }
@@ -273,20 +185,57 @@ impl Context {
     /// A context with the standard Dhall builtins and no I/O callbacks
     pub fn new() -> Self {
         Self {
-            builtins: builtins::BuiltinRegistry::new(),
+            builtins: BuiltinRegistry::new(),
+            types: RefCell::new(HashMap::new()),
+            embedder: Box::new(()),
             fetch_import: None,
             env_lookup: None,
         }
     }
 
-    /// Register an additional builtin (superset extension point).
-    /// Returns the builtin's id in the registry.
-    pub fn register_builtin(&mut self, def: builtins::BuiltinDef) -> usize {
+    /// Attach embedder-specific state (read by custom builtin eval arms)
+    pub fn set_embedder<T: Any>(&mut self, state: T) {
+        self.embedder = Box::new(state);
+    }
+
+    /// The embedder state downcast to `T` (`None` when unset — i.e. still the
+    /// default `()` — or of another type)
+    pub fn embedder<T: Any>(&self) -> Option<&T> {
+        self.embedder.downcast_ref::<T>()
+    }
+
+    /// Intern a type expression (`Rc<Node>`), returning the pooled Rc if
+    /// available. Keyed by printed form, so equal keys imply equal structure.
+    pub fn intern_type(&self, node: Rc<ast::Node>) -> Rc<ast::Node> {
+        let key = format!("{}", node);
+
+        // Try to read existing entry; purge it if its Rc is gone
+        {
+            let mut types = self.types.borrow_mut();
+            if let Some(weak) = types.get(&key) {
+                if let Some(rc) = weak.upgrade() {
+                    return rc;
+                }
+                types.remove(&key);
+            }
+        }
+
+        {
+            let mut types = self.types.borrow_mut();
+            types.insert(key, Rc::downgrade(&node));
+        }
+        node
+    }
+
+    /// Register an additional builtin (extension point): a name whose
+    /// signature/eval are dispatched in code, or a custom name with a
+    /// pre-built static signature. Returns the builtin's id in the registry.
+    pub fn register_builtin(&mut self, def: BuiltinDef) -> usize {
         self.builtins.register(def)
     }
 
     /// The builtin registry held by this context
-    pub fn builtins(&self) -> &builtins::BuiltinRegistry {
+    pub fn builtins(&self) -> &BuiltinRegistry {
         &self.builtins
     }
 
@@ -338,11 +287,10 @@ impl Context {
     /// or it refuses (e.g. a non-lambda argument), leaving the application
     /// stuck.
     pub fn try_eval_builtin(&self, name: &str, args: &[Rc<ast::Node>]) -> Option<Rc<ast::Node>> {
-        // Extract the eval fn first, then call it without holding any
-        // registry borrow: eval fns normalize their result, which re-enters
-        // the context.
-        let f = self.builtins.lookup(name).and_then(|id| self.builtins.eval_fn(id))?;
-        f(self, args).ok()
+        // Eval fns normalize their result, which re-enters the context, so
+        // dispatch without holding any mutable registry state.
+        self.builtins.lookup(name)?;
+        eval_builtin(self, name, args).ok()
     }
 
     // -- pipeline: the stages an embedder drives, in order --
@@ -356,11 +304,11 @@ impl Context {
     /// Resolve all imports in a parsed expression through this context's
     /// callbacks (`env:` via the env lookup, others via the fetch callback).
     pub fn resolve_imports(&self, node: &ast::Node) -> Result<Rc<ast::Node>, Error> {
-        imports::resolve_imports(self, node)
+        resolve_imports(self, node)
     }
 
     /// Typecheck an import-resolved expression; returns the inferred type.
-    pub fn typecheck(&self, node: &ast::Node) -> Result<Rc<Type>, Error> {
+    pub fn typecheck(&self, node: &ast::Node) -> Result<Rc<ast::Node>, Error> {
         typecheck::typecheck(self, node)
     }
 
@@ -371,10 +319,1262 @@ impl Context {
 
     /// The full pipeline up to typechecking: parse `source`, resolve its
     /// imports, typecheck. Returns the resolved expression and its type.
-    pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Node>, Rc<Type>), Error> {
+    pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Node>, Rc<ast::Node>), Error> {
         let node = self.parse(label, source)?;
         let node = self.resolve_imports(&node)?;
         let ty = self.typecheck(&node)?;
         Ok((node, ty))
     }
+}
+
+/// How the type checker treats a builtin
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinKind {
+    /// A function with the type given by `type_fn`
+    Function,
+    /// A type former applied like `List T` / `Optional T`; the checker has
+    /// special rules for these beyond the signature
+    TypeFormer,
+}
+
+/// A builtin definition: a name plus an optional pre-built signature node.
+/// `sig: None` = the standard/superset builtins, dispatched by name in
+/// [`builtin_sig_code`] / [`eval_builtin`]; `Some` = a custom embedder builtin
+/// with a static signature (plain AST data — no closures anywhere). Custom
+/// eval semantics are a match arm in [`eval_builtin`], which may read typed
+/// embedder state via [`Context::embedder`].
+pub struct BuiltinDef {
+    pub name: Rc<str>,
+    pub kind: BuiltinKind,
+    pub sig: Option<Rc<Node>>,
+}
+
+impl BuiltinDef {
+    /// A standard/superset builtin: signature and eval dispatched by name
+    pub fn function(name: impl Into<Rc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            kind: BuiltinKind::Function,
+            sig: None,
+        }
+    }
+
+    pub fn type_former(name: impl Into<Rc<str>>) -> Self {
+        Self {
+            name: name.into(),
+            kind: BuiltinKind::TypeFormer,
+            sig: None,
+        }
+    }
+
+    /// A custom embedder builtin with a pre-built static signature node
+    pub fn with_sig(name: impl Into<Rc<str>>, sig: Rc<Node>) -> Self {
+        Self {
+            name: name.into(),
+            kind: BuiltinKind::Function,
+            sig: Some(sig),
+        }
+    }
+}
+
+/// Cached signature of a builtin: the type expression plus its arity
+/// (leading `forall`s), computed once on first use.
+struct SigCache {
+    sig: Rc<Node>,
+    arity: usize,
+}
+
+/// The builtin registry: lookup table plus lazily built signature types.
+#[derive(Default)]
+pub struct BuiltinRegistry {
+    defs: Vec<BuiltinDef>,
+    by_name: HashMap<Rc<str>, usize>,
+    /// Lazily built signatures + arities, parallel to `defs`
+    types: RefCell<Vec<Option<SigCache>>>,
+    /// Module prefixes (the part before `/`) of all registered builtins,
+    /// maintained on `register` for O(1) lexer lookups
+    modules: HashSet<Rc<str>>,
+    /// Whether the `fix` builtin is registered (checked per binder node
+    /// during normalization)
+    has_fix: bool,
+}
+
+impl BuiltinRegistry {
+    /// Registry with the standard Dhall builtins
+    pub fn new() -> Self {
+        let mut reg = Self::default();
+        for def in standard_builtins() {
+            reg.register(def);
+        }
+        reg
+    }
+
+    /// Register a new builtin (superset extension point).
+    /// Returns the builtin's id in the registry.
+    pub fn register(&mut self, def: BuiltinDef) -> usize {
+        let id = self.defs.len();
+        if let Some((module, _)) = def.name.split_once('/') {
+            self.modules.insert(Rc::from(module));
+        }
+        if &*def.name == "fix" {
+            self.has_fix = true;
+        }
+        self.by_name.insert(def.name.clone(), id);
+        self.types.get_mut().push(None);
+        self.defs.push(def);
+        id
+    }
+
+    /// Look up a builtin by name
+    pub fn lookup(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
+    }
+
+    pub fn name(&self, id: usize) -> &str {
+        &self.defs[id].name
+    }
+
+    pub fn kind(&self, id: usize) -> BuiltinKind {
+        self.defs[id].kind
+    }
+
+    pub fn is_type_former(&self, id: usize) -> bool {
+        self.defs[id].kind == BuiltinKind::TypeFormer
+    }
+
+    /// The builtin's signature and arity, built on first use and cached
+    fn sig_cache(&self, id: usize) -> (Rc<Node>, usize) {
+        if let Some(Some(c)) = self.types.borrow().get(id) {
+            return (c.sig.clone(), c.arity);
+        }
+        let sig = match &self.defs[id].sig {
+            Some(n) => n.clone(),
+            None => builtin_sig_code(&self.defs[id].name),
+        };
+        let arity = forall_arity(&sig);
+        self.types.borrow_mut()[id] = Some(SigCache {
+            sig: sig.clone(),
+            arity,
+        });
+        (sig, arity)
+    }
+
+    /// The builtin's type signature, built on first use and cached
+    pub fn type_sig(&self, id: usize) -> Rc<Node> {
+        self.sig_cache(id).0
+    }
+
+    /// Is `name` a registered builtin?
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    /// Is `prefix` the module part of at least one registered builtin
+    /// (e.g. `Natural` for `Natural/fold`)? Used by the lexer to decide
+    /// whether `/` continues an identifier.
+    pub fn is_builtin_module(&self, prefix: &str) -> bool {
+        self.modules.contains(prefix)
+    }
+
+    /// All builtin module prefixes (e.g. `Natural` for `Natural/fold`),
+    /// for the lexer's slashed-identifier check. Precomputed on `register`.
+    pub fn builtin_modules(&self) -> HashSet<Rc<str>> {
+        self.modules.clone()
+    }
+
+    /// Whether the `fix` builtin is registered (cached on `register`)
+    pub fn has_fix(&self) -> bool {
+        self.has_fix
+    }
+
+    /// Resolve a free variable name to its meaning as an expression (primitive
+    /// names become their AST constants, builtins `Expr::Builtin`).
+    pub fn resolve_free_name(&self, name: &str) -> Option<Expr> {
+        crate::primitive::resolve(name)
+            .or_else(|| self.is_builtin_name(name).then(|| Expr::Builtin(Rc::from(name))))
+    }
+
+    /// The builtin's definition
+    pub fn def(&self, id: usize) -> &BuiltinDef {
+        &self.defs[id]
+    }
+
+    /// Arity: leading `forall`s of the signature (cached next to it)
+    pub fn arity(&self, id: usize) -> usize {
+        self.sig_cache(id).1
+    }
+
+    /// Number of registered builtins
+    pub fn len(&self) -> usize {
+        self.defs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
+    }
+}
+
+/// Count leading `forall` binders of a (type) expression
+fn forall_arity(node: &Node) -> usize {
+    let mut n = 0;
+    let mut cur = node;
+    while let Expr::Forall { body, .. } = &cur.expr {
+        n += 1;
+        cur = body;
+    }
+    n
+}
+
+// Type-building helpers: signatures as Rust code
+
+fn u() -> SLoc {
+    SLoc::unknown()
+}
+
+/// A variable use `x`
+fn var(name: &str) -> Rc<Node> {
+    Rc::new(Node::var(Rc::from(name), u()))
+}
+
+/// `forall (name : dom) -> cod(var(name))`
+fn forall(name: &str, dom: Rc<Node>, cod: impl FnOnce(Rc<Node>) -> Rc<Node>) -> Rc<Node> {
+    let mut binder = VarDef::new(Rc::from(name), u());
+    Rc::get_mut(&mut binder).unwrap().declared_type = Some(dom);
+    let body = cod(var(name));
+    Rc::new(Node::forall(binder, body.as_ref().clone(), u()))
+}
+
+/// `dom -> cod` (arrow sugar: an anonymous forall)
+fn arr(dom: Rc<Node>, cod: Rc<Node>) -> Rc<Node> {
+    forall("_", dom, move |_| cod)
+}
+
+/// `λ(name : dom) -> cod(var(name))`
+fn lambda(name: &str, dom: Rc<Node>, cod: impl FnOnce(Rc<Node>) -> Rc<Node>) -> Rc<Node> {
+    let mut binder = VarDef::new(Rc::from(name), u());
+    Rc::get_mut(&mut binder).unwrap().declared_type = Some(dom);
+    let body = cod(var(name));
+    Rc::new(Node::lambda(binder, body, u()))
+}
+
+/// Function application `f x`
+fn app(f: Rc<Node>, x: Rc<Node>) -> Rc<Node> {
+    Rc::new(Node::app(f.as_ref().clone(), x.as_ref().clone(), u()))
+}
+
+/// A builtin reference
+fn builtin(name: &str) -> Rc<Node> {
+    Rc::new(Node::new(Expr::Builtin(Rc::from(name)), u()))
+}
+
+/// A type/kind constant
+fn k(expr: Expr) -> Rc<Node> {
+    Rc::new(Node::new(expr, u()))
+}
+
+fn ty() -> Rc<Node> {
+    k(Expr::TypeType)
+}
+fn nat() -> Rc<Node> {
+    k(Expr::NaturalType)
+}
+fn int() -> Rc<Node> {
+    k(Expr::IntegerType)
+}
+fn dbl() -> Rc<Node> {
+    k(Expr::DoubleType)
+}
+fn bool_t() -> Rc<Node> {
+    k(Expr::BoolType)
+}
+fn text_t() -> Rc<Node> {
+    k(Expr::TextType)
+}
+
+/// `List a`
+fn list(a: Rc<Node>) -> Rc<Node> {
+    app(builtin("List"), a)
+}
+
+/// `Optional a`
+fn opt(a: Rc<Node>) -> Rc<Node> {
+    app(builtin("Optional"), a)
+}
+
+/// `{ index : Natural, value : a }` (record type)
+fn indexed(a: Rc<Node>) -> Rc<Node> {
+    Rc::new(Node::new(
+        Expr::RecordType(vec![
+            (Rc::from("index"), Box::new(nat().as_ref().clone())),
+            (Rc::from("value"), Box::new(a.as_ref().clone())),
+        ]),
+        u(),
+    ))
+}
+
+// Evaluation semantics of the first-order builtins
+
+fn nat_lit(n: u64) -> Rc<Node> {
+    Rc::new(Node::natural(n, u()))
+}
+fn int_lit(i: i64) -> Rc<Node> {
+    Rc::new(Node::integer(i, u()))
+}
+fn dbl_lit(d: f64) -> Rc<Node> {
+    Rc::new(Node::double(d, u()))
+}
+fn bool_lit(b: bool) -> Rc<Node> {
+    Rc::new(Node::bool(b, u()))
+}
+fn text_lit(s: String) -> Rc<Node> {
+    Rc::new(Node::text(Rc::from(s.as_str()), u()))
+}
+fn list_lit(elems: Vec<Node>) -> Rc<Node> {
+    Rc::new(Node::new(
+        Expr::ListLiteral(elems.into_iter().map(Box::new).collect()),
+        u(),
+    ))
+}
+fn some_lit(v: Rc<Node>) -> Rc<Node> {
+    Rc::new(Node::new(Expr::OptionalSome(Box::new(v.as_ref().clone())), u()))
+}
+fn none_lit(ty: Rc<Node>) -> Rc<Node> {
+    Rc::new(Node::new(Expr::OptionalNone(Box::new(ty.as_ref().clone())), u()))
+}
+
+fn as_natural(n: &Node) -> Option<u64> {
+    match &n.expr {
+        Expr::Natural(v) => Some(*v),
+        _ => None,
+    }
+}
+fn as_integer(n: &Node) -> Option<i64> {
+    match &n.expr {
+        Expr::Integer(v) => Some(*v),
+        _ => None,
+    }
+}
+fn as_double(n: &Node) -> Option<f64> {
+    match &n.expr {
+        Expr::Double(v) => Some(*v),
+        _ => None,
+    }
+}
+fn as_text(n: &Node) -> Option<Rc<str>> {
+    match &n.expr {
+        Expr::Text(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+/// List literal elements; `[] : List T` counts as the empty list
+fn as_list(n: &Node) -> Option<Vec<Node>> {
+    match &n.expr {
+        Expr::ListLiteral(elems) => Some(elems.iter().map(|e| e.as_ref().clone()).collect()),
+        Expr::EmptyList(_) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// Apply a lambda to an argument and normalize (beta), if `f` is a lambda.
+fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Node> {
+    if let Expr::Lambda { binder, body } = &f.expr {
+        let reduced = crate::eval::subst(body, &binder.name, arg);
+        Some(crate::eval::normalize(ctx, &reduced))
+    } else {
+        None
+    }
+}
+
+/// Apply `f` to `arg`: beta-reduce if `f` is a lambda, otherwise build the
+/// application syntactically (it may stay stuck) and normalize.
+fn apply_or_build(ctx: &crate::Context, f: &Node, arg: &Node) -> Node {
+    apply(ctx, f, arg).unwrap_or_else(|| {
+        crate::eval::normalize(ctx, &Node::app(f.clone(), arg.clone(), arg.sloc.clone()))
+    })
+}
+
+/// Dhall `Double` printing: integral values get a `.0` suffix
+fn show_double(d: f64) -> String {
+    if d % 1.0 == 0.0 {
+        format!("{:.1}", d)
+    } else {
+        format!("{}", d)
+    }
+}
+
+/// Dhall `Text/show`: quoted with the standard escape table (`\uXXXX`
+/// lowercase hex for `$`/control chars)
+fn show_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '$' => out.push_str("\\u0024"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Generate an `arg_*` accessor: argument `i` as a literal via the matching
+/// `as_*` extractor, else a "expected a ... literal" error.
+macro_rules! arg_extractor {
+    ($name:ident, $as:ident, $ty:ty, $what:literal) => {
+        fn $name(args: &[Rc<Node>], i: usize) -> Result<$ty, crate::Error> {
+            $as(&args[i]).ok_or_else(|| {
+                crate::Error::EvaluationError(
+                    u(),
+                    concat!("builtin: expected a ", $what, " literal").to_string(),
+                )
+            })
+        }
+    };
+}
+
+arg_extractor!(arg_natural, as_natural, u64, "Natural");
+arg_extractor!(arg_integer, as_integer, i64, "Integer");
+arg_extractor!(arg_double, as_double, f64, "Double");
+arg_extractor!(arg_text, as_text, Rc<str>, "Text");
+arg_extractor!(arg_list, as_list, Vec<Node>, "list");
+
+/// The standard Dhall builtins, signatures as Rust code. Parameter names are
+/// kept distinct where the standard reuses a name (name-based de Bruijn).
+fn standard_builtins() -> Vec<BuiltinDef> {
+    vec![
+        BuiltinDef::type_former("List"),
+        BuiltinDef::type_former("Optional"),
+        BuiltinDef::function("None"),
+        BuiltinDef::function("Optional/build"),
+        BuiltinDef::function("Optional/fold"),
+        BuiltinDef::function("Natural/fold"),
+        BuiltinDef::function("Natural/build"),
+        BuiltinDef::function("Natural/isZero"),
+        BuiltinDef::function("Natural/even"),
+        BuiltinDef::function("Natural/odd"),
+        BuiltinDef::function("Natural/toInteger"),
+        BuiltinDef::function("Natural/show"),
+        BuiltinDef::function("Natural/subtract"),
+        BuiltinDef::function("Integer/show"),
+        BuiltinDef::function("Integer/toDouble"),
+        BuiltinDef::function("Integer/clamp"),
+        BuiltinDef::function("Integer/negate"),
+        BuiltinDef::function("Double/show"),
+        BuiltinDef::function("Text/show"),
+        BuiltinDef::function("Text/replace"),
+        BuiltinDef::function("showConstructor"),
+        BuiltinDef::function("List/build"),
+        BuiltinDef::function("List/length"),
+        BuiltinDef::function("List/head"),
+        BuiltinDef::function("List/last"),
+        BuiltinDef::function("List/indexed"),
+        BuiltinDef::function("List/reverse"),
+        BuiltinDef::function("List/map"),
+        BuiltinDef::function("List/fold"),
+    ]
+}
+
+/// Type signatures of the standard builtins, as Rust code. Parameter names are
+/// kept distinct where the standard reuses a name (name-based de Bruijn).
+fn builtin_sig_code(name: &str) -> Rc<Node> {
+    match name {
+        "List" => forall("a", ty(), |_| ty()),
+        "Optional" => forall("a", ty(), |_| ty()),
+        "None" => forall("a", ty(), opt),
+        "Optional/build" => forall("a", ty(), |a| {
+            arr(
+                forall("optional", ty(), |o| {
+                    arr(arr(a.clone(), o.clone()), arr(o.clone(), opt(a.clone())))
+                }),
+                opt(a),
+            )
+        }),
+        "Optional/fold" => forall("a", ty(), |a| {
+            arr(opt(a.clone()), forall("optional", ty(), |o| {
+                arr(arr(a.clone(), o.clone()), arr(o.clone(), o))
+            }))
+        }),
+        "Natural/fold" => arr(nat(), forall("natural", ty(), |n| {
+            let n_succ = n.clone();
+            let n_zero = n.clone();
+            forall("succ", arr(n_succ.clone(), n_succ), move |_| {
+                forall("zero", n_zero.clone(), move |_z| n_zero)
+            })
+        })),
+        "Natural/build" => arr(
+            forall("natural", ty(), |n| {
+                let n_succ = n.clone();
+                let n_zero = n.clone();
+                forall("succ", arr(n_succ.clone(), n_succ), move |_| {
+                    forall("zero", n_zero.clone(), move |_z| n_zero)
+                })
+            }),
+            nat(),
+        ),
+        "Natural/isZero" => arr(nat(), bool_t()),
+        "Natural/even" => arr(nat(), bool_t()),
+        "Natural/odd" => arr(nat(), bool_t()),
+        "Natural/toInteger" => arr(nat(), int()),
+        "Natural/show" => arr(nat(), text_t()),
+        "Natural/subtract" => arr(nat(), arr(nat(), nat())),
+        "Integer/show" => arr(int(), text_t()),
+        "Integer/toDouble" => arr(int(), dbl()),
+        "Integer/clamp" => arr(int(), nat()),
+        "Integer/negate" => arr(int(), int()),
+        "Double/show" => arr(dbl(), text_t()),
+        "Text/show" => arr(text_t(), text_t()),
+        "Text/replace" => arr(text_t(), arr(text_t(), arr(text_t(), text_t()))),
+        "showConstructor" => arr(text_t(), text_t()),
+        "List/build" => forall("a", ty(), |a| {
+            arr(
+                forall("list", ty(), |l| {
+                    let l_nil = l.clone();
+                    let l_res = l.clone();
+                    forall("cons", arr(a.clone(), arr(l.clone(), l_nil.clone())), move |_| {
+                        forall("nil", l_nil, move |_nil| l_res)
+                    })
+                }),
+                list(a),
+            )
+        }),
+        "List/length" => forall("a", ty(), |a| arr(list(a), nat())),
+        "List/head" => forall("a", ty(), |a| arr(list(a.clone()), opt(a))),
+        "List/last" => forall("a", ty(), |a| arr(list(a.clone()), opt(a))),
+        "List/indexed" => forall("a", ty(), |a| arr(list(a.clone()), list(indexed(a)))),
+        "List/reverse" => forall("a", ty(), |a| arr(list(a.clone()), list(a))),
+        "List/map" => forall("a", ty(), |a| {
+            forall("b", ty(), |b| arr(arr(a.clone(), b.clone()), arr(list(a), list(b))))
+        }),
+        "List/fold" => // forall a. List a -> forall c. (a -> c -> c) -> c -> c
+        forall("a", ty(), |a| {
+            arr(
+                list(a.clone()),
+                forall("list", ty(), |l| {
+                    arr(arr(a.clone(), arr(l.clone(), l.clone())), arr(l.clone(), l))
+                }),
+            )
+        }),
+        "Natural/toHex" => arr(nat(), text_t()),
+        "Natural/fromHex" => arr(text_t(), opt(nat())),
+        "fix" => forall("a", ty(), |a| arr(arr(a.clone(), a.clone()), a)),
+        _ => unreachable!("not a standard/superset builtin: {}", name),
+    }
+}
+
+/// Eval semantics of the standard/superset builtins, as plain code in the
+/// match arms. `Err` for builtins without eval semantics (type formers, `fix`,
+/// custom names) — the caller maps it to a stuck application.
+fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
+    match name {
+        "None" => {
+            Ok(none_lit(args[0].clone()))
+        },
+        // `Optional/build A g` expands to `g (Optional A) (λ(x : A) → Some x) (None A)`.
+        "Optional/build" => {
+            let a = &args[0];
+            let g = &args[1];
+            let some = lambda("x", a.clone(), some_lit);
+            let none = app(builtin("None"), a.clone());
+            let term = app(app(app(g.clone(), opt(a.clone())), some), none);
+            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+        },
+        // `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
+        "Optional/fold" => {
+            match &args[1].expr {
+                Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(ctx, &args[3], v))),
+                Expr::OptionalNone(_) => Ok(args[4].clone()),
+                _ => Err(crate::Error::EvaluationError(
+                    u(),
+                    "Optional/fold: expected Some or None".to_string(),
+                )),
+            }
+        },
+        // `Natural/fold n T succ zero`: iterate `succ` n times starting from `zero`. Stays stuck when `succ` is not a lambda (e.g. a free variable).
+        "Natural/fold" => {
+            let n = arg_natural(args, 0)?;
+            let succ = &args[2];
+            let mut acc = args[3].as_ref().clone();
+            for _ in 0..n {
+                acc = apply_or_build(ctx, succ, &acc);
+            }
+            Ok(Rc::new(acc))
+        },
+        // `Natural/build g` expands to `g Natural (λ(x : Natural) → x + 1) 0`, built syntactically so it also fires when `g` is stuck.
+        "Natural/build" => {
+            let g = &args[0];
+            let succ = lambda("x", nat(), |x| {
+                Rc::new(Node::new(
+                    Expr::Add(Box::new(x.as_ref().clone()), Box::new(nat_lit(1).as_ref().clone())),
+                    u(),
+                ))
+            });
+            let term = app(app(app(g.clone(), nat()), succ), nat_lit(0));
+            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+        },
+        "Natural/isZero" => {
+            Ok(bool_lit(arg_natural(args, 0)? == 0))
+        },
+        "Natural/even" => {
+            Ok(bool_lit(arg_natural(args, 0)? % 2 == 0))
+        },
+        "Natural/odd" => {
+            Ok(bool_lit(arg_natural(args, 0)? % 2 == 1))
+        },
+        "Natural/toInteger" => {
+            Ok(int_lit(arg_natural(args, 0)? as i64))
+        },
+        "Natural/show" => {
+            Ok(text_lit(format!("{}", arg_natural(args, 0)?)))
+        },
+        // `Natural/subtract x y` = `max(0, y - x)` — the first argument is the subtrahend, the second the minuend
+        "Natural/subtract" => {
+            // symbolic: `subtract x x` -> 0, `subtract x 0` -> 0
+            if args[0].expr == args[1].expr || matches!(&args[1].expr, Expr::Natural(0)) {
+                return Ok(nat_lit(0));
+            }
+            let x = arg_natural(args, 0)?;
+            if x == 0 {
+                return Ok(args[1].clone());
+            }
+            let y = arg_natural(args, 1)?;
+            Ok(nat_lit(y.saturating_sub(x)))
+        },
+        "Integer/show" => {
+            let i = arg_integer(args, 0)?;
+            // Dhall shows non-negative integers with an explicit '+'
+            Ok(text_lit(if i >= 0 {
+                format!("+{}", i)
+            } else {
+                format!("{}", i)
+            }))
+        },
+        "Integer/toDouble" => {
+            Ok(dbl_lit(arg_integer(args, 0)? as f64))
+        },
+        "Integer/clamp" => {
+            Ok(nat_lit(arg_integer(args, 0)?.max(0) as u64))
+        },
+        "Integer/negate" => {
+            Ok(int_lit(-arg_integer(args, 0)?))
+        },
+        "Double/show" => {
+            Ok(text_lit(show_double(arg_double(args, 0)?)))
+        },
+        "Text/show" => {
+            match &args[0].expr {
+                Expr::Text(s) => Ok(text_lit(show_text(s))),
+                _ => Err(crate::Error::EvaluationError(
+                    u(),
+                    "Text/show: expected a Text literal".to_string(),
+                )),
+            }
+        },
+        // `Text/replace needle replacement haystack`: replace all non-overlapping occurrences; an abstract replacement builds an interpolated text.
+        "Text/replace" => {
+            let needle = arg_text(args, 0)?;
+            let repl = &args[1];
+            // push the replacement as interpolation parts, splicing an interpolated
+            // replacement's own chunks (`"-${x}-"` inlines, not nests)
+            fn push_repl(parts: &mut Vec<crate::ast::InterpolationPart>, repl: &Rc<Node>) {
+                match &repl.expr {
+                    Expr::InterpolatedText(ps) => parts.extend(ps.iter().cloned()),
+                    _ => parts.push(crate::ast::InterpolationPart::Expr(repl.clone())),
+                }
+            }
+            if needle.is_empty() {
+        // empty needle: an abstract haystack is returned unchanged; with a
+        // literal haystack the replacement goes between every char
+                return match as_text(&args[2]) {
+                    Some(haystack) => {
+                        let mut parts: Vec<crate::ast::InterpolationPart> = Vec::new();
+                        for c in haystack.chars() {
+                            push_repl(&mut parts, repl);
+                            let mut buf = [0u8; 4];
+                            parts.push(crate::ast::InterpolationPart::Text(Rc::from(
+                                c.encode_utf8(&mut buf),
+                            )));
+                        }
+                        push_repl(&mut parts, repl);
+                        Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
+                    }
+                    None => Ok(args[2].clone()),
+                };
+            }
+            let haystack = arg_text(args, 2)?;
+            if let Some(r) = as_text(repl) {
+                return Ok(text_lit(haystack.replace(&*needle, &r)));
+            }
+            // split the haystack on the needle, joining pieces with the replacement
+            let mut parts: Vec<crate::ast::InterpolationPart> = Vec::new();
+            let mut rest: &str = &haystack;
+            loop {
+                match rest.find(&*needle) {
+                    Some(i) => {
+                        parts.push(crate::ast::InterpolationPart::Text(Rc::from(&rest[..i])));
+                        push_repl(&mut parts, repl);
+                        rest = &rest[i + needle.len()..];
+                    }
+                    None => {
+                        parts.push(crate::ast::InterpolationPart::Text(Rc::from(rest)));
+                        break;
+                    }
+                }
+            }
+            Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
+        },
+        // `showConstructor e` for a union literal / `Some` / `None`: the constructor name as text
+        "showConstructor" => {
+            let name = match &args[0].expr {
+                Expr::UnionLiteral { constructor, .. } => constructor.clone(),
+                Expr::OptionalSome(_) => Rc::from("Some"),
+                Expr::OptionalNone(_) => Rc::from("None"),
+                _ => {
+                    return Err(crate::Error::EvaluationError(
+                        u(),
+                        "showConstructor: expected a union literal, Some or None".to_string(),
+                    ))
+                }
+            };
+            Ok(text_lit(name.to_string()))
+        },
+        // `List/build A g` expands to `g (List A) (λ(x : A) → λ(xs : List A) → [x] # xs) ([] : List A)`.
+        "List/build" => {
+            let a = &args[0];
+            let g = &args[1];
+            // binder names match the standard's normal form (`a` / `as`)
+            let cons = lambda("a", a.clone(), |x| {
+                lambda("as", list(a.clone()), |xs| {
+                    Rc::new(Node::new(
+                        Expr::ListAppend {
+                            list: Box::new(list_lit(vec![x.as_ref().clone()]).as_ref().clone()),
+                            element: Box::new(xs.as_ref().clone()),
+                        },
+                        u(),
+                    ))
+                })
+            });
+            let nil = Rc::new(Node::new(Expr::EmptyList(Box::new(list(a.clone()).as_ref().clone())), u()));
+            let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
+            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+        },
+        "List/length" => {
+            Ok(nat_lit(arg_list(args, 1)?.len() as u64))
+        },
+        "List/head" => {
+            let l = arg_list(args, 1)?;
+            match l.first() {
+                Some(e) => Ok(some_lit(Rc::new(e.clone()))),
+                None => Ok(none_lit(args[0].clone())),
+            }
+        },
+        "List/last" => {
+            let l = arg_list(args, 1)?;
+            match l.last() {
+                Some(e) => Ok(some_lit(Rc::new(e.clone()))),
+                None => Ok(none_lit(args[0].clone())),
+            }
+        },
+        "List/indexed" => {
+            let elems = arg_list(args, 1)?;
+            if elems.is_empty() {
+        // empty result keeps its type: `[] : List { index : Natural, value : a }`
+                return Ok(Rc::new(Node::new(
+                    Expr::EmptyList(Box::new(list(indexed(args[0].clone())).as_ref().clone())),
+                    u(),
+                )));
+            }
+            let out: Vec<Node> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    Node::new(
+                        Expr::Record(vec![
+                            (Rc::from("index"), Box::new(Node::natural(i as u64, u()))),
+                            (Rc::from("value"), Box::new(e.clone())),
+                        ]),
+                        u(),
+                    )
+                })
+                .collect();
+            Ok(list_lit(out))
+        },
+        "List/reverse" => {
+            let elems = arg_list(args, 1)?;
+            if elems.is_empty() {
+                return Ok(Rc::new(Node::new(
+                    Expr::EmptyList(Box::new(list(args[0].clone()).as_ref().clone())),
+                    u(),
+                )));
+            }
+            let out: Vec<Node> = elems.iter().rev().cloned().collect();
+            Ok(list_lit(out))
+        },
+        "List/map" => {
+            let f = &args[2];
+            let elems = arg_list(args, 3)?;
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems {
+                out.push(apply_or_build(ctx, f, &e));
+            }
+            Ok(list_lit(out))
+        },
+        "List/fold" => {
+            let f = &args[3];
+            let mut acc = args[4].as_ref().clone();
+            for e in arg_list(args, 1)? {
+                acc = apply_or_build(ctx, &apply_or_build(ctx, f, &e), &acc);
+            }
+            Ok(Rc::new(acc))
+        },
+        "Natural/toHex" => {
+            Ok(text_lit(format!("{:x}", arg_natural(args, 0)?)))
+        },
+        "Natural/fromHex" => {
+            let s = arg_text(args, 0)?;
+            let digits = s
+                .strip_prefix("0x")
+                .or_else(|| s.strip_prefix("0X"))
+                .unwrap_or(&s);
+            let valid = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_hexdigit());
+            if !valid {
+                return Ok(none_lit(nat()));
+            }
+            match u64::from_str_radix(digits, 16) {
+                Ok(n) => Ok(some_lit(nat_lit(n))),
+                Err(_) => Ok(none_lit(nat())), // overflow
+            }
+        },
+        _ => Err(Error::EvaluationError(u(), format!("no eval semantics for builtin `{}`", name))),
+        }
+}
+
+/// Register the superset builtins in `ctx` (startup, before use).
+/// `fix` has no eval fn: `eval::normalize` delta-unfolds it only when applied
+/// (`fix A f x…` → `f (fix A f) x…`), and binder bodies containing a `fix`
+/// application normalize lazily — intentionally Turing-complete.
+pub fn register_superset_builtins(ctx: &mut crate::Context) {
+    ctx.register_builtin(BuiltinDef::function("Natural/toHex"));
+    ctx.register_builtin(BuiltinDef::function("Natural/fromHex"));
+    ctx.register_builtin(BuiltinDef::function("fix"));
+}
+
+/// Resolve all imports in `node` via `ctx`'s callbacks. Fetched once (cached
+/// per base+import), cycles are errors, `l ? r` is lazy.
+pub fn resolve_imports(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
+    let mut c = Ctx {
+        ctx,
+        cache: HashMap::new(),
+        stack: Vec::new(),
+    };
+    c.go(node)
+}
+
+struct Ctx<'a> {
+    ctx: &'a Context,
+    /// `base|kind|hash|mode` -> resolved expression
+    cache: HashMap<String, Rc<Node>>,
+    /// file labels currently being resolved (cycle detection)
+    stack: Vec<Rc<str>>,
+}
+
+/// The directory part of a file label (`"<stdin>"` -> `"."`)
+fn base_dir(file: &str) -> String {
+    match file.rfind('/') {
+        Some(i) => file[..i].to_string(),
+        None => String::from("."),
+    }
+}
+
+impl Ctx<'_> {
+    fn go(&mut self, node: &Node) -> Result<Rc<Node>, Error> {
+        let sloc = node.sloc.clone();
+        match &node.expr {
+            Expr::Import(imp) => self.resolve_one(node, imp),
+            Expr::ImportAlt { left, right } => match self.go(left) {
+                // lazy: if `left` resolves, `right` is never fetched
+                Ok(l) => Ok(l),
+                // `?` recovers only `Error::Import`; parse errors and cycles
+                // are hard errors (dhall-lang DontRecover* tests)
+                Err(Error::Import(..)) => self.go(right),
+                Err(e) => Err(e),
+            },
+            Expr::Lambda { binder, body } => {
+                let binder = self.remap_binder(binder)?;
+                let body = self.go(body)?;
+                Ok(Rc::new(Node::new(Expr::Lambda { binder, body }, sloc)))
+            }
+            Expr::Forall { binder, body } => {
+                let binder = self.remap_binder(binder)?;
+                let body = Box::new(self.go(body)?.as_ref().clone());
+                Ok(Rc::new(Node::new(Expr::Forall { binder, body }, sloc)))
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                let value = self.go(value)?;
+                let mut binder = self.remap_binder(binder)?;
+                Rc::get_mut(&mut binder).unwrap().value = Some(value.clone());
+                let body = Box::new(self.go(body)?.as_ref().clone());
+                Ok(Rc::new(Node::new(
+                    Expr::Let {
+                        binder,
+                        value,
+                        body,
+                    },
+                    sloc,
+                )))
+            }
+            other => {
+                let mut err: Option<Error> = None;
+                let new_expr = crate::eval::map_children(other, &mut |c| match self.go(c) {
+                    Ok(n) => n.as_ref().clone(),
+                    Err(e) => {
+                        if err.is_none() {
+                            err = Some(e);
+                        }
+                        c.clone()
+                    }
+                });
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                Ok(Rc::new(Node::new(new_expr, sloc)))
+            }
+        }
+    }
+
+    /// Fetch one import, then recursively resolve imports inside it
+    fn resolve_one(&mut self, node: &Node, imp: &ImportExpr) -> Result<Rc<Node>, Error> {
+        let base = base_dir(&node.sloc.file);
+        let key = format!(
+            "{}|{}|{}|{}",
+            base,
+            imp.kind,
+            imp.hash.as_deref().unwrap_or(""),
+            imp.mode.map(|m| m.to_string()).unwrap_or_default(),
+        );
+        if let Some(cached) = self.cache.get(&key) {
+            return Ok(cached.clone());
+        }
+        let fetched = match &imp.kind {
+            // `env:` imports read through the context's env lookup callback
+            ImportKind::Env(var) => self.fetch_env(&base, imp, var)?,
+            _ => {
+                let fetch = self.ctx.fetch_import().ok_or_else(|| {
+                    Error::Import(
+                        node.sloc.clone(),
+                        "no import fetch callback configured on the Context".to_string(),
+                    )
+                })?;
+                fetch(self.ctx, imp, &base)?
+            }
+        };
+        // File-backed imports only; per the FetchImportFn contract
+        // `sloc.file` is the canonical per-source identifier.
+        let file_backed = !matches!(imp.kind, ImportKind::Missing | ImportKind::Env(_));
+        let file = fetched.sloc.file.clone();
+        if file_backed {
+            if self.stack.contains(&file) {
+                // cycles are hard errors: `?` must not recover from them
+                return Err(Error::EvaluationError(
+                    node.sloc.clone(),
+                    format!("import cycle detected at {}", file),
+                ));
+            }
+            self.stack.push(file);
+        }
+        let resolved = self.go(&fetched);
+        if file_backed {
+            self.stack.pop();
+        }
+        let resolved = resolved?;
+        self.cache.insert(key, resolved.clone());
+        Ok(resolved)
+    }
+
+    /// Resolve an `env:VAR` import via the context's env lookup (`as Text`
+    /// only: the value is the variable's text).
+    fn fetch_env(&self, base: &str, imp: &ImportExpr, var: &Rc<str>) -> Result<Rc<Node>, Error> {
+        let sloc = SLoc::new(base, 0, 0);
+        match imp.mode {
+            None | Some(ImportMode::Text) => match self.ctx.env_var(var) {
+                Some(v) => Ok(Rc::new(Node::text(Rc::from(v.as_str()), sloc))),
+                None => Err(Error::Import(
+                    sloc,
+                    format!("environment variable {} is not set", var),
+                )),
+            },
+            Some(_) => Err(Error::Import(
+                sloc,
+                "env: imports only support `as Text`".to_string(),
+            )),
+        }
+    }
+
+    /// Rebuild a binder with its annotation/value imports resolved
+    fn remap_binder(&mut self, binder: &Rc<VarDef>) -> Result<Rc<VarDef>, Error> {
+        let mut b = VarDef::new(binder.name.clone(), binder.sloc.clone());
+        let m = Rc::get_mut(&mut b).unwrap();
+        if let Some(t) = &binder.declared_type {
+            m.declared_type = Some(self.go(t)?);
+        }
+        if let Some(v) = &binder.value {
+            m.value = Some(self.go(v)?);
+        }
+        Ok(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::Parser;
+    use crate::typecheck::typecheck;
+
+
+    #[test]
+    fn test_registry_lookup() {
+        let reg = BuiltinRegistry::new();
+        assert!(reg.lookup("Natural/fold").is_some());
+        assert!(reg.lookup("List/map").is_some());
+        assert!(reg.lookup("List").is_some());
+        assert_eq!(
+            reg.kind(reg.lookup("List").unwrap()),
+            BuiltinKind::TypeFormer
+        );
+        assert!(reg.lookup("Nonexistent/builtin").is_none());
+    }
+
+    #[test]
+    fn test_signature_built_as_rust_code() {
+        let reg = BuiltinRegistry::new();
+        let id = reg.lookup("Natural/isZero").unwrap();
+        let sig = reg.type_sig(id);
+        // Natural -> Bool is an anonymous forall
+        assert!(matches!(sig.expr, Expr::Forall { .. }));
+        let out = format!("{}", sig);
+        assert!(out.contains("forall _ : Natural -> Bool"), "got: {}", out);
+    }
+
+    #[test]
+    fn test_signature_caching() {
+        let reg = BuiltinRegistry::new();
+        let id = reg.lookup("Natural/show").unwrap();
+        let sig1 = reg.type_sig(id);
+        let sig2 = reg.type_sig(id);
+        assert!(Rc::ptr_eq(&sig1, &sig2));
+    }
+
+    #[test]
+    fn test_registry_covers_standard_builtins() {
+        let reg = BuiltinRegistry::new();
+        for def in standard_builtins() {
+            assert!(
+                reg.lookup(&def.name).is_some(),
+                "standard builtin not registered: {}",
+                def.name
+            );
+        }
+        // Every registered builtin resolves to Expr::Builtin
+        for id in 0..reg.len() {
+            let name = reg.name(id);
+            assert!(matches!(
+                reg.resolve_free_name(name),
+                Some(Expr::Builtin(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_is_builtin_name() {
+        let ctx = crate::Context::new();
+        assert!(ctx.is_builtin_name("List"));
+        assert!(ctx.is_builtin_name("Natural/fold"));
+        assert!(ctx.is_builtin_name("None"));
+        assert!(!ctx.is_builtin_name("Natural"));
+        assert!(!ctx.is_builtin_name("myThing"));
+    }
+
+    #[test]
+    fn test_resolve_free_name() {
+        let ctx = crate::Context::new();
+        assert_eq!(ctx.resolve_free_name("Natural"), Some(Expr::NaturalType));
+        assert_eq!(ctx.resolve_free_name("Type"), Some(Expr::TypeType));
+        assert!(matches!(
+            ctx.resolve_free_name("Natural/fold"),
+            Some(Expr::Builtin(_))
+        ));
+        assert_eq!(ctx.resolve_free_name("x"), None);
+    }
+
+    #[test]
+    fn test_register_custom_builtin_on_instance() {
+        let mut reg = BuiltinRegistry::new();
+        let before = reg.len();
+        let sig = Rc::new(Parser::parse_source("Natural -> Natural").unwrap());
+        reg.register(BuiltinDef::with_sig("MySuperset/builtin", sig));
+        assert_eq!(reg.len(), before + 1);
+        let id = reg.lookup("MySuperset/builtin").unwrap();
+        assert_eq!(reg.name(id), "MySuperset/builtin");
+        assert!(matches!(reg.type_sig(id).expr, Expr::Forall { .. }));
+    }
+
+    /// An embedder registers a custom builtin on its context; the type
+    /// checker and normalizer then resolve it like a standard builtin.
+    #[test]
+    fn test_register_custom_builtin_on_context() {
+        let mut ctx = crate::Context::new();
+        let sig = Rc::new(Parser::parse_source("Natural -> Natural").unwrap());
+        ctx.register_builtin(BuiltinDef::with_sig("TestSuperset/double", sig));
+        assert!(ctx.is_builtin_name("TestSuperset/double"));
+        let node = Parser::parse_source_with_ctx("TestSuperset/double 21", &ctx).unwrap();
+        let ty = typecheck(&ctx, &node).expect("custom builtin should typecheck");
+        assert_eq!(format!("{}", ty), "Natural");
+    }
+
+    /// Embedder state lives on the Context as `Box<dyn Any>` and downcasts to
+    /// the embedder's type; custom builtin eval arms read it via `embedder::<T>()`.
+    #[test]
+    fn test_embedder_state() {
+        struct MyState {
+            factor: u64,
+        }
+        let mut ctx = crate::Context::new();
+        assert!(ctx.embedder::<MyState>().is_none());
+        ctx.set_embedder(MyState { factor: 2 });
+        assert_eq!(ctx.embedder::<MyState>().unwrap().factor, 2);
+        // wrong type downcasts to None
+        assert!(ctx.embedder::<u64>().is_none());
+    }
+
+    /// The superset builtins: hex conversion and the fixpoint combinator.
+    #[test]
+    fn test_superset_builtins() {
+        let mut ctx = crate::Context::new();
+        register_superset_builtins(&mut ctx);
+        let norm = |src: &str| {
+            let node = Parser::parse_source_with_ctx(src, &ctx).unwrap();
+            typecheck(&ctx, &node).expect("should typecheck");
+            format!("{}", crate::eval::normalize(&ctx, &node))
+        };
+        assert_eq!(norm("Natural/toHex 255"), "\"ff\"");
+        assert_eq!(norm("Natural/toHex 0"), "\"0\"");
+        assert_eq!(norm("Natural/fromHex \"ff\""), "Some 255");
+        assert_eq!(norm("Natural/fromHex \"0xFF\""), "Some 255");
+        assert_eq!(norm("Natural/fromHex \"nope\""), "None Natural");
+        assert_eq!(norm("Natural/fromHex \"\""), "None Natural");
+        // fixpoint: factorial via explicit self-application
+        assert_eq!(
+            norm(
+                "fix (Natural -> Natural) (λ(self : Natural -> Natural) → λ(n : Natural) → if Natural/isZero n then 1 else n * self (Natural/subtract 1 n)) 5"
+            ),
+            "120"
+        );
+    }
+
+
+
+    /// A context backed by in-memory maps (what a nostd embedder does):
+    /// files for local imports, a map for `env:` lookups
+    fn test_ctx() -> Context {
+        let mut files: HashMap<String, &'static str> = HashMap::new();
+        files.insert("./a.dhall".to_string(), "1 + 1");
+        files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
+        files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
+        files.insert("./bad.dhall".to_string(), "1 +"); // parse error
+        let mut env: HashMap<String, &'static str> = HashMap::new();
+        env.insert("ANSWER".to_string(), "42");
+        let mut ctx = Context::new();
+        ctx.set_env_lookup(Box::new(move |name| env.get(name).map(|s| s.to_string())));
+        ctx.set_fetch_import(Box::new(move |_ctx, import, base| {
+            let sloc = SLoc::unknown();
+            match &import.kind {
+                ImportKind::Missing => Err(Error::Import(sloc, "missing".to_string())),
+                // `env:` imports never reach the fetch callback
+                ImportKind::Env(_) => Err(Error::Import(sloc, "env: via ctx".to_string())),
+                ImportKind::Remote(u) => Err(Error::Import(sloc, format!("remote {}", u))),
+                ImportKind::Local(p) => {
+                    let full = if let Some(rest) = p.strip_prefix("./") {
+                        format!("{}/{}", base, rest)
+                    } else {
+                        p.to_string()
+                    };
+                    match files.get(&full) {
+                        Some(src) => Parser::parse_with_label(&full, src).map(Rc::new),
+                        None => Err(Error::Import(sloc, format!("no such file: {}", full))),
+                    }
+                }
+            }
+        }));
+        ctx
+    }
+
+    #[test]
+    fn local_and_transitive_imports() {
+        let ctx = test_ctx();
+        let node = Parser::parse_source("./b.dhall").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "12");
+    }
+
+    #[test]
+    fn env_import_and_alt_fallback() {
+        let ctx = test_ctx();
+        let node = Parser::parse_source("env:ANSWER").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", resolved), "\"42\"");
+        // unset env falls back through `?`
+        let node = Parser::parse_source("env:NOPE ? 7").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "7");
+        // left succeeds: right (even a failing import) is never resolved
+        let node = Parser::parse_source("1 ? missing").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "1");
+        // missing inside a larger expression still triggers the fallback
+        let node = Parser::parse_source("missing + 10 ? 42").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "42");
+    }
+
+    #[test]
+    fn import_cycles_are_errors() {
+        let ctx = test_ctx();
+        let node = Parser::parse_source("./c.dhall").unwrap();
+        assert!(resolve_imports(&ctx, &node).is_err());
+        // ... and `?` does NOT recover from a cycle
+        let node = Parser::parse_source("./c.dhall ? 42").unwrap();
+        assert!(resolve_imports(&ctx, &node).is_err());
+    }
+
+    #[test]
+    fn parse_errors_are_not_recovered_by_alt() {
+        let ctx = test_ctx();
+        // `./bad.dhall` exists but does not parse: a hard error, not a
+        // resolution failure, so `?` must not catch it
+        let node = Parser::parse_source("./bad.dhall ? 42").unwrap();
+        assert!(resolve_imports(&ctx, &node).is_err());
+    }
+
+    #[test]
+    fn hash_and_mode_are_part_of_the_cache_key() {
+        let ctx = test_ctx();
+        let node = Parser::parse_source("./a.dhall sha256:00 as Text").unwrap();
+        // `as Text` is the fetch callback's business; the test callback
+        // ignores the mode, but the node must still parse and resolve
+        assert!(resolve_imports(&ctx, &node).is_ok());
+    }
+
 }

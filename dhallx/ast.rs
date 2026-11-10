@@ -1,9 +1,4 @@
-//! Dhall Abstract Syntax Tree
-//!
-//! This module provides the AST for Dhall, including:
-//! - Node structure with source location and type information
-//! - Full Dhall expression types
-//! - Parser
+//! Dhall AST: nodes with source locations, the full expression enum, parser.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -16,22 +11,14 @@ use core::fmt::Display;
 use alloc::string::{String, ToString};
 
 use crate::lex::{Lexer, Tok};
-use crate::{Error, SLoc, Type, TypePool};
+use crate::{Error, SLoc};
 
 
 
-// ============================================================================
 // Variables and binders
-// ============================================================================
 
-/// Definition site of a variable binding.
-///
-/// Every binder (lambda, forall, let) creates one of these, shared via `Rc`
-/// between the binding form itself and all variable uses referring to it.
-/// This gives every `Var` a direct pointer to its definition: `Rc::ptr_eq`
-/// between a var's `def` and a lambda's `binder` identifies the exact binder.
-///
-/// The type checker caches the variable's type in `ty` (once per binder).
+/// Binder definition, shared via `Rc` between the binding form and its `Var`
+/// uses; the type checker caches the variable's type in `ty`.
 #[derive(Debug)]
 pub struct VarDef {
     pub name: Rc<str>,
@@ -41,7 +28,7 @@ pub struct VarDef {
     /// Bound value (let bindings); `None` for lambda/forall binders
     pub value: Option<Rc<Node>>,
     /// Type checker cache: the type of the variable bound here
-    pub ty: RefCell<Option<Rc<Type>>>,
+    pub ty: RefCell<Option<Rc<Node>>>,
 }
 
 impl VarDef {
@@ -69,12 +56,9 @@ impl PartialEq for VarDef {
 }
 
 /// A variable use.
-///
-/// `index` follows the Dhall standard's name-based de Bruijn convention
-/// (`V(x, n)`): it counts intervening binders of the same name. Parsed
-/// variables always refer to the nearest binder, so `index` is 0 after
-/// parsing; substitution/shift raise it. `def` points at the binder this
-/// variable was resolved to, or `None` for free variables.
+/// A variable use. `index` is name-based de Bruijn (`V(x, n)` counts
+/// same-name binders; 0 after parsing); `def` points at the binder, or is
+/// `None` when free.
 #[derive(Clone, Debug)]
 pub struct Var {
     pub name: Rc<str>,
@@ -82,8 +66,7 @@ pub struct Var {
     pub def: Option<Rc<VarDef>>,
 }
 
-/// Structural equality compares name and index; the def pointer identifies
-/// the same binder within one parse but differs between separate parses.
+/// Equality compares name and index only (def differs across parses).
 impl PartialEq for Var {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name && self.index == other.index
@@ -112,9 +95,7 @@ impl Display for Var {
 }
 
 /// An expression in the Dhall AST
-///
-/// Most child nodes use Box<Node> for ownership. Lambda bodies use Rc<Node>
-/// to allow sharing during evaluation (e.g., for closures, lazy evaluation).
+/// Most children are Box<Node>; lambda bodies are Rc<Node> for sharing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Natural(u64),
@@ -305,7 +286,7 @@ pub enum Expr {
 
     /// An import: `./path`, `env:VAR`, `https://…`, `missing`, with optional
     /// `sha256:…` hash and `as Text|Bytes|Location` mode. Stays in the AST
-    /// until `imports::resolve_imports` replaces it with the fetched
+    /// until [`Context::resolve_imports`] replaces it with the fetched
     /// expression (the lib itself never performs I/O).
     Import(ImportExpr),
     /// `left ? right` — import alternative: resolve `left`, fall back to
@@ -417,11 +398,8 @@ pub enum InterpolationPart {
     Expr(Rc<Node>), // Rc for potential sharing
 }
 
-/// Strip the common indentation of a multi-line `''...''` literal, per the
-/// Dhall standard: a whitespace-only first line (right after the opening
-/// `''`) is dropped, the minimal indentation over all content lines is
-/// removed from every line, and a whitespace-only last line (before the
-/// closing `''`) is dropped. `${...}` expressions count as line content.
+/// Strip the common indentation of a `''...''` literal per the standard:
+/// drop whitespace-only first/last lines, remove the minimal indent.
 fn strip_multiline_indent(parts: Vec<InterpolationPart>) -> Vec<InterpolationPart> {
     use InterpolationPart::{Expr, Text};
 
@@ -928,37 +906,32 @@ impl Display for Expr {
     }
 }
 
-/// A node in the Dhall AST
-///
-/// Each node contains:
-/// - `sloc`: Source location
-/// - `typ`: The type of this node (never None; use Type::Unchecked for unchecked)
-/// - `normalized`: Whether this node has been normalized
-/// - `expr`: The actual expression
+/// A node in the Dhall AST: `sloc`, optional `typ` (checked type), the
+/// `normalized` flag, and `expr`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub sloc: SLoc,
-    pub typ: Rc<Type>,
+    pub typ: Option<Rc<Node>>,
     pub normalized: bool,
     pub expr: Expr,
 }
 
 impl Node {
-    /// Create a new node with Unchecked type
+    /// Create a new node with no type yet
     pub fn new(expr: Expr, sloc: SLoc) -> Self {
         Self {
             sloc,
-            typ: Rc::new(Type::Unchecked),
+            typ: None,
             normalized: false,
             expr,
         }
     }
 
     /// Create a new node with a specific type
-    pub fn with_type(expr: Expr, sloc: SLoc, typ: Rc<Type>) -> Self {
+    pub fn with_type(expr: Expr, sloc: SLoc, typ: Rc<Node>) -> Self {
         Self {
             sloc,
-            typ,
+            typ: Some(typ),
             normalized: false,
             expr,
         }
@@ -966,12 +939,12 @@ impl Node {
 
     /// Check if this node's type is unchecked
     pub fn is_unchecked(&self) -> bool {
-        matches!(*self.typ, Type::Unchecked)
+        self.typ.is_none()
     }
 
     /// Set the type of this node
-    pub fn set_type(&mut self, typ: Rc<Type>) {
-        self.typ = typ;
+    pub fn set_type(&mut self, typ: Rc<Node>) {
+        self.typ = Some(typ);
     }
 
     /// Set the normalized flag
@@ -1192,14 +1165,8 @@ pub enum UnaryOp {
     Not,
 }
 
-/// Dhall Parser
-///
-/// Uses recursive descent parsing to build an AST from tokens.
-/// Dhall syntax is context-free, so parsing can be done without type information.
-/// The parser now holds a Lexer directly, fusing Parser and ParseState and using
-/// the Lexer's built-in peek() method.
+/// Recursive-descent parser; holds a Lexer directly (fused Parser/ParseState).
 pub struct Parser {
-    type_pool: TypePool,
     lexer: Lexer,
     current: Option<(SLoc, Tok)>,
     /// A lexer error seen while advancing; surfaced instead of a misleading
@@ -1220,7 +1187,6 @@ impl Parser {
     pub fn new() -> Self {
         // Create a dummy lexer - will be replaced by from_lexer or from_tokens
         Self {
-            type_pool: TypePool::new(),
             lexer: Lexer::new("<internal>", vec![]),
             current: None,
             lex_error: None,
@@ -1251,10 +1217,8 @@ impl Parser {
         parser
     }
 
-    /// Build a variable use: link it to the nearest enclosing binder with
-    /// that name, or leave it free. Parsed variables refer to the nearest
-    /// same-name binder, so the de Bruijn index is always 0 at parse time;
-    /// substitution/shift raise it later.
+    /// Build a variable use: link to the nearest same-name enclosing binder
+    /// (index 0 at parse time; substitution/shift raise it later).
     fn make_var(&self, name: Rc<str>) -> Var {
         let def = self.binders.iter().rev().find(|b| b.name == name).cloned();
         Var {
@@ -1272,11 +1236,6 @@ impl Parser {
     /// Pop the innermost binder off the scope stack
     fn pop_binder(&mut self) {
         self.binders.pop();
-    }
-
-    /// Get a reference to the type pool
-    pub fn type_pool(&self) -> &TypePool {
-        &self.type_pool
     }
 
     /// Get the current token
@@ -1469,26 +1428,24 @@ impl Parser {
                     self.advance();
                     let right = self.parse_expr_prefer()?;
                     let sloc = expr.sloc.clone();
-                    expr = Node::with_type(
+                    expr = Node::new(
                         Expr::TypeEquiv {
                             left: Box::new(expr),
                             right: Box::new(right),
                         },
                         sloc,
-                        self.type_pool.unchecked(),
                     );
                 }
                 Some(Tok::CombineTypes) => {
                     self.advance();
                     let right = self.parse_expr_prefer()?;
                     let sloc = expr.sloc.clone();
-                    expr = Node::with_type(
+                    expr = Node::new(
                         Expr::CombineTypes {
                             left: Box::new(expr),
                             right: Box::new(right),
                         },
                         sloc,
-                        self.type_pool.unchecked(),
                     );
                 }
                 _ => break,
@@ -1508,13 +1465,12 @@ impl Parser {
                     self.advance();
                     let right = self.parse_expr_comparison()?;
                     let sloc = expr.sloc.clone();
-                    expr = Node::with_type(
+                    expr = Node::new(
                         Expr::Prefer {
                             left: Box::new(expr),
                             right: Box::new(right),
                         },
                         sloc,
-                        self.type_pool.unchecked(),
                     );
                 }
                 Some(Tok::LogicalOr) => {
@@ -2233,19 +2189,11 @@ impl Parser {
             // Empty list - check for type annotation
             if self.consume(Tok::Colon) {
                 let ty = self.do_parse_expr()?;
-                Ok(Node::with_type(
-                    Expr::EmptyList(Box::new(ty)),
-                    sloc.clone(),
-                    self.type_pool.unchecked(),
-                ))
+                Ok(Node::new(Expr::EmptyList(Box::new(ty)), sloc.clone()))
             } else {
                 // Empty list without type - use unchecked
                 let type_node = Node::new(Expr::TypeType, sloc.clone());
-                Ok(Node::with_type(
-                    Expr::EmptyList(Box::new(type_node)),
-                    sloc,
-                    self.type_pool.unchecked(),
-                ))
+                Ok(Node::new(Expr::EmptyList(Box::new(type_node)), sloc))
             }
         } else {
             let mut elements = Vec::new();
@@ -2518,10 +2466,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_type_pool() {
-        let pool = TypePool::new();
-        let ty1 = pool.unchecked();
-        let ty2 = pool.unchecked();
+    fn test_type_interning() {
+        let ctx = crate::Context::new();
+        let sloc = SLoc::unknown();
+        let ty1 = ctx.intern_type(Rc::new(Node::new(Expr::NaturalType, sloc.clone())));
+        let ty2 = ctx.intern_type(Rc::new(Node::new(Expr::NaturalType, sloc)));
 
         // Same type should return same Rc
         assert!(Rc::ptr_eq(&ty1, &ty2));
@@ -2555,12 +2504,6 @@ mod tests {
     }
 
     // Helper for pattern matching in tests
-    impl Node {
-        fn expr(&self) -> &Expr {
-            &self.expr
-        }
-    }
-
     impl Expr {
         fn body(&self) -> &Rc<Node> {
             match self {

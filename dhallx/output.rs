@@ -1,21 +1,11 @@
-//! Serialization of Dhall data values to output formats, via serde.
-//!
-//! A parsed (and eventually: evaluated) expression that is plain data is
-//! converted to [`OutValue`], which implements `serde::Serialize`. Because
-//! serialization goes through serde, any backend (YAML, JSON, TOML, ...)
-//! can be attached with a one-liner; `to_yaml` and `to_json` are provided
-//! as conveniences.
+//! Serialize Dhall data values (via [`OutValue`]) to YAML/JSON through serde.
 
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 use crate::ast::{Expr, InterpolationPart, Node};
 use crate::Error;
 
-/// A plain data value extracted from a Dhall expression.
-///
-/// Kept separate from the AST so that serialization never depends on parser
-/// internals, and so record field order is preserved (serde maps serialize
-/// entries in insertion order).
+/// A plain data value; kept separate from the AST, records keep field order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutValue {
     /// `None` of an Optional type
@@ -57,11 +47,7 @@ impl Serialize for OutValue {
     }
 }
 
-/// Extract a plain data value from a node.
-///
-/// Only data literals are convertible: numbers, booleans, text, records,
-/// lists, and optionals. Anything else (lambdas, types, unevaluated
-/// expressions, ...) is an error until evaluation is implemented.
+/// Extract a plain data value; anything non-data is an error.
 pub fn node_to_value(node: &Node) -> Result<OutValue, Error> {
     match &node.expr {
         Expr::Natural(n) => Ok(OutValue::Natural(*n)),
