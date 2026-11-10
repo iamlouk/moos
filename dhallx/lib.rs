@@ -152,11 +152,13 @@ pub mod primitive {
 /// file, `"."` for stdin). Receives the [`Context`] so fetched files parse
 /// with the same builtins. Contract: the returned node's `sloc.file` must be
 /// a canonical per-source identifier — cycle detection keys on it.
-pub type FetchImportFn =
-    Box<dyn Fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>>;
+/// Plain fn pointer (no Box/dyn): non-capturing; state goes in
+/// [`Context::embedder`].
+pub type FetchImportFn = fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>;
 
-/// Callback: look up an environment variable for `env:` imports.
-pub type EnvLookupFn = Box<dyn Fn(&str) -> Option<String>>;
+/// Callback: look up an environment variable for `env:` imports. Takes the
+/// [`Context`] first, like [`FetchImportFn`]; plain fn pointer.
+pub type EnvLookupFn = fn(&Context, &str) -> Option<String>;
 
 /// The dhall context: builtin registry, type-interning pool, and the
 /// embedder-supplied import/env callbacks. Threaded explicitly through the
@@ -257,7 +259,7 @@ impl Context {
     /// Look up an environment variable (`env:` imports); `None` when unset
     /// or no callback is configured
     pub fn env_var(&self, name: &str) -> Option<String> {
-        self.env_lookup.as_ref().and_then(|f| f(name))
+        self.env_lookup.and_then(|f| f(self, name))
     }
 
     // -- builtin registry delegates (used by eval/typecheck) --
@@ -1486,38 +1488,58 @@ mod tests {
 
 
 
-    /// A context backed by in-memory maps (what a nostd embedder does):
-    /// files for local imports, a map for `env:` lookups
-    fn test_ctx() -> Context {
-        let mut files: HashMap<String, &'static str> = HashMap::new();
-        files.insert("./a.dhall".to_string(), "1 + 1");
-        files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
-        files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
-        files.insert("./bad.dhall".to_string(), "1 +"); // parse error
-        let mut env: HashMap<String, &'static str> = HashMap::new();
-        env.insert("ANSWER".to_string(), "42");
-        let mut ctx = Context::new();
-        ctx.set_env_lookup(Box::new(move |name| env.get(name).map(|s| s.to_string())));
-        ctx.set_fetch_import(Box::new(move |_ctx, import, base| {
-            let sloc = SLoc::unknown();
-            match &import.kind {
-                ImportKind::Missing => Err(Error::Import(sloc, "missing".to_string())),
-                // `env:` imports never reach the fetch callback
-                ImportKind::Env(_) => Err(Error::Import(sloc, "env: via ctx".to_string())),
-                ImportKind::Remote(u) => Err(Error::Import(sloc, format!("remote {}", u))),
-                ImportKind::Local(p) => {
-                    let full = if let Some(rest) = p.strip_prefix("./") {
-                        format!("{}/{}", base, rest)
-                    } else {
-                        p.to_string()
-                    };
-                    match files.get(&full) {
-                        Some(src) => Parser::parse_with_label(&full, src).map(Rc::new),
-                        None => Err(Error::Import(sloc, format!("no such file: {}", full))),
-                    }
+    /// In-memory store backing the test context (what a nostd embedder does):
+    /// files for local imports plus a map for `env:` lookups. Kept in
+    /// `ctx.embedder` so the callbacks below are plain non-capturing fns.
+    struct TestStore {
+        files: HashMap<String, &'static str>,
+        env: HashMap<String, &'static str>,
+    }
+
+    fn test_fetch(ctx: &Context, import: &ImportExpr, base: &str) -> Result<Rc<Node>, Error> {
+        let store = ctx.embedder::<TestStore>().expect("test store");
+        let sloc = SLoc::unknown();
+        match &import.kind {
+            ImportKind::Missing => Err(Error::Import(sloc, "missing".to_string())),
+            // `env:` imports never reach the fetch callback
+            ImportKind::Env(_) => Err(Error::Import(sloc, "env: via ctx".to_string())),
+            ImportKind::Remote(u) => Err(Error::Import(sloc, format!("remote {}", u))),
+            ImportKind::Local(p) => {
+                let full = if let Some(rest) = p.strip_prefix("./") {
+                    format!("{}/{}", base, rest)
+                } else {
+                    p.to_string()
+                };
+                match store.files.get(&full) {
+                    Some(src) => Parser::parse_with_label(&full, src).map(Rc::new),
+                    None => Err(Error::Import(sloc, format!("no such file: {}", full))),
                 }
             }
-        }));
+        }
+    }
+
+    fn test_env_lookup(ctx: &Context, name: &str) -> Option<String> {
+        ctx.embedder::<TestStore>()
+            .unwrap()
+            .env
+            .get(name)
+            .map(|s| s.to_string())
+    }
+
+    fn test_ctx() -> Context {
+        let mut store = TestStore {
+            files: HashMap::new(),
+            env: HashMap::new(),
+        };
+        store.files.insert("./a.dhall".to_string(), "1 + 1");
+        store.files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
+        store.files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
+        store.files.insert("./bad.dhall".to_string(), "1 +"); // parse error
+        store.env.insert("ANSWER".to_string(), "42");
+        let mut ctx = Context::new();
+        ctx.set_embedder(store);
+        ctx.set_env_lookup(test_env_lookup);
+        ctx.set_fetch_import(test_fetch);
         ctx
     }
 

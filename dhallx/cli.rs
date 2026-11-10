@@ -50,8 +50,8 @@ fn main() -> ExitCode {
     // Standard builtins + superset extensions + the I/O callbacks
     let mut ctx = Context::new();
     register_superset_builtins(&mut ctx);
-    ctx.set_env_lookup(Box::new(|name| std::env::var(name).ok()));
-    ctx.set_fetch_import(Box::new(|ctx: &Context, import: &ImportExpr, base: &str| {
+    ctx.set_env_lookup(|_ctx: &Context, name: &str| std::env::var(name).ok());
+    ctx.set_fetch_import(|ctx: &Context, import: &ImportExpr, base: &str| {
         // `base` is the directory of the importing file ("." for stdin)
         let resolve_local_path = |base: &str, path: &str| -> String {
             // `~/x` via `$HOME`, `/x` absolute, else `base/x`; `.`/`..`
@@ -133,7 +133,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-    }));
+    });
 
     let (source, path) = match &cli.file {
         Some(path) => match std::fs::read_to_string(path) {
