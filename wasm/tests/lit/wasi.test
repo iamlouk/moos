@@ -1,0 +1,5 @@
+# WASI preview1 host layer (wasi.rs) driven through the serve protocol,
+# under BOTH backends (interp default, arm64 JIT).
+# RUN: python3 %S/../runwast.py --tool %moos-wasm %S/wasi.wast | %FileCheck %s
+# RUN: python3 %S/../runwast.py --tool %moos-wasm --backend jit %S/wasi.wast | %FileCheck %s
+# CHECK: SUMMARY: pass {{[1-9][0-9]*}}, fail 0, skip {{[0-9]+}}

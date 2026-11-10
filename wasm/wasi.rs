@@ -20,8 +20,9 @@ pub const P1_MODULE: &str = "wasi_snapshot_preview1";
 /// preview1 errno values (subset we emit).
 pub mod errno {
     pub const SUCCESS: u32 = 0;
+    pub const BADF: u32 = 8; // EBADF: bad fd
     pub const FAULT: u32 = 21; // EFAULT: bad guest pointer
-    pub const INVAL: u32 = 28; // EINVAL
+    pub const IO: u32 = 29; // EIO
     pub const NOSYS: u32 = 52; // ENOSYS: unsupported op
 }
 
@@ -69,8 +70,9 @@ pub fn wasi_op(name: &str) -> WasiOp {
 pub trait WasiBackend {
     /// Write `buf` to `fd`; returns an errno (0 = ok).
     fn write(&mut self, fd: u32, buf: &[u8]) -> u32;
-    /// Read into `buf` from `fd`; returns an errno (0 = ok).
-    fn read(&mut self, fd: u32, buf: &mut [u8]) -> u32;
+    /// Read into `buf` from `fd`; `Ok(n)` = n bytes read (0 = EOF),
+    /// `Err(errno)` = failure.
+    fn read(&mut self, fd: u32, buf: &mut [u8]) -> Result<u32, u32>;
     fn close(&mut self, fd: u32) -> u32;
     /// Seek; on success stores the new offset and returns 0.
     fn seek(&mut self, fd: u32, offset: i64, whence: u8, new_offset: &mut u64) -> u32;
@@ -109,9 +111,22 @@ fn mem_write(inst: &Instance, addr: u32, bytes: &[u8]) -> bool {
     true
 }
 
+/// iovec entry layout in guest memory: `{base: u32, len: u32}`.
+const IOVEC_STRIDE: u32 = 8;
+const IOVEC_LEN_OFF: u32 = 4;
+/// guest pointer size (wasm32).
+const PTR_SIZE: u32 = 4;
+
 fn rd_u32(inst: &Instance, addr: u32) -> Option<u32> {
     let b = mem_slice(inst, addr, 4)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Read iovec entry `i`; None = out of bounds (-> EFAULT).
+fn rd_iovec(inst: &Instance, iovs: u32, i: u32) -> Option<(u32, u32)> {
+    let base = rd_u32(inst, iovs + i * IOVEC_STRIDE)?;
+    let len = rd_u32(inst, iovs + i * IOVEC_STRIDE + IOVEC_LEN_OFF)?;
+    Some((base, len))
 }
 
 fn wr_u32(inst: &Instance, addr: u32, v: u32) -> bool {
@@ -129,8 +144,63 @@ fn pop_i32(stack: &mut crate::interp::Stack) -> i32 {
     }
 }
 
+fn pop_i64(stack: &mut crate::interp::Stack) -> i64 {
+    match stack.pop() {
+        Some(Val::I64(v)) => v,
+        _ => unreachable!("validated wasi signature"),
+    }
+}
+
 fn push_i32(stack: &mut crate::interp::Stack, v: i32) {
     stack.push(Val::I32(v));
+}
+
+/// Pop the fd_write/fd_read args (signature order fd, iovs, niov, outp).
+fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u32) {
+    let outp = pop_i32(stack) as u32;
+    let niov = pop_i32(stack) as u32;
+    let iovs = pop_i32(stack) as u32;
+    let fd = pop_i32(stack) as u32;
+    (fd, iovs, niov, outp)
+}
+
+/// Push an errno result, mapping a failed nwritten store to EFAULT.
+fn push_io_errno(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    outp: u32,
+    total: u32,
+    e: u32,
+) {
+    use errno::{FAULT, SUCCESS};
+    if e == SUCCESS && !wr_u32(inst, outp, total) {
+        push_i32(stack, FAULT as i32);
+        return;
+    }
+    push_i32(stack, e as i32);
+}
+
+/// Write (count, byte size incl. NULs) of a string table; false = EFAULT.
+fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<u8>]) -> bool {
+    let n = strs.len() as u32;
+    let bytes: u32 = strs.iter().map(|s| s.len() as u32 + 1).sum();
+    wr_u32(inst, countp, n) && wr_u32(inst, bufszp, bytes)
+}
+
+/// Write an argv-style string table: u32 pointers at `argv`, then the
+/// NUL-terminated strings at `bufp`. false = EFAULT.
+fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> bool {
+    let mut off = bufp;
+    for (i, s) in strs.iter().enumerate() {
+        if !wr_u32(inst, argv + i as u32 * PTR_SIZE, off) {
+            return false;
+        }
+        if !mem_write(inst, off, s) || !mem_write(inst, off + s.len() as u32, &[0]) {
+            return false;
+        }
+        off += s.len() as u32 + 1;
+    }
+    true
 }
 
 /// Execute one preview1 host call. Args are popped from `stack` (in
@@ -149,73 +219,57 @@ pub fn call(
             return Err(Error::Exit(code as u32));
         }
         WasiOp::FdWrite => {
-            let outp = pop_i32(stack) as u32;
-            let niov = pop_i32(stack) as u32;
-            let iovs = pop_i32(stack) as u32;
-            let fd = pop_i32(stack) as u32;
+            let (fd, iovs, niov, outp) = pop_io_args(stack);
             let mut total: u32 = 0;
+            let mut err = SUCCESS;
             for i in 0..niov {
-                let (Some(base), Some(len)) = (
-                    rd_u32(inst, iovs + i * 8),
-                    rd_u32(inst, iovs + i * 8 + 4),
-                ) else {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
+                let Some((base, len)) = rd_iovec(inst, iovs, i) else {
+                    err = FAULT;
+                    break;
                 };
                 if len == 0 {
                     continue;
                 }
                 let Some(buf) = mem_slice(inst, base, len) else {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
+                    err = FAULT;
+                    break;
                 };
-                let e = be.write(fd, &buf);
-                if e != SUCCESS {
-                    push_i32(stack, e as i32);
-                    return Ok(());
+                err = be.write(fd, &buf);
+                if err != SUCCESS {
+                    break;
                 }
                 total = total.wrapping_add(len);
             }
-            if !wr_u32(inst, outp, total) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
+            push_io_errno(inst, stack, outp, total, err);
         }
         WasiOp::FdRead => {
-            let outp = pop_i32(stack) as u32;
-            let niov = pop_i32(stack) as u32;
-            let iovs = pop_i32(stack) as u32;
-            let fd = pop_i32(stack) as u32;
+            let (fd, iovs, niov, outp) = pop_io_args(stack);
             let mut total: u32 = 0;
+            let mut err = SUCCESS;
             for i in 0..niov {
-                let (Some(base), Some(len)) = (
-                    rd_u32(inst, iovs + i * 8),
-                    rd_u32(inst, iovs + i * 8 + 4),
-                ) else {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
+                let Some((base, len)) = rd_iovec(inst, iovs, i) else {
+                    err = FAULT;
+                    break;
                 };
                 if len == 0 {
                     continue;
                 }
                 let mut buf = alloc::vec![0u8; len as usize];
-                let e = be.read(fd, &mut buf);
-                if e != SUCCESS {
-                    push_i32(stack, e as i32);
-                    return Ok(());
+                let n = match be.read(fd, &mut buf) {
+                    Ok(n) => n.min(len),
+                    Err(e) => {
+                        err = e;
+                        break;
+                    }
+                };
+                // only the bytes actually read land in guest memory
+                if !mem_write(inst, base, &buf[..n as usize]) {
+                    err = FAULT;
+                    break;
                 }
-                if !mem_write(inst, base, &buf) {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
-                }
-                total = total.wrapping_add(len);
+                total = total.wrapping_add(n);
             }
-            if !wr_u32(inst, outp, total) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
+            push_io_errno(inst, stack, outp, total, err);
         }
         WasiOp::FdClose => {
             let fd = pop_i32(stack) as u32;
@@ -224,10 +278,10 @@ pub fn call(
         WasiOp::FdSeek => {
             let newp = pop_i32(stack) as u32;
             let whence = pop_i32(stack) as u8;
-            let offset = pop_i32(stack);
+            let offset = pop_i64(stack); // fd_seek's offset param is i64
             let fd = pop_i32(stack) as u32;
             let mut new_offset: u64 = 0;
-            let e = be.seek(fd, offset as i64, whence, &mut new_offset);
+            let e = be.seek(fd, offset, whence, &mut new_offset);
             if e == SUCCESS && !wr_u64(inst, newp, new_offset) {
                 push_i32(stack, FAULT as i32);
                 return Ok(());
@@ -259,66 +313,251 @@ pub fn call(
         WasiOp::ArgsSizesGet => {
             let bufsz = pop_i32(stack) as u32;
             let argc = pop_i32(stack) as u32;
-            let args = be.args();
-            let n = args.len() as u32;
-            let bytes: u32 = args.iter().map(|a| a.len() as u32 + 1).sum();
-            if !wr_u32(inst, argc, n) || !wr_u32(inst, bufsz, bytes) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
+            let ok = write_str_table_sizes(inst, argc, bufsz, &be.args());
+            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
         }
         WasiOp::ArgsGet => {
             let bufp = pop_i32(stack) as u32;
             let argv = pop_i32(stack) as u32;
-            let args = be.args();
-            let mut off = bufp;
-            for (i, a) in args.iter().enumerate() {
-                if !wr_u32(inst, argv + i as u32 * 4, off) {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
-                }
-                if !mem_write(inst, off, a) || !mem_write(inst, off + a.len() as u32, &[0]) {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
-                }
-                off += a.len() as u32 + 1;
-            }
-            push_i32(stack, SUCCESS as i32);
+            let ok = write_str_table(inst, bufp, argv, &be.args());
+            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
         }
         WasiOp::EnvironSizesGet => {
             let bufsz = pop_i32(stack) as u32;
             let count = pop_i32(stack) as u32;
-            let env = be.environ();
-            let n = env.len() as u32;
-            let bytes: u32 = env.iter().map(|a| a.len() as u32 + 1).sum();
-            if !wr_u32(inst, count, n) || !wr_u32(inst, bufsz, bytes) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
+            let ok = write_str_table_sizes(inst, count, bufsz, &be.environ());
+            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
         }
         WasiOp::EnvironGet => {
             let bufp = pop_i32(stack) as u32;
             let argv = pop_i32(stack) as u32;
-            let env = be.environ();
-            let mut off = bufp;
-            for (i, a) in env.iter().enumerate() {
-                if !wr_u32(inst, argv + i as u32 * 4, off) {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
-                }
-                if !mem_write(inst, off, a) || !mem_write(inst, off + a.len() as u32, &[0]) {
-                    push_i32(stack, FAULT as i32);
-                    return Ok(());
-                }
-                off += a.len() as u32 + 1;
-            }
-            push_i32(stack, SUCCESS as i32);
+            let ok = write_str_table(inst, bufp, argv, &be.environ());
+            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
         }
         WasiOp::Enosys => {
             push_i32(stack, NOSYS as i32);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::{Stack, Store};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// `(module (memory 1))` — enough to back the guest-memory helpers.
+    const MEM_MODULE: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+        0x05, 0x03, 0x01, 0x00, 0x01, // memory section: 1 memory, min 1 page
+    ];
+
+    struct Mock {
+        written: Vec<u8>,
+        read_data: Vec<u8>,
+    }
+
+    impl WasiBackend for Mock {
+        fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
+            assert_eq!(fd, 1);
+            self.written.extend_from_slice(buf);
+            errno::SUCCESS
+        }
+        fn read(&mut self, fd: u32, buf: &mut [u8]) -> Result<u32, u32> {
+            if fd != 0 {
+                return Err(errno::BADF);
+            }
+            let n = self.read_data.len().min(buf.len());
+            buf[..n].copy_from_slice(&self.read_data[..n]);
+            Ok(n as u32)
+        }
+        fn close(&mut self, _fd: u32) -> u32 {
+            errno::SUCCESS
+        }
+        fn seek(&mut self, _fd: u32, _off: i64, _whence: u8, new: &mut u64) -> u32 {
+            *new = 99;
+            errno::NOSYS
+        }
+        fn now_nanos(&mut self, _clock: u32) -> u64 {
+            123
+        }
+        fn random(&mut self, buf: &mut [u8]) {
+            buf.fill(0xAB);
+        }
+        fn args(&self) -> Vec<Vec<u8>> {
+            vec![b"prog".to_vec(), b"--x".to_vec()]
+        }
+        fn environ(&self) -> Vec<Vec<u8>> {
+            vec![b"A=1".to_vec()]
+        }
+    }
+
+    fn mem_instance() -> Rc<crate::interp::Instance> {
+        let mut store = Store::new();
+        store.load_module("m", MEM_MODULE).unwrap();
+        store.get_instance("m").unwrap().clone()
+    }
+
+    /// Run one host call with `args` pushed in signature order; returns
+    /// (result values, error).
+    fn run(
+        op: WasiOp,
+        inst: &Instance,
+        args: &[Val],
+        be: &mut Mock,
+    ) -> (Vec<Val>, Result<(), Error>) {
+        let mut st = Stack::new();
+        for a in args {
+            st.push(*a);
+        }
+        let r = call(op, inst, &mut st, be);
+        let mut out = Vec::new();
+        while let Some(v) = st.pop() {
+            out.push(v);
+        }
+        out.reverse();
+        (out, r)
+    }
+
+    fn i32v(x: i32) -> Val {
+        Val::I32(x)
+    }
+
+    fn setup_iovec(inst: &Instance, iovs: u32, base: u32, len: u32) {
+        assert!(wr_u32(inst, iovs, base));
+        assert!(wr_u32(inst, iovs + 4, len));
+    }
+
+    #[test]
+    fn fd_write_reports_nwritten() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        // iovec (64, 3) at 0, "hi!" at 64
+        setup_iovec(&inst, 0, 64, 3);
+        assert!(mem_write(&inst, 64, b"hi!"));
+        let (res, r) = run(
+            WasiOp::FdWrite,
+            &inst,
+            &[i32v(1), i32v(0), i32v(1), i32v(16)],
+            &mut be,
+        );
+        assert!(r.is_ok());
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.written, b"hi!");
+        assert_eq!(rd_u32(&inst, 16), Some(3));
+    }
+
+    #[test]
+    fn fd_write_eovec_oob_is_efault() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        // iovec itself past the end of memory
+        let (res, r) = run(
+            WasiOp::FdWrite,
+            &inst,
+            &[i32v(1), i32v(65534), i32v(1), i32v(16)],
+            &mut be,
+        );
+        assert!(r.is_ok());
+        assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+        assert!(be.written.is_empty());
+    }
+
+    #[test]
+    fn fd_read_reports_actual_bytes_read() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: b"abc".to_vec() };
+        setup_iovec(&inst, 0, 64, 8); // ask for 8, only 3 available
+        let (res, r) = run(
+            WasiOp::FdRead,
+            &inst,
+            &[i32v(0), i32v(0), i32v(1), i32v(16)],
+            &mut be,
+        );
+        assert!(r.is_ok());
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(rd_u32(&inst, 16), Some(3));
+        assert_eq!(mem_slice(&inst, 64, 3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn fd_read_bad_fd() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        setup_iovec(&inst, 0, 64, 8);
+        let (res, r) = run(
+            WasiOp::FdRead,
+            &inst,
+            &[i32v(9), i32v(0), i32v(1), i32v(16)],
+            &mut be,
+        );
+        assert!(r.is_ok());
+        assert_eq!(res, vec![i32v(errno::BADF as i32)]);
+    }
+
+    #[test]
+    fn simple_ops() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let (res, _) = run(WasiOp::FdClose, &inst, &[i32v(99)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        // seek is ENOSYS and must not touch the new-offset pointer
+        // (fd_seek's offset param is i64 — a regression here panics in
+        // pop_i32, caught by the wasi.test lit fixture)
+        let (res, _) = run(
+            WasiOp::FdSeek,
+            &inst,
+            &[i32v(1), Val::I64(0), i32v(0), i32v(24)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::NOSYS as i32)]);
+        assert_eq!(rd_u32(&inst, 24), Some(0));
+        // clock writes the backend's nanos
+        let (res, _) = run(WasiOp::ClockTimeGet, &inst, &[i32v(0), i32v(0), i32v(32)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        let lo = rd_u32(&inst, 32).unwrap() as u64;
+        let hi = rd_u32(&inst, 36).unwrap() as u64;
+        assert_eq!(hi << 32 | lo, 123);
+        // random_get fills the buffer; OOB pointer is EFAULT
+        let (res, _) = run(WasiOp::RandomGet, &inst, &[i32v(40), i32v(8)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(mem_slice(&inst, 40, 8).unwrap(), vec![0xAB; 8]);
+        let (res, _) = run(WasiOp::RandomGet, &inst, &[i32v(65530), i32v(8)], &mut be);
+        assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+        // unknown function in a known module
+        let (res, _) = run(WasiOp::Enosys, &inst, &[], &mut be);
+        assert_eq!(res, vec![i32v(errno::NOSYS as i32)]);
+    }
+
+    #[test]
+    fn args_and_environ_tables() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        // args_sizes_get: 2 args, 4+1 + 3+1 = 9 bytes
+        let (res, _) = run(WasiOp::ArgsSizesGet, &inst, &[i32v(48), i32v(52)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(rd_u32(&inst, 48), Some(2));
+        assert_eq!(rd_u32(&inst, 52), Some(9));
+        // args_get: pointers at 56, strings at 64
+        let (res, _) = run(WasiOp::ArgsGet, &inst, &[i32v(56), i32v(64)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(rd_u32(&inst, 56), Some(64));
+        assert_eq!(rd_u32(&inst, 60), Some(69));
+        assert_eq!(mem_slice(&inst, 64, 9).unwrap(), b"prog\0--x\0");
+        // environ_sizes_get: 1 var, 4 bytes
+        let (res, _) = run(WasiOp::EnvironSizesGet, &inst, &[i32v(48), i32v(52)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(rd_u32(&inst, 48), Some(1));
+        assert_eq!(rd_u32(&inst, 52), Some(4));
+    }
+
+    #[test]
+    fn proc_exit_unwinds() {
+        let inst = mem_instance();
+        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let (_, r) = run(WasiOp::ProcExit, &inst, &[i32v(7)], &mut be);
+        assert!(matches!(r, Err(Error::Exit(7))));
+    }
 }

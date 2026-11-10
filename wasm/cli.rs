@@ -58,9 +58,8 @@ enum Cmd {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum Backend {
-    #[default]
     Interp,
     JIT,
 }
@@ -79,13 +78,13 @@ fn main() -> ExitCode {
 fn run(cli: &Cli) -> Result<(), Error> {
     match &cli.cmd {
         Cmd::Dump { file } => {
-            let bytes = read(file)?;
+            let bytes = read_file(file)?;
             let m = moos_wasm::binary::decode(&bytes)?;
             print!("{}", m.dump());
             Ok(())
         }
         Cmd::Validate { file } => {
-            let bytes = read(file)?;
+            let bytes = read_file(file)?;
             let m = moos_wasm::binary::decode(&bytes)?;
             moos_wasm::validate::validate(&m)?;
             println!("ok");
@@ -96,14 +95,18 @@ fn run(cli: &Cli) -> Result<(), Error> {
     }
 }
 
-fn read(file: &PathBuf) -> Result<Vec<u8>, Error> {
-    std::fs::read(file)
-        .map_err(|e| Error::Host(format!("{}: {}", file.display(), e)))
+fn read_file(path: &std::path::Path) -> Result<Vec<u8>, Error> {
+    std::fs::read(path).map_err(|e| Error::Host(format!("{}: {}", path.display(), e)))
 }
 
 // ============================================================================
 // serve — resident line protocol
 // ============================================================================
+
+/// WASI preview1 standard fds.
+const STDIN_FD: u32 = 0;
+const STDOUT_FD: u32 = 1;
+const STDERR_FD: u32 = 2;
 
 /// std WASI preview1 backend for the host tool: fd 1/2 to stdout/stderr,
 /// fd 0 from stdin, clock from the system, random from /dev/urandom,
@@ -112,35 +115,37 @@ struct StdWasi;
 
 impl moos_wasm::wasi::WasiBackend for StdWasi {
     fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
+        use moos_wasm::wasi::errno;
         use std::io::Write;
         let r = match fd {
-            1 => std::io::stdout().write_all(buf),
-            2 => std::io::stderr().write_all(buf),
-            _ => return 8, // EBADF
+            STDOUT_FD => std::io::stdout().write_all(buf),
+            STDERR_FD => std::io::stderr().write_all(buf),
+            _ => return errno::BADF,
         };
         match r {
-            Ok(()) => 0,
-            Err(_) => 29, // EIO
+            Ok(()) => errno::SUCCESS,
+            Err(_) => errno::IO,
         }
     }
 
-    fn read(&mut self, fd: u32, buf: &mut [u8]) -> u32 {
+    fn read(&mut self, fd: u32, buf: &mut [u8]) -> Result<u32, u32> {
+        use moos_wasm::wasi::errno;
         use std::io::Read;
-        if fd != 0 {
-            return 8; // EBADF
+        if fd != STDIN_FD {
+            return Err(errno::BADF);
         }
-        match std::io::stdin().read(buf) {
-            Ok(_) => 0,
-            Err(_) => 29, // EIO
-        }
+        std::io::stdin()
+            .read(buf)
+            .map(|n| n as u32)
+            .map_err(|_| errno::IO)
     }
 
     fn close(&mut self, _fd: u32) -> u32 {
-        0
+        moos_wasm::wasi::errno::SUCCESS
     }
 
     fn seek(&mut self, _fd: u32, _offset: i64, _whence: u8, _new_offset: &mut u64) -> u32 {
-        52 // ENOSYS
+        moos_wasm::wasi::errno::NOSYS
     }
 
     fn now_nanos(&mut self, _clock_id: u32) -> u64 {
@@ -172,11 +177,14 @@ fn std_wasi() -> moos_wasm::wasi::SharedBackend {
 
 /// One-shot: load + instantiate + invoke `_start`.
 fn run_module(file: &PathBuf) -> Result<(), Error> {
-    let bytes = read(file)?;
+    let bytes = read_file(file)?;
     let mut store = Store::new();
     store.set_wasi(std_wasi());
     store.load_module("main", &bytes)?;
-    let inst = store.get_instance("main").unwrap().clone();
+    let inst = store
+        .get_instance("main")
+        .cloned()
+        .ok_or_else(|| Error::Host("load_module did not register the instance".into()))?;
     match store.invoke_export(&inst, "_start", &[]) {
         Ok(_) => Ok(()),
         Err(Error::Exit(code)) => std::process::exit(code as i32),
@@ -189,17 +197,17 @@ fn serve(backend: Backend) -> Result<(), Error> {
         return Err(Error::Host("jit backend: arm64 only for now".into()));
     }
     let stdin = std::io::stdin();
+    let mut input = stdin.lock();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut store = Store::new();
     store.set_wasi(std_wasi());
     store.set_jit(matches!(backend, Backend::JIT));
-    store.set_jit(matches!(backend, Backend::JIT));
     let io_err = |e: std::io::Error| Error::Host(format!("io: {}", e));
     let mut line = String::new();
     loop {
         line.clear();
-        if stdin.lock().read_line(&mut line).map_err(io_err)? == 0 {
+        if input.read_line(&mut line).map_err(io_err)? == 0 {
             break; // EOF
         }
         let resp = handle_line(&mut store, line.trim_end());
@@ -211,17 +219,21 @@ fn serve(backend: Backend) -> Result<(), Error> {
 
 /// One request line -> one response line.
 fn handle_line(store: &mut Store, line: &str) -> String {
-    let toks: Vec<&str> = line.split_whitespace().take(5).collect();
+    let toks: Vec<&str> = line.split_whitespace().collect();
     if toks.is_empty() || toks[0].starts_with('#') {
         return String::new();
     }
     match toks[0] {
-        "load" if toks.len() >= 3 => match read_bytes(toks[2]).and_then(|b| store.load_module(toks[1], &b)) {
-            Ok(()) => "ok".to_string(),
-            Err(e) => format!("err {}", e),
-        },
+        "load" if toks.len() >= 3 => {
+            match read_file(std::path::Path::new(toks[2]))
+                .and_then(|b| store.load_module(toks[1], &b))
+            {
+                Ok(()) => "ok".to_string(),
+                Err(e) => format!("err {}", e),
+            }
+        }
         "validate" if toks.len() >= 2 => {
-            match read_bytes(toks[1])
+            match read_file(std::path::Path::new(toks[1]))
                 .and_then(|b| moos_wasm::binary::decode(&b))
                 .and_then(|m| moos_wasm::validate::validate(&m).map(|_| m))
             {
@@ -241,18 +253,14 @@ fn handle_line(store: &mut Store, line: &str) -> String {
             }
         }
         "invoke" if toks.len() >= 4 => {
-            let Some(inst) = store.get_instance(toks[1]).cloned() else {
-                return format!("err no instance '{}'", toks[1]);
-            };
-            let field = match decode_field(toks[2]) {
-                Ok(f) => f,
-                Err(e) => return format!("err {}", e),
+            let (inst, name) = match resolve_export(store, toks[1], toks[2]) {
+                Ok(x) => x,
+                Err(e) => return e,
             };
             let args = match parse_val_list(toks[3]) {
                 Ok(a) => a,
                 Err(e) => return format!("err {}", e),
             };
-            let name = String::from_utf8_lossy(&field).into_owned();
             match store.invoke_export(&inst, &name, &args) {
                 Ok(vals) => {
                     let mut s = String::from("ok");
@@ -268,28 +276,20 @@ fn handle_line(store: &mut Store, line: &str) -> String {
             }
         }
         "get" if toks.len() >= 3 => {
-            let Some(inst) = store.get_instance(toks[1]).cloned() else {
-                return format!("err no instance '{}'", toks[1]);
+            let (inst, name) = match resolve_export(store, toks[1], toks[2]) {
+                Ok(x) => x,
+                Err(e) => return e,
             };
-            let field = match decode_field(toks[2]) {
-                Ok(f) => f,
-                Err(e) => return format!("err {}", e),
-            };
-            let name = String::from_utf8_lossy(&field).into_owned();
             match store.get_global_export(&inst, &name) {
                 Ok(v) => format!("ok {}", fmt_val(v)),
                 Err(e) => format!("err {}", e),
             }
         }
         "set" if toks.len() >= 3 => {
-            let Some(inst) = store.get_instance(toks[1]).cloned() else {
-                return format!("err no instance '{}'", toks[1]);
+            let (inst, name) = match resolve_export(store, toks[1], toks[2]) {
+                Ok(x) => x,
+                Err(e) => return e,
             };
-            let field = match decode_field(toks[2]) {
-                Ok(f) => f,
-                Err(e) => return format!("err {}", e),
-            };
-            let name = String::from_utf8_lossy(&field).into_owned();
             let v = match toks.get(3) {
                 None => return "err bad value".to_string(),
                 Some(tv) => match parse_val(tv) {
@@ -313,8 +313,19 @@ fn handle_line(store: &mut Store, line: &str) -> String {
     }
 }
 
-fn read_bytes(path: &str) -> Result<Vec<u8>, Error> {
-    std::fs::read(path).map_err(|e| Error::Host(format!("cannot read {}: {}", path, e)))
+/// Resolve `ID FIELD_HEX` to (instance, export name); Err is the full
+/// protocol error line. Shared by the invoke/get/set arms.
+fn resolve_export(
+    store: &Store,
+    id_tok: &str,
+    field_tok: &str,
+) -> Result<(std::rc::Rc<moos_wasm::interp::Instance>, String), String> {
+    let Some(inst) = store.get_instance(id_tok).cloned() else {
+        return Err(format!("err no instance '{}'", id_tok));
+    };
+    let field = decode_field(field_tok).map_err(|e| format!("err {}", e))?;
+    let name = String::from_utf8_lossy(&field).into_owned();
+    Ok((inst, name))
 }
 
 /// "--" is the empty name; anything else must be valid hex.
@@ -398,5 +409,61 @@ fn fmt_val(v: Val) -> String {
             }
         }
         Val::ExternRef(h) => format!("extern:{}", h),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Protocol values: parse -> fmt (i32/i64 unsigned decimal, f32/f64
+    /// raw bit patterns; funcref prints as ref:null|nonnull).
+    #[test]
+    fn val_wire_roundtrip() {
+        // (parse input, value, fmt output)
+        let cases: [(&str, Val, &str); 9] = [
+            ("i32:0", Val::I32(0), "i32:0"),
+            ("i32:4294967295", Val::I32(-1), "i32:4294967295"),
+            ("i64:18446744073709551615", Val::I64(-1), "i64:18446744073709551615"),
+            ("f32:0", Val::F32(0), "f32:0"),
+            ("f32:3223322624", Val::F32(0xC020_0000), "f32:3223322624"), // -2.5 bits
+            ("f64:4609434218613702656", Val::F64(0x3FF8_0000_0000_0000), "f64:4609434218613702656"), // 1.5
+            ("funcref:null", Val::FuncRef(None), "ref:null"),
+            ("externref:0", Val::ExternRef(0), "extern:0"),
+            ("externref:123", Val::ExternRef(123), "extern:123"),
+        ];
+        for (s, v, out) in cases {
+            let parsed = parse_val(s).unwrap();
+            assert_eq!(parsed, v, "parse of {}", s);
+            assert_eq!(fmt_val(parsed), out, "fmt of {}", s);
+        }
+        // non-null funcref is only observable as "nonnull"
+        assert_eq!(fmt_val(parse_val("funcref:5").unwrap()), "ref:nonnull");
+        assert_eq!(fmt_val(Val::FuncRef(Some(3))), "ref:nonnull");
+    }
+
+    #[test]
+    fn val_parse_rejects_garbage() {
+        for bad in [
+            "i32:xyz",
+            "i32:-1", // wire format is unsigned decimal
+            "f64:1.5", // raw bits, not a float literal
+            "i128:1",
+            "i32",
+            "",
+        ] {
+            assert!(parse_val(bad).is_err(), "accepted {:?}", bad);
+        }
+        assert!(parse_val_list("-").unwrap().is_empty());
+        assert_eq!(parse_val_list("i32:1,i64:2").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn field_hex_decode() {
+        assert_eq!(decode_field("--").unwrap(), Vec::<u8>::new());
+        assert_eq!(decode_field("6d").unwrap(), b"m".to_vec());
+        assert_eq!(decode_field("4142").unwrap(), b"AB".to_vec());
+        assert!(decode_field("zz").is_err());
+        assert!(decode_field("abc").is_err()); // odd length
     }
 }

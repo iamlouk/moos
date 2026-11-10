@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""runwast.py — official-suite oracle driver for test-moosk-wasm.
+"""runwast.py — official-suite oracle driver for the moos-wasm tool.
 
 Runs .wast files (wasm/wasmspec/test/core or hand-written) against the
 runtime: wast2json (wabt) converts to JSON + .wasm fixtures in a temp
@@ -9,7 +9,7 @@ the expectations, and prints a summary line
 
     SUMMARY: pass P fail F skip S
 
-that lit / FileCheck targets. The C tool holds only resident state;
+that lit / FileCheck targets. The tool holds only resident state;
 ALL conversion, comparison and pass/fail judgement lives here.
 
 Usage: runwast.py [--tool PATH] [--wast2json PATH] FILE.wast...
@@ -117,13 +117,7 @@ def match_one(exp, got):
         return (int(ev) & 0xFFFFFFFFFFFFFFFF) == int(gp)
     if et in ("f32", "f64"):
         return int(ev) == int(gp)  # raw bit patterns, unsigned decimal
-    # funcref/externref: only null vs non-null is observable (the tool
-    # reports both as "ref"); expected hostref numbers count as nonnull
-    if gt != "ref":
-        return False
-    if ev == "null":
-        return gp == "null"
-    return gp == "nonnull"
+    return False  # unreachable: every type is handled above
 
 
 class Runner:
@@ -269,8 +263,8 @@ class Runner:
             self.fail(line, "set", f"{a['field']} = {v}: {resp}")
             return False
 
-        if t in ("assert_return", "assert_trap", "assert_exhaustion",
-                 "action") and c["action"].get("type") in ("get", "set"):
+        if t in ("assert_return", "assert_trap",
+                 "assert_exhaustion") and c["action"].get("type") in ("get", "set"):
             # assert_return of a get: compare the global's value; a set
             # returns no values
             a = c["action"]
@@ -308,7 +302,7 @@ class Runner:
 
         if t in ("action", "assert_return", "assert_trap",
                  "assert_exhaustion"):
-            a = c["action"] if t != "action" else c["action"]
+            a = c["action"]
             iid = self.resolve(a.get("module"))
             if iid is None:
                 self.skip_n += 1
@@ -321,8 +315,7 @@ class Runner:
             resp = self.tool.req(f"invoke {iid} {fh} {args}")
 
             if t == "action":
-                if resp == "ok" or resp.startswith("ok") or \
-                        resp.startswith("exit"):
+                if resp.startswith(("ok", "exit")):
                     self.pass_n += 1
                     return True
                 self.fail(line, "invoke", f"{field}({args}): {resp}")
@@ -368,13 +361,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wast", nargs="+")
     ap.add_argument("--tool", default=os.path.join(
-        os.path.dirname(__file__), "..", "..", "build",
-        "test-moosk-wasm"))
+        os.path.dirname(__file__), "..", "..", "build", "wasm",
+        "debug", "moos-wasm"))
     ap.add_argument("--backend", default=None,
                     help="interp (default) or jit")
     args = ap.parse_args()
     if not os.path.exists(args.tool):
-        print(f"tool not found: {args.tool} (make wasm-tool)",
+        print(f"tool not found: {args.tool} "
+              "(build it with `cargo build` in wasm/, or pass --tool)",
               file=sys.stderr)
         return 2
 
