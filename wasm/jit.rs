@@ -251,45 +251,57 @@ fn trap_from_ordinal(o: u8) -> Trap {
     TRAP_ORDINALS[o as usize]
 }
 
-// Code buffer (host: mmap with MAP_JIT; kernel integration provides its own)
+#[cfg(feature = "std")]
+extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    #[cfg(target_os = "macos")]
+    fn pthread_jit_write_protect_np(enabled: i32);
+}
 
-/// Allocate `size` bytes of executable memory and return the base.
-/// Writes happen while RW; [`seal_exec`] flips to RX.
+#[cfg(feature = "std")]
+const PROT_READ: i32 = 1;
+#[cfg(feature = "std")]
+const PROT_WRITE: i32 = 2;
+#[cfg(feature = "std")]
+const PROT_EXEC: i32 = 4;
+#[cfg(feature = "std")]
+const MAP_PRIVATE: i32 = 0x02;
+#[cfg(all(feature = "std", target_os = "macos"))]
+const MAP_ANONYMOUS: i32 = 0x1000;
+#[cfg(all(feature = "std", target_os = "macos"))]
+const MAP_JIT: i32 = 0x0800;
+#[cfg(all(feature = "std", not(target_os = "macos")))]
+const MAP_ANONYMOUS: i32 = 0x20; // linux
+#[cfg(all(feature = "std", not(target_os = "macos")))]
+const MAP_JIT: i32 = 0;
+
+#[cfg(all(feature = "std", target_os = "macos"))]
+fn jit_write_protect(on: bool) {
+    unsafe { pthread_jit_write_protect_np(on as i32) }
+}
+#[cfg(all(feature = "std", not(target_os = "macos")))]
+fn jit_write_protect(_on: bool) {}
+
+/// Allocate `size` bytes of executable memory (RW until [`seal_exec`]).
 pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
     #[cfg(feature = "std")]
     {
-        extern "C" {
-            fn mmap(
-                addr: *mut u8,
-                len: usize,
-                prot: i32,
-                flags: i32,
-                fd: i32,
-                off: i64,
-            ) -> *mut u8;
-            fn pthread_jit_write_protect_np(enabled: i32);
-        }
-        const PROT_READ: i32 = 1;
-        const PROT_WRITE: i32 = 2;
-        const PROT_EXEC: i32 = 4;
-        const MAP_PRIVATE: i32 = 0x02;
-        const MAP_ANON: i32 = 0x1000; // macOS
-        const MAP_JIT: i32 = 0x0800; // macOS
-        unsafe {
-            pthread_jit_write_protect_np(0);
-            let p = mmap(
+        jit_write_protect(false);
+        let p = unsafe {
+            mmap(
                 core::ptr::null_mut(),
                 size,
                 PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANON | MAP_JIT,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
                 -1,
                 0,
-            );
-            if p as isize == -1 {
-                return Err(Error::Host("mmap failed".into()));
-            }
-            Ok(p)
+            )
+        };
+        if p as isize == -1 {
+            return Err(Error::Host("mmap failed".into()));
         }
+        Ok(p)
     }
     #[cfg(not(feature = "std"))]
     {
@@ -298,27 +310,19 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
     }
 }
 
-/// Flip a code buffer from RW to RX. Host: mprotect (after MAP_JIT write
+/// Flip a code buffer from RW to RX.
+///
 /// # Safety
 /// `base`/`size` must describe a live code buffer from `alloc_code`.
 pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
     #[cfg(feature = "std")]
     {
-        extern "C" {
-            fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
-            fn pthread_jit_write_protect_np(enabled: i32);
+        // HACK: NO_WP keeps macOS JIT write-protect off (debugging only)
+        if std::env::var_os("NO_WP").is_none() {
+            jit_write_protect(true);
         }
-        const PROT_READ: i32 = 1;
-        const PROT_EXEC: i32 = 4;
-        unsafe {
-            if std::env::var("NO_WP").is_ok() {
-                // keep JIT write-protect disabled, just flip to RX
-            } else {
-                pthread_jit_write_protect_np(1);
-            }
-            if mprotect(base, size, PROT_READ | PROT_EXEC) != 0 {
-                return Err(Error::Host("mprotect failed".into()));
-            }
+        if unsafe { mprotect(base, size, PROT_READ | PROT_EXEC) } != 0 {
+            return Err(Error::Host("mprotect failed".into()));
         }
         Ok(())
     }
@@ -328,7 +332,6 @@ pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
         Ok(())
     }
 }
-
 
 /// Compile all defined functions of a module with the JIT (called from
 /// Store::instantiate when the JIT backend is selected).
