@@ -200,6 +200,43 @@ impl TypePool {
     }
 }
 
+/// Primitive type and constant names of the Dhall language.
+///
+/// Free variables with these names resolve to the given AST form (binders
+/// shadow them); they live here at the crate root, next to [`Context`],
+/// instead of as string literals scattered through the registry.
+pub mod primitive {
+    use crate::ast::Expr;
+
+    pub const NATURAL: &str = "Natural";
+    pub const INTEGER: &str = "Integer";
+    pub const DOUBLE: &str = "Double";
+    pub const BOOL: &str = "Bool";
+    pub const TEXT: &str = "Text";
+    pub const BYTES: &str = "Bytes";
+    pub const NAN: &str = "NaN";
+    pub const TYPE: &str = "Type";
+    pub const KIND: &str = "Kind";
+    pub const SORT: &str = "Sort";
+
+    /// The expression a primitive `name` resolves to, if it is one.
+    pub fn resolve(name: &str) -> Option<Expr> {
+        Some(match name {
+            NATURAL => Expr::NaturalType,
+            INTEGER => Expr::IntegerType,
+            DOUBLE => Expr::DoubleType,
+            BOOL => Expr::BoolType,
+            TEXT => Expr::TextType,
+            BYTES => Expr::BytesType,
+            NAN => Expr::Double(f64::NAN),
+            TYPE => Expr::TypeType,
+            KIND => Expr::KindType,
+            SORT => Expr::SortType,
+            _ => return None,
+        })
+    }
+}
+
 // ============================================================================
 // Context: the embedder-facing dhall context
 // ============================================================================
@@ -306,5 +343,38 @@ impl Context {
         // the context.
         let f = self.builtins.lookup(name).and_then(|id| self.builtins.eval_fn(id))?;
         f(self, args).ok()
+    }
+
+    // -- pipeline: the stages an embedder drives, in order --
+
+    /// Lex+parse `source`, labeled `label` (file name for error messages),
+    /// using this context's builtins for slashed identifiers.
+    pub fn parse(&self, label: &str, source: &str) -> Result<ast::Node, Error> {
+        ast::Parser::parse_with_label_ctx(label, source, self)
+    }
+
+    /// Resolve all imports in a parsed expression through this context's
+    /// callbacks (`env:` via the env lookup, others via the fetch callback).
+    pub fn resolve_imports(&self, node: &ast::Node) -> Result<Rc<ast::Node>, Error> {
+        imports::resolve_imports(self, node)
+    }
+
+    /// Typecheck an import-resolved expression; returns the inferred type.
+    pub fn typecheck(&self, node: &ast::Node) -> Result<Rc<Type>, Error> {
+        typecheck::typecheck(self, node)
+    }
+
+    /// Normalize (fully evaluate) a typechecked expression.
+    pub fn normalize(&self, node: &ast::Node) -> ast::Node {
+        eval::normalize(self, node)
+    }
+
+    /// The full pipeline up to typechecking: parse `source`, resolve its
+    /// imports, typecheck. Returns the resolved expression and its type.
+    pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Node>, Rc<Type>), Error> {
+        let node = self.parse(label, source)?;
+        let node = self.resolve_imports(&node)?;
+        let ty = self.typecheck(&node)?;
+        Ok((node, ty))
     }
 }

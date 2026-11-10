@@ -170,20 +170,8 @@ impl BuiltinRegistry {
     /// become their AST constants, builtin names become `Expr::Builtin`.
     /// Binders shadow these names (resolution only applies to free vars).
     pub fn resolve_free_name(&self, name: &str) -> Option<Expr> {
-        match name {
-            "Natural" => Some(Expr::NaturalType),
-            "Integer" => Some(Expr::IntegerType),
-            "Double" => Some(Expr::DoubleType),
-            "Bool" => Some(Expr::BoolType),
-            "Text" => Some(Expr::TextType),
-            "Bytes" => Some(Expr::BytesType),
-            "NaN" => Some(Expr::Double(f64::NAN)),
-            "Type" => Some(Expr::TypeType),
-            "Kind" => Some(Expr::KindType),
-            "Sort" => Some(Expr::SortType),
-            _ if self.is_builtin_name(name) => Some(Expr::Builtin(Rc::from(name))),
-            _ => None,
-        }
+        crate::primitive::resolve(name)
+            .or_else(|| self.is_builtin_name(name).then(|| Expr::Builtin(Rc::from(name))))
     }
 
     /// The builtin's evaluation semantics, if registered

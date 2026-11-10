@@ -16,11 +16,8 @@ use clap::Parser;
 
 use dhallrs::ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, Parser as DhallParser};
 use dhallrs::builtins::register_superset_builtins;
-use dhallrs::eval::normalize;
-use dhallrs::imports::resolve_imports;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
-use dhallrs::typecheck::typecheck;
 use dhallrs::{Context, Error, SLoc};
 
 /// A Dhall language implementation: parse, typecheck, normalize, output.
@@ -94,23 +91,23 @@ fn main() -> ExitCode {
 }
 
 fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dhallrs::Error> {
-    let node = DhallParser::parse_with_label_ctx(path, source, ctx)?;
+    // The pipeline stages (parse/resolve/typecheck/normalize) are Context
+    // methods; the callbacks registered in main do the actual I/O.
+    let node = ctx.parse(path, source)?;
 
     if cli.parse {
         return Ok(format!("{}\n", node));
     }
 
-    // Imports and env: lookups go through the context's callbacks
-    // (filesystem + process environment here; the lib itself never does I/O)
-    let node = resolve_imports(ctx, &node)?;
+    let node = ctx.resolve_imports(&node)?;
 
-    let ty = typecheck(ctx, &node)?;
+    let ty = ctx.typecheck(&node)?;
 
     if cli.check {
         return Ok(format!("{}\n", ty));
     }
 
-    let value = normalize(ctx, &node);
+    let value = ctx.normalize(&node);
     if cli.normalize {
         return Ok(format!("{}\n", value));
     }
