@@ -8,6 +8,9 @@ license = "BSD-3-Clause"
 [lib]
 name = "moos_wasm"
 path = "lib.rs"
+# rlib for host tests/CLI, staticlib for the kernel (built with
+# --no-default-features --features kernel, see root Makefile).
+crate-type = ["rlib", "staticlib"]
 
 [[bin]]
 name = "moos-wasm"
@@ -19,6 +22,9 @@ required-features = ["std"]
 default = ["std"]
 # std enables the host CLI tool (cli.rs).
 std = ["dep:clap"]
+# kernel: nostd build linked into the kernel as a staticlib; the glue
+# (global allocator, panic handler, WASI ops) lives in wasm/kernel.rs.
+kernel = []
 
 [dependencies]
 hashbrown = "0.15"

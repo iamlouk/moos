@@ -11,7 +11,10 @@ pub mod binary;
 pub mod bytecode;
 pub mod ffi;
 pub mod interp;
+#[cfg(feature = "kernel")]
+pub mod kernel;
 pub mod jit;
+pub mod math;
 pub mod validate;
 pub mod wasi;
 

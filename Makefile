@@ -63,6 +63,29 @@ $(WASM_DIR)/wasm.h: wasm/ffi.rs wasm/Cargo.toml wasm/cbindgen.toml
 	@mkdir -p $(WASM_DIR)
 	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(WASM_DIR)/wasm.h
 
+# wasm staticlib for the kernel: nostd + panic=abort build of the same crate
+# into the per-target build dir, plus the cbindgen header next to it.
+# RUST_TARGET comes from the dhall config (toolchain.rust.target).
+# x86_64-unknown-none defaults to soft-float, which LLVM cannot lower
+# (fptosi.sat); the kernel's x86_64 QEMU target has SSE, so enable it.
+WASM_KERNEL_DIR := $(BUILD)/wasm-kernel
+WASM_KERNEL_A := $(WASM_KERNEL_DIR)/libmoos_wasm.a
+ifeq ($(ARCH),x86_64)
+WASM_KERNEL_RUSTFLAGS := -C panic=abort -C target-feature=+sse,+sse2,-soft-float
+else
+WASM_KERNEL_RUSTFLAGS := -C panic=abort
+endif
+
+wasm-kernel: $(WASM_KERNEL_A) $(BUILD)/wasm.h
+$(WASM_KERNEL_A): $(WASM_SRC)
+	CARGO_TARGET_DIR=$(WASM_KERNEL_DIR) RUSTFLAGS='$(WASM_KERNEL_RUSTFLAGS)' \
+	  $(CARGO) build --release --no-default-features --features kernel \
+	  --target $(RUST_TARGET) --manifest-path wasm/Cargo.toml
+	cp $(WASM_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_wasm.a $@
+$(BUILD)/wasm.h: wasm/ffi.rs wasm/Cargo.toml wasm/cbindgen.toml
+	@mkdir -p $(BUILD)
+	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(BUILD)/wasm.h
+
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
@@ -94,7 +117,7 @@ user-build:
 	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)' \
 	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
 
-build:
+build: wasm-kernel
 	$(MAKE) -C kernel $(KERNELARGS)
 
 # boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),

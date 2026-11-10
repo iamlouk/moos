@@ -4,6 +4,7 @@
 //! paths (traps, calls, table/bulk, not-yet-native) via the jh_* helpers here.
 //! Backend picked at build time behind [`JITBackend`]; interp stays as fallback.
 
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 

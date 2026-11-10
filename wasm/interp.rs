@@ -390,7 +390,7 @@ fn trunc_f32(x: f32, signed: bool, wide: bool) -> Result<i64, Trap> {
     if x.is_nan() {
         return Err(Trap::InvalidConversionToInteger);
     }
-    let t = x.trunc() as f64;
+    let t = crate::math::f32_trunc(x) as f64;
     if wide {
         trunc_to_i64(t, signed)
     } else {
@@ -402,7 +402,7 @@ fn trunc_f64(x: f64, signed: bool, wide: bool) -> Result<i64, Trap> {
     if x.is_nan() {
         return Err(Trap::InvalidConversionToInteger);
     }
-    let t = x.trunc();
+    let t = crate::math::f64_trunc(x);
     if wide {
         trunc_to_i64(t, signed)
     } else {
@@ -1884,11 +1884,11 @@ impl Vm {
                 let a = self.pop_f32().to_bits();
                 self.push_f32(a ^ 0x8000_0000);
             }
-            F32Ceil => self.un_f32(f32::ceil),
-            F32Floor => self.un_f32(f32::floor),
-            F32Trunc => self.un_f32(f32::trunc),
-            F32Nearest => self.un_f32(|a| a.round_ties_even()),
-            F32Sqrt => self.un_f32(f32::sqrt),
+            F32Ceil => self.un_f32(crate::math::f32_ceil),
+            F32Floor => self.un_f32(crate::math::f32_floor),
+            F32Trunc => self.un_f32(crate::math::f32_trunc),
+            F32Nearest => self.un_f32(crate::math::f32_nearest),
+            F32Sqrt => self.un_f32(crate::math::f32_sqrt),
             F32Add => self.bin_f32(|a, b| a + b),
             F32Sub => self.bin_f32(|a, b| a - b),
             F32Mul => self.bin_f32(|a, b| a * b),
@@ -1909,11 +1909,11 @@ impl Vm {
                 let a = self.pop_f64().to_bits();
                 self.push_f64(a ^ 0x8000_0000_0000_0000);
             }
-            F64Ceil => self.un_f64(f64::ceil),
-            F64Floor => self.un_f64(f64::floor),
-            F64Trunc => self.un_f64(f64::trunc),
-            F64Nearest => self.un_f64(|a| a.round_ties_even()),
-            F64Sqrt => self.un_f64(f64::sqrt),
+            F64Ceil => self.un_f64(crate::math::f64_ceil),
+            F64Floor => self.un_f64(crate::math::f64_floor),
+            F64Trunc => self.un_f64(crate::math::f64_trunc),
+            F64Nearest => self.un_f64(crate::math::f64_nearest),
+            F64Sqrt => self.un_f64(crate::math::f64_sqrt),
             F64Add => self.bin_f64(|a, b| a + b),
             F64Sub => self.bin_f64(|a, b| a - b),
             F64Mul => self.bin_f64(|a, b| a * b),
@@ -2075,35 +2075,35 @@ impl Vm {
             // nontrapping saturating truncation
             I32TruncSatF32S => {
                 let a = self.pop_f32();
-                self.push_i32(trunc_sat_i32(a.trunc() as f64, true));
+                self.push_i32(trunc_sat_i32(crate::math::f32_trunc(a) as f64, true));
             }
             I32TruncSatF32U => {
                 let a = self.pop_f32();
-                self.push_i32(trunc_sat_i32(a.trunc() as f64, false));
+                self.push_i32(trunc_sat_i32(crate::math::f32_trunc(a) as f64, false));
             }
             I32TruncSatF64S => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_sat_i32(a.trunc(), true));
+                self.push_i32(trunc_sat_i32(crate::math::f64_trunc(a), true));
             }
             I32TruncSatF64U => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_sat_i32(a.trunc(), false));
+                self.push_i32(trunc_sat_i32(crate::math::f64_trunc(a), false));
             }
             I64TruncSatF32S => {
                 let a = self.pop_f32();
-                self.push_i64(trunc_sat_i64(a.trunc() as f64, true));
+                self.push_i64(trunc_sat_i64(crate::math::f32_trunc(a) as f64, true));
             }
             I64TruncSatF32U => {
                 let a = self.pop_f32();
-                self.push_i64(trunc_sat_i64(a.trunc() as f64, false));
+                self.push_i64(trunc_sat_i64(crate::math::f32_trunc(a) as f64, false));
             }
             I64TruncSatF64S => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_sat_i64(a.trunc(), true));
+                self.push_i64(trunc_sat_i64(crate::math::f64_trunc(a), true));
             }
             I64TruncSatF64U => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_sat_i64(a.trunc(), false));
+                self.push_i64(trunc_sat_i64(crate::math::f64_trunc(a), false));
             }
         }
         Ok(())
