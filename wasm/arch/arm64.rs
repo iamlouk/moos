@@ -95,6 +95,16 @@ impl Cond {
 // Encoder
 // ============================================================================
 
+/// log2 of the 16-byte stack slot (Val) size: slot index -> byte offset.
+const VAL_SIZE_SHIFT: u32 = 4;
+/// wasm memory page is 64 KiB: memory.size = mem_len >> WASM_PAGE_SHIFT.
+const WASM_PAGE_SHIFT: u32 = 16;
+/// number of int / FP registers in the operand window.
+const WINDOW: usize = 8;
+/// first window register numbers (x20.. / d8..): window slot i -> reg base+i.
+const WIN_X_BASE: u32 = 20;
+const WIN_D_BASE: u32 = 8;
+
 pub struct Enc {
     pub buf: Vec<u8>,
 }
@@ -246,8 +256,10 @@ impl Enc {
         self.word(base | (rn.x() << 5) | rd.x());
     }
 
-    fn ctz(&mut self, rd: Reg, rn: Reg, w: bool) {
-        let base = if w { 0x5AC0_1400 } else { 0xDAC0_1400 };
+    /// rbit rd, rn (bit-reverse). Base ARMv8.0, so ctz is native as
+    /// clz(rbit(x)) — the CSSC ctz encoding itself is ARMv8.1 only.
+    fn rbit(&mut self, rd: Reg, rn: Reg, w: bool) {
+        let base = if w { 0x5AC0_0000 } else { 0xDAC0_0000 };
         self.word(base | (rn.x() << 5) | rd.x());
     }
 
@@ -361,6 +373,11 @@ impl Enc {
     fn fcvt_pd(&mut self, rd: Reg, rn: Reg, promote: bool) {
         let base = if promote { 0x1E22_C000 } else { 0x1E62_4000 };
         self.word(base | (rn.d() << 5) | rd.d());
+    }
+
+    /// fmov Dd, Dn (64-bit FP register move)
+    fn fmov_dd(&mut self, rd: Reg, rn: Reg) {
+        self.word(0x1E60_4000 | (rn.d() << 5) | rd.d());
     }
 
     /// fmov between an FP and an int register. to_fp: int -> FP; d = 64-bit
@@ -612,9 +629,9 @@ struct Cx<'a> {
     enc: Enc,
     nlocals: u32,
     /// x20+i caches operand depth int_win[i] (-1 = free)
-    int_win: [i32; 8],
+    int_win: [i32; WINDOW],
     /// d8+i caches operand depth fp_win[i] (-1 = free)
-    fp_win: [i32; 8],
+    fp_win: [i32; WINDOW],
     depth: u32,
     pc: usize,
     side: &'a [u32],
@@ -627,7 +644,7 @@ impl<'a> Cx<'a> {
     // --- window ---------------------------------------------------------------
 
     fn win_loc(&self, d: u32) -> Option<Loc> {
-        for i in 0..8 {
+        for i in 0..WINDOW {
             if self.int_win[i] == d as i32 {
                 return Some(Loc::X(Reg::win_x(i)));
             }
@@ -639,13 +656,13 @@ impl<'a> Cx<'a> {
     }
 
     /// address of stack slot `c` (c = local index, or nlocals + operand
-    /// depth) into x9; payload at [x9, #8], tag at [x9]
+    /// depth) into x9; payload at [x9, #VAL_PAYLOAD_OFF], tag at [x9]
     fn slot_addr(&mut self, c: u32) {
         let enc = &mut self.enc;
         enc.ldr_x(Reg::X9, Reg::X19, (L::VM_STACK + L::STACK_PTR) as u32);
-        enc.add_shifted(Reg::X9, Reg::X9, Reg::X28, 4, false); // + base*16
+        enc.add_shifted(Reg::X9, Reg::X9, Reg::X28, VAL_SIZE_SHIFT, false); // + base*16
         enc.mov_imm_w(Reg::X14, c);
-        enc.add_shifted(Reg::X9, Reg::X9, Reg::X14, 4, false); // + c*16
+        enc.add_shifted(Reg::X9, Reg::X9, Reg::X14, VAL_SIZE_SHIFT, false); // + c*16
     }
 
     /// spill operand depth d from its window reg to its stack slot (tag +
@@ -670,7 +687,7 @@ impl<'a> Cx<'a> {
         }
         self.enc.mov_imm_w(Reg::X14, tag_of(ty));
         self.enc.str_w(Reg::X14, Reg::X9, L::VAL_TAG_OFF as u32);
-        for i in 0..8 {
+        for i in 0..WINDOW {
             if self.int_win[i] == d as i32 {
                 self.int_win[i] = -1;
             }
@@ -694,15 +711,15 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// load the top min(depth, 8) operands of block-entry pc into the window
+    /// load the top min(depth, WINDOW) operands of block-entry pc into the window
     fn reload(&mut self, pc: usize) {
-        self.int_win = [-1; 8];
-        self.fp_win = [-1; 8];
+        self.int_win = [-1; WINDOW];
+        self.fp_win = [-1; WINDOW];
         self.depth = self.lay.depth[pc];
         let d0 = self.depth;
-        let n = d0.min(8);
+        let n = d0.min(WINDOW as u32);
         for i in 0..n {
-            let d = if d0 >= 8 { d0 - 8 + i } else { i };
+            let d = if d0 >= WINDOW as u32 { d0 - WINDOW as u32 + i } else { i };
             let ty = self.lay.types[pc][d as usize];
             self.slot_addr(self.nlocals + d);
             match Kind::of(ty) {
@@ -726,8 +743,8 @@ impl<'a> Cx<'a> {
     /// kind if all 8 are busy
     fn alloc(&mut self, kind: Kind) -> Loc {
         let fp = kind == Kind::Float;
-        let win: &mut [i32; 8] = if fp { &mut self.fp_win } else { &mut self.int_win };
-        let mut j = match win.iter().position(|x| *x == -1) {
+        let win: &mut [i32; WINDOW] = if fp { &mut self.fp_win } else { &mut self.int_win };
+        let j = match win.iter().position(|x| *x == -1) {
             Some(j) => j,
             None => {
                 let j = win
@@ -742,7 +759,6 @@ impl<'a> Cx<'a> {
                 j
             }
         };
-        let _ = &mut j;
         if fp {
             Loc::D(Reg::win_d(j))
         } else {
@@ -779,9 +795,9 @@ impl<'a> Cx<'a> {
     /// existing window reg for tee) — evicts the window bottom when full
     fn push_val(&mut self, stage: Loc, ty: ValType) {
         let d = self.depth;
-        if d >= 8 {
-            // window full: spill the bottom operand (depth d-8)
-            self.spill(d - 8);
+        if d >= WINDOW as u32 {
+            // window full: spill the bottom operand (depth d-WINDOW)
+            self.spill(d - WINDOW as u32);
         }
         let loc = self.alloc(Kind::of(ty));
         match (loc, stage) {
@@ -792,16 +808,16 @@ impl<'a> Cx<'a> {
             }
             (Loc::D(r), Loc::D(s)) => {
                 if r != s {
-                    self.enc.word(0x1E60_4000 | (s.d() << 5) | r.d()); // fmov d_r, d_s
+                    self.enc.fmov_dd(r, s);
                 }
             }
             (Loc::X(r), Loc::Mem(_)) => self.enc.mov(r, Reg::X10),
-            (Loc::D(r), Loc::Mem(_)) => self.enc.word(0x1E60_4000 | r.d()), // fmov d_r, d0
+            (Loc::D(r), Loc::Mem(_)) => self.enc.fmov_dd(r, Reg::D0),
             _ => unreachable!("kind mismatch"),
         }
         match loc {
-            Loc::X(r) => self.int_win[(r.x() - 20) as usize] = d as i32,
-            Loc::D(r) => self.fp_win[(r.d() - 8) as usize] = d as i32,
+            Loc::X(r) => self.int_win[(r.x() - WIN_X_BASE) as usize] = d as i32,
+            Loc::D(r) => self.fp_win[(r.d() - WIN_D_BASE) as usize] = d as i32,
             Loc::Mem(_) => unreachable!(),
         }
         self.depth += 1;
@@ -818,7 +834,7 @@ impl<'a> Cx<'a> {
         let d = self.depth - 1;
         let ty = self.lay.types[self.pc].get(d as usize).copied().unwrap_or(ValType::I32);
         let loc = self.win_loc(d).unwrap_or(Loc::Mem(d));
-        for i in 0..8 {
+        for i in 0..WINDOW {
             if self.int_win[i] == d as i32 {
                 self.int_win[i] = -1;
             }
@@ -923,6 +939,30 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// store reg `r` (payload only) into local slot `i`
+    fn store_local(&mut self, i: u32, r: Reg, ty: ValType) {
+        self.slot_addr(i);
+        match Kind::of(ty) {
+            Kind::Float => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
+            _ => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
+        }
+    }
+
+    /// inline bounds check for a memory access: address (i32, zero-extended)
+    /// in x12, static offset and access size; OOB branches to the block trap
+    /// path. Leaves ea in x13 and mem base+ea in x10.
+    fn emit_mem_check(&mut self, offset: u64, size: u8) {
+        self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
+        self.enc.mov_imm(Reg::X13, offset);
+        self.enc.add(Reg::X13, Reg::X12, Reg::X13, false); // ea
+        self.enc.add_imm(Reg::X14, Reg::X13, size as u32, false); // end
+        self.enc.cmp(Reg::X14, Reg::X11, false);
+        self.inline_trap(crate::interp::Trap::OutOfBoundsMemory);
+        let fx = self.enc.b_cond_fix(Cond::Hi); // end > len (unsigned) -> trap
+        self.trap_fixups.push(fx);
+        self.enc.add(Reg::X10, Reg::X10, Reg::X13, false); // mem base + ea
+    }
+
     /// instance into x9, mem base into x10, mem len into x11
     fn mem_ptrs(&mut self) {
         self.enc.ldr_x(Reg::X9, Reg::X19, L::VM_CUR as u32);
@@ -958,21 +998,13 @@ impl<'a> Cx<'a> {
             Instr::LocalSet(i) => {
                 let (loc, ty) = self.pop();
                 let r = self.mat(loc, ty);
-                self.slot_addr(*i);
-                match Kind::of(ty) {
-                    Kind::Float => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    _ => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                }
+                self.store_local(*i, r, ty);
             }
             Instr::LocalTee(i) => {
                 let ty = self.local_ty(*i);
                 let (loc, _) = self.pop();
                 let r = self.mat(loc, ty);
-                self.slot_addr(*i);
-                match Kind::of(ty) {
-                    Kind::Float => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    _ => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                }
+                self.store_local(*i, r, ty);
                 let stage = match Kind::of(ty) {
                     Kind::Float => Loc::D(r),
                     _ => Loc::X(r),
@@ -1014,12 +1046,12 @@ impl<'a> Cx<'a> {
             }
             Instr::F32Const(b) => {
                 self.enc.mov_imm_w(Reg::X10, *b);
-                self.enc.word(0x1E27_0000 | (10 << 5)); // fmov s0, w10
+                self.enc.fmov_xf(Reg::D0, Reg::X10, true, false); // fmov s0, w10
                 self.push_val(Loc::D(Reg::D0), ValType::F32);
             }
             Instr::F64Const(b) => {
                 self.enc.mov_imm(Reg::X10, *b);
-                self.enc.word(0x9E67_0000 | (10 << 5)); // fmov d0, x10
+                self.enc.fmov_xf(Reg::D0, Reg::X10, true, true); // fmov d0, x10
                 self.push_val(Loc::D(Reg::D0), ValType::F64);
             }
             Instr::Drop => {
@@ -1065,7 +1097,7 @@ impl<'a> Cx<'a> {
             Instr::Store { ty, size, offset } => self.compile_store(*ty, *size, *offset),
             Instr::MemorySize => {
                 self.mem_ptrs();
-                self.enc.lsr_imm(Reg::X10, Reg::X11, 16, false); // pages = len/64KiB
+                self.enc.lsr_imm(Reg::X10, Reg::X11, WASM_PAGE_SHIFT, false); // pages = len/64KiB
                 self.push_val(Loc::X(Reg::X10), ValType::I32);
             }
             Instr::Num(op) => self.compile_num(pc, *op),
@@ -1077,15 +1109,7 @@ impl<'a> Cx<'a> {
         let (aloc, _) = self.pop();
         let a = self.to_reg(aloc, Reg::X12);
         self.enc.mov_w(Reg::X12, a); // zero-extend i32 address
-        self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
-        self.enc.mov_imm(Reg::X13, offset);
-        self.enc.add(Reg::X13, Reg::X12, Reg::X13, false); // ea
-        self.enc.add_imm(Reg::X14, Reg::X13, size as u32, false); // end
-        self.enc.cmp(Reg::X14, Reg::X11, false);
-        self.inline_trap(crate::interp::Trap::OutOfBoundsMemory);
-        let fx = self.enc.b_cond_fix(Cond::Hi); // end > len (unsigned) -> trap
-        self.trap_fixups.push(fx);
-        self.enc.add(Reg::X10, Reg::X10, Reg::X13, false); // mem base + ea
+        self.emit_mem_check(offset, size);
         match (ty, size, signed) {
             (ValType::I64, 8, _) => self.enc.ldr_x(Reg::X10, Reg::X10, 0),
             (ValType::F64, 8, _) => self.enc.ldr_d(Reg::D0, Reg::X10, 0),
@@ -1110,7 +1134,7 @@ impl<'a> Cx<'a> {
         }
         match ty {
             ValType::F32 => {
-                self.enc.word(0x1E27_0000 | (10 << 5)); // fmov s0, w10
+                self.enc.fmov_xf(Reg::D0, Reg::X10, true, false); // fmov s0, w10
                 self.push_val(Loc::D(Reg::D0), ValType::F32);
             }
             ValType::F64 => self.push_val(Loc::D(Reg::D0), ValType::F64),
@@ -1138,15 +1162,7 @@ impl<'a> Cx<'a> {
                 }
             }
         };
-        self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
-        self.enc.mov_imm(Reg::X13, offset);
-        self.enc.add(Reg::X13, Reg::X12, Reg::X13, false); // ea
-        self.enc.add_imm(Reg::X14, Reg::X13, size as u32, false); // end
-        self.enc.cmp(Reg::X14, Reg::X11, false);
-        self.inline_trap(crate::interp::Trap::OutOfBoundsMemory);
-        let fx = self.enc.b_cond_fix(Cond::Hi);
-        self.trap_fixups.push(fx);
-        self.enc.add(Reg::X10, Reg::X10, Reg::X13, false); // mem base + ea
+        self.emit_mem_check(offset, size);
         match (ty, size) {
             (ValType::F64, 8) => self.enc.str_d(v, Reg::X10, 0),
             (ValType::F32, 4) => self.enc.str_s(v, Reg::X10, 0),
@@ -1360,7 +1376,7 @@ impl<'a> Cx<'a> {
             op,
             I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU
             | I32GeS | I32GeU | I64Eqz | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU
-            | I64LeS | I64LeU | I64GeS | I64GeU | I32Clz | I64Clz
+            | I64LeS | I64LeU | I64GeS | I64GeU | I32Clz | I64Clz | I32Ctz | I64Ctz
             | I32Add | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU | I32And
             | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr | I64Add
             | I64Sub | I64Mul | I64DivS | I64DivU | I64RemS | I64RemU | I64And | I64Or
@@ -1405,6 +1421,15 @@ impl<'a> Cx<'a> {
             I32Clz | I64Clz => {
                 let (a, _) = self.pop();
                 let ra = self.to_reg(a, Reg::X10);
+                self.enc.clz(ra, ra, w);
+                push_res!(ra);
+            }
+            I32Ctz | I64Ctz => {
+                let (a, _) = self.pop();
+                let ra = self.to_reg(a, Reg::X10);
+                // ctz(x) = clz(rbit(x)); rbit is base ARMv8.0 (the CSSC ctz
+                // encoding is ARMv8.1), so this stays native
+                self.enc.rbit(ra, ra, w);
                 self.enc.clz(ra, ra, w);
                 push_res!(ra);
             }

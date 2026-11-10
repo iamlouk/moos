@@ -14,8 +14,8 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use crate::binary::{Module, ValType};
-use crate::bytecode::{Func, Instr};
+use crate::binary::Module;
+use crate::bytecode::Func;
 use crate::interp::{Instance, Store, Trap, Val, Vm};
 use crate::Error;
 
@@ -397,7 +397,7 @@ pub fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
 
 /// Compile all defined functions of a module with the JIT (called from
 /// Store::instantiate when the JIT backend is selected).
-pub fn compile_module(store: &Store, inst: &mut Instance) -> Result<(), Error> {
+pub fn compile_module(_store: &Store, inst: &mut Instance) -> Result<(), Error> {
     let mut be = backend()?;
     let module = inst.module.clone();
     let n_imp = module.import_counts().0 as usize;
@@ -408,9 +408,5 @@ pub fn compile_module(store: &Store, inst: &mut Instance) -> Result<(), Error> {
             *jit = Some(Rc::from(compiled));
         }
     }
-    let _ = store;
     Ok(())
 }
-
-/// Re-export for cli.rs.
-pub fn _unused(_: &Module, _: &Func, _: &[Instr], _: &[ValType]) {}
