@@ -11,7 +11,9 @@ pub mod binary;
 pub mod bytecode;
 pub mod ffi;
 pub mod interp;
-#[cfg(feature = "kernel")]
+// also compiled under `test` so host unit tests can exercise KernelWasi with
+// mock ops (the allocator/panic handler inside stay kernel-build-only)
+#[cfg(any(feature = "kernel", test))]
 pub mod kernel;
 pub mod jit;
 pub mod math;
