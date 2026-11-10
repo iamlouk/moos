@@ -181,6 +181,24 @@ pub struct MoosWASMInstance(pub Rc<Instance>);
 #[cfg(all(feature = "kernel", not(test)))]
 pub static OPS_PTR: AtomicPtr<MoosWASMOps> = AtomicPtr::new(ptr::null_mut());
 
+/// The ops table of the live ctx (for the nostd JIT code-mem path).
+#[cfg(feature = "kernel")]
+pub(crate) fn current_ops() -> Option<&'static MoosWASMOps> {
+    #[cfg(not(test))]
+    {
+        let p = OPS_PTR.load(Ordering::Relaxed);
+        if p.is_null() {
+            None
+        } else {
+            Some(unsafe { &*p })
+        }
+    }
+    #[cfg(test)]
+    {
+        None
+    }
+}
+
 fn set_last_error(ctx: &MoosWASMCtx, err: *mut c_char, cap: usize, msg: &str) {
     let bytes = msg.as_bytes();
     let n = bytes.len().min(cap.saturating_sub(1));

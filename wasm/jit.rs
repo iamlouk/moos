@@ -303,7 +303,14 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
         }
         Ok(p)
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(all(not(feature = "std"), feature = "kernel"))]
+    {
+        match crate::kernel::current_ops() {
+            Some(ops) => Ok((ops.code_alloc)(size)),
+            None => Err(Error::Host("alloc_code: no ctx ops".into())),
+        }
+    }
+    #[cfg(not(any(feature = "std", feature = "kernel")))]
     {
         let _ = size;
         Err(Error::Host("alloc_code needs the std host or a kernel embedder".into()))
@@ -326,7 +333,14 @@ pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
         }
         Ok(())
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(all(not(feature = "std"), feature = "kernel"))]
+    {
+        if let Some(ops) = crate::kernel::current_ops() {
+            (ops.code_protect)(base, size);
+        }
+        Ok(())
+    }
+    #[cfg(not(any(feature = "std", feature = "kernel")))]
     {
         let _ = (base, size);
         Ok(())
