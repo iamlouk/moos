@@ -1,8 +1,5 @@
-//! Binary decoder: wasm module bytes → [`Module`] (checked in validate.rs,
-//! compiled to bytecode in bytecode.rs).
-//!
-//! No raw hex opcode literals: every opcode/section/kind is a named enum
-//! variant (same rule as the C engine's WOP_* names).
+//! Binary decoder: wasm bytes → [`Module`]. No raw hex opcode literals — every
+//! opcode/section/kind is a named enum variant.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -10,9 +7,6 @@ use core::fmt;
 
 use crate::Error;
 
-// ============================================================================
-// Module structures
-// ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValType {
@@ -269,9 +263,6 @@ impl Module {
     }
 }
 
-// ============================================================================
-// Instructions (raw, with decoded immediates)
-// ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockType {
@@ -491,9 +482,6 @@ pub enum Op {
     I64TruncSatF64U,
 }
 
-// ============================================================================
-// Cursor + LEB128
-// ============================================================================
 
 pub struct Cursor<'a> {
     pub bytes: &'a [u8],
@@ -623,9 +611,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-// ============================================================================
-// Decoder
-// ============================================================================
 
 const SEC_CUSTOM: u8 = 0;
 const SEC_TYPE: u8 = 1;
@@ -1046,9 +1031,6 @@ fn decode_code(entry: &[u8]) -> Result<Code, Error> {
     Ok(Code { locals, body })
 }
 
-// ============================================================================
-// Opcode decoding
-// ============================================================================
 
 fn memarg(c: &mut Cursor) -> Result<MemArg, Error> {
     let align = c.u32()?;

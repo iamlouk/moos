@@ -1,10 +1,6 @@
-//! Compilation of validated function bodies to a flat `Vec<Instr>` — one big
-//! enum with grouped payloads for instruction families. Execution (interp.rs)
-//! and the JIT (jit.rs) both lower from this bytecode.
-//!
-//! Branch labels are resolved to program counters at compile time; the
-//! block/loop/if/else/end structure itself needs no runtime state because the
-//! validator already fixed the operand-stack shape at every branch target.
+//! Validated bodies → flat `Vec<Instr>` (one big enum, grouped payloads); interp
+//! and JIT both lower from this. Branch labels resolve to pcs at compile time
+//! (validation already fixed the stack shape at every target).
 
 use alloc::vec::Vec;
 
@@ -14,9 +10,8 @@ use crate::Error;
 /// One compiled instruction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Instr {
-    // control — branches carry label DEPTHS and are resolved against the
-    // runtime control stack (which records each label's operand height);
-    // `end`/`else_pc` jump targets are resolved pcs
+    // branches carry label DEPTHS (resolved against the runtime ctrl stack's
+    // recorded heights); `end`/`else_pc` are resolved pcs
     Unreachable,
     Block { arity: u32, end: u32, params: u32 },
     Loop { arity: u32, res: u32 },
@@ -70,9 +65,8 @@ pub enum Instr {
     Num(NumOp),
 }
 
-/// Numeric instructions. The single list below generates the enum, the
-/// [`NumOp::ALL`] index table, and the decoded-`Op` mapping (variant names are
-/// identical to the [`Op`] variants, so one list serves all three).
+/// Numeric instrs; one list below generates the enum, [`NumOp::ALL`], and the
+/// decoded-`Op` mapping (variant names identical to [`Op`]).
 macro_rules! num_ops {
     ($($op:ident),* $(,)?) => {
         /// A numeric instruction (name-identical to the decoded [`Op`] variants).
@@ -240,9 +234,6 @@ num_ops! {
     I64TruncSatF64U,
 }
 
-// ============================================================================
-// Compilation
-// ============================================================================
 
 /// A compiled function: parameter/result types, expanded locals, flat code.
 #[derive(Clone, Debug)]
@@ -468,13 +459,10 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
 }
 
 
-// ============================================================================
 // Static stack layout analysis (shared by the JIT backends)
-// ============================================================================
 
-/// Operand-slot kind for JIT register-window allocation (which reg file a
-/// slot's value lives in). The validator guarantees the type — hence the
-/// kind — of every operand slot at every pc.
+/// Operand-slot kind for JIT reg-window allocation; the validator guarantees
+/// each slot's type (hence kind) at every pc.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Int,
@@ -492,15 +480,29 @@ impl Kind {
     }
 }
 
-/// Per-pc operand-stack layout: `depth[pc]` = operand depth at entry to the
-/// instruction at `pc` (locals live below, at `frame.base + i`), `types[pc]`
-/// = type of each operand slot (drives the spill tag + reg file), `starts[pc]`
-/// = pc begins a fused block, `reachable[pc]` = pc is not dead after a br.
+/// Per-pc operand layout: `depth[pc]`=entry depth (locals below at
+/// frame.base+i), `types[pc]`=slot type (drives spill tag+reg file),
+/// `starts[pc]`=begins a fused block, `reachable[pc]`=not dead after a br.
 pub struct FuncLayout {
     pub depth: Vec<u32>,
     pub types: Vec<Vec<ValType>>,
     pub starts: Vec<bool>,
     pub reachable: Vec<bool>,
+    /// compile-time branch target for Br/BrIf at pc (None = not a branch or
+    /// func-level label = return); lets the JIT emit direct native branches.
+    pub br: Vec<Option<BrInfo>>,
+}
+
+/// Resolved branch target: native jump goes to `target` pc, after moving the
+/// top `arity` operands to `height` and truncating the ctrl stack to
+/// `truncate_to` (mirrors the runtime `branch`).
+#[derive(Clone, Copy)]
+pub struct BrInfo {
+    pub target: u32,
+    pub height: u32,
+    pub arity: u32,
+    pub truncate_to: u32,
+    pub is_loop: bool,
 }
 
 /// Is this instruction a block boundary (fused blocks end at/after it)?
@@ -629,10 +631,8 @@ struct CtrlFrame {
     params: u32,
 }
 
-/// Branch to label `c` from operand stack `ts`: (target pc, depth, types) —
-/// truncate to the label height, keep the top `arity` values (exactly the
-/// runtime `branch` semantics). None when the target pc is out of range
-/// (the function-level label, which returns).
+/// Branch to label `c`: (target pc, depth, types) — truncate to label height,
+/// keep top `arity` (= runtime branch). None = func-level label (returns).
 fn branch_layout(c: &CtrlFrame, ts: &[ValType], n: u32) -> Option<(u32, u32, Vec<ValType>)> {
     let tp = if c.is_loop { c.start_pc } else { c.end_pc };
     if tp >= n {
@@ -647,9 +647,8 @@ fn branch_layout(c: &CtrlFrame, ts: &[ValType], n: u32) -> Option<(u32, u32, Vec
     Some((tp, c.height + c.arity, tts))
 }
 
-/// Static per-pc operand layout of a compiled function (mirrors the
-/// interpreter's control-stack semantics; block params are MVP-style empty,
-/// exactly like the runtime).
+/// Static per-pc operand layout of a compiled function (mirrors the interp's
+/// ctrl-stack semantics; block params MVP-empty like the runtime).
 pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     let n = f.code.len();
     // block starts: 0, after every control instr, and every jump target;
@@ -713,6 +712,7 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     // branch-target overrides: pc -> (depth, types) per the runtime branch
     // semantics (truncate to label height, keep top `arity` values)
     let mut overrides: Vec<Option<(u32, Vec<ValType>)>> = (0..n).map(|_| None).collect();
+    let mut br: Vec<Option<BrInfo>> = (0..n).map(|_| None).collect();
     let mut unreach = false;
     for pc in 0..n {
         if targets[pc] {
@@ -864,6 +864,14 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
                 let c = &ctrl[ctrl.len() - 1 - *depth as usize];
                 if let Some((tp, dd, tts)) = branch_layout(c, &ts, n as u32) {
                     overrides[tp as usize] = Some((dd, tts));
+                    let ci = ctrl.len() - 1 - *depth as usize;
+                    br[pc] = Some(BrInfo {
+                        target: tp,
+                        height: c.height,
+                        arity: c.arity,
+                        truncate_to: (ci + if c.is_loop { 1 } else { 0 }) as u32,
+                        is_loop: c.is_loop,
+                    });
                 }
                 if matches!(instr, Instr::Br { .. }) {
                     unreach = true;
@@ -881,5 +889,5 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             _ => {}
         }
     }
-    FuncLayout { depth, types, starts, reachable }
+    FuncLayout { depth, types, starts, reachable, br }
 }

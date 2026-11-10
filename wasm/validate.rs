@@ -1,6 +1,5 @@
-//! Full spec validation: control-flow stack + unreachable polymorphism.
-//! Also the JIT safety net — nothing executes that has not passed through
-//! here. Accepts float types (FP is supported from day one).
+//! Full spec validation (ctrl stack + unreachable polymorphism) — the JIT safety
+//! net. Accepts floats (FP supported from day one).
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -243,9 +242,6 @@ fn declared_refs(m: &Module) -> BTreeSet<u32> {
     declared
 }
 
-// ============================================================================
-// Constant expression evaluation (type check + ref.func declaredness)
-// ============================================================================
 
 struct ConstEval<'a> {
     m: &'a Module,
@@ -342,9 +338,6 @@ fn bin(stack: &mut Vec<ValType>, t: ValType) -> Result<(), Error> {
     }
 }
 
-// ============================================================================
-// Function body validation
-// ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VType {

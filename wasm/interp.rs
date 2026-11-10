@@ -1,15 +1,8 @@
-//! The bytecode VM: a match-dispatch loop over an explicit value stack and
-//! frame pools (never C-stack recursion — nothing >2 KiB on a kernel stack).
-//! A trap kills the guest instance with a reason, never the host.
-//!
-//! Locals and operands share one value stack per frame: a frame's `base` is
-//! the stack index of its first parameter, locals follow the parameters, and
-//! branch targets (resolved at compile time in bytecode.rs) need no runtime
-//! control stack because validation already fixed the stack shape.
-//!
-//! An [`Instance`] is shared via `Rc` (cross-instance `register` links hold
-//! one), so its mutable runtime state (globals/tables/memory/segments) lives
-//! behind `core::cell::RefCell`; borrows are never held across a call.
+//! Bytecode VM: match-dispatch over an explicit value stack + frame pools
+//! (never C-stack recursion — nothing >2 KiB on a kernel stack; a trap kills
+//! the guest, never the host). Frame `base` = first param's stack index; branch
+//! targets need no runtime ctrl stack. Instance is `Rc`-shared, mutable state
+//! behind `RefCell` (never borrowed across a call).
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -34,9 +27,6 @@ const MAX_CALL_DEPTH: usize = 1024;
 pub const PAGE_SIZE: usize = 65536;
 pub const MAX_PAGES: u64 = 65536;
 
-// ============================================================================
-// Traps
-// ============================================================================
 
 /// Runtime trap reasons (spec trap conditions + resource limits). The
 /// `Display` strings are the exact wast assertion texts.
@@ -74,14 +64,10 @@ impl Display for Trap {
     }
 }
 
-// ============================================================================
-// Values
-// ============================================================================
 
-/// One runtime value. Floats are raw bit patterns so that bit-ops
-/// (abs/neg/copysign/reinterpret) never canonicalize.
-/// repr(C): fixed 16-byte slot — tag u32 at +0, payload at +8 — so JIT code
-/// can address slots via the `layout` constants (pinned by a unit test).
+/// One runtime value. Floats are raw bits so bit-ops never canonicalize.
+/// repr(C) 16-byte slot (tag@0, payload@8) so JIT can address via `layout`
+/// consts (pinned by a unit test).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
@@ -127,9 +113,8 @@ impl Val {
     }
 }
 
-/// The VM operand stack as a fixed-layout (repr(C)) buffer so JIT-generated
-/// code can address slots directly through the `layout` constants below —
-/// a Rust `Vec` has no stable layout to encode against.
+/// Operand stack as a repr(C) buffer so JIT code can address slots via the
+/// `layout` consts (a Vec has no stable layout to encode against).
 #[repr(C)]
 pub struct Stack {
     pub ptr: *mut Val,
@@ -188,11 +173,8 @@ impl Stack {
         self.len = self.len.min(n);
     }
 
-    /// Move the top `arity` values down to slot `height` and set the length —
-    /// the branch/return stack fixup, in place (no allocation). Equivalent to
-    /// `truncate(min(len, height))` + re-push of the top `arity` values, which
-    /// is what the branch semantics need even when fewer than `arity` values
-    /// are present (polymorphic stack after unreachable code).
+    /// Move top `arity` values down to `height`, set len — the in-place
+    /// branch/return fixup; grows in the rare polymorphic case (height+arity>len).
     pub fn move_top(&mut self, height: usize, arity: usize) {
         debug_assert!(height <= self.len && arity <= self.len);
         if height + arity > self.cap {
@@ -274,9 +256,8 @@ impl Drop for Stack {
     }
 }
 
-/// Byte offsets JIT-generated code relies on. `Val`'s internal layout is not
-/// nameable via offset_of! (enum), so VAL_PAYLOAD_OFF and the tag values are
-/// pinned by the layout test at the bottom of this file.
+/// Byte offsets JIT code relies on; Val's internals aren't nameable via
+/// offset_of! (enum), so payload-off + tag values are pinned by the layout test.
 pub(crate) mod layout {
     pub const VAL_SIZE: usize = core::mem::size_of::<super::Val>();
     pub const VAL_TAG_OFF: usize = 0;
@@ -296,9 +277,7 @@ pub(crate) mod layout {
     pub const GLOBAL_SIZE: usize = core::mem::size_of::<super::Global>();
 }
 
-// ============================================================================
 // Float semantics (spec NaN propagation + toward-zero truncation)
-// ============================================================================
 
 const F32_QUIET: u32 = 0x0040_0000;
 const F32_PAYLOAD: u32 = 0x003F_FFFF;
@@ -307,9 +286,8 @@ const F64_QUIET: u64 = 0x0008_0000_0000_0000;
 const F64_PAYLOAD: u64 = 0x0007_FFFF_FFFF_FFFF;
 const F64_CANONICAL: u64 = 0x7FF8_0000_0000_0000;
 
-/// Spec NaN propagation for an arithmetic float result: if any input is an
-/// arithmetic NaN (payload bits set) the result is that NaN quieted, else a
-/// canonical NaN. Bit-ops (abs/neg/copysign) bypass this entirely.
+/// Arithmetic float result NaN rule: arithmetic-NaN input -> its payload
+/// quieted, else canonical NaN. Bit-ops (abs/neg/copysign) bypass this.
 fn nan_f32(inputs: &[u32], out: f32) -> u32 {
     if out.is_nan() {
         for &b in inputs {
@@ -378,9 +356,8 @@ fn f64_max(a: f64, b: f64) -> f64 {
     a.max(b)
 }
 
-/// i32.trunc_* : NaN traps "invalid conversion to integer", a truncated value
-/// outside the target range traps "integer overflow" (truncation is toward
-/// zero, so e.g. -0.9 truncates to 0 and is in range for unsigned).
+/// trunc: NaN -> "invalid conversion to integer"; out-of-range -> "integer
+/// overflow" (toward zero, so -0.9 -> 0 is in range for unsigned).
 fn trunc_to_i32(t: f64, signed: bool) -> Result<i32, Trap> {
     if signed {
         if t >= -2147483648.0 && t < 2147483648.0 {
@@ -470,9 +447,6 @@ fn trunc_sat_i64(t: f64, signed: bool) -> i64 {
     }
 }
 
-// ============================================================================
-// Runtime objects
-// ============================================================================
 
 pub struct Memory {
     pub data: Vec<u8>,
@@ -521,9 +495,8 @@ impl Table {
     }
 }
 
-/// A host-provided function. `Link` is a cross-instance function resolved
-/// through the serve `register` map (the Rc keeps the source alive, so a
-/// dropped source instance cannot dangle).
+/// Host func. `Link` = cross-instance func via the serve `register` map (the
+/// Rc keeps the source alive, so a dropped source can't dangle).
 #[derive(Clone)]
 pub enum HostFunc {
     /// unresolved import: accepts anything, returns nothing observable
@@ -568,9 +541,8 @@ pub struct Instance {
     pub elems: RefCell<Vec<Vec<Val>>>,
     /// data segments; dropped segments are empty
     pub datas: RefCell<Vec<Vec<u8>>>,
-    // --- raw caches for JIT-generated code (kept in sync at the few mutation
-    // points: instantiation and memory.grow) ---
-    /// buffer of `globals` (globals are never resized after instantiation)
+    // raw caches for JIT code, synced at instantiation and memory.grow
+    /// buffer of `globals` (never resized after instantiation)
     pub globals_ptr: *mut Global,
     /// buffer + byte length of mems[0] (updated on grow); Cell so the cache
     /// can be refreshed through a shared &Instance
@@ -578,9 +550,7 @@ pub struct Instance {
     pub mem0_len: core::cell::Cell<usize>,
 }
 
-// ============================================================================
 // Store: resident instances + the module-name registry (wast `register`)
-// ============================================================================
 
 pub struct Store {
     instances: Vec<(String, Rc<Instance>)>,
@@ -663,8 +633,7 @@ impl Store {
                     globals.push(Global { val: v, mutable: gt.mutable });
                 }
                 ImportDesc::Mem(mt) => {
-                    // host backing memory with the declared limits; the
-                    // spectest memory has a 1-page host backing even when
+                    // spectest memory gets a 1-page host backing even when
                     // the import declares min 0 (spec-interpreter default)
                     let min = if imp.module.as_ref() == "spectest" {
                         mt.limits.min.max(1)
@@ -731,9 +700,8 @@ impl Store {
         Ok(inst)
     }
 
-    /// A func import resolves to a registered instance's same-typed export,
-    /// a spectest print (no-op), or a nop for anything else (mirrors the C
-    /// tool: unresolved func imports never fail linking).
+    /// Func import -> registered instance's same-typed export, spectest print
+    /// (no-op), or nop (unresolved func imports never fail linking).
     fn resolve_func_import(
         &self,
         module: &str,
@@ -969,9 +937,6 @@ fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
     Ok(stack.pop().unwrap())
 }
 
-// ============================================================================
-// The VM
-// ============================================================================
 
 /// One runtime control-frame entry (one per open block/loop/if): records the
 /// operand height at entry so a branch can truncate the stack correctly.
@@ -1063,9 +1028,8 @@ impl Vm {
     }
 
     pub(crate) fn exec_pub(&mut self, _inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
-        // the only caller (jh_exec_slow) passes the current frame's instance;
-        // exec_instr reads it from the frame, so the interp hot loop needs no
-        // Rc clone per instruction
+        // exec_instr reads the instance from the frame, so the hot loop needs
+        // no Rc clone per instruction
         self.exec_instr(instr)
     }
 }
@@ -1205,9 +1169,8 @@ impl Vm {
         Ok(self.stack.take())
     }
 
-    /// The current frame's instance. Only arms that touch instance state
-    /// (memory/table/global/call) call this — the hot numeric/local/branch
-    /// arms never clone an Rc.
+    /// Current frame's instance; only instance-touching arms (memory/table/
+    /// global/call) call this — hot numeric/local/branch arms never clone an Rc.
     fn cur_inst(&self) -> Rc<Instance> {
         self.frames.last().expect("frame").inst.clone()
     }
@@ -1625,7 +1588,6 @@ impl Vm {
         Ok(())
     }
 
-    // ----- stack helpers ---------------------------------------------------
 
     #[inline]
     fn pop_i32(&mut self) -> i32 {
@@ -1763,7 +1725,6 @@ impl Vm {
         self.push_i32(f(a, b) as i32);
     }
 
-    // ----- numeric ops ------------------------------------------------------
 
     fn exec_num(&mut self, op: NumOp) -> Result<(), Error> {
         use NumOp::*;

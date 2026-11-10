@@ -1,18 +1,11 @@
-//! `moos-wasm` command-line interface: the host-side tool driving the
-//! engine (decode/validate one-shots + the resident `serve` line protocol
-//! used by runwast.py). Errors go to stderr with a non-zero exit code.
-//!
-//! Serve protocol (one request line in, one response line out):
-//!   load ID FILE            -> ok | err MSG        (decode+validate+instantiate)
-//!   validate FILE           -> ok | bad MSG
-//!   register NAME_HEX ID    -> ok | err MSG        (wast `register`)
-//!   invoke ID FIELD_HEX ARGS -> ok t:v ... | trap NAME | err MSG
-//!   get ID FIELD_HEX        -> ok t:v | err MSG    (exported global)
-//!   set ID FIELD_HEX [t:v]  -> ok | err MSG
-//!   free ID                 -> ok | err MSG
-//! Field/module names are hex-encoded ("--" = empty name); ARGS is
-//! "t:v,t:v,..." or "-"; values are i32/i64 unsigned decimal, f32/f64 raw
-//! bit patterns, funcref/externref as null or a number.
+//! `moos-wasm` CLI: decode/validate one-shots + the resident `serve` line
+//! protocol for runwast.py (1 line in, 1 line out):
+//!   load ID FILE -> ok|err MSG     validate FILE -> ok|bad MSG
+//!   register NAME_HEX ID -> ok|err MSG
+//!   invoke ID FIELD_HEX ARGS -> ok t:v... | trap NAME | err MSG
+//!   get/set ID FIELD_HEX [t:v] -> ok|err MSG     free ID -> ok|err MSG
+//! Names hex-encoded ("--"=empty); ARGS "t:v,..." or "-"; i32/i64 unsigned
+//! decimal, f32/f64 raw bits, refs null|number.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -99,18 +92,14 @@ fn read_file(path: &std::path::Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(|e| Error::Host(format!("{}: {}", path.display(), e)))
 }
 
-// ============================================================================
-// serve — resident line protocol
-// ============================================================================
 
 /// WASI preview1 standard fds.
 const STDIN_FD: u32 = 0;
 const STDOUT_FD: u32 = 1;
 const STDERR_FD: u32 = 2;
 
-/// std WASI preview1 backend for the host tool: fd 1/2 to stdout/stderr,
-/// fd 0 from stdin, clock from the system, random from /dev/urandom,
-/// empty args/environ (quiet, like the C tool's serve mode).
+/// Host WASI backend: fd1/2 out, fd0 in, system clock, /dev/urandom, empty
+/// args/environ.
 struct StdWasi;
 
 impl moos_wasm::wasi::WasiBackend for StdWasi {
@@ -217,6 +206,17 @@ fn serve(backend: Backend) -> Result<(), Error> {
     Ok(())
 }
 
+/// Serve error line: single "err " prefix (the Error category prefix is
+/// redundant; runwast.py never matches on "err" lines).
+fn serve_err(e: &Error) -> String {
+    match e {
+        Error::Host(msg) | Error::Decode(msg) | Error::Validate(msg) => {
+            format!("err {}", msg)
+        }
+        other => format!("err {}", other),
+    }
+}
+
 /// One request line -> one response line.
 fn handle_line(store: &mut Store, line: &str) -> String {
     let toks: Vec<&str> = line.split_whitespace().collect();
@@ -229,7 +229,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                 .and_then(|b| store.load_module(toks[1], &b))
             {
                 Ok(()) => "ok".to_string(),
-                Err(e) => format!("err {}", e),
+                Err(e) => serve_err(&e),
             }
         }
         "validate" if toks.len() >= 2 => {
@@ -249,7 +249,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                     })?, toks[2])
             }) {
                 Ok(()) => "ok".to_string(),
-                Err(e) => format!("err {}", e),
+                Err(e) => serve_err(&e),
             }
         }
         "invoke" if toks.len() >= 4 => {
@@ -259,7 +259,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
             };
             let args = match parse_val_list(toks[3]) {
                 Ok(a) => a,
-                Err(e) => return format!("err {}", e),
+                Err(e) => return serve_err(&e),
             };
             match store.invoke_export(&inst, &name, &args) {
                 Ok(vals) => {
@@ -272,7 +272,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                 }
                 Err(Error::Trap(t)) => format!("trap {}", t),
                 Err(Error::Exit(code)) => format!("exit {}", code),
-                Err(e) => format!("err {}", e),
+                Err(e) => serve_err(&e),
             }
         }
         "get" if toks.len() >= 3 => {
@@ -282,7 +282,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
             };
             match store.get_global_export(&inst, &name) {
                 Ok(v) => format!("ok {}", fmt_val(v)),
-                Err(e) => format!("err {}", e),
+                Err(e) => serve_err(&e),
             }
         }
         "set" if toks.len() >= 3 => {
@@ -294,12 +294,12 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                 None => return "err bad value".to_string(),
                 Some(tv) => match parse_val(tv) {
                     Ok(v) => v,
-                    Err(e) => return format!("err {}", e),
+                    Err(e) => return serve_err(&e),
                 },
             };
             match store.set_global_export(&inst, &name, v) {
                 Ok(()) => "ok".to_string(),
-                Err(e) => format!("err {}", e),
+                Err(e) => serve_err(&e),
             }
         }
         "free" if toks.len() >= 2 => {
@@ -323,7 +323,7 @@ fn resolve_export(
     let Some(inst) = store.get_instance(id_tok).cloned() else {
         return Err(format!("err no instance '{}'", id_tok));
     };
-    let field = decode_field(field_tok).map_err(|e| format!("err {}", e))?;
+    let field = decode_field(field_tok).map_err(|e| serve_err(&e))?;
     let name = String::from_utf8_lossy(&field).into_owned();
     Ok((inst, name))
 }

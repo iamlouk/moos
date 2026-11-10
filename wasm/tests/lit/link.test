@@ -1,0 +1,2 @@
+# RUN: python3 %S/../runwast.py --tool %moos-wasm %S/link.wast | %FileCheck %s
+# CHECK: SUMMARY: pass {{[1-9][0-9]*}}, fail 0, skip {{[0-9]+}}

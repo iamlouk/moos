@@ -1,15 +1,8 @@
-//! The JIT: fused basic-block machine code driven by a pool-based runner
-//! loop. The arch backend compiles each wasm basic block to one machine-code
-//! block with C ABI `extern "C" fn(vm: *mut Vm)`; the runner calls the block
-//! for the current frame's pc and loops — wasm calls only push frames (never
-//! native recursion, so nothing >2 KiB ever lands on a kernel stack). The
-//! block leaves the next pc in `frame.pc`. Hot ops (int/FP ALU, locals,
-//! globals, memory) are native with a register window over the operand
-//! stack; cold paths (traps, calls, table/bulk ops, not-yet-native ops)
-//! go through the `extern "C"` helpers in this module.
-//!
-//! The arch backend (arch/arm64.rs, arch/rv64.rs) is selected at build time
-//! behind the [`JITBackend`] trait; the interpreter stays as fallback.
+//! Fused-basic-block machine code driven by a pool-based runner: each block is
+//! `extern "C" fn(vm)` and leaves the next pc in `frame.pc`; wasm calls only
+//! push frames (no native recursion). Hot ops native in a register window; cold
+//! paths (traps, calls, table/bulk, not-yet-native) via the jh_* helpers here.
+//! Backend picked at build time behind [`JITBackend`]; interp stays as fallback.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -19,9 +12,6 @@ use crate::bytecode::Func;
 use crate::interp::{Instance, Store, Trap, Val, Vm};
 use crate::Error;
 
-// ============================================================================
-// Backend trait + registry
-// ============================================================================
 
 /// One compiled function: machine code with one entry block per pc.
 pub trait CompiledFunc {
@@ -47,9 +37,6 @@ pub fn backend() -> Result<Box<dyn JITBackend>, Error> {
     }
 }
 
-// ============================================================================
-// Runner
-// ============================================================================
 
 /// Run `inst.funcs[func]` under the JIT: same frame protocol as the
 /// interpreter, but each instruction executes as a machine-code block.
@@ -88,12 +75,8 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
     Ok(vm.stack_mut().take())
 }
 
-// ============================================================================
-// extern "C" helpers called from generated code (cold paths only: control
-// flow that mutates the runtime ctrl stack, calls, traps, and ops not yet
-// lowered natively — the block flushes its register window to the stack
-// before calling these)
-// ============================================================================
+// jh_* helpers: cold paths only (calls, traps, table/bulk, not-yet-native ops);
+// the block flushes its window to the stack before calling these
 
 /// Push a block label and fall through to pc+1. # Safety: JIT code.
 #[no_mangle]
@@ -168,6 +151,17 @@ pub extern "C" fn jh_jmp(vm: *mut Vm, target: u32) {
 #[no_mangle]
 pub extern "C" fn jh_branch(vm: *mut Vm, depth: u32) {
     unsafe { &mut *vm }.branch_pub(depth);
+}
+
+/// Native-branch stack fixup: move the top `arity` operands to absolute stack
+/// `height` and truncate the ctrl stack to `truncate_to` (compile-time values
+/// from `analyze`), but do NOT set frame.pc — the JIT branches natively to the
+/// target block. # Safety: JIT-generated code.
+#[no_mangle]
+pub extern "C" fn jh_br_stack(vm: *mut Vm, height: u64, arity: u32, truncate_to: u32) {
+    let vm = unsafe { &mut *vm };
+    vm.stack_mut().move_top(height as usize, arity as usize);
+    vm.frames_mut().last_mut().unwrap().ctrl.truncate(truncate_to as usize);
 }
 
 /// br_table: depths side-table (owned by the compiled func), default depth.
@@ -270,8 +264,7 @@ pub extern "C" fn jh_unreachable(vm: *mut Vm) {
     unsafe { &mut *vm }.set_trap(Trap::Unreachable);
 }
 
-/// Run one instruction through the interpreter's match (used by JIT blocks
-/// for ops not lowered natively). Returns trap ordinal+1 on trap.
+/// Interp fallback for one JIT instr; returns trap ordinal+1 on trap.
 /// # Safety: JIT-generated code.
 #[no_mangle]
 pub extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
@@ -289,7 +282,6 @@ pub extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
     }
 }
 
-// ----- trap ordinals ---------------------------------------------------------
 
 const TRAP_ORDINALS: &[Trap] = &[
     Trap::Unreachable,
@@ -312,9 +304,7 @@ fn trap_from_ordinal(o: u8) -> Trap {
     TRAP_ORDINALS[o as usize]
 }
 
-// ============================================================================
 // Code buffer (host: mmap with MAP_JIT; kernel integration provides its own)
-// ============================================================================
 
 /// Allocate `size` bytes of executable memory and return the base.
 /// Writes happen while RW; [`seal_exec`] flips to RX.
@@ -391,9 +381,6 @@ pub fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
     }
 }
 
-// ============================================================================
-// Store integration
-// ============================================================================
 
 /// Compile all defined functions of a module with the JIT (called from
 /// Store::instantiate when the JIT backend is selected).

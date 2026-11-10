@@ -1,10 +1,6 @@
-//! moos-wasm — the moos(k) WebAssembly engine.
-//!
-//! A `no_std` + `alloc` library structured like `dhallx/`: flat crate root,
-//! big enums + `match`, the embedder provides the global allocator. The std
-//! host CLI tool (`tool.rs`, binary `moos-wasm`) uses the same library for
-//! testing in host userspace. The kernel-facing C API lives in [`ffi`] and
-//! its header is generated with cbindgen.
+//! moos-wasm — the moos(k) WebAssembly engine: `no_std`+`alloc` lib (flat crate
+//! root, big enums+match, embedder provides the allocator); std host CLI
+//! `moos-wasm`; kernel C API in `ffi` (cbindgen header).
 
 #![allow(dead_code)]
 #![cfg_attr(not(feature = "std"), no_std)]

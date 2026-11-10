@@ -1,11 +1,6 @@
-//! WASI `wasi_snapshot_preview1` host layer.
-//!
-//! The preview1 functions are an OPS TABLE keyed by import name (no
-//! if/else dispatch on names); each op executes against a [`WasiBackend`]
-//! the embedder provides (host tool: std IO; kernel: moosk syscalls), so
-//! preview2 can be added alongside later without touching this table's
-//! shape. Guest memory is accessed with bounds checks — a bad pointer is
-//! `EFAULT`, not a trap.
+//! WASI `wasi_snapshot_preview1` host layer: an ops table keyed by import name
+//! over a [`WasiBackend`] the embedder provides (preview2 can slot in later).
+//! Guest memory is bounds-checked — a bad pointer is `EFAULT`, not a trap.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -86,7 +81,7 @@ pub trait WasiBackend {
 /// Shared backend handle (the store owns one; each WASI import clones the Rc).
 pub type SharedBackend = Rc<RefCell<dyn WasiBackend>>;
 
-// ----- guest memory helpers (bad pointer -> EFAULT, never a trap) --------
+// guest memory helpers: bad pointer -> EFAULT, never a trap
 
 fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>> {
     let mems = inst.mems.borrow();
@@ -203,9 +198,8 @@ fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> b
     true
 }
 
-/// Execute one preview1 host call. Args are popped from `stack` (in
-/// signature order) and results pushed back; `proc_exit` unwinds with
-/// [`Error::Exit`].
+/// One preview1 host call: pop args (signature order), push results;
+/// `proc_exit` unwinds with [`Error::Exit`].
 pub fn call(
     op: WasiOp,
     inst: &Instance,
@@ -503,9 +497,7 @@ mod tests {
         let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
         let (res, _) = run(WasiOp::FdClose, &inst, &[i32v(99)], &mut be);
         assert_eq!(res, vec![i32v(0)]);
-        // seek is ENOSYS and must not touch the new-offset pointer
-        // (fd_seek's offset param is i64 — a regression here panics in
-        // pop_i32, caught by the wasi.test lit fixture)
+        // fd_seek offset is i64 — pop_i32 here panics (caught by wasi.test)
         let (res, _) = run(
             WasiOp::FdSeek,
             &inst,
