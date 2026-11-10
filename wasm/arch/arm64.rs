@@ -30,7 +30,7 @@ use crate::Error;
 pub enum Reg {
     X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17,
     X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30, SP, ZR,
-    D0, D8, D9, D10, D11, D12, D13, D14, D15,
+    D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15,
 }
 
 impl Reg {
@@ -43,8 +43,10 @@ impl Reg {
             Reg::X21 => 21, Reg::X22 => 22, Reg::X23 => 23, Reg::X24 => 24, Reg::X25 => 25,
             Reg::X26 => 26, Reg::X27 => 27, Reg::X28 => 28, Reg::X29 => 29, Reg::X30 => 30, Reg::SP => 31,
             Reg::ZR => 31,
-            Reg::D0 => 0, Reg::D8 => 8, Reg::D9 => 9, Reg::D10 => 10, Reg::D11 => 11,
-            Reg::D12 => 12, Reg::D13 => 13, Reg::D14 => 14, Reg::D15 => 15,
+            Reg::D0 => 0, Reg::D1 => 1, Reg::D2 => 2, Reg::D3 => 3, Reg::D4 => 4,
+            Reg::D5 => 5, Reg::D6 => 6, Reg::D7 => 7, Reg::D8 => 8, Reg::D9 => 9,
+            Reg::D10 => 10, Reg::D11 => 11, Reg::D12 => 12, Reg::D13 => 13,
+            Reg::D14 => 14, Reg::D15 => 15,
         }
     }
     fn w(self) -> u32 {
@@ -283,6 +285,96 @@ impl Enc {
         self.word(base | (rm.x() << 16) | (cc.bits() << 12) | (rn.x() << 5) | rd.x());
     }
 
+    // --- FP (all encodings verified against llvm-mc; d = 64-bit variant) -----
+    /// three-FP-reg op: fop Sd/Dd, Sn/Dn, Sm/Dm
+    fn fp3(&mut self, base_s: u32, base_d: u32, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        let base = if d { base_d } else { base_s };
+        self.word(base | (rm.d() << 16) | (rn.d() << 5) | rd.d());
+    }
+    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_2800, 0x1E60_2800, rd, rn, rm, d) }
+    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_3800, 0x1E60_3800, rd, rn, rm, d) }
+    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_0800, 0x1E60_0800, rd, rn, rm, d) }
+    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_1800, 0x1E60_1800, rd, rn, rm, d) }
+    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_5800, 0x1E60_5800, rd, rn, rm, d) }
+    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_4800, 0x1E60_4800, rd, rn, rm, d) }
+
+    /// two-FP-reg op: fop Sd/Dd, Sn/Dn
+    fn fp2(&mut self, base_s: u32, base_d: u32, rd: Reg, rn: Reg, d: bool) {
+        let base = if d { base_d } else { base_s };
+        self.word(base | (rn.d() << 5) | rd.d());
+    }
+    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E21_C000, 0x1E61_C000, rd, rn, d) }
+    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E20_C000, 0x1E60_C000, rd, rn, d) }
+    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E21_4000, 0x1E61_4000, rd, rn, d) }
+    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E24_4000, 0x1E64_4000, rd, rn, d) }
+    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E24_C000, 0x1E64_C000, rd, rn, d) }
+    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E25_4000, 0x1E65_4000, rd, rn, d) }
+    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E25_C000, 0x1E65_C000, rd, rn, d) }
+
+    /// fcmp Sn/Dn, Sm/Dm (sets NZCV; unordered (NaN) => N=0 Z=0 C=1 V=1)
+    fn fcmp(&mut self, rn: Reg, rm: Reg, d: bool) {
+        let base = if d { 0x1E60_2000 } else { 0x1E20_2000 };
+        self.word(base | (rm.d() << 16) | (rn.d() << 5));
+    }
+
+    /// fcsel Sd/Dd, Sn/Dn, Sm/Dm, cc (cc ? rn : rm)
+    fn fcsel(&mut self, rd: Reg, rn: Reg, rm: Reg, cc: Cond, d: bool) {
+        let base = if d { 0x1E60_0C00 } else { 0x1E20_0C00 };
+        self.word(base | (rm.d() << 16) | (cc.bits() << 12) | (rn.d() << 5) | rd.d());
+    }
+
+    /// float->int convert: FCVTZS/ZU (trap-checked by caller) or FCVTAS/AU
+    /// (saturating, NaN -> 0). src_d = 64-bit float source, dst_x = 64-bit int
+    /// dest. Bases: bit22 = float width, bit31 = int width, 0x10000 = unsigned,
+    /// AS/AU instead of ZS/ZU when sat.
+    fn fcvtfi(&mut self, rd: Reg, rn: Reg, src_d: bool, dst_x: bool, unsigned: bool, sat: bool) {
+        let mut base = match (unsigned, sat) {
+            (false, false) => 0x1E38_0000, // FCVTZS
+            (true, false) => 0x1E39_0000,  // FCVTZU
+            (false, true) => 0x1E24_0000,  // FCVTAS
+            (true, true) => 0x1E25_0000,   // FCVTAU
+        };
+        if src_d {
+            base |= 0x0040_0000;
+        }
+        if dst_x {
+            base |= 0x8000_0000;
+        }
+        self.word(base | (rn.d() << 5) | rd.x());
+    }
+
+    /// int->float convert: SCVTF/UCVTF. src_x = 64-bit int source, dst_d =
+    /// 64-bit float dest. Base 0x1E22_0000/0x1E23_0000 + 0x400000 (f64 dest)
+    /// + 0x80000000 (x source).
+    fn scvtf(&mut self, rd: Reg, rn: Reg, src_x: bool, dst_d: bool, unsigned: bool) {
+        let mut base = if unsigned { 0x1E23_0000 } else { 0x1E22_0000 };
+        if dst_d {
+            base |= 0x0040_0000;
+        }
+        if src_x {
+            base |= 0x8000_0000;
+        }
+        self.word(base | (rn.x() << 5) | rd.d());
+    }
+
+    /// fcvt between float widths: promote = S->D, demote = D->S
+    fn fcvt_pd(&mut self, rd: Reg, rn: Reg, promote: bool) {
+        let base = if promote { 0x1E22_C000 } else { 0x1E62_4000 };
+        self.word(base | (rn.d() << 5) | rd.d());
+    }
+
+    /// fmov between an FP and an int register. to_fp: int -> FP; d = 64-bit
+    /// (Dd<->Xn), else 32-bit (Sd<->Wn)
+    fn fmov_xf(&mut self, rd: Reg, rn: Reg, to_fp: bool, d: bool) {
+        let base = match (to_fp, d) {
+            (true, false) => 0x1E27_0000,  // fmov Sd, Wn
+            (true, true) => 0x9E67_0000,   // fmov Dd, Xn
+            (false, false) => 0x1E26_0000, // fmov Wn, Sn
+            (false, true) => 0x9E66_0000,  // fmov Xn, Dn
+        };
+        self.word(base | (rn.x() << 5) | rd.x());
+    }
+
     // --- loads / stores (unsigned immediate offset, scaled) -------------------
     fn ldst(&mut self, base: u32, rt: Reg, rn: Reg, off: u32) {
         let scale = match base {
@@ -459,6 +551,35 @@ impl CompiledFunc for CompiledArm64 {
 
     fn len_pcs(&self) -> usize {
         self.entries.len()
+    }
+}
+
+/// Canonical NaN bit patterns (spec constants; same as interp's).
+const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
+const F64_CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
+
+/// (hi, lo, lo_cond) bounds for a trapping float->int trunc, as bit patterns
+/// in the SOURCE float width. Valid iff lo_cond(a, lo) is false and a < hi,
+/// i.e. trunc_toward_zero(a) in [lo_target, hi). Unsigned: a in (-1, 2^n).
+/// Signed i32 from f64: lo-1 is exactly representable, so trap on a <= lo-1
+/// (a = lo-0.5 truncs to lo and is valid); other combos trap on a < lo.
+/// All bounds are exactly representable in f32/f64. Derived from shifts.
+fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, Cond) {
+    let (hi_f, lo_f, lo_le): (f64, f64, bool) = match (dst_x, unsigned) {
+        (false, false) => (
+            (1u32 << 31) as f64,
+            if src_d { -((1u32 << 31) as f64) - 1.0 } else { -((1u32 << 31) as f64) },
+            src_d,
+        ),
+        (false, true) => ((1u64 << 32) as f64, -1.0, true),
+        (true, false) => ((1u64 << 63) as f64, -((1u64 << 63) as f64), false),
+        (true, true) => ((1u64 << 63) as f64 * 2.0, -1.0, true),
+    };
+    let cc = if lo_le { Cond::Le } else { Cond::Lt };
+    if src_d {
+        (hi_f.to_bits(), lo_f.to_bits(), cc)
+    } else {
+        ((hi_f as f32).to_bits() as u64, (lo_f as f32).to_bits() as u64, cc)
     }
 }
 
@@ -687,11 +808,16 @@ impl<'a> Cx<'a> {
         self.emit_push_len();
     }
 
-    /// pop the top operand; the top of stack is always windowed
+    /// pop the top operand. The top is usually windowed; when the stack was
+    /// deeper than the window and the bottom was spilled, popping back down
+    /// can expose a memory-resident top, returned as Loc::Mem (callers
+    /// materialize it via to_reg/to_d — pop itself must NOT alloc a window
+    /// reg here, or it could hand back a register a previous pop's caller
+    /// still references).
     fn pop(&mut self) -> (Loc, ValType) {
         let d = self.depth - 1;
         let ty = self.lay.types[self.pc].get(d as usize).copied().unwrap_or(ValType::I32);
-        let loc = self.win_loc(d).expect("top of stack must be windowed");
+        let loc = self.win_loc(d).unwrap_or(Loc::Mem(d));
         for i in 0..8 {
             if self.int_win[i] == d as i32 {
                 self.int_win[i] = -1;
@@ -716,6 +842,45 @@ impl<'a> Cx<'a> {
                 scratch
             }
         }
+    }
+
+    /// materialize a float loc into a concrete D register. A Loc::X here can
+    /// only happen in dead (unreachable) code where the static types are
+    /// polymorphic; the bits are moved as-is (never executed).
+    fn to_d(&mut self, loc: Loc, scratch: Reg) -> Reg {
+        match loc {
+            Loc::D(r) => r,
+            Loc::Mem(d) => {
+                self.slot_addr(self.nlocals + d);
+                self.enc.ldr_d(scratch, Reg::X9, L::VAL_PAYLOAD_OFF as u32);
+                scratch
+            }
+            Loc::X(r) => {
+                self.enc.fmov_xf(scratch, r, true, true); // fmov Dd, Xn (bit move)
+                scratch
+            }
+        }
+    }
+
+    /// materialize a popped loc into a concrete register of the right kind
+    /// (int/ref -> x10, float -> d0), loading from memory if needed
+    fn mat(&mut self, loc: Loc, ty: ValType) -> Reg {
+        match Kind::of(ty) {
+            Kind::Float => self.to_d(loc, Reg::D0),
+            _ => self.to_reg(loc, Reg::X10),
+        }
+    }
+
+    /// Replace a NaN result with the canonical NaN, branchless (fcmp r,r sets
+    /// V iff NaN; fcsel picks canonical). Matches the interpreter's min/max
+    /// NaN canonicalization bit-for-bit (hardware FMIN/FMAX propagate the
+    /// quieted input NaN instead).
+    fn fp_nan_canonical(&mut self, r: Reg, d: bool) {
+        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
+        self.enc.fcmp(r, r, d);
+        self.enc.mov_imm(Reg::X14, bits);
+        self.enc.fmov_xf(Reg::D0, Reg::X14, true, d);
+        self.enc.fcsel(r, Reg::D0, r, Cond::Vs, d);
     }
 
     // --- control helpers --------------------------------------------------------
@@ -791,24 +956,28 @@ impl<'a> Cx<'a> {
                 self.push_val(loc, ty);
             }
             Instr::LocalSet(i) => {
-                let (loc, _) = self.pop();
+                let (loc, ty) = self.pop();
+                let r = self.mat(loc, ty);
                 self.slot_addr(*i);
-                match loc {
-                    Loc::X(r) => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    Loc::D(r) => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    Loc::Mem(_) => unreachable!(),
+                match Kind::of(ty) {
+                    Kind::Float => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
+                    _ => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
                 }
             }
             Instr::LocalTee(i) => {
                 let ty = self.local_ty(*i);
                 let (loc, _) = self.pop();
+                let r = self.mat(loc, ty);
                 self.slot_addr(*i);
-                match loc {
-                    Loc::X(r) => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    Loc::D(r) => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
-                    Loc::Mem(_) => unreachable!(),
+                match Kind::of(ty) {
+                    Kind::Float => self.enc.str_d(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
+                    _ => self.enc.str_x(r, Reg::X9, L::VAL_PAYLOAD_OFF as u32),
                 }
-                self.push_val(loc, ty);
+                let stage = match Kind::of(ty) {
+                    Kind::Float => Loc::D(r),
+                    _ => Loc::X(r),
+                };
+                self.push_val(stage, ty);
             }
             Instr::GlobalGet(i) => {
                 let ty = crate::bytecode::global_valtype(self.m, *i);
@@ -859,7 +1028,19 @@ impl<'a> Cx<'a> {
             Instr::Select => {
                 let ty = self.depth.checked_sub(3).and_then(|i| self.lay.types[pc].get(i as usize)).copied().unwrap_or(ValType::I32);
                 if Kind::of(ty) == Kind::Float {
-                    self.exec_slow(pc); // FP select native in R3b-3
+                    // fcsel on the int condition, exactly like the int path
+                    let (c, _) = self.pop();
+                    let (b, _) = self.pop();
+                    let (a, _) = self.pop();
+                    let rc = self.to_reg(c, Reg::X12);
+                    if rc != Reg::X12 {
+                        self.enc.mov_w(Reg::X12, rc);
+                    }
+                    let rb = self.to_d(b, Reg::D1);
+                    let ra = self.to_d(a, Reg::D2);
+                    self.enc.cmp(Reg::X12, Reg::ZR, true); // fcsel reads NZCV
+                    self.enc.fcsel(Reg::D0, ra, rb, Cond::Ne, ty == ValType::F64); // c != 0 -> a
+                    self.push_val(Loc::D(Reg::D0), ty);
                     return;
                 }
                 let (c, _) = self.pop();
@@ -938,19 +1119,23 @@ impl<'a> Cx<'a> {
     }
 
     fn compile_store(&mut self, ty: ValType, size: u8, offset: u64) {
-        let (vloc, _) = self.pop();
+        let (vloc, vty) = self.pop();
         let (aloc, _) = self.pop();
         let a = self.to_reg(aloc, Reg::X12);
         self.enc.mov_w(Reg::X12, a); // zero-extend i32 address
-        // value: keep D regs as-is; move int values into x15
+        // value: keep D regs as-is; int values (incl. memory-resident) into x15
         let v = match vloc {
             Loc::D(r) => r,
             other => {
-                let r = self.to_reg(other, Reg::X15);
-                if r != Reg::X15 {
-                    self.enc.mov(Reg::X15, r);
+                if Kind::of(vty) == Kind::Float {
+                    self.to_d(other, Reg::D0) // Loc::Mem -> ldr_d d0
+                } else {
+                    let r = self.to_reg(other, Reg::X15);
+                    if r != Reg::X15 {
+                        self.enc.mov(Reg::X15, r);
+                    }
+                    Reg::X15
                 }
-                Reg::X15
             }
         };
         self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
@@ -973,8 +1158,196 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Native FP ops + conversions (float values live in the d8-d15 window).
+    /// Returns false for int ops, which fall through to the int path below.
+    /// Trap behavior matches the interpreter bit-for-bit: trapping truncs
+    /// check NaN/range inline and branch to the cold trap path; trunc_sat is
+    /// a single saturating FCVTAS/FCVTAU (NaN -> 0).
+    fn compile_fp(&mut self, op: NumOp) -> bool {
+        use NumOp::*;
+        // float relations -> i32. ARM fcmp sets V on unordered (NaN), so the
+        // wasm mapping is lt=mi, le=ls (plain le/lt are true for NaN).
+        if matches!(op, F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge
+            | F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge)
+        {
+            let d = matches!(op, F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge);
+            let (b, _) = self.pop();
+            let (a, _) = self.pop();
+            let rb = self.to_d(b, Reg::D1);
+            let ra = self.to_d(a, Reg::D2);
+            self.enc.fcmp(ra, rb, d);
+            let cc = match op {
+                F32Eq | F64Eq => Cond::Eq,
+                F32Ne | F64Ne => Cond::Ne,
+                F32Lt | F64Lt => Cond::Mi,
+                F32Gt | F64Gt => Cond::Gt,
+                F32Le | F64Le => Cond::Ls,
+                F32Ge | F64Ge => Cond::Ge,
+                _ => unreachable!(),
+            };
+            self.enc.cset(Reg::X10, cc, true);
+            self.push_val(Loc::X(Reg::X10), ValType::I32);
+            return true;
+        }
+        match op {
+            // float unary (fabs/fneg are bit ops; frint* are the wasm
+            // rounding modes: p=+inf=ceil, m=-inf=floor, z=zero=trunc,
+            // n=ties-even=nearest)
+            F32Abs | F64Abs | F32Neg | F64Neg | F32Ceil | F64Ceil | F32Floor | F64Floor
+            | F32Trunc | F64Trunc | F32Nearest | F64Nearest | F32Sqrt | F64Sqrt => {
+                let d = matches!(op, F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt);
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                match op {
+                    F32Abs | F64Abs => self.enc.fabs(ra, ra, d),
+                    F32Neg | F64Neg => self.enc.fneg(ra, ra, d),
+                    F32Ceil | F64Ceil => self.enc.frintp(ra, ra, d),
+                    F32Floor | F64Floor => self.enc.frintm(ra, ra, d),
+                    F32Trunc | F64Trunc => self.enc.frintz(ra, ra, d),
+                    F32Nearest | F64Nearest => self.enc.frintn(ra, ra, d),
+                    F32Sqrt | F64Sqrt => self.enc.fsqrt(ra, ra, d),
+                    _ => unreachable!(),
+                }
+                self.push_val(Loc::D(ra), if d { ValType::F64 } else { ValType::F32 });
+                true
+            }
+            // float binary
+            F32Add | F64Add | F32Sub | F64Sub | F32Mul | F64Mul | F32Div | F64Div
+            | F32Min | F64Min | F32Max | F64Max | F32Copysign | F64Copysign => {
+                let d = matches!(op, F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign);
+                let (b, _) = self.pop();
+                let (a, _) = self.pop();
+                let rb = self.to_d(b, Reg::D1);
+                let ra = self.to_d(a, Reg::D2);
+                match op {
+                    F32Add | F64Add => self.enc.fadd(ra, ra, rb, d),
+                    F32Sub | F64Sub => self.enc.fsub(ra, ra, rb, d),
+                    F32Mul | F64Mul => self.enc.fmul(ra, ra, rb, d),
+                    F32Div | F64Div => self.enc.fdiv(ra, ra, rb, d),
+                    F32Min | F64Min => {
+                        self.enc.fmin(ra, ra, rb, d);
+                        self.fp_nan_canonical(ra, d);
+                    }
+                    F32Max | F64Max => {
+                        self.enc.fmax(ra, ra, rb, d);
+                        self.fp_nan_canonical(ra, d);
+                    }
+                    F32Copysign | F64Copysign => {
+                        // |a| with the sign of b: fabs/fneg are bit ops, then
+                        // fcsel on b's sign bit (mi = sign set)
+                        self.enc.fabs(Reg::D0, ra, d);
+                        self.enc.fneg(Reg::D1, Reg::D0, d);
+                        self.enc.fmov_xf(Reg::X11, rb, false, d);
+                        // sign bit is bit 31 for f32 (fmov w zero-extends), bit 63 for f64
+                        self.enc.cmp(Reg::X11, Reg::ZR, !d);
+                        self.enc.fcsel(ra, Reg::D1, Reg::D0, Cond::Mi, d);
+                    }
+                    _ => unreachable!(),
+                }
+                self.push_val(Loc::D(ra), if d { ValType::F64 } else { ValType::F32 });
+                true
+            }
+            // int -> float (exact IEEE convert, never traps, never NaN)
+            F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U
+            | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U => {
+                let dst_d = matches!(op, F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U);
+                let src_x = matches!(op, F32ConvertI64S | F32ConvertI64U | F64ConvertI64S | F64ConvertI64U);
+                let unsigned = matches!(op, F32ConvertI32U | F32ConvertI64U | F64ConvertI32U | F64ConvertI64U);
+                let (a, _) = self.pop();
+                let ra = self.to_reg(a, Reg::X10);
+                self.enc.scvtf(Reg::D0, ra, src_x, dst_d, unsigned);
+                self.push_val(Loc::D(Reg::D0), if dst_d { ValType::F64 } else { ValType::F32 });
+                true
+            }
+            // float -> int, trapping: NaN -> invalid conversion; out of
+            // [lo, hi) -> integer overflow. Checks branch to the cold trap
+            // path; FCVTZS/FCVTZU only ever sees in-range values.
+            I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
+            | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U => {
+                let src_d = matches!(op, I32TruncF64S | I32TruncF64U | I64TruncF64S | I64TruncF64U);
+                let dst_x = matches!(op, I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U);
+                let unsigned = matches!(op, I32TruncF32U | I32TruncF64U | I64TruncF32U | I64TruncF64U);
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                self.enc.fcmp(ra, ra, src_d); // V set iff NaN
+                self.inline_trap(crate::interp::Trap::InvalidConversionToInteger);
+                let fx = self.enc.b_cond_fix(Cond::Vs);
+                self.trap_fixups.push(fx);
+                let (hi, lo, lo_cc) = trunc_bounds(src_d, dst_x, unsigned);
+                self.enc.mov_imm(Reg::X14, hi);
+                self.enc.fmov_xf(Reg::D1, Reg::X14, true, src_d);
+                self.enc.fcmp(ra, Reg::D1, src_d);
+                self.inline_trap(crate::interp::Trap::IntegerOverflow);
+                let fx = self.enc.b_cond_fix(Cond::Ge); // a >= hi
+                self.trap_fixups.push(fx);
+                self.enc.mov_imm(Reg::X14, lo);
+                self.enc.fmov_xf(Reg::D2, Reg::X14, true, src_d);
+                self.enc.fcmp(ra, Reg::D2, src_d);
+                self.inline_trap(crate::interp::Trap::IntegerOverflow);
+                // out of range low (NaN already trapped above)
+                let fx = self.enc.b_cond_fix(lo_cc);
+                self.trap_fixups.push(fx);
+                self.enc.fcvtfi(Reg::X10, ra, src_d, dst_x, unsigned, false);
+                self.push_val(Loc::X(Reg::X10), if dst_x { ValType::I64 } else { ValType::I32 });
+                true
+            }
+            // float -> int, saturating: FRINTZ (toward zero) then FCVTAS/FCVTAU
+            // (rounds an already-integral float exactly, saturates on
+            // overflow, NaN -> 0) — exactly wasm trunc_sat, no branches
+            I32TruncSatF32S | I32TruncSatF32U | I32TruncSatF64S | I32TruncSatF64U
+            | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U => {
+                let src_d = matches!(op, I32TruncSatF64S | I32TruncSatF64U | I64TruncSatF64S | I64TruncSatF64U);
+                let dst_x = matches!(op, I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U);
+                let unsigned = matches!(op, I32TruncSatF32U | I32TruncSatF64U | I64TruncSatF32U | I64TruncSatF64U);
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                self.enc.frintz(ra, ra, src_d);
+                self.enc.fcvtfi(Reg::X10, ra, src_d, dst_x, unsigned, true);
+                self.push_val(Loc::X(Reg::X10), if dst_x { ValType::I64 } else { ValType::I32 });
+                true
+            }
+            // reinterpret: bit moves between int and FP regs
+            I32ReinterpretF32 | I64ReinterpretF64 => {
+                let d = op == I64ReinterpretF64;
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                self.enc.fmov_xf(Reg::X10, ra, false, d);
+                self.push_val(Loc::X(Reg::X10), if d { ValType::I64 } else { ValType::I32 });
+                true
+            }
+            F32ReinterpretI32 | F64ReinterpretI64 => {
+                let d = op == F64ReinterpretI64;
+                let (a, _) = self.pop();
+                let ra = self.to_reg(a, Reg::X10);
+                self.enc.fmov_xf(Reg::D0, ra, true, d);
+                self.push_val(Loc::D(Reg::D0), if d { ValType::F64 } else { ValType::F32 });
+                true
+            }
+            // f32 <-> f64 width conversion (hardware NaN payload propagation
+            // matches the interpreter for quiet NaNs)
+            F32DemoteF64 => {
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                self.enc.fcvt_pd(Reg::D0, ra, false);
+                self.push_val(Loc::D(Reg::D0), ValType::F32);
+                true
+            }
+            F64PromoteF32 => {
+                let (a, _) = self.pop();
+                let ra = self.to_d(a, Reg::D1);
+                self.enc.fcvt_pd(Reg::D0, ra, true);
+                self.push_val(Loc::D(Reg::D0), ValType::F64);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn compile_num(&mut self, pc: usize, op: NumOp) {
         use NumOp::*;
+        if self.compile_fp(op) {
+            return;
+        }
         let w = matches!(op, I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
             | I32LeS | I32LeU | I32GeS | I32GeU | I32Clz | I32Ctz | I32Popcnt | I32Add
             | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU | I32And | I32Or
@@ -982,7 +1355,7 @@ impl<'a> Cx<'a> {
             | I32Extend16S | I32WrapI64 | I32TruncF32S | I32TruncF32U | I32TruncF64S
             | I32TruncF64U | I32ReinterpretF32 | I32TruncSatF32S | I32TruncSatF32U
             | I32TruncSatF64S | I32TruncSatF64U);
-        // FP + float-producing ops go through the interpreter for now (R3b-3)
+        // int ops only from here on (FP + conversions handled by compile_fp)
         let native = matches!(
             op,
             I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU
