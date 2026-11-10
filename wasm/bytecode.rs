@@ -491,6 +491,8 @@ pub struct FuncLayout {
     /// compile-time branch target for Br/BrIf at pc (None = not a branch or
     /// func-level label = return); lets the JIT emit direct native branches.
     pub br: Vec<Option<BrInfo>>,
+    /// br_table at pc -> per-target BrInfo (targets in order, default last)
+    pub brt: Vec<(usize, Vec<BrInfo>)>,
 }
 
 /// Resolved branch target: native jump goes to `target` pc, after moving the
@@ -713,6 +715,7 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     // semantics (truncate to label height, keep top `arity` values)
     let mut overrides: Vec<Option<(u32, Vec<ValType>)>> = (0..n).map(|_| None).collect();
     let mut br: Vec<Option<BrInfo>> = (0..n).map(|_| None).collect();
+    let mut brt: Vec<(usize, Vec<BrInfo>)> = Vec::new();
     let mut unreach = false;
     for pc in 0..n {
         if targets[pc] {
@@ -878,16 +881,36 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
                 }
             }
             Instr::BrTable { targets: tg, default } => {
+                let mut infos = Vec::new();
                 for depth in tg.iter().copied().chain(core::iter::once(*default)) {
                     let c = &ctrl[ctrl.len() - 1 - depth as usize];
-                    if let Some((tp, dd, tts)) = branch_layout(c, &ts, n as u32) {
-                        overrides[tp as usize] = Some((dd, tts));
+                    let ci = ctrl.len() - 1 - depth as usize;
+                    match branch_layout(c, &ts, n as u32) {
+                        Some((tp, dd, tts)) => {
+                            overrides[tp as usize] = Some((dd, tts));
+                            infos.push(BrInfo {
+                                target: tp,
+                                height: c.height,
+                                arity: c.arity,
+                                truncate_to: (ci + if c.is_loop { 1 } else { 0 }) as u32,
+                                is_loop: c.is_loop,
+                            });
+                        }
+                        // func-level target = return
+                        None => infos.push(BrInfo {
+                            target: u32::MAX,
+                            height: 0,
+                            arity: res,
+                            truncate_to: 0,
+                            is_loop: false,
+                        }),
                     }
                 }
+                brt.push((pc, infos));
             }
             Instr::Return | Instr::Unreachable => unreach = true,
             _ => {}
         }
     }
-    FuncLayout { depth, types, starts, reachable, br }
+    FuncLayout { depth, types, starts, reachable, br, brt }
 }

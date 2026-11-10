@@ -5,11 +5,12 @@
 //! Block ABI `extern "C" fn(vm)`; next pc left in `frame.pc`. Registers
 //! (callee-saved, survive helper calls): x19=vm, x28=frame.base, x20-x27 int
 //! window, d8-d15 FP window; x0-x8 helper args, x9/x14 scratch, x10 int staging,
-//! d0 FP staging, x16 helper target. Within-function branches (br/br_if and
-//! block fallthrough) are native direct `b` to the target block's body (offset
-//! known after emission via fixups), with the stack fixup in the cold
-//! jh_br_stack helper; calls/traps/table/bulk/not-yet-native ops flush the
-//! window and call a jh_* helper and return to the runner.
+//! d0 FP staging, x16 helper target. All intra-function control flow (block/
+//! loop/if/end/jmp/br/br_if/br_table and block fallthrough) is native direct `b`
+//! to the target block's body (offsets known after emission via fixups), so one
+//! call into a function runs its whole body; the operand-stack fixup at branches
+//! is the cold jh_br_stack helper. jh_* helpers remain only for real exits:
+//! calls, return/func-level br, traps, stack grow, table/bulk, not-yet-native ops.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -496,7 +497,7 @@ impl Enc {
 
     /// save x29/x30 + window regs (x19-x28, d8-d15); pin vm in x19, frame.base
     /// in x28. x30/lr MUST be saved: blr helper calls clobber it.
-    fn prologue(&mut self) {
+    fn prologue(&mut self, save_fp: bool) {
         self.stp_pre(Reg::X29, Reg::X30, Reg::SP, -16, false);
         self.mov(Reg::X29, Reg::SP);
         self.stp_pre(VM, Reg::X20, Reg::SP, -16, false);
@@ -504,20 +505,26 @@ impl Enc {
         self.stp_pre(Reg::X23, Reg::X24, Reg::SP, -16, false);
         self.stp_pre(Reg::X25, Reg::X26, Reg::SP, -16, false);
         self.stp_pre(Reg::X27, FRAME_BASE, Reg::SP, -16, false);
-        self.stp_pre(Reg::D8, Reg::D9, Reg::SP, -16, true);
-        self.stp_pre(Reg::D10, Reg::D11, Reg::SP, -16, true);
-        self.stp_pre(Reg::D12, Reg::D13, Reg::SP, -16, true);
-        self.stp_pre(Reg::D14, Reg::D15, Reg::SP, -16, true);
+        // d8-d15 are only touched when the function has float operands crossing
+        // a block boundary; int-only functions skip the fp save (regs untouched)
+        if save_fp {
+            self.stp_pre(Reg::D8, Reg::D9, Reg::SP, -16, true);
+            self.stp_pre(Reg::D10, Reg::D11, Reg::SP, -16, true);
+            self.stp_pre(Reg::D12, Reg::D13, Reg::SP, -16, true);
+            self.stp_pre(Reg::D14, Reg::D15, Reg::SP, -16, true);
+        }
         self.mov(VM, ARG0);
         self.ldr_x(FRAME_BASE, VM, L::VM_CUR as u32);
         self.ldr_x(FRAME_BASE, FRAME_BASE, L::FRAME_BASE as u32);
     }
 
-    fn epilogue(&mut self) {
-        self.ldp_post(Reg::D14, Reg::D15, Reg::SP, 16, true);
-        self.ldp_post(Reg::D12, Reg::D13, Reg::SP, 16, true);
-        self.ldp_post(Reg::D10, Reg::D11, Reg::SP, 16, true);
-        self.ldp_post(Reg::D8, Reg::D9, Reg::SP, 16, true);
+    fn epilogue(&mut self, save_fp: bool) {
+        if save_fp {
+            self.ldp_post(Reg::D14, Reg::D15, Reg::SP, 16, true);
+            self.ldp_post(Reg::D12, Reg::D13, Reg::SP, 16, true);
+            self.ldp_post(Reg::D10, Reg::D11, Reg::SP, 16, true);
+            self.ldp_post(Reg::D8, Reg::D9, Reg::SP, 16, true);
+        }
         self.ldp_post(Reg::X27, FRAME_BASE, Reg::SP, 16, false);
         self.ldp_post(Reg::X25, Reg::X26, Reg::SP, 16, false);
         self.ldp_post(Reg::X23, Reg::X24, Reg::SP, 16, false);
@@ -553,10 +560,10 @@ macro_rules! haddr {
 }
 
 /// One compiled function: code buffer + per-pc entry table + br_table side
-/// data (kept alive for jh_br_table's depths pointer).
+/// data (kept alive for jh_br_table_static's entry pointer).
 pub struct CompiledArm64 {
     entries: Vec<*const u8>,
-    side: Vec<u32>,
+    bte: Vec<jit::BrTableEntry>,
     _code: Vec<u8>, // keeps the allocation alive
 }
 
@@ -630,8 +637,8 @@ struct Cx<'a> {
     fp_win: [i32; WINDOW],
     depth: u32,
     pc: usize,
-    side: &'a [u32],
-    br_tables: &'a [(usize, (usize, u32))], // pc -> (side offset, n)
+    bte: &'a [jit::BrTableEntry],
+    br_tables: &'a [(usize, (usize, u32))], // pc -> (bte offset, n)
     trap_fixups: Vec<usize>,
     end_fixups: Vec<usize>,
     /// native-branch fixups: (fixup word idx, target pc) patched once all
@@ -640,6 +647,8 @@ struct Cx<'a> {
     /// word offset of this block's body (after the prologue) — native branch
     /// targets land here, skipping the prologue (SP stays balanced)
     body_start: usize,
+    /// function has float operands crossing block boundaries -> save d8-d15
+    uses_fp: bool,
 }
 
 impl<'a> Cx<'a> {
@@ -955,14 +964,22 @@ impl<'a> Cx<'a> {
     /// OOB -> block trap path. Leaves ea in x13, mem base+ea in x10.
     fn emit_mem_check(&mut self, offset: u64, size: u8) {
         self.mem_ptrs(); // x9=inst, x10=mem base, x11=mem len
-        self.enc.mov_imm(EA, offset);
-        self.enc.add(EA, MEM_ADDR, EA, false); // ea
-        self.enc.add_imm(SCRATCH_B, EA, size as u32, false); // end
+        // TODO(perf): cache mem base+len in a block-local reg across several
+        // accesses instead of 4 loads per op
+        // ea = addr + offset; offset==0 (the common case) skips the imm+add
+        let ea = if offset == 0 {
+            MEM_ADDR
+        } else {
+            self.enc.mov_imm(EA, offset);
+            self.enc.add(EA, MEM_ADDR, EA, false);
+            EA
+        };
+        self.enc.add_imm(SCRATCH_B, ea, size as u32, false); // end
         self.enc.cmp(SCRATCH_B, Reg::X11, false);
         self.inline_trap(crate::interp::Trap::OutOfBoundsMemory);
         let fx = self.enc.b_cond_fix(Cond::Hi); // end > len (unsigned) -> trap
         self.trap_fixups.push(fx);
-        self.enc.add(INT_STAGE, INT_STAGE, EA, false); // mem base + ea
+        self.enc.add(INT_STAGE, INT_STAGE, ea, false); // mem base + ea
     }
 
     /// instance into x9, mem base into x10, mem len into x11
@@ -1560,14 +1577,30 @@ impl<'a> Cx<'a> {
 impl JITBackend for Arm64JIT {
     fn compile_func(&mut self, m: &Module, f: &Func) -> Result<Box<dyn CompiledFunc>, Error> {
         let lay = analyze(m, f);
+        // int-only functions never hold a float in the d8-d15 window at a block
+        // boundary, so the prologue/epilogue can skip saving those regs
+        let uses_fp = lay
+            .types
+            .iter()
+            .flatten()
+            .any(|t| matches!(t, ValType::F32 | ValType::F64));
         let n = f.code.len();
-        // pre-collect br_table side tables (stable pointers)
-        let mut side: Vec<u32> = Vec::new();
-        let mut br_tables: Vec<(usize, (usize, u32))> = Vec::new(); // pc -> (side off, n)
+        // pre-collect br_table side tables (stable pointers): `bte` holds the
+        // static per-target BrInfo (one entry per target + default), aligned
+        // with br_tables' (off, n)
+        let mut bte: Vec<jit::BrTableEntry> = Vec::new();
+        let mut br_tables: Vec<(usize, (usize, u32))> = Vec::new(); // pc -> (bte off, n)
         for (pc, instr) in f.code.iter().enumerate() {
-            if let Instr::BrTable { targets, .. } = instr {
-                br_tables.push((pc, (side.len(), targets.len() as u32)));
-                side.extend_from_slice(targets);
+            if let Instr::BrTable { .. } = instr {
+                let infos = &lay.brt.iter().find(|(p, _)| *p == pc).unwrap().1;
+                br_tables.push((pc, (bte.len(), infos.len() as u32)));
+                for bi in infos {
+                    bte.push(jit::BrTableEntry {
+                        target: bi.target,
+                        height: bi.height,
+                        arity: bi.arity,
+                    });
+                }
             }
         }
         let nlocals = (f.params.len() + f.locals.len()) as u32;
@@ -1581,12 +1614,13 @@ impl JITBackend for Arm64JIT {
             fp_win: [-1; 8],
             depth: 0,
             pc: 0,
-            side: &side,
+            bte: &bte,
             br_tables: &br_tables,
             trap_fixups: Vec::new(),
             end_fixups: Vec::new(),
             br_fixups: Vec::new(),
             body_start: 0,
+            uses_fp,
         };
         // block_off/body_off in word units (enc.pc()); entries are byte addrs
         let mut block_off = alloc::vec![0usize; n];
@@ -1628,7 +1662,7 @@ impl JITBackend for Arm64JIT {
         }
         Ok(Box::new(CompiledArm64 {
             entries,
-            side,
+            bte,
             _code: code,
         }))
     }
@@ -1637,7 +1671,7 @@ impl JITBackend for Arm64JIT {
 /// Compile one fused block covering [start, end); control instructions are
 /// terminal. Emits prologue/epilogue and the trap path with fixups.
 fn compile_block(cx: &mut Cx, start: usize, end: usize) {
-    cx.enc.prologue();
+    cx.enc.prologue(cx.uses_fp);
     cx.body_start = cx.enc.pc();
     cx.trap_fixups.clear();
     cx.end_fixups.clear();
@@ -1656,6 +1690,8 @@ fn compile_block(cx: &mut Cx, start: usize, end: usize) {
         let mut terminal = false;
         while pc < end {
             let instr = cx.f.code[pc].clone();
+            // TODO(perf): const+binary-ALU immediate fusion (peek pc+1; fold a
+            // trailing const into add/sub/mul/and/or/xor/rel as an immediate)
             if crate::bytecode::is_control(&instr) {
                 compile_control(cx, pc, &instr);
                 terminal = true;
@@ -1665,7 +1701,9 @@ fn compile_block(cx: &mut Cx, start: usize, end: usize) {
             pc += 1;
         }
         if !terminal {
-            cx.flush();
+            cx.flush(); // TODO(perf): block-to-block value passing — skip this
+            // flush + the target's reload when the next block's window already
+            // matches (fallthrough-only targets)
             if end < cx.lay.starts.len() {
                 // native fallthrough to the next block's body (no runner
                 // round-trip); `end` is a block start
@@ -1693,7 +1731,7 @@ fn compile_block(cx: &mut Cx, start: usize, end: usize) {
     for fx in &cx.end_fixups {
         cx.enc.patch_fix(*fx, epi_at);
     }
-    cx.enc.epilogue();
+    cx.enc.epilogue(cx.uses_fp);
 }
 
 /// Compile a terminal control instruction.
@@ -1704,71 +1742,81 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
             cx.enc.mov(ARG0, VM);
             cx.enc.call_helper(haddr!(jit::jh_unreachable as extern "C" fn(*mut crate::interp::Vm)));
         }
-        Instr::Block { arity, end, params } => {
+        // Block/Loop/If/End/Jmp are native: ctrl is never read on the JIT path
+        // (branches use the static analyze layout), so these just fall through
+        // or branch directly to the target block's body — no helper, no runner
+        // round-trip.
+        Instr::Block { .. } | Instr::Loop { .. } => {
             cx.flush();
-            cx.enc.mov(ARG0, VM);
-            cx.enc.mov_imm_w(ARG1, pc as u32);
-            cx.enc.mov_imm_w(ARG2, *arity);
-            cx.enc.mov_imm_w(ARG3, *end);
-            cx.enc.mov_imm_w(ARG4, *params);
-            cx.enc.call_helper(
-                haddr!(jit::jh_block as extern "C" fn(*mut crate::interp::Vm, u32, u32, u32, u32)),
-            );
+            if pc + 1 < cx.lay.starts.len() {
+                let fx = cx.enc.b_fix();
+                cx.br_fixups.push((fx, (pc + 1) as u32));
+            } else {
+                cx.store_pc(pc + 1);
+                let fx = cx.enc.b_fix();
+                cx.end_fixups.push(fx);
+            }
         }
-        Instr::Loop { arity, .. } => {
+        Instr::If { else_pc, .. } => {
+            let saved_int = cx.int_win;
+            let saved_fp = cx.fp_win;
+            let (loc, _) = cx.pop();
+            let rc = cx.to_reg(loc, MEM_ADDR);
+            if rc != MEM_ADDR {
+                cx.enc.mov_w(MEM_ADDR, rc);
+            }
+            let els = cx.enc.cb_fix(MEM_ADDR, false, true); // cond==0 -> else
+            // then (cond!=0): fall through to pc+1
             cx.flush();
-            cx.enc.mov(ARG0, VM);
-            cx.enc.mov_imm_w(ARG1, pc as u32);
-            cx.enc.mov_imm_w(ARG2, *arity);
-            cx.enc.call_helper(haddr!(jit::jh_loop as extern "C" fn(*mut crate::interp::Vm, u32, u32)));
-        }
-        Instr::If { arity, else_pc, end, params } => {
+            let f1 = cx.enc.b_fix();
+            cx.br_fixups.push((f1, (pc + 1) as u32));
+            let else_at = cx.enc.pc();
+            cx.enc.patch_fix(els, else_at);
+            // else: flush + b to else_pc body (restore window first — flush cleared it)
+            cx.int_win = saved_int;
+            cx.fp_win = saved_fp;
             cx.flush();
-            cx.enc.mov(ARG0, VM);
-            cx.enc.mov_imm_w(ARG1, pc as u32);
-            cx.enc.mov_imm_w(ARG2, *arity);
-            cx.enc.mov_imm_w(ARG3, *else_pc);
-            cx.enc.mov_imm_w(ARG4, *end);
-            cx.enc.mov_imm_w(ARG5, *params);
-            cx.enc.call_helper(
-                haddr!(jit::jh_if as extern "C" fn(*mut crate::interp::Vm, u32, u32, u32, u32, u32)),
-            );
+            let f2 = cx.enc.b_fix();
+            cx.br_fixups.push((f2, *else_pc));
         }
         Instr::Jmp { target } => {
             cx.flush();
-            cx.enc.mov(ARG0, VM);
-            cx.enc.mov_imm_w(ARG1, *target);
-            cx.enc.call_helper(haddr!(jit::jh_jmp as extern "C" fn(*mut crate::interp::Vm, u32)));
+            let fx = cx.enc.b_fix();
+            cx.br_fixups.push((fx, *target));
         }
         Instr::End => {
             cx.flush();
-            cx.enc.mov(ARG0, VM);
-            cx.enc.mov_imm_w(ARG1, pc as u32);
-            cx.enc.call_helper(haddr!(jit::jh_end as extern "C" fn(*mut crate::interp::Vm, u32)));
+            if pc + 1 < cx.lay.starts.len() {
+                let fx = cx.enc.b_fix();
+                cx.br_fixups.push((fx, (pc + 1) as u32));
+            } else {
+                // function-level End: return via the runner
+                cx.store_pc(pc + 1);
+                let fx = cx.enc.b_fix();
+                cx.end_fixups.push(fx);
+            }
         }
-        Instr::Br { depth } => {
+        Instr::Br { .. } => {
             if let Some(bi) = cx.lay.br[pc] {
                 // native: stack fixup via cold helper, then direct b to target body
                 cx.flush();
                 cx.enc.mov_imm(ARG1, (cx.nlocals + bi.height) as u64);
                 cx.enc.add(ARG1, FRAME_BASE, ARG1, false); // abs height
                 cx.enc.mov_imm_w(ARG2, bi.arity);
-                cx.enc.mov_imm_w(ARG3, bi.truncate_to);
                 cx.enc.mov(ARG0, VM);
                 cx.enc.call_helper(
-                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32, u32)),
+                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32)),
                 );
                 let fx = cx.enc.b_fix();
                 cx.br_fixups.push((fx, bi.target));
             } else {
-                // func-level label (= return): keep the runner round-trip
+                // func-level label = return
                 cx.flush();
                 cx.enc.mov(ARG0, VM);
-                cx.enc.mov_imm_w(ARG1, *depth);
-                cx.enc.call_helper(haddr!(jit::jh_branch as extern "C" fn(*mut crate::interp::Vm, u32)));
+                cx.enc.call_helper(haddr!(jit::jh_ret as extern "C" fn(*mut crate::interp::Vm)));
             }
         }
-        Instr::BrIf { depth } => {
+        Instr::BrIf { .. } => {
             let bi = cx.lay.br[pc];
             let (loc, _) = cx.pop();
             let rc = cx.to_reg(loc, MEM_ADDR);
@@ -1786,10 +1834,9 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 cx.enc.mov_imm(ARG1, (cx.nlocals + bi.height) as u64);
                 cx.enc.add(ARG1, FRAME_BASE, ARG1, false);
                 cx.enc.mov_imm_w(ARG2, bi.arity);
-                cx.enc.mov_imm_w(ARG3, bi.truncate_to);
                 cx.enc.mov(ARG0, VM);
                 cx.enc.call_helper(
-                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32, u32)),
+                    haddr!(jit::jh_br_stack as extern "C" fn(*mut crate::interp::Vm, u64, u32)),
                 );
                 let fx = cx.enc.b_fix();
                 cx.br_fixups.push((fx, bi.target));
@@ -1807,8 +1854,7 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 let saved_depth = cx.depth;
                 cx.flush();
                 cx.enc.mov(ARG0, VM);
-                cx.enc.mov_imm_w(ARG1, *depth);
-                cx.enc.call_helper(haddr!(jit::jh_branch as extern "C" fn(*mut crate::interp::Vm, u32)));
+                cx.enc.call_helper(haddr!(jit::jh_ret as extern "C" fn(*mut crate::interp::Vm)));
                 let taken_end = cx.enc.b_fix();
                 cx.end_fixups.push(taken_end);
                 let fall_at = cx.enc.pc();
@@ -1822,7 +1868,8 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 cx.end_fixups.push(fall_end);
             }
         }
-        Instr::BrTable { default, .. } => {
+        Instr::BrTable { .. } => {
+            // static per-target dispatch (no ctrl read); sets frame.pc, exits to runner
             cx.flush();
             let (off, n) = cx
                 .br_tables
@@ -1830,13 +1877,12 @@ fn compile_control(cx: &mut Cx, pc: usize, instr: &Instr) {
                 .find(|(p, _)| *p == pc)
                 .map(|(_, v)| *v)
                 .expect("br_table side entry");
-            let ptr = cx.side.as_ptr() as usize + off * 4;
+            let ptr = cx.bte.as_ptr() as usize + off * core::mem::size_of::<jit::BrTableEntry>();
             cx.enc.mov(ARG0, VM);
             cx.enc.mov_imm(ARG1, ptr as u64);
             cx.enc.mov_imm_w(ARG2, n);
-            cx.enc.mov_imm_w(ARG3, *default);
             cx.enc.call_helper(
-                haddr!(jit::jh_br_table as extern "C" fn(*mut crate::interp::Vm, *const u32, u32, u32)),
+                haddr!(jit::jh_br_table_static as extern "C" fn(*mut crate::interp::Vm, *const jit::BrTableEntry, u32)),
             );
         }
         Instr::Return => {

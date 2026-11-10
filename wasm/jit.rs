@@ -79,107 +79,61 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
 // the block flushes its window to the stack before calling these
 
 /// Push a block label and fall through to pc+1. # Safety: JIT code.
-#[no_mangle]
-pub extern "C" fn jh_block(vm: *mut Vm, pc: u32, arity: u32, end: u32, params: u32) {
-    let vm = unsafe { &mut *vm };
-    let height = vm.stack_mut().len() - params as usize;
-    let f = vm.frames_mut().last_mut().unwrap();
-    f.ctrl.push(crate::interp::Ctrl {
-        height,
-        arity,
-        end_pc: end as usize,
-        start_pc: 0,
-        is_loop: false,
-    });
-    f.pc = pc as usize + 1;
-}
 
 /// Push a loop label (branch target = pc+1) and fall through. # Safety: JIT.
-#[no_mangle]
-pub extern "C" fn jh_loop(vm: *mut Vm, pc: u32, arity: u32) {
-    let vm = unsafe { &mut *vm };
-    let height = vm.stack_mut().len() - arity as usize; // label height excl params
-    let f = vm.frames_mut().last_mut().unwrap();
-    f.ctrl.push(crate::interp::Ctrl {
-        height,
-        arity,
-        end_pc: 0,
-        start_pc: pc as usize + 1,
-        is_loop: true,
-    });
-    f.pc = pc as usize + 1;
-}
 
 /// If: pop cond, push label, jump to pc+1 or else_pc. # Safety: JIT code.
-#[no_mangle]
-pub extern "C" fn jh_if(vm: *mut Vm, pc: u32, arity: u32, else_pc: u32, end: u32, params: u32) {
-    let vm = unsafe { &mut *vm };
-    let cond = match vm.stack_mut().pop() {
-        Some(Val::I32(v)) => v,
-        _ => unreachable!("validated"),
-    };
-    let height = vm.stack_mut().len() - params as usize;
-    let f = vm.frames_mut().last_mut().unwrap();
-    f.ctrl.push(crate::interp::Ctrl {
-        height,
-        arity,
-        end_pc: end as usize,
-        start_pc: 0,
-        is_loop: false,
-    });
-    f.pc = if cond != 0 { pc as usize + 1 } else { else_pc as usize };
-}
 
 /// End: pop the label (keep the func-level one), fall through. # Safety: JIT.
-#[no_mangle]
-pub extern "C" fn jh_end(vm: *mut Vm, pc: u32) {
-    let vm = unsafe { &mut *vm };
-    let f = vm.frames_mut().last_mut().unwrap();
-    if f.ctrl.len() > 1 {
-        f.ctrl.pop();
-    }
-    f.pc = pc as usize + 1;
-}
 
 /// Jmp: unconditional jump. # Safety: JIT code.
-#[no_mangle]
-pub extern "C" fn jh_jmp(vm: *mut Vm, target: u32) {
-    unsafe { &mut *vm }.frames_mut().last_mut().unwrap().pc = target as usize;
-}
 
 /// Branch: returns nothing; sets frame.pc. # Safety: JIT-generated code.
-#[no_mangle]
-pub extern "C" fn jh_branch(vm: *mut Vm, depth: u32) {
-    unsafe { &mut *vm }.branch_pub(depth);
-}
 
 /// Native-branch stack fixup: move the top `arity` operands to absolute stack
-/// `height` and truncate the ctrl stack to `truncate_to` (compile-time values
-/// from `analyze`), but do NOT set frame.pc — the JIT branches natively to the
-/// target block. # Safety: JIT-generated code.
+/// `height` (compile-time values from `analyze`); does NOT set frame.pc (the
+/// JIT branches natively) and does NOT touch frame.ctrl (the JIT path never
+/// reads ctrl — branches use the static `analyze` layout). # Safety: JIT code.
 #[no_mangle]
-pub extern "C" fn jh_br_stack(vm: *mut Vm, height: u64, arity: u32, truncate_to: u32) {
+pub extern "C" fn jh_br_stack(vm: *mut Vm, height: u64, arity: u32) {
     let vm = unsafe { &mut *vm };
     vm.stack_mut().move_top(height as usize, arity as usize);
-    vm.frames_mut().last_mut().unwrap().ctrl.truncate(truncate_to as usize);
+}
+
+/// br_table side-table entry (repr(C), one per target, default last).
+#[repr(C)]
+pub struct BrTableEntry {
+    pub target: u32,
+    pub height: u32, // operand-relative label height
+    pub arity: u32,
+}
+
+/// br_table dispatch with static per-target info (no ctrl read): pop index,
+/// pick entry (clamp to default), move_top, set frame.pc. # Safety: JIT code.
+#[no_mangle]
+pub extern "C" fn jh_br_table_static(vm: *mut Vm, tbl: *const BrTableEntry, n: u32) {
+    let vm = unsafe { &mut *vm };
+    let i = match vm.stack_mut().pop() {
+        Some(Val::I32(v)) => v as u32 as usize,
+        _ => unreachable!("validated"),
+    };
+    let e = unsafe { &*tbl.add(if i < n as usize { i } else { n as usize - 1 }) };
+    if e.target == u32::MAX {
+        // func-level target = return
+        vm.ret_pub();
+        return;
+    }
+    let abs = {
+        let f = vm.frames_mut().last().unwrap();
+        let nlocals = f.code.params.len() + f.code.locals.len();
+        f.base + nlocals + e.height as usize
+    };
+    vm.stack_mut().move_top(abs, e.arity as usize);
+    vm.frames_mut().last_mut().unwrap().pc = e.target as usize;
 }
 
 /// br_table: depths side-table (owned by the compiled func), default depth.
 /// # Safety: JIT code.
-#[no_mangle]
-pub extern "C" fn jh_br_table(vm: *mut Vm, depths: *const u32, n: u32, default: u32) {
-    let vm = unsafe { &mut *vm };
-    let i = match vm.stack_mut().pop() {
-        Some(Val::I32(v)) => v as u32 as usize,
-        _ => unreachable!(),
-    };
-    let depth = if i < n as usize {
-        unsafe { *depths.add(i) }
-    } else {
-        default
-    };
-    vm.branch_pub(depth);
-}
 
 /// Call: set the caller's pc to pc+1, then push the callee frame. Returns 0
 /// on success, or a trap ordinal+1 to unwind with. # Safety: JIT code.

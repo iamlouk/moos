@@ -1163,6 +1163,8 @@ impl Vm {
             self.frames.last_mut().unwrap().pc = pc + 1;
             // one Instr copy per dispatch; inst/code are read from the frame
             // in exec_instr — no Rc clone (atomic refcount) per instruction
+            // TODO(perf): dispatch by reference / make Instr Copy (BrTable via a
+            // per-func side table) to drop this per-instr copy
             let instr = self.frames.last().unwrap().code.code[pc].clone();
             self.exec_instr(instr)?;
         }
