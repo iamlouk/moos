@@ -1,11 +1,12 @@
 //! Externally-provided import resolution.
 //!
 //! The library never performs I/O itself (it stays `no_std`-compatible), so
-//! resolving imports — local paths (`./x.dhall`), `env:VAR`, remote URLs,
-//! `missing`, and `l ? r` alternatives — is delegated to an [`ImportResolver`]
-//! implemented by the embedder. The `dhall` CLI implements it with the
-//! filesystem and process environment; a `no_std` embedder can back it with
-//! whatever store it has.
+//! resolving imports — local paths (`./x.dhall`), remote URLs, `missing`,
+//! and `l ? r` alternatives — goes through the fetch callback on the
+//! crate-root [`Context`], and `env:VAR` imports through its env lookup
+//! callback. The `dhall` CLI backs them with the filesystem and process
+//! environment; a `no_std` embedder can back them with whatever store it
+//! has.
 //!
 //! Call [`resolve_imports`] on a parsed expression before typechecking or
 //! normalizing: it replaces every `Expr::Import` / `Expr::ImportAlt` node
@@ -20,38 +21,24 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
-use crate::ast::{Expr, ImportExpr, ImportKind, Node, VarDef};
-use crate::Error;
+use crate::ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, VarDef};
+use crate::{Context, Error, SLoc};
 
-/// How imports are fetched. The lib stays I/O-free; the embedder (CLI or a
-/// `no_std` user) provides the backing store.
-pub trait ImportResolver {
-    /// Fetch and parse one import, resolving relative paths against `base`
-    /// (the directory of the file currently being resolved, derived from
-    /// its `SLoc.file` label; `"."` for stdin). Returns the imported
-    /// expression with any *nested* imports still unresolved — those are
-    /// resolved by the [`resolve_imports`] pass itself.
-    ///
-    /// Returning `Err` signals a resolution failure; a surrounding `l ? r`
-    /// then falls back to `r`.
-    fn fetch(&self, import: &ImportExpr, base: &str) -> Result<Rc<Node>, Error>;
-}
-
-/// Resolve all imports in `node` using `resolver`, returning the resolved
-/// expression. Imports are fetched once (cached per base+import), import
-/// cycles are reported as errors, and `l ? r` is lazy: `r` is only resolved
-/// when `l` fails.
-pub fn resolve_imports(node: &Node, resolver: &dyn ImportResolver) -> Result<Rc<Node>, Error> {
-    let mut ctx = Ctx {
-        resolver,
+/// Resolve all imports in `node` using `ctx`'s callbacks, returning the
+/// resolved expression. Imports are fetched once (cached per
+/// base+import), import cycles are reported as errors, and `l ? r` is
+/// lazy: `r` is only resolved when `l` fails.
+pub fn resolve_imports(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
+    let mut c = Ctx {
+        ctx,
         cache: HashMap::new(),
         stack: Vec::new(),
     };
-    ctx.go(node)
+    c.go(node)
 }
 
 struct Ctx<'a> {
-    resolver: &'a dyn ImportResolver,
+    ctx: &'a Context,
     /// `base|kind|hash|mode` -> resolved expression
     cache: HashMap<String, Rc<Node>>,
     /// file labels currently being resolved (cycle detection)
@@ -140,7 +127,19 @@ impl Ctx<'_> {
         if let Some(cached) = self.cache.get(&key) {
             return Ok(cached.clone());
         }
-        let fetched = self.resolver.fetch(imp, &base)?;
+        let fetched = match &imp.kind {
+            // `env:` imports read through the context's env lookup callback
+            ImportKind::Env(var) => self.fetch_env(&base, imp, var)?,
+            _ => {
+                let fetch = self.ctx.fetch_import().ok_or_else(|| {
+                    Error::Import(
+                        node.sloc.clone(),
+                        "no import fetch callback configured on the Context".to_string(),
+                    )
+                })?;
+                fetch(self.ctx, imp, &base)?
+            }
+        };
         // Cycle detection applies to file-backed imports only
         let file_backed = !matches!(imp.kind, ImportKind::Missing | ImportKind::Env(_));
         let file = fetched.sloc.file.clone();
@@ -163,6 +162,26 @@ impl Ctx<'_> {
         Ok(resolved)
     }
 
+    /// Resolve an `env:VAR` import via the context's env lookup callback.
+    /// Only `as Text` is supported (the imported value is the variable's
+    /// text), matching the CLI's behavior.
+    fn fetch_env(&self, base: &str, imp: &ImportExpr, var: &Rc<str>) -> Result<Rc<Node>, Error> {
+        let sloc = SLoc::new(base, 0, 0);
+        match imp.mode {
+            None | Some(ImportMode::Text) => match self.ctx.env_var(var) {
+                Some(v) => Ok(Rc::new(Node::text(Rc::from(v.as_str()), sloc))),
+                None => Err(Error::Import(
+                    sloc,
+                    format!("environment variable {} is not set", var),
+                )),
+            },
+            Some(_) => Err(Error::Import(
+                sloc,
+                "env: imports only support `as Text`".to_string(),
+            )),
+        }
+    }
+
     /// Rebuild a binder with its annotation/value imports resolved
     fn remap_binder(&mut self, binder: &Rc<VarDef>) -> Result<Rc<VarDef>, Error> {
         let mut b = VarDef::new(binder.name.clone(), binder.sloc.clone());
@@ -181,24 +200,26 @@ impl Ctx<'_> {
 mod tests {
     use super::*;
     use crate::ast::Parser;
-    use crate::SLoc;
     use alloc::rc::Rc;
 
-    /// A resolver backed by an in-memory map (what a nostd embedder does)
-    struct MapResolver {
-        files: HashMap<String, &'static str>,
-        env: HashMap<String, &'static str>,
-    }
-
-    impl ImportResolver for MapResolver {
-        fn fetch(&self, import: &ImportExpr, base: &str) -> Result<Rc<Node>, Error> {
+    /// A context backed by in-memory maps (what a nostd embedder does):
+    /// files for local imports, a map for `env:` lookups
+    fn test_ctx() -> Context {
+        let mut files: HashMap<String, &'static str> = HashMap::new();
+        files.insert("./a.dhall".to_string(), "1 + 1");
+        files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
+        files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
+        files.insert("./bad.dhall".to_string(), "1 +"); // parse error
+        let mut env: HashMap<String, &'static str> = HashMap::new();
+        env.insert("ANSWER".to_string(), "42");
+        let mut ctx = Context::new();
+        ctx.set_env_lookup(Rc::new(move |name| env.get(name).map(|s| s.to_string())));
+        ctx.set_fetch_import(Rc::new(move |_ctx, import, base| {
             let sloc = SLoc::unknown();
             match &import.kind {
                 ImportKind::Missing => Err(Error::Import(sloc, "missing".to_string())),
-                ImportKind::Env(v) => match self.env.get(v.as_ref()) {
-                    Some(val) => Ok(Rc::new(Node::text(Rc::from(*val), sloc))),
-                    None => Err(Error::Import(sloc, format!("env:{} unset", v))),
-                },
+                // `env:` imports never reach the fetch callback
+                ImportKind::Env(_) => Err(Error::Import(sloc, "env: via ctx".to_string())),
                 ImportKind::Remote(u) => Err(Error::Import(sloc, format!("remote {}", u))),
                 ImportKind::Local(p) => {
                     let full = if let Some(rest) = p.strip_prefix("./") {
@@ -206,79 +227,69 @@ mod tests {
                     } else {
                         p.to_string()
                     };
-                    match self.files.get(&full) {
+                    match files.get(&full) {
                         Some(src) => Parser::parse_with_label(&full, src).map(Rc::new),
                         None => Err(Error::Import(sloc, format!("no such file: {}", full))),
                     }
                 }
             }
-        }
-    }
-
-    fn resolver() -> MapResolver {
-        let mut files = HashMap::new();
-        files.insert("./a.dhall".to_string(), "1 + 1");
-        files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
-        files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
-        files.insert("./bad.dhall".to_string(), "1 +"); // parse error
-        let mut env = HashMap::new();
-        env.insert("ANSWER".to_string(), "42");
-        MapResolver { files, env }
+        }));
+        ctx
     }
 
     #[test]
     fn local_and_transitive_imports() {
-        let r = resolver();
+        let ctx = test_ctx();
         let node = Parser::parse_source("./b.dhall").unwrap();
-        let resolved = resolve_imports(&node, &r).unwrap();
-        assert_eq!(format!("{}", crate::eval::normalize(&resolved)), "12");
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "12");
     }
 
     #[test]
     fn env_import_and_alt_fallback() {
-        let r = resolver();
+        let ctx = test_ctx();
         let node = Parser::parse_source("env:ANSWER").unwrap();
-        let resolved = resolve_imports(&node, &r).unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
         assert_eq!(format!("{}", resolved), "\"42\"");
         // unset env falls back through `?`
         let node = Parser::parse_source("env:NOPE ? 7").unwrap();
-        let resolved = resolve_imports(&node, &r).unwrap();
-        assert_eq!(format!("{}", crate::eval::normalize(&resolved)), "7");
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "7");
         // left succeeds: right (even a failing import) is never resolved
         let node = Parser::parse_source("1 ? missing").unwrap();
-        let resolved = resolve_imports(&node, &r).unwrap();
-        assert_eq!(format!("{}", crate::eval::normalize(&resolved)), "1");
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "1");
         // missing inside a larger expression still triggers the fallback
         let node = Parser::parse_source("missing + 10 ? 42").unwrap();
-        let resolved = resolve_imports(&node, &r).unwrap();
-        assert_eq!(format!("{}", crate::eval::normalize(&resolved)), "42");
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &resolved)), "42");
     }
 
     #[test]
     fn import_cycles_are_errors() {
-        let r = resolver();
+        let ctx = test_ctx();
         let node = Parser::parse_source("./c.dhall").unwrap();
-        assert!(resolve_imports(&node, &r).is_err());
+        assert!(resolve_imports(&ctx, &node).is_err());
         // ... and `?` does NOT recover from a cycle
         let node = Parser::parse_source("./c.dhall ? 42").unwrap();
-        assert!(resolve_imports(&node, &r).is_err());
+        assert!(resolve_imports(&ctx, &node).is_err());
     }
 
     #[test]
     fn parse_errors_are_not_recovered_by_alt() {
-        let r = resolver();
+        let ctx = test_ctx();
         // `./bad.dhall` exists but does not parse: a hard error, not a
         // resolution failure, so `?` must not catch it
         let node = Parser::parse_source("./bad.dhall ? 42").unwrap();
-        assert!(resolve_imports(&node, &r).is_err());
+        assert!(resolve_imports(&ctx, &node).is_err());
     }
 
     #[test]
     fn hash_and_mode_are_part_of_the_cache_key() {
-        let r = resolver();
+        let ctx = test_ctx();
         let node = Parser::parse_source("./a.dhall sha256:00 as Text").unwrap();
-        // `as Text` is the resolver's business; the MapResolver ignores the
-        // mode, but the node must still parse and resolve
-        assert!(resolve_imports(&node, &r).is_ok());
+        // `as Text` is the fetch callback's business; the test callback
+        // ignores the mode, but the node must still parse and resolve
+        assert!(resolve_imports(&ctx, &node).is_ok());
     }
 }

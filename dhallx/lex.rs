@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::fmt::{Display, Write};
 use hashbrown::{HashMap, HashSet};
 
-use crate::builtins::is_builtin_module;
+use crate::builtins;
 use crate::{Error, SLoc};
 
 #[cfg(not(feature = "std"))]
@@ -14,6 +14,15 @@ use alloc::borrow::ToOwned;
 use alloc::string::ToString;
 #[cfg(not(feature = "std"))]
 use alloc::{format, vec};
+
+/// `\uXXXX` escapes carry exactly this many hex digits
+const UNICODE_ESCAPE_HEX_DIGITS: usize = 4;
+/// `\u{...}` escapes carry at most this many hex digits
+const UNICODE_ESCAPE_MAX_HEX_DIGITS: usize = 6;
+/// Largest valid Unicode codepoint
+const MAX_CODEPOINT: u32 = 0x10FFFF;
+/// UTF-16 surrogate halves are not valid codepoints
+const SURROGATE_RANGE: core::ops::RangeInclusive<u32> = 0xD800..=0xDFFF;
 
 /// Dhall tokens
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
@@ -193,27 +202,26 @@ impl Display for Tok {
 }
 
 impl Tok {
+    /// Compare against a keyword/identifier string. Only `Id` and the
+    /// keyword tokens can match; everything else returns false.
     pub fn eq_to_str(&self, m: &str) -> bool {
         match self {
             Tok::Id(id) => id.as_ref() == m,
-            Tok::Let => "let" == m,
-            Tok::In => "in" == m,
-            Tok::As => "as" == m,
-            Tok::If => "if" == m,
-            Tok::Then => "then" == m,
-            Tok::Else => "else" == m,
-            Tok::True => "True" == m,
-            Tok::False => "False" == m,
-            Tok::Some => "Some" == m,
-            Tok::None => "None" == m,
-            Tok::Merge => "merge" == m,
-            Tok::Assert => "assert" == m,
-            Tok::ToMap => "toMap" == m,
-            Tok::With => "with" == m,
-            _ => {
-                assert!(format!("{}", self) != m);
-                false
-            }
+            Tok::Let => m == "let",
+            Tok::In => m == "in",
+            Tok::As => m == "as",
+            Tok::If => m == "if",
+            Tok::Then => m == "then",
+            Tok::Else => m == "else",
+            Tok::True => m == "True",
+            Tok::False => m == "False",
+            Tok::Some => m == "Some",
+            Tok::None => m == "None",
+            Tok::Merge => m == "merge",
+            Tok::Assert => m == "assert",
+            Tok::ToMap => m == "toMap",
+            Tok::With => m == "with",
+            _ => false,
         }
     }
 
@@ -315,16 +323,7 @@ fn tok_ends_expr(tok: &Tok) -> bool {
 }
 
 impl State {
-    fn get_buf(&mut self) -> Rc<str> {
-        if let Some(rc) = self.string_pool.get(self.buf.as_str()) {
-            rc.clone()
-        } else {
-            let rc: Rc<str> = Rc::from(self.buf.as_str());
-            self.string_pool.insert(rc.clone());
-            rc
-        }
-    }
-
+    /// Intern `s` in the string pool, returning the shared `Rc<str>`
     fn pool(&mut self, s: &str) -> Rc<str> {
         if let Some(rc) = self.string_pool.get(s) {
             rc.clone()
@@ -333,6 +332,14 @@ impl State {
             self.string_pool.insert(rc.clone());
             rc
         }
+    }
+
+    /// Intern the current contents of `buf`
+    fn get_buf(&mut self) -> Rc<str> {
+        let buf = core::mem::take(&mut self.buf);
+        let rc = self.pool(&buf);
+        self.buf = buf;
+        rc
     }
 
     fn get_macro(&mut self, id: &str) -> Option<&Macro> {
@@ -357,6 +364,9 @@ pub struct Lexer {
     pub ifdef_stack: Vec<bool>,
     /// Directories searched for `#include "..."` / `#include <...>` (std only)
     pub include_paths: Vec<String>,
+    /// Builtin module prefixes for slashed identifiers (`Natural/fold`):
+    /// the `/` continues the identifier iff the prefix is in this set.
+    pub builtin_modules: HashSet<Rc<str>>,
 }
 
 impl File {
@@ -395,39 +405,13 @@ impl File {
                 b'{' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
                     self.pos += 2;
                     self.sloc.col += 2;
-                    while self.pos < self.data.len() {
-                        let c = self.data[self.pos];
-                        self.pos += 1;
-                        self.sloc.col += 1;
-                        if c == b'\n' {
-                            self.sloc.line += 1;
-                            self.sloc.col = 1;
-                        }
-                        if c == b'-' && self.data.get(self.pos).cloned() == Some(b'}') {
-                            self.pos += 1;
-                            self.sloc.col += 1;
-                            break;
-                        }
-                    }
+                    self.skip_block_comment(b"-}");
                     continue;
                 }
                 b'/' if self.data.get(self.pos + 1).cloned() == Some(b'*') => {
                     self.pos += 2;
                     self.sloc.col += 2;
-                    while self.pos < self.data.len() {
-                        let c = self.data[self.pos];
-                        self.pos += 1;
-                        self.sloc.col += 1;
-                        if c == b'\n' {
-                            self.sloc.line += 1;
-                            self.sloc.col = 1;
-                        }
-                        if c == b'*' && self.data.get(self.pos).cloned() == Some(b'/') {
-                            self.pos += 1;
-                            self.sloc.col += 1;
-                            break;
-                        }
-                    }
+                    self.skip_block_comment(b"*/");
                     continue;
                 }
                 _ => return false,
@@ -436,14 +420,29 @@ impl File {
         true
     }
 
-    // Read a single character (handles both ASCII and UTF-8)
-    // Returns the character and advances position
-    fn read_char(&mut self) -> Option<char> {
-        if self.pos >= self.data.len() {
-            return None;
+    /// Skip a block comment body up to and including the two-byte `end`
+    /// terminator (unterminated comment runs to EOF)
+    fn skip_block_comment(&mut self, end: &[u8; 2]) {
+        while self.pos < self.data.len() {
+            let c = self.data[self.pos];
+            self.pos += 1;
+            self.sloc.col += 1;
+            if c == b'\n' {
+                self.sloc.line += 1;
+                self.sloc.col = 1;
+            }
+            if c == end[0] && self.data.get(self.pos).cloned() == Some(end[1]) {
+                self.pos += 1;
+                self.sloc.col += 1;
+                break;
+            }
         }
+    }
 
-        let first_byte = self.data[self.pos];
+    // Decode the UTF-8 character starting at `pos`: returns the character
+    // and its byte length, or None on invalid/truncated UTF-8
+    fn char_at(&self, pos: usize) -> Option<(char, usize)> {
+        let first_byte = *self.data.get(pos)?;
         let char_len = match first_byte {
             b if b < 0x80 => 1,
             b if (b & 0xE0) == 0xC0 => 2,
@@ -451,17 +450,15 @@ impl File {
             b if (b & 0xF8) == 0xF0 => 4,
             _ => return None, // Invalid UTF-8
         };
+        let bytes = self.data.get(pos..pos + char_len)?;
+        let c = core::str::from_utf8(bytes).ok()?.chars().next()?;
+        Some((c, char_len))
+    }
 
-        if self.pos + char_len > self.data.len() {
-            return None;
-        }
-
-        let bytes = &self.data[self.pos..self.pos + char_len];
-        let c = match core::str::from_utf8(bytes) {
-            Ok(s) => s.chars().next().unwrap(),
-            Err(_) => return None,
-        };
-
+    // Read a single character (handles both ASCII and UTF-8)
+    // Returns the character and advances position
+    fn read_char(&mut self) -> Option<char> {
+        let (c, char_len) = self.char_at(self.pos)?;
         self.pos += char_len;
         self.sloc.col += 1;
         Some(c)
@@ -469,27 +466,7 @@ impl File {
 
     // Peek at the next character without consuming it
     fn peek_char(&self) -> Option<char> {
-        if self.pos >= self.data.len() {
-            return None;
-        }
-
-        let first_byte = self.data[self.pos];
-        let char_len = match first_byte {
-            b if b < 0x80 => 1,
-            b if (b & 0xE0) == 0xC0 => 2,
-            b if (b & 0xF0) == 0xE0 => 3,
-            b if (b & 0xF8) == 0xF0 => 4,
-            _ => return None,
-        };
-
-        if self.pos + char_len > self.data.len() {
-            return None;
-        }
-
-        let bytes = &self.data[self.pos..self.pos + char_len];
-        core::str::from_utf8(bytes)
-            .ok()
-            .and_then(|s| s.chars().next())
+        self.char_at(self.pos).map(|(c, _)| c)
     }
 
     // Read an identifier (can start with letter, underscore, or Unicode letter)
@@ -498,6 +475,7 @@ impl File {
         state: &mut State,
         sloc: SLoc,
         first_char: char,
+        builtin_modules: &HashSet<Rc<str>>,
     ) -> Result<(SLoc, Tok), Error> {
         state.buf.clear();
         state.buf.push(first_char);
@@ -516,7 +494,7 @@ impl File {
         // module and the next character continues the name. User identifiers
         // and the divide operator are unaffected.
         loop {
-            if !is_builtin_module(state.buf.as_str()) || self.peek_char() != Some('/') {
+            if !builtin_modules.contains(state.buf.as_str()) || self.peek_char() != Some('/') {
                 break;
             }
             // Peek two chars: `/` must be followed by an identifier character
@@ -638,16 +616,17 @@ impl File {
         let num_str = state.buf.as_str();
         // Signed literals (`+10`, `-7`) are Integers, never Naturals
         let signed = first_char == '+' || first_char == '-';
+        let is_integral = !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E');
 
         // Try to parse as Natural first (no sign, no decimal)
-        if !signed && !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E') {
+        if !signed && is_integral {
             if let Ok(n) = num_str.parse::<u64>() {
                 return Ok((sloc, Tok::NaturalLit(n)));
             }
         }
 
         // Try to parse as Integer
-        if !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E') {
+        if is_integral {
             if let Ok(n) = num_str.parse::<i64>() {
                 return Ok((sloc, Tok::IntegerLit(n)));
             }
@@ -745,7 +724,7 @@ impl File {
                                     }
                                 }
                             }
-                            if digits.is_empty() || digits.len() > 6 {
+                            if digits.is_empty() || digits.len() > UNICODE_ESCAPE_MAX_HEX_DIGITS {
                                 return Err(Error::Lex(
                                     sloc.clone(),
                                     "unicode escape needs 1-6 hex digits".to_string(),
@@ -754,7 +733,7 @@ impl File {
                             digits
                         } else {
                             let mut digits = String::new();
-                            for _ in 0..4 {
+                            for _ in 0..UNICODE_ESCAPE_HEX_DIGITS {
                                 match self.read_char() {
                                     Some(c) if c.is_ascii_hexdigit() => digits.push(c),
                                     _ => {
@@ -768,7 +747,7 @@ impl File {
                             digits
                         };
                         match u32::from_str_radix(&digits, 16) {
-                            Ok(v) if v <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&v) => {
+                            Ok(v) if v <= MAX_CODEPOINT && !SURROGATE_RANGE.contains(&v) => {
                                 match char::from_u32(v) {
                                     Some(c) => c,
                                     None => {
@@ -803,7 +782,7 @@ impl File {
         }
     }
 
-    fn next(&mut self, state: &mut State) -> Result<(SLoc, Tok), Error> {
+    fn next(&mut self, state: &mut State, builtin_modules: &HashSet<Rc<str>>) -> Result<(SLoc, Tok), Error> {
         // If we're in the middle of a string, continue parsing it
         if state.in_string {
             let sloc = self.sloc.clone();
@@ -939,7 +918,7 @@ impl File {
                 // `+10` / `+Infinity`: explicit positive numeric literal
                 Some(c) if c.is_ascii_digit() => self.read_number(state, sloc, '+'),
                 _ if self.data[self.pos..].starts_with(b"Infinity") => {
-                    for _ in 0..8 {
+                    for _ in 0..b"Infinity".len() {
                         self.read_char();
                     }
                     Ok((sloc, Tok::DoubleLit(f64::INFINITY)))
@@ -955,7 +934,7 @@ impl File {
                 // `-7`: negative numeric literal
                 Some(c) if c.is_ascii_digit() => self.read_number(state, sloc, '-'),
                 _ if self.data[self.pos..].starts_with(b"Infinity") => {
-                    for _ in 0..8 {
+                    for _ in 0..b"Infinity".len() {
                         self.read_char();
                     }
                     Ok((sloc, Tok::DoubleLit(f64::NEG_INFINITY)))
@@ -1060,7 +1039,7 @@ impl File {
                             self.sloc.col += 1;
                         }
                         // Recursively call next to get the next token
-                        return self.next(state);
+                        return self.next(state, builtin_modules);
                     }
                     // At start of line, this is a preprocessor directive
                     Ok((sloc, Tok::StartOfDirective))
@@ -1130,7 +1109,7 @@ impl File {
             }
 
             // Letters and underscore - start of an identifier
-            c if c.is_alphabetic() || c == '_' => self.read_identifier(state, sloc, c),
+            c if c.is_alphabetic() || c == '_' => self.read_identifier(state, sloc, c, builtin_modules),
 
             _ => Err(Error::Lex(sloc, format!("unexpected character: {:?}", c))),
         }
@@ -1294,7 +1273,15 @@ impl Lexer {
             expand: true,
             ifdef_stack: vec![],
             include_paths: vec![],
+            builtin_modules: builtins::standard_builtin_modules(),
         }
+    }
+
+    /// Use the builtin modules of a dhall `Context` for slashed-identifier
+    /// lexing (custom builtins with a `/` in their name lex correctly).
+    pub fn with_context(mut self, ctx: &crate::Context) -> Self {
+        self.builtin_modules = ctx.builtins().builtin_modules();
+        self
     }
 
     pub fn def(&mut self, sloc: SLoc, name: &str, value: &[Tok]) {
@@ -1334,7 +1321,7 @@ impl Lexer {
             if self.files.is_empty() {
                 return Ok((SLoc::unknown(), Tok::EndOfFile));
             }
-            self.files.last_mut().unwrap().next(&mut self.state)?
+            self.files.last_mut().unwrap().next(&mut self.state, &self.builtin_modules)?
         };
 
         if !matches!(

@@ -199,3 +199,112 @@ impl TypePool {
         self.intern(Type::Expr(node))
     }
 }
+
+// ============================================================================
+// Context: the embedder-facing dhall context
+// ============================================================================
+
+/// Callback: fetch one non-`env:` import (`base` is the directory of the
+/// file currently being resolved, `"."` for stdin). Receives the [`Context`]
+/// so the embedder can e.g. parse fetched files with the same builtins.
+pub type FetchImportFn =
+    Rc<dyn Fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>>;
+
+/// Callback: look up an environment variable for `env:` imports.
+pub type EnvLookupFn = Rc<dyn Fn(&str) -> Option<String>>;
+
+/// The dhall context: the builtin registry plus the embedder-supplied
+/// callbacks for import fetching and environment variable access.
+///
+/// Created and dropped by the embedding binary/lib (e.g. `cli.rs`) and
+/// threaded explicitly through [`imports::resolve_imports`],
+/// [`typecheck::typecheck`] and [`eval::normalize`] — the crate keeps no
+/// global state.
+pub struct Context {
+    builtins: builtins::BuiltinRegistry,
+    fetch_import: Option<FetchImportFn>,
+    env_lookup: Option<EnvLookupFn>,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Context {
+    /// A context with the standard Dhall builtins and no I/O callbacks
+    pub fn new() -> Self {
+        Self {
+            builtins: builtins::BuiltinRegistry::new(),
+            fetch_import: None,
+            env_lookup: None,
+        }
+    }
+
+    /// Register an additional builtin (superset extension point).
+    /// Returns the builtin's id in the registry.
+    pub fn register_builtin(&mut self, def: builtins::BuiltinDef) -> usize {
+        self.builtins.register(def)
+    }
+
+    /// The builtin registry held by this context
+    pub fn builtins(&self) -> &builtins::BuiltinRegistry {
+        &self.builtins
+    }
+
+    /// Set the import-fetching callback (local paths, remote URLs, `missing`)
+    pub fn set_fetch_import(&mut self, f: FetchImportFn) {
+        self.fetch_import = Some(f);
+    }
+
+    /// The import-fetching callback, if configured
+    pub fn fetch_import(&self) -> Option<&FetchImportFn> {
+        self.fetch_import.as_ref()
+    }
+
+    /// Set the environment-variable lookup callback used for `env:` imports
+    pub fn set_env_lookup(&mut self, f: EnvLookupFn) {
+        self.env_lookup = Some(f);
+    }
+
+    /// Look up an environment variable (`env:` imports); `None` when unset
+    /// or no callback is configured
+    pub fn env_var(&self, name: &str) -> Option<String> {
+        self.env_lookup.as_ref().and_then(|f| f(name))
+    }
+
+    // -- builtin registry delegates (used by eval/typecheck) --
+
+    /// Is `name` a registered builtin (standard or custom)?
+    pub fn is_builtin_name(&self, name: &str) -> bool {
+        self.builtins.is_builtin_name(name)
+    }
+
+    /// Resolve a free variable name to its meaning as an *expression*.
+    pub fn resolve_free_name(&self, name: &str) -> Option<ast::Expr> {
+        self.builtins.resolve_free_name(name)
+    }
+
+    /// The type signature of the builtin `name`, built and cached on first use.
+    pub fn builtin_type_sig(&self, name: &str) -> Option<Rc<ast::Node>> {
+        self.builtins.lookup(name).map(|id| self.builtins.type_sig(id))
+    }
+
+    /// Arity of the builtin `name` (leading foralls of its signature).
+    pub fn builtin_arity(&self, name: &str) -> Option<usize> {
+        self.builtins.lookup(name).map(|id| self.builtins.arity(id))
+    }
+
+    /// Apply the builtin `name` to fully-normalized `args`, if it has
+    /// evaluation semantics. Returns `None` when the builtin has no `eval`
+    /// or it refuses (e.g. a non-lambda argument), leaving the application
+    /// stuck.
+    pub fn try_eval_builtin(&self, name: &str, args: &[Rc<ast::Node>]) -> Option<Rc<ast::Node>> {
+        // Extract the eval fn first, then call it without holding any
+        // registry borrow: eval fns normalize their result, which re-enters
+        // the context.
+        let f = self.builtins.lookup(name).and_then(|id| self.builtins.eval_fn(id))?;
+        f(self, args).ok()
+    }
+}

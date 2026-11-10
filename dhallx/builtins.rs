@@ -4,10 +4,11 @@
 //! closure that builds the signature AST directly — no Dhall source text is
 //! parsed. Evaluation semantics attach as an optional [`EvalFn`].
 //!
-//! The registry is a thread-local global (see [`with_global_registry`]) so
-//! that both library embedders and the `dhall` binary can register additional
-//! builtins (the superset extension point) before use via [`register`]. The
-//! standard Dhall builtins are registered automatically on first access.
+//! A [`BuiltinRegistry`] is held by the crate-root [`Context`](crate::Context),
+//! which the embedder creates and extends with additional builtins (the
+//! superset extension point, see [`register_superset_builtins`]) before use
+//! via [`Context::register_builtin`]. The standard Dhall builtins are
+//! registered in [`BuiltinRegistry::new`].
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -35,8 +36,9 @@ pub enum BuiltinKind {
 }
 
 /// Evaluation semantics of a builtin. Arguments are the fully-applied
-/// operands in order.
-pub type EvalFn = Rc<dyn Fn(&[Rc<Node>]) -> Result<Rc<Node>, crate::Error>>;
+/// operands in order; the [`Context`](crate::Context) is passed along so
+/// eval fns can normalize their result.
+pub type EvalFn = Rc<dyn Fn(&crate::Context, &[Rc<Node>]) -> Result<Rc<Node>, crate::Error>>;
 
 /// Builds the builtin's type signature as an AST, in Rust code.
 pub type TypeFn = Rc<dyn Fn() -> Rc<Node>>;
@@ -153,6 +155,15 @@ impl BuiltinRegistry {
         })
     }
 
+    /// All builtin module prefixes (e.g. `Natural` for `Natural/fold`),
+    /// for the lexer's slashed-identifier check.
+    pub fn builtin_modules(&self) -> hashbrown::HashSet<Rc<str>> {
+        self.defs
+            .iter()
+            .filter_map(|d| d.name.split_once('/').map(|(m, _)| Rc::from(m)))
+            .collect()
+    }
+
     /// Resolve a free variable name to its meaning as an *expression*.
     ///
     /// Used by the normalizer and type checker: the primitive type names
@@ -206,98 +217,14 @@ fn forall_arity(node: &Node) -> usize {
     n
 }
 
-// ============================================================================
-// Global registry: the embedder/binary extension point
-// ============================================================================
-//
-// The crate is single-threaded (Rc/RefCell everywhere). Under std the global
-// registry is a thread-local (so tests stay isolated); under nostd there is
-// no thread_local, so a plain static is used — sound only on the
-// single-threaded nostd targets this crate supports.
-
-#[cfg(feature = "std")]
-thread_local! {
-    static GLOBAL: RefCell<BuiltinRegistry> = RefCell::new(BuiltinRegistry::new());
-}
-
-#[cfg(not(feature = "std"))]
-mod nostd_global {
-    /// Sync wrapper for the global registry.
-    /// SAFETY: dhallrs is single-threaded by design (Rc/RefCell throughout,
-    /// !Send/!Sync types in every public API), so sharing this static is sound
-    /// on single-threaded targets; multithreaded use is already impossible.
-    pub struct SyncCell<T>(pub core::cell::RefCell<T>);
-    unsafe impl<T> Sync for SyncCell<T> {}
-    impl<T> SyncCell<T> {
-        pub const fn new(v: T) -> Self {
-            Self(core::cell::RefCell::new(v))
-        }
-    }
-}
-
-#[cfg(not(feature = "std"))]
-static GLOBAL: nostd_global::SyncCell<Option<BuiltinRegistry>> = nostd_global::SyncCell::new(None);
-
-#[cfg(feature = "std")]
-fn with_global_registry_mut<R>(f: impl FnOnce(&mut BuiltinRegistry) -> R) -> R {
-    GLOBAL.with(|g| f(&mut g.borrow_mut()))
-}
-
-#[cfg(not(feature = "std"))]
-fn with_global_registry_mut<R>(f: impl FnOnce(&mut BuiltinRegistry) -> R) -> R {
-    let mut g = GLOBAL.0.borrow_mut();
-    f(g.get_or_insert_with(BuiltinRegistry::new))
-}
-
-/// Run `f` with the global builtin registry.
-pub fn with_global_registry<R>(f: impl FnOnce(&BuiltinRegistry) -> R) -> R {
-    with_global_registry_mut(|reg| f(reg))
-}
-
-/// Register an additional builtin in the global registry.
-///
-/// Call this at startup (from a library embedder or the binary) before
-/// typechecking/normalizing; registered names then resolve like the standard
-/// builtins everywhere.
-pub fn register(def: BuiltinDef) {
-    with_global_registry_mut(|reg| {
-        reg.register(def);
-    });
-}
-
-/// Is `name` a registered builtin (standard or custom)?
-pub fn is_builtin_name(name: &str) -> bool {
-    with_global_registry(|reg| reg.is_builtin_name(name))
-}
-
-/// Is `prefix` a builtin module name (lexer: does `/` continue the ident)?
-pub fn is_builtin_module(prefix: &str) -> bool {
-    with_global_registry(|reg| reg.is_builtin_module(prefix))
-}
-
-/// Resolve a free variable name to its meaning as an *expression*.
-pub fn resolve_free_name(name: &str) -> Option<Expr> {
-    with_global_registry(|reg| reg.resolve_free_name(name))
-}
-
-/// The type signature of the builtin `name`, built and cached on first use.
-pub fn builtin_type_sig(name: &str) -> Option<Rc<Node>> {
-    with_global_registry(|reg| reg.lookup(name).map(|id| reg.type_sig(id)))
-}
-
-/// Arity of the builtin `name` (leading foralls of its signature).
-pub fn builtin_arity(name: &str) -> Option<usize> {
-    with_global_registry(|reg| reg.lookup(name).map(|id| reg.arity(id)))
-}
-
-/// Apply the builtin `name` to fully-normalized `args`, if it has evaluation
-/// semantics. Returns `None` when the builtin has no `eval` or it refuses
-/// (e.g. a non-lambda argument), leaving the application stuck.
-pub fn try_eval_builtin(name: &str, args: &[Rc<Node>]) -> Option<Rc<Node>> {
-    // Extract the eval fn first and drop the registry borrow before calling:
-    // eval fns normalize their result, which re-enters the registry.
-    let f = with_global_registry(|reg| reg.lookup(name).and_then(|id| reg.eval_fn(id)))?;
-    f(args).ok()
+/// Module prefixes of the standard Dhall builtins (e.g. `Natural` for
+/// `Natural/fold`) — the lexer's default slashed-identifier set when no
+/// [`Context`](crate::Context) is at hand.
+pub fn standard_builtin_modules() -> hashbrown::HashSet<Rc<str>> {
+    standard_builtins()
+        .iter()
+        .filter_map(|d| d.name.split_once('/').map(|(m, _)| Rc::from(m)))
+        .collect()
 }
 
 // ============================================================================
@@ -455,10 +382,10 @@ fn as_list(n: &Node) -> Option<Vec<Node>> {
 }
 
 /// Apply a lambda to an argument and normalize (beta), if `f` is a lambda.
-fn apply(f: &Node, arg: &Node) -> Option<Node> {
+fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Node> {
     if let Expr::Lambda { binder, body } = &f.expr {
         let reduced = crate::eval::subst(body, &binder.name, arg);
-        Some(crate::eval::normalize(&reduced))
+        Some(crate::eval::normalize(ctx, &reduced))
     } else {
         None
     }
@@ -466,9 +393,9 @@ fn apply(f: &Node, arg: &Node) -> Option<Node> {
 
 /// Apply `f` to `arg`: beta-reduce if `f` is a lambda, otherwise build the
 /// application syntactically (it may stay stuck) and normalize.
-fn apply_or_build(f: &Node, arg: &Node) -> Node {
-    apply(f, arg).unwrap_or_else(|| {
-        crate::eval::normalize(&Node::app(f.clone(), arg.clone(), arg.sloc.clone()))
+fn apply_or_build(ctx: &crate::Context, f: &Node, arg: &Node) -> Node {
+    apply(ctx, f, arg).unwrap_or_else(|| {
+        crate::eval::normalize(ctx, &Node::app(f.clone(), arg.clone(), arg.sloc.clone()))
     })
 }
 
@@ -528,24 +455,24 @@ arg_extractor!(arg_double, as_double, f64, "Double");
 arg_extractor!(arg_text, as_text, Rc<str>, "Text");
 arg_extractor!(arg_list, as_list, Vec<Node>, "list");
 
-fn eval_natural_is_zero(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_is_zero(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(bool_lit(arg_natural(args, 0)? == 0))
 }
-fn eval_natural_even(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_even(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(bool_lit(arg_natural(args, 0)? % 2 == 0))
 }
-fn eval_natural_odd(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_odd(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(bool_lit(arg_natural(args, 0)? % 2 == 1))
 }
-fn eval_natural_to_integer(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_to_integer(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(int_lit(arg_natural(args, 0)? as i64))
 }
-fn eval_natural_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_show(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(text_lit(format!("{}", arg_natural(args, 0)?)))
 }
 /// `Natural/subtract x y` = `max(0, y - x)` — the first argument is the
 /// subtrahend, the second the minuend
-fn eval_natural_subtract(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_subtract(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     // symbolic: `subtract x x` -> 0, `subtract x 0` -> 0
     if args[0].expr == args[1].expr || matches!(&args[1].expr, Expr::Natural(0)) {
         return Ok(nat_lit(0));
@@ -557,7 +484,7 @@ fn eval_natural_subtract(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let y = arg_natural(args, 1)?;
     Ok(nat_lit(y.saturating_sub(x)))
 }
-fn eval_integer_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_integer_show(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let i = arg_integer(args, 0)?;
     // Dhall shows non-negative integers with an explicit '+'
     Ok(text_lit(if i >= 0 {
@@ -566,16 +493,16 @@ fn eval_integer_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
         format!("{}", i)
     }))
 }
-fn eval_integer_to_double(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_integer_to_double(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(dbl_lit(arg_integer(args, 0)? as f64))
 }
-fn eval_integer_clamp(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_integer_clamp(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(nat_lit(arg_integer(args, 0)?.max(0) as u64))
 }
-fn eval_double_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_double_show(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(text_lit(show_double(arg_double(args, 0)?)))
 }
-fn eval_text_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_text_show(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     match &args[0].expr {
         Expr::Text(s) => Ok(text_lit(show_text(s))),
         _ => Err(crate::Error::EvaluationError(
@@ -589,7 +516,7 @@ fn eval_text_show(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
 /// occurrences of `needle` in `haystack`. With a literal needle and
 /// haystack but an abstract replacement, builds an interpolated text.
 /// Stuck when needle or haystack is abstract.
-fn eval_text_replace(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_text_replace(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let needle = arg_text(args, 0)?;
     let repl = &args[1];
     // push the replacement as interpolation parts, splicing an interpolated
@@ -642,13 +569,13 @@ fn eval_text_replace(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
 }
 
-fn eval_integer_negate(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_integer_negate(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(int_lit(-arg_integer(args, 0)?))
 }
 
 /// `showConstructor e` for a union literal / `Some` / `None`: the
 /// constructor name as text
-fn eval_show_constructor(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_show_constructor(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let name = match &args[0].expr {
         Expr::UnionLiteral { constructor, .. } => constructor.clone(),
         Expr::OptionalSome(_) => Rc::from("Some"),
@@ -662,27 +589,27 @@ fn eval_show_constructor(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     };
     Ok(text_lit(name.to_string()))
 }
-fn eval_none(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_none(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(none_lit(args[0].clone()))
 }
-fn eval_list_length(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_length(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(nat_lit(arg_list(args, 1)?.len() as u64))
 }
-fn eval_list_head(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_head(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let l = arg_list(args, 1)?;
     match l.first() {
         Some(e) => Ok(some_lit(Rc::new(e.clone()))),
         None => Ok(none_lit(args[0].clone())),
     }
 }
-fn eval_list_last(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_last(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let l = arg_list(args, 1)?;
     match l.last() {
         Some(e) => Ok(some_lit(Rc::new(e.clone()))),
         None => Ok(none_lit(args[0].clone())),
     }
 }
-fn eval_list_indexed(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_indexed(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let elems = arg_list(args, 1)?;
     if elems.is_empty() {
         // empty result keeps its type: `[] : List { index : Natural, value : a }`
@@ -706,7 +633,7 @@ fn eval_list_indexed(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
         .collect();
     Ok(list_lit(out))
 }
-fn eval_list_reverse(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_reverse(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let elems = arg_list(args, 1)?;
     if elems.is_empty() {
         return Ok(Rc::new(Node::new(
@@ -717,32 +644,32 @@ fn eval_list_reverse(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let out: Vec<Node> = elems.iter().rev().cloned().collect();
     Ok(list_lit(out))
 }
-fn eval_list_map(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_map(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let f = &args[2];
     let elems = arg_list(args, 3)?;
     let mut out = Vec::with_capacity(elems.len());
     for e in elems {
-        out.push(apply_or_build(f, &e));
+        out.push(apply_or_build(ctx, f, &e));
     }
     Ok(list_lit(out))
 }
-fn eval_list_fold(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_fold(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let f = &args[3];
     let mut acc = args[4].as_ref().clone();
     for e in arg_list(args, 1)? {
-        acc = apply_or_build(&apply_or_build(f, &e), &acc);
+        acc = apply_or_build(ctx, &apply_or_build(ctx, f, &e), &acc);
     }
     Ok(Rc::new(acc))
 }
 
 /// `Natural/fold n T succ zero`: iterate `succ` n times starting from `zero`.
 /// Stays stuck when `succ` is not a lambda (e.g. a free variable).
-fn eval_natural_fold(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_fold(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let n = arg_natural(args, 0)?;
     let succ = &args[2];
     let mut acc = args[3].as_ref().clone();
     for _ in 0..n {
-        acc = apply_or_build(succ, &acc);
+        acc = apply_or_build(ctx, succ, &acc);
     }
     Ok(Rc::new(acc))
 }
@@ -750,7 +677,7 @@ fn eval_natural_fold(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
 /// `Natural/build g` expands to `g Natural (λ(x : Natural) → x + 1) 0`.
 /// The application is built syntactically, so it also fires when `g` is a
 /// stuck term (e.g. `Natural/build (Natural/fold x)`).
-fn eval_natural_build(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_build(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let g = &args[0];
     let succ = lambda("x", nat(), |x| {
         Rc::new(Node::new(
@@ -759,12 +686,12 @@ fn eval_natural_build(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
         ))
     });
     let term = app(app(app(g.clone(), nat()), succ), nat_lit(0));
-    Ok(Rc::new(crate::eval::normalize(&term)))
+    Ok(Rc::new(crate::eval::normalize(ctx, &term)))
 }
 
 /// `List/build A g` expands to
 /// `g (List A) (λ(x : A) → λ(xs : List A) → [x] # xs) ([] : List A)`.
-fn eval_list_build(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_list_build(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let a = &args[0];
     let g = &args[1];
     // binder names match the standard's normal form (`a` / `as`)
@@ -781,24 +708,24 @@ fn eval_list_build(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     });
     let nil = Rc::new(Node::new(Expr::EmptyList(Box::new(list(a.clone()).as_ref().clone())), u()));
     let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
-    Ok(Rc::new(crate::eval::normalize(&term)))
+    Ok(Rc::new(crate::eval::normalize(ctx, &term)))
 }
 
 /// `Optional/build A g` expands to
 /// `g (Optional A) (λ(x : A) → Some x) (None A)`.
-fn eval_optional_build(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_optional_build(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let a = &args[0];
     let g = &args[1];
     let some = lambda("x", a.clone(), some_lit);
     let none = app(builtin("None"), a.clone());
     let term = app(app(app(g.clone(), opt(a.clone())), some), none);
-    Ok(Rc::new(crate::eval::normalize(&term)))
+    Ok(Rc::new(crate::eval::normalize(ctx, &term)))
 }
 
 /// `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
-fn eval_optional_fold(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_optional_fold(ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     match &args[1].expr {
-        Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(&args[3], v))),
+        Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(ctx, &args[3], v))),
         Expr::OptionalNone(_) => Ok(args[4].clone()),
         _ => Err(crate::Error::EvaluationError(
             u(),
@@ -962,13 +889,13 @@ fn standard_builtins() -> Vec<BuiltinDef> {
 // with a Rust-code type signature.
 
 /// `Natural/toHex n` — lowercase hex digits, no `0x` prefix (`255` -> `"ff"`)
-fn eval_natural_to_hex(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_to_hex(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     Ok(text_lit(format!("{:x}", arg_natural(args, 0)?)))
 }
 
 /// `Natural/fromHex s` — parse hex text (optional `0x`/`0X` prefix,
 /// case-insensitive) into `Some n`, or `None` when invalid/overflowing
-fn eval_natural_from_hex(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
+fn eval_natural_from_hex(_ctx: &crate::Context, args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     let s = arg_text(args, 0)?;
     let digits = s
         .strip_prefix("0x")
@@ -984,8 +911,8 @@ fn eval_natural_from_hex(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
     }
 }
 
-/// Register the superset builtins in the global registry. Call at startup
-/// from the binary or a lib embedder.
+/// Register the superset builtins in `ctx`. Call at startup from the binary
+/// or a lib embedder, before typechecking/normalizing.
 ///
 /// `fix : forall (a : Type) -> (a -> a) -> a` is a fixpoint combinator with
 /// NO eval fn: it is unfolded by a delta rule in `eval::normalize` only when
@@ -993,17 +920,17 @@ fn eval_natural_from_hex(args: &[Rc<Node>]) -> Result<Rc<Node>, crate::Error> {
 /// containing a `fix` application are normalized lazily. This makes the
 /// language intentionally Turing-complete; genuinely divergent terms
 /// diverge (productive structural recursion terminates).
-pub fn register_superset_builtins() {
-    register(
+pub fn register_superset_builtins(ctx: &mut crate::Context) {
+    ctx.register_builtin(
         BuiltinDef::function("Natural/toHex", || arr(nat(), text_t()))
             .with_eval(Rc::new(eval_natural_to_hex)),
     );
-    register(
+    ctx.register_builtin(
         BuiltinDef::function("Natural/fromHex", || arr(text_t(), opt(nat())))
             .with_eval(Rc::new(eval_natural_from_hex)),
     );
     // fix : forall (a : Type) -> (a -> a) -> a
-    register(BuiltinDef::function("fix", || {
+    ctx.register_builtin(BuiltinDef::function("fix", || {
         forall("a", ty(), |a| arr(arr(a.clone(), a.clone()), a))
     }));
 }
@@ -1069,22 +996,24 @@ mod tests {
 
     #[test]
     fn test_is_builtin_name() {
-        assert!(is_builtin_name("List"));
-        assert!(is_builtin_name("Natural/fold"));
-        assert!(is_builtin_name("None"));
-        assert!(!is_builtin_name("Natural"));
-        assert!(!is_builtin_name("myThing"));
+        let ctx = crate::Context::new();
+        assert!(ctx.is_builtin_name("List"));
+        assert!(ctx.is_builtin_name("Natural/fold"));
+        assert!(ctx.is_builtin_name("None"));
+        assert!(!ctx.is_builtin_name("Natural"));
+        assert!(!ctx.is_builtin_name("myThing"));
     }
 
     #[test]
     fn test_resolve_free_name() {
-        assert_eq!(resolve_free_name("Natural"), Some(Expr::NaturalType));
-        assert_eq!(resolve_free_name("Type"), Some(Expr::TypeType));
+        let ctx = crate::Context::new();
+        assert_eq!(ctx.resolve_free_name("Natural"), Some(Expr::NaturalType));
+        assert_eq!(ctx.resolve_free_name("Type"), Some(Expr::TypeType));
         assert!(matches!(
-            resolve_free_name("Natural/fold"),
+            ctx.resolve_free_name("Natural/fold"),
             Some(Expr::Builtin(_))
         ));
-        assert_eq!(resolve_free_name("x"), None);
+        assert_eq!(ctx.resolve_free_name("x"), None);
     }
 
     #[test]
@@ -1100,27 +1029,29 @@ mod tests {
         assert!(matches!(reg.type_sig(id).expr, Expr::Forall { .. }));
     }
 
-    /// An embedder registers a custom builtin globally; the type checker and
-    /// normalizer then resolve it like a standard builtin.
+    /// An embedder registers a custom builtin on its context; the type
+    /// checker and normalizer then resolve it like a standard builtin.
     #[test]
-    fn test_register_custom_builtin_globally() {
-        register(BuiltinDef::function("TestSuperset/double", || {
+    fn test_register_custom_builtin_on_context() {
+        let mut ctx = crate::Context::new();
+        ctx.register_builtin(BuiltinDef::function("TestSuperset/double", || {
             arr(nat(), nat())
         }));
-        assert!(is_builtin_name("TestSuperset/double"));
-        let node = Parser::parse_source("TestSuperset/double 21").unwrap();
-        let ty = typecheck(&node).expect("custom builtin should typecheck");
+        assert!(ctx.is_builtin_name("TestSuperset/double"));
+        let node = Parser::parse_source_with_ctx("TestSuperset/double 21", &ctx).unwrap();
+        let ty = typecheck(&ctx, &node).expect("custom builtin should typecheck");
         assert_eq!(format!("{}", ty), "Natural");
     }
 
     /// The superset builtins: hex conversion and the fixpoint combinator.
     #[test]
     fn test_superset_builtins() {
-        register_superset_builtins();
+        let mut ctx = crate::Context::new();
+        register_superset_builtins(&mut ctx);
         let norm = |src: &str| {
-            let node = Parser::parse_source(src).unwrap();
-            typecheck(&node).expect("should typecheck");
-            format!("{}", crate::eval::normalize(&node))
+            let node = Parser::parse_source_with_ctx(src, &ctx).unwrap();
+            typecheck(&ctx, &node).expect("should typecheck");
+            format!("{}", crate::eval::normalize(&ctx, &node))
         };
         assert_eq!(norm("Natural/toHex 255"), "\"ff\"");
         assert_eq!(norm("Natural/toHex 0"), "\"0\"");

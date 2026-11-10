@@ -576,6 +576,7 @@ fn postfix_operand_needs_parens(expr: &Expr) -> bool {
             | Expr::DoubleType
             | Expr::BoolType
             | Expr::TextType
+            | Expr::BytesType
             | Expr::TypeType
             | Expr::KindType
             | Expr::SortType
@@ -616,6 +617,9 @@ impl Display for Expr {
             Expr::Integer(n) => write!(f, "{}", n),
             Expr::Double(n) => {
                 // `fract` is std-only; `n % 1.0 == 0.0` is the core equivalent
+                // TODO: infinities print as Rust's `inf`/`-inf`, which is not
+                // re-parseable Dhall (`+Infinity`/`-Infinity` would be); the
+                // generated lit suite pins the current spelling
                 if n % 1.0 == 0.0 {
                     write!(f, "{}.0", n)
                 } else {
@@ -1198,6 +1202,9 @@ pub struct Parser {
     type_pool: TypePool,
     lexer: Lexer,
     current: Option<(SLoc, Tok)>,
+    /// A lexer error seen while advancing; surfaced instead of a misleading
+    /// "found EOF" parse error
+    lex_error: Option<Error>,
     /// Stack of enclosing binders, innermost last. Used to link each Var
     /// use to its definition (`Var.def`) and to compute de Bruijn indices.
     binders: Vec<Rc<VarDef>>,
@@ -1216,6 +1223,7 @@ impl Parser {
             type_pool: TypePool::new(),
             lexer: Lexer::new("<internal>", vec![]),
             current: None,
+            lex_error: None,
             binders: Vec::new(),
         }
     }
@@ -1289,7 +1297,8 @@ impl Parser {
             .unwrap_or_else(SLoc::unknown)
     }
 
-    /// Advance to the next token using the lexer's next() method
+    /// Advance to the next token using the lexer's next() method. A lexer
+    /// error is remembered and reported in place of the resulting EOF.
     fn advance(&mut self) {
         match self.lexer.next() {
             Ok((sloc, tok)) => {
@@ -1299,10 +1308,16 @@ impl Parser {
                     self.current = Some((sloc, tok));
                 }
             }
-            Err(_) => {
+            Err(e) => {
                 self.current = None;
+                self.lex_error = Some(e);
             }
         }
+    }
+
+    /// Take the pending lexer error, if the lexer failed
+    fn take_lex_error(&mut self) -> Option<Error> {
+        self.lex_error.take()
     }
 
     /// Expect and consume a specific token
@@ -1316,10 +1331,12 @@ impl Parser {
                 sloc.clone(),
                 format!("Expected {:?}, found {:?}", expected, t),
             )),
-            None => Err(Error::Parse(
-                SLoc::unknown(),
-                format!("Expected {:?}, found EOF", expected),
-            )),
+            None => Err(self.take_lex_error().unwrap_or_else(|| {
+                Error::Parse(
+                    SLoc::unknown(),
+                    format!("Expected {:?}, found EOF", expected),
+                )
+            })),
         }
     }
 
@@ -1651,45 +1668,51 @@ impl Parser {
         let mut expr = self.parse_expr_primary()?;
         while self.consume(Tok::Dot) {
             let sloc = expr.sloc.clone();
-            match self.current() {
-                Some(Tok::LBrace) => {
-                    self.advance();
-                    let mut fields = Vec::new();
-                    self.consume(Tok::Comma);
-                    while !matches!(self.current(), Some(Tok::RBrace)) {
-                        fields.push(self.expect_label("projection field")?);
-                        if !self.consume(Tok::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(Tok::RBrace)?;
-                    expr = Node::new(
-                        Expr::ProjectByLabels {
-                            record: Box::new(expr),
-                            fields,
-                        },
-                        sloc,
-                    );
-                }
-                Some(Tok::LParen) => {
-                    self.advance();
-                    let selector = self.do_parse_expr()?;
-                    self.expect(Tok::RParen)?;
-                    expr = Node::new(
-                        Expr::ProjectByType {
-                            record: Box::new(expr),
-                            selector: Box::new(selector),
-                        },
-                        sloc,
-                    );
-                }
-                _ => {
-                    let field = self.expect_label("field name")?;
-                    expr = Node::field_access(expr, field, sloc);
-                }
-            }
+            expr = self.parse_dot_suffix(expr, sloc)?;
         }
         Ok(expr)
+    }
+
+    /// Parse one `.`-suffix onto `expr`: a field access (`.x`), a multi-field
+    /// projection (`.{ x, y }`) or a projection by type (`.(s)`)
+    fn parse_dot_suffix(&mut self, expr: Node, sloc: SLoc) -> Result<Node, Error> {
+        match self.current() {
+            Some(Tok::LBrace) => {
+                self.advance();
+                let mut fields = Vec::new();
+                self.consume(Tok::Comma); // leading comma: `.{ , x }`
+                while !matches!(self.current(), Some(Tok::RBrace)) {
+                    fields.push(self.expect_label("projection field")?);
+                    if !self.consume(Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBrace)?;
+                Ok(Node::new(
+                    Expr::ProjectByLabels {
+                        record: Box::new(expr),
+                        fields,
+                    },
+                    sloc,
+                ))
+            }
+            Some(Tok::LParen) => {
+                self.advance();
+                let selector = self.do_parse_expr()?;
+                self.expect(Tok::RParen)?;
+                Ok(Node::new(
+                    Expr::ProjectByType {
+                        record: Box::new(expr),
+                        selector: Box::new(selector),
+                    },
+                    sloc,
+                ))
+            }
+            _ => {
+                let field = self.expect_label("field name")?;
+                Ok(Node::field_access(expr, field, sloc))
+            }
+        }
     }
 
     /// Parse postfix expressions (application, field access, annotations, etc.)
@@ -1701,45 +1724,7 @@ impl Parser {
             // Check for field access / projection
             if self.consume(Tok::Dot) {
                 let sloc = expr.sloc.clone();
-                match self.current() {
-                    // `r.{ x, y }` — multi-field projection
-                    Some(Tok::LBrace) => {
-                        self.advance();
-                        let mut fields = Vec::new();
-                        self.consume(Tok::Comma); // leading comma: `r.{ , x }`
-                        while !matches!(self.current(), Some(Tok::RBrace)) {
-                            fields.push(self.expect_label("projection field")?);
-                            if !self.consume(Tok::Comma) {
-                                break;
-                            }
-                        }
-                        self.expect(Tok::RBrace)?;
-                        expr = Node::new(
-                            Expr::ProjectByLabels {
-                                record: Box::new(expr),
-                                fields,
-                            },
-                            sloc,
-                        );
-                    }
-                    // `r.(s)` — projection by (record) type
-                    Some(Tok::LParen) => {
-                        self.advance();
-                        let selector = self.do_parse_expr()?;
-                        self.expect(Tok::RParen)?;
-                        expr = Node::new(
-                            Expr::ProjectByType {
-                                record: Box::new(expr),
-                                selector: Box::new(selector),
-                            },
-                            sloc,
-                        );
-                    }
-                    _ => {
-                        let field = self.expect_label("field name")?;
-                        expr = Node::field_access(expr, field, sloc);
-                    }
-                }
+                expr = self.parse_dot_suffix(expr, sloc)?;
             }
             // Check for application (left associative); the argument is a
             // select expression, so field access binds tighter: `f x.y` is
@@ -2015,13 +2000,9 @@ impl Parser {
                 self.expect(Tok::RParen)?;
                 Ok(expr)
             }
-            Some(Tok::Lambda) => {
+            Some(Tok::Lambda) | Some(Tok::Backslash) => {
                 self.advance();
-                self.parse_lambda(sloc)
-            }
-            Some(Tok::Backslash) => {
-                self.advance();
-                self.parse_ascii_lambda(sloc)
+                self.parse_lambda_common(sloc)
             }
             Some(Tok::LBracket) => {
                 self.advance();
@@ -2053,16 +2034,10 @@ impl Parser {
                 self.parse_import(ImportKind::Missing, sloc)
             }
 
-            _ => Err(Error::Parse(
-                sloc,
-                format!("Unexpected token: {:?}", current),
-            )),
+            _ => Err(self.take_lex_error().unwrap_or_else(|| {
+                Error::Parse(sloc, format!("Unexpected token: {:?}", current))
+            })),
         }
-    }
-
-    /// Parse a lambda expression: `\x -> e` or `\x : T -> e`
-    fn parse_lambda(&mut self, sloc: SLoc) -> Result<Node, Error> {
-        self.parse_lambda_common(sloc)
     }
 
     /// Shared lambda body: `x`, `(x)`, `x : T` or `(x : T)`, then `-> e`.
@@ -2093,12 +2068,6 @@ impl Parser {
         let body = Rc::new(self.do_parse_expr()?);
         self.pop_binder();
         Ok(Node::lambda(binder, body, sloc))
-    }
-
-    /// Parse an ASCII lambda expression: `\x -> e` or `\\(x) -> e`
-    /// Parse an ASCII lambda expression: `\x -> e`, `\(x) -> e`, or `\(x : T) -> e`
-    fn parse_ascii_lambda(&mut self, sloc: SLoc) -> Result<Node, Error> {
-        self.parse_lambda_common(sloc)
     }
 
     /// Parse a let expression: `let x : T = v in e` or `let x = v in e`
@@ -2198,10 +2167,12 @@ impl Parser {
                 self.sloc(),
                 format!("Expected identifier in {}, found {:?}", context, t),
             )),
-            None => Err(Error::Parse(
-                SLoc::unknown(),
-                format!("Expected identifier in {}, found EOF", context),
-            )),
+            None => Err(self.take_lex_error().unwrap_or_else(|| {
+                Error::Parse(
+                    SLoc::unknown(),
+                    format!("Expected identifier in {}, found EOF", context),
+                )
+            })),
         }
     }
 
@@ -2296,7 +2267,6 @@ impl Parser {
         }
     }
 
-    /// Parse a record: `{ x = 1, y = 2 }` or a record type: `{ x : T, y : U }`
     /// Parse a record: `{ x = v, ... }` (literal), `{ x : T, ... }` (type),
     /// `{=}` (empty literal) or `{}` (empty type).
     ///
@@ -2514,6 +2484,25 @@ impl Parser {
     pub fn parse_with_label(label: &str, source: &str) -> Result<Node, Error> {
         let buf = source.as_bytes().to_vec();
         let lexer = Lexer::new(label, buf);
+        let mut parser = Parser::from_lexer(lexer);
+        parser.do_parse_expr()
+    }
+
+    /// Parse a Dhall expression from a source string, using `ctx`'s builtins
+    /// for slashed-identifier lexing (custom builtins with `/` in their name)
+    pub fn parse_source_with_ctx(source: &str, ctx: &crate::Context) -> Result<Node, Error> {
+        Self::parse_with_label_ctx("<source>", source, ctx)
+    }
+
+    /// Like [`Parser::parse_with_label`], but lexes with the builtin modules
+    /// of `ctx` instead of just the standard ones
+    pub fn parse_with_label_ctx(
+        label: &str,
+        source: &str,
+        ctx: &crate::Context,
+    ) -> Result<Node, Error> {
+        let buf = source.as_bytes().to_vec();
+        let lexer = Lexer::new(label, buf).with_context(ctx);
         let mut parser = Parser::from_lexer(lexer);
         parser.do_parse_expr()
     }
