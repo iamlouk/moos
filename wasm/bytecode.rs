@@ -70,9 +70,38 @@ pub enum Instr {
     Num(NumOp),
 }
 
-/// A numeric instruction (name-identical to the decoded [`Op`] variants).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NumOp {
+/// Numeric instructions. The single list below generates the enum, the
+/// [`NumOp::ALL`] index table, and the decoded-`Op` mapping (variant names are
+/// identical to the [`Op`] variants, so one list serves all three).
+macro_rules! num_ops {
+    ($($op:ident),* $(,)?) => {
+        /// A numeric instruction (name-identical to the decoded [`Op`] variants).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum NumOp {
+            $($op),*
+        }
+
+        impl NumOp {
+            /// All numeric ops in declaration order (the JIT passes the index).
+            pub const ALL: &'static [NumOp] = &[$(NumOp::$op),*];
+
+            /// Map a decoded numeric op to its bytecode form.
+            pub fn from_op(op: &Op) -> Option<NumOp> {
+                Some(match op {
+                    $(Op::$op => NumOp::$op,)*
+                    _ => return None,
+                })
+            }
+
+            /// Numeric op by index into [`NumOp::ALL`].
+            pub fn from_ordinal(o: u32) -> NumOp {
+                NumOp::ALL[o as usize]
+            }
+        }
+    };
+}
+
+num_ops! {
     I32Eqz,
     I32Eq,
     I32Ne,
@@ -209,297 +238,6 @@ pub enum NumOp {
     I64TruncSatF32U,
     I64TruncSatF64S,
     I64TruncSatF64U,
-
-}
-
-impl NumOp {
-    /// All numeric ops in declaration order (the JIT passes the index).
-    pub const ALL: &'static [NumOp] = &[
-        NumOp::I32Eqz,
-        NumOp::I32Eq,
-        NumOp::I32Ne,
-        NumOp::I32LtS,
-        NumOp::I32LtU,
-        NumOp::I32GtS,
-        NumOp::I32GtU,
-        NumOp::I32LeS,
-        NumOp::I32LeU,
-        NumOp::I32GeS,
-        NumOp::I32GeU,
-        NumOp::I64Eqz,
-        NumOp::I64Eq,
-        NumOp::I64Ne,
-        NumOp::I64LtS,
-        NumOp::I64LtU,
-        NumOp::I64GtS,
-        NumOp::I64GtU,
-        NumOp::I64LeS,
-        NumOp::I64LeU,
-        NumOp::I64GeS,
-        NumOp::I64GeU,
-        NumOp::F32Eq,
-        NumOp::F32Ne,
-        NumOp::F32Lt,
-        NumOp::F32Gt,
-        NumOp::F32Le,
-        NumOp::F32Ge,
-        NumOp::F64Eq,
-        NumOp::F64Ne,
-        NumOp::F64Lt,
-        NumOp::F64Gt,
-        NumOp::F64Le,
-        NumOp::F64Ge,
-        NumOp::I32Clz,
-        NumOp::I32Ctz,
-        NumOp::I32Popcnt,
-        NumOp::I32Add,
-        NumOp::I32Sub,
-        NumOp::I32Mul,
-        NumOp::I32DivS,
-        NumOp::I32DivU,
-        NumOp::I32RemS,
-        NumOp::I32RemU,
-        NumOp::I32And,
-        NumOp::I32Or,
-        NumOp::I32Xor,
-        NumOp::I32Shl,
-        NumOp::I32ShrS,
-        NumOp::I32ShrU,
-        NumOp::I32Rotl,
-        NumOp::I32Rotr,
-        NumOp::I64Clz,
-        NumOp::I64Ctz,
-        NumOp::I64Popcnt,
-        NumOp::I64Add,
-        NumOp::I64Sub,
-        NumOp::I64Mul,
-        NumOp::I64DivS,
-        NumOp::I64DivU,
-        NumOp::I64RemS,
-        NumOp::I64RemU,
-        NumOp::I64And,
-        NumOp::I64Or,
-        NumOp::I64Xor,
-        NumOp::I64Shl,
-        NumOp::I64ShrS,
-        NumOp::I64ShrU,
-        NumOp::I64Rotl,
-        NumOp::I64Rotr,
-        NumOp::F32Abs,
-        NumOp::F32Neg,
-        NumOp::F32Ceil,
-        NumOp::F32Floor,
-        NumOp::F32Trunc,
-        NumOp::F32Nearest,
-        NumOp::F32Sqrt,
-        NumOp::F32Add,
-        NumOp::F32Sub,
-        NumOp::F32Mul,
-        NumOp::F32Div,
-        NumOp::F32Min,
-        NumOp::F32Max,
-        NumOp::F32Copysign,
-        NumOp::F64Abs,
-        NumOp::F64Neg,
-        NumOp::F64Ceil,
-        NumOp::F64Floor,
-        NumOp::F64Trunc,
-        NumOp::F64Nearest,
-        NumOp::F64Sqrt,
-        NumOp::F64Add,
-        NumOp::F64Sub,
-        NumOp::F64Mul,
-        NumOp::F64Div,
-        NumOp::F64Min,
-        NumOp::F64Max,
-        NumOp::F64Copysign,
-        NumOp::I32WrapI64,
-        NumOp::I32TruncF32S,
-        NumOp::I32TruncF32U,
-        NumOp::I32TruncF64S,
-        NumOp::I32TruncF64U,
-        NumOp::I64ExtendI32S,
-        NumOp::I64ExtendI32U,
-        NumOp::I64TruncF32S,
-        NumOp::I64TruncF32U,
-        NumOp::I64TruncF64S,
-        NumOp::I64TruncF64U,
-        NumOp::F32ConvertI32S,
-        NumOp::F32ConvertI32U,
-        NumOp::F32ConvertI64S,
-        NumOp::F32ConvertI64U,
-        NumOp::F32DemoteF64,
-        NumOp::F64ConvertI32S,
-        NumOp::F64ConvertI32U,
-        NumOp::F64ConvertI64S,
-        NumOp::F64ConvertI64U,
-        NumOp::F64PromoteF32,
-        NumOp::I32ReinterpretF32,
-        NumOp::I64ReinterpretF64,
-        NumOp::F32ReinterpretI32,
-        NumOp::F64ReinterpretI64,
-        NumOp::I32Extend8S,
-        NumOp::I32Extend16S,
-        NumOp::I64Extend8S,
-        NumOp::I64Extend16S,
-        NumOp::I64Extend32S,
-        NumOp::I32TruncSatF32S,
-        NumOp::I32TruncSatF32U,
-        NumOp::I32TruncSatF64S,
-        NumOp::I32TruncSatF64U,
-        NumOp::I64TruncSatF32S,
-        NumOp::I64TruncSatF32U,
-        NumOp::I64TruncSatF64S,
-        NumOp::I64TruncSatF64U,
-    ];
-
-    /// Map a decoded numeric op to its bytecode form.
-    pub fn from_op(op: &Op) -> Option<NumOp> {
-        Some(match op {
-            Op::I32Eqz => NumOp::I32Eqz,
-            Op::I32Eq => NumOp::I32Eq,
-            Op::I32Ne => NumOp::I32Ne,
-            Op::I32LtS => NumOp::I32LtS,
-            Op::I32LtU => NumOp::I32LtU,
-            Op::I32GtS => NumOp::I32GtS,
-            Op::I32GtU => NumOp::I32GtU,
-            Op::I32LeS => NumOp::I32LeS,
-            Op::I32LeU => NumOp::I32LeU,
-            Op::I32GeS => NumOp::I32GeS,
-            Op::I32GeU => NumOp::I32GeU,
-            Op::I64Eqz => NumOp::I64Eqz,
-            Op::I64Eq => NumOp::I64Eq,
-            Op::I64Ne => NumOp::I64Ne,
-            Op::I64LtS => NumOp::I64LtS,
-            Op::I64LtU => NumOp::I64LtU,
-            Op::I64GtS => NumOp::I64GtS,
-            Op::I64GtU => NumOp::I64GtU,
-            Op::I64LeS => NumOp::I64LeS,
-            Op::I64LeU => NumOp::I64LeU,
-            Op::I64GeS => NumOp::I64GeS,
-            Op::I64GeU => NumOp::I64GeU,
-            Op::F32Eq => NumOp::F32Eq,
-            Op::F32Ne => NumOp::F32Ne,
-            Op::F32Lt => NumOp::F32Lt,
-            Op::F32Gt => NumOp::F32Gt,
-            Op::F32Le => NumOp::F32Le,
-            Op::F32Ge => NumOp::F32Ge,
-            Op::F64Eq => NumOp::F64Eq,
-            Op::F64Ne => NumOp::F64Ne,
-            Op::F64Lt => NumOp::F64Lt,
-            Op::F64Gt => NumOp::F64Gt,
-            Op::F64Le => NumOp::F64Le,
-            Op::F64Ge => NumOp::F64Ge,
-            Op::I32Clz => NumOp::I32Clz,
-            Op::I32Ctz => NumOp::I32Ctz,
-            Op::I32Popcnt => NumOp::I32Popcnt,
-            Op::I32Add => NumOp::I32Add,
-            Op::I32Sub => NumOp::I32Sub,
-            Op::I32Mul => NumOp::I32Mul,
-            Op::I32DivS => NumOp::I32DivS,
-            Op::I32DivU => NumOp::I32DivU,
-            Op::I32RemS => NumOp::I32RemS,
-            Op::I32RemU => NumOp::I32RemU,
-            Op::I32And => NumOp::I32And,
-            Op::I32Or => NumOp::I32Or,
-            Op::I32Xor => NumOp::I32Xor,
-            Op::I32Shl => NumOp::I32Shl,
-            Op::I32ShrS => NumOp::I32ShrS,
-            Op::I32ShrU => NumOp::I32ShrU,
-            Op::I32Rotl => NumOp::I32Rotl,
-            Op::I32Rotr => NumOp::I32Rotr,
-            Op::I64Clz => NumOp::I64Clz,
-            Op::I64Ctz => NumOp::I64Ctz,
-            Op::I64Popcnt => NumOp::I64Popcnt,
-            Op::I64Add => NumOp::I64Add,
-            Op::I64Sub => NumOp::I64Sub,
-            Op::I64Mul => NumOp::I64Mul,
-            Op::I64DivS => NumOp::I64DivS,
-            Op::I64DivU => NumOp::I64DivU,
-            Op::I64RemS => NumOp::I64RemS,
-            Op::I64RemU => NumOp::I64RemU,
-            Op::I64And => NumOp::I64And,
-            Op::I64Or => NumOp::I64Or,
-            Op::I64Xor => NumOp::I64Xor,
-            Op::I64Shl => NumOp::I64Shl,
-            Op::I64ShrS => NumOp::I64ShrS,
-            Op::I64ShrU => NumOp::I64ShrU,
-            Op::I64Rotl => NumOp::I64Rotl,
-            Op::I64Rotr => NumOp::I64Rotr,
-            Op::F32Abs => NumOp::F32Abs,
-            Op::F32Neg => NumOp::F32Neg,
-            Op::F32Ceil => NumOp::F32Ceil,
-            Op::F32Floor => NumOp::F32Floor,
-            Op::F32Trunc => NumOp::F32Trunc,
-            Op::F32Nearest => NumOp::F32Nearest,
-            Op::F32Sqrt => NumOp::F32Sqrt,
-            Op::F32Add => NumOp::F32Add,
-            Op::F32Sub => NumOp::F32Sub,
-            Op::F32Mul => NumOp::F32Mul,
-            Op::F32Div => NumOp::F32Div,
-            Op::F32Min => NumOp::F32Min,
-            Op::F32Max => NumOp::F32Max,
-            Op::F32Copysign => NumOp::F32Copysign,
-            Op::F64Abs => NumOp::F64Abs,
-            Op::F64Neg => NumOp::F64Neg,
-            Op::F64Ceil => NumOp::F64Ceil,
-            Op::F64Floor => NumOp::F64Floor,
-            Op::F64Trunc => NumOp::F64Trunc,
-            Op::F64Nearest => NumOp::F64Nearest,
-            Op::F64Sqrt => NumOp::F64Sqrt,
-            Op::F64Add => NumOp::F64Add,
-            Op::F64Sub => NumOp::F64Sub,
-            Op::F64Mul => NumOp::F64Mul,
-            Op::F64Div => NumOp::F64Div,
-            Op::F64Min => NumOp::F64Min,
-            Op::F64Max => NumOp::F64Max,
-            Op::F64Copysign => NumOp::F64Copysign,
-            Op::I32WrapI64 => NumOp::I32WrapI64,
-            Op::I32TruncF32S => NumOp::I32TruncF32S,
-            Op::I32TruncF32U => NumOp::I32TruncF32U,
-            Op::I32TruncF64S => NumOp::I32TruncF64S,
-            Op::I32TruncF64U => NumOp::I32TruncF64U,
-            Op::I64ExtendI32S => NumOp::I64ExtendI32S,
-            Op::I64ExtendI32U => NumOp::I64ExtendI32U,
-            Op::I64TruncF32S => NumOp::I64TruncF32S,
-            Op::I64TruncF32U => NumOp::I64TruncF32U,
-            Op::I64TruncF64S => NumOp::I64TruncF64S,
-            Op::I64TruncF64U => NumOp::I64TruncF64U,
-            Op::F32ConvertI32S => NumOp::F32ConvertI32S,
-            Op::F32ConvertI32U => NumOp::F32ConvertI32U,
-            Op::F32ConvertI64S => NumOp::F32ConvertI64S,
-            Op::F32ConvertI64U => NumOp::F32ConvertI64U,
-            Op::F32DemoteF64 => NumOp::F32DemoteF64,
-            Op::F64ConvertI32S => NumOp::F64ConvertI32S,
-            Op::F64ConvertI32U => NumOp::F64ConvertI32U,
-            Op::F64ConvertI64S => NumOp::F64ConvertI64S,
-            Op::F64ConvertI64U => NumOp::F64ConvertI64U,
-            Op::F64PromoteF32 => NumOp::F64PromoteF32,
-            Op::I32ReinterpretF32 => NumOp::I32ReinterpretF32,
-            Op::I64ReinterpretF64 => NumOp::I64ReinterpretF64,
-            Op::F32ReinterpretI32 => NumOp::F32ReinterpretI32,
-            Op::F64ReinterpretI64 => NumOp::F64ReinterpretI64,
-            Op::I32Extend8S => NumOp::I32Extend8S,
-            Op::I32Extend16S => NumOp::I32Extend16S,
-            Op::I64Extend8S => NumOp::I64Extend8S,
-            Op::I64Extend16S => NumOp::I64Extend16S,
-            Op::I64Extend32S => NumOp::I64Extend32S,
-            Op::I32TruncSatF32S => NumOp::I32TruncSatF32S,
-            Op::I32TruncSatF32U => NumOp::I32TruncSatF32U,
-            Op::I32TruncSatF64S => NumOp::I32TruncSatF64S,
-            Op::I32TruncSatF64U => NumOp::I32TruncSatF64U,
-            Op::I64TruncSatF32S => NumOp::I64TruncSatF32S,
-            Op::I64TruncSatF32U => NumOp::I64TruncSatF32U,
-            Op::I64TruncSatF64S => NumOp::I64TruncSatF64S,
-            Op::I64TruncSatF64U => NumOp::I64TruncSatF64U,
-            _ => return None,
-        })
-    }
-
-    /// Numeric op by index into [`NumOp::ALL`].
-    pub fn from_ordinal(o: u32) -> NumOp {
-        NumOp::ALL[o as usize]
-    }
 }
 
 // ============================================================================
@@ -784,13 +522,20 @@ pub fn is_control(i: &Instr) -> bool {
     )
 }
 
-fn func_typeidx(m: &Module, funcidx: u32) -> u32 {
+/// Type index of module-wide func index `funcidx` (imported funcs first).
+pub fn func_typeidx(m: &Module, funcidx: u32) -> u32 {
     let (n_imp, _, _, _) = m.import_counts();
     if funcidx < n_imp {
-        match &m.imports[funcidx as usize].desc {
-            crate::binary::ImportDesc::Func(t) => *t,
-            _ => unreachable!("func import"),
-        }
+        // the funcidx-th FUNC import, not imports[funcidx] (other import
+        // kinds may be interleaved)
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                crate::binary::ImportDesc::Func(t) => Some(*t),
+                _ => None,
+            })
+            .nth(funcidx as usize)
+            .expect("func import")
     } else {
         m.funcs[funcidx as usize - n_imp as usize]
     }
@@ -868,6 +613,40 @@ fn numop_sig(op: NumOp) -> (u32, ValType) {
     }
 }
 
+/// One open control frame in the static simulation (mirrors the runtime
+/// `interp::Ctrl`).
+struct CtrlFrame {
+    /// operand height at entry, excluding block params (a branch truncates
+    /// the stack to this)
+    height: u32,
+    /// label arity: a branch keeps this many top values
+    arity: u32,
+    /// result arity pushed at End
+    end_arity: u32,
+    is_loop: bool,
+    end_pc: u32,
+    start_pc: u32,
+    params: u32,
+}
+
+/// Branch to label `c` from operand stack `ts`: (target pc, depth, types) —
+/// truncate to the label height, keep the top `arity` values (exactly the
+/// runtime `branch` semantics). None when the target pc is out of range
+/// (the function-level label, which returns).
+fn branch_layout(c: &CtrlFrame, ts: &[ValType], n: u32) -> Option<(u32, u32, Vec<ValType>)> {
+    let tp = if c.is_loop { c.start_pc } else { c.end_pc };
+    if tp >= n {
+        return None;
+    }
+    let mut tts = ts[..(c.height as usize).min(ts.len())].to_vec();
+    tts.extend(ts[ts.len().saturating_sub(c.arity as usize)..].iter().copied());
+    while tts.len() < (c.height + c.arity) as usize {
+        tts.push(ValType::I32);
+    }
+    tts.truncate((c.height + c.arity) as usize);
+    Some((tp, c.height + c.arity, tts))
+}
+
 /// Static per-pc operand layout of a compiled function (mirrors the
 /// interpreter's control-stack semantics; block params are MVP-style empty,
 /// exactly like the runtime).
@@ -920,19 +699,22 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
     let locals: Vec<ValType> = f.params.iter().chain(f.locals.iter()).copied().collect();
     let mut d = 0u32;
     let mut ts: Vec<ValType> = Vec::new();
-    // static ctrl stack: (operand height, branch arity, end arity, is_loop,
-    // end_pc, start_pc); func-level frame first
-    let mut ctrl: Vec<(u32, u32, u32, bool, u32, u32, u32)> =
-        alloc::vec![(0, f.results.len() as u32, f.results.len() as u32, false, n as u32, 0, 0)];
+    // static ctrl stack; func-level frame first
+    let res = f.results.len() as u32;
+    let mut ctrl: Vec<CtrlFrame> = alloc::vec![CtrlFrame {
+        height: 0,
+        arity: res,
+        end_arity: res,
+        is_loop: false,
+        end_pc: n as u32,
+        start_pc: 0,
+        params: 0,
+    }];
     // branch-target overrides: pc -> (depth, types) per the runtime branch
     // semantics (truncate to label height, keep top `arity` values)
     let mut overrides: Vec<Option<(u32, Vec<ValType>)>> = (0..n).map(|_| None).collect();
-    let mut branch_only_pc: Vec<bool> = Vec::with_capacity(n);
     let mut unreach = false;
     for pc in 0..n {
-        // a target that is dead by fallthrough is reached only via branch:
-        // its layout must follow the branch semantics (override below)
-        let branch_only = unreach && targets[pc];
         if targets[pc] {
             unreach = false;
             // a branch seen earlier already fixed this target's layout;
@@ -943,7 +725,6 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             }
         }
         reachable[pc] = !unreach || targets[pc];
-        branch_only_pc.push(branch_only);
         // invariant: types[pc].len() == depth[pc] (pad in unreachable code,
         // where the stack is polymorphic and the tag is never observed)
         while ts.len() < d as usize {
@@ -1028,45 +809,61 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         // control-stack bookkeeping
         match instr {
             Instr::Block { arity, end, params } => {
-                ctrl.push((d - *params, *arity, *arity, false, *end, 0, *params))
+                ctrl.push(CtrlFrame {
+                    height: d - *params,
+                    arity: *arity,
+                    end_arity: *arity,
+                    is_loop: false,
+                    end_pc: *end,
+                    start_pc: 0,
+                    params: *params,
+                })
             }
             Instr::Loop { arity, res } => {
-                ctrl.push((d - *arity, *arity, *res, true, 0, pc as u32 + 1, *arity))
+                ctrl.push(CtrlFrame {
+                    height: d - *arity,
+                    arity: *arity,
+                    end_arity: *res,
+                    is_loop: true,
+                    end_pc: 0,
+                    start_pc: pc as u32 + 1,
+                    params: *arity,
+                })
             }
             Instr::If { arity, end, params, .. } => {
-                ctrl.push((d - *params, *arity, *arity, false, *end, 0, *params))
+                ctrl.push(CtrlFrame {
+                    height: d - *params,
+                    arity: *arity,
+                    end_arity: *arity,
+                    is_loop: false,
+                    end_pc: *end,
+                    start_pc: 0,
+                    params: *params,
+                })
             }
             Instr::End => {
                 if ctrl.len() > 1 {
                     let c = ctrl.pop().unwrap();
                     // post-block: label height (excl params) + the top
-                    // `res` values as results — matches runtime branch
-                    let h = (c.0 as usize).min(ts.len());
-                    let res = c.2 as usize;
+                    // `end_arity` values as results — matches runtime branch
+                    let h = (c.height as usize).min(ts.len());
+                    let res = c.end_arity as usize;
                     let mut nts = ts[..h].to_vec();
                     nts.extend(ts[ts.len().saturating_sub(res)..].iter().copied());
                     ts = nts;
-                    d = c.0 + c.2;
+                    d = c.height + c.end_arity;
                 }
             }
             Instr::Jmp { .. } => {
                 // else-branch entry: the if's params (label height + params)
-                let c = *ctrl.last().unwrap();
-                d = c.0 + c.6;
+                let c = ctrl.last().unwrap();
+                d = c.height + c.params;
                 ts.truncate(d as usize);
             }
             Instr::Br { depth } | Instr::BrIf { depth } => {
-                let ci = ctrl.len() - 1 - *depth as usize;
-                let c = ctrl[ci];
-                let tp = if c.3 { c.5 } else { c.4 } as usize;
-                if tp < n {
-                    let mut tts = ts[..(c.0 as usize).min(ts.len())].to_vec();
-                    tts.extend(ts[ts.len().saturating_sub(c.1 as usize)..].iter().copied());
-                    while tts.len() < (c.0 + c.1) as usize {
-                        tts.push(ValType::I32);
-                    }
-                    tts.truncate((c.0 + c.1) as usize);
-                    overrides[tp] = Some((c.0 + c.1, tts));
+                let c = &ctrl[ctrl.len() - 1 - *depth as usize];
+                if let Some((tp, dd, tts)) = branch_layout(c, &ts, n as u32) {
+                    overrides[tp as usize] = Some((dd, tts));
                 }
                 if matches!(instr, Instr::Br { .. }) {
                     unreach = true;
@@ -1074,17 +871,9 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             }
             Instr::BrTable { targets: tg, default } => {
                 for depth in tg.iter().copied().chain(core::iter::once(*default)) {
-                    let ci = ctrl.len() - 1 - depth as usize;
-                    let c = ctrl[ci];
-                    let tp = if c.3 { c.5 } else { c.4 } as usize;
-                    if tp < n {
-                        let mut tts = ts[..(c.0 as usize).min(ts.len())].to_vec();
-                        tts.extend(ts[ts.len().saturating_sub(c.1 as usize)..].iter().copied());
-                        while tts.len() < (c.0 + c.1) as usize {
-                            tts.push(ValType::I32);
-                        }
-                        tts.truncate((c.0 + c.1) as usize);
-                        overrides[tp] = Some((c.0 + c.1, tts));
+                    let c = &ctrl[ctrl.len() - 1 - depth as usize];
+                    if let Some((tp, dd, tts)) = branch_layout(c, &ts, n as u32) {
+                        overrides[tp as usize] = Some((dd, tts));
                     }
                 }
             }
@@ -1092,6 +881,5 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             _ => {}
         }
     }
-    let _ = &branch_only_pc;
     FuncLayout { depth, types, starts, reachable }
 }

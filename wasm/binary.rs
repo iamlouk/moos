@@ -207,7 +207,8 @@ pub struct Code {
 pub struct Module {
     pub types: Vec<FuncType>,
     pub imports: Vec<Import>,
-    /// type index per function (imported funcs first)
+    /// type index per DEFINED function; module-wide function indices add the
+    /// imported funcs first (see `import_counts`)
     pub funcs: Vec<u32>,
     pub tables: Vec<TableType>,
     pub mems: Vec<MemType>,
@@ -233,8 +234,8 @@ impl Module {
             let r: Vec<alloc::string::String> = t.results.iter().map(|v| format!("{}", v)).collect();
             s.push_str(&format!("  type[{}] ({}) -> ({})\n", i, p.join(" "), r.join(" ")));
         }
+        let (nf, _, _, _) = self.import_counts();
         for (i, f) in self.funcs.iter().enumerate() {
-            let (nf, _, _, _) = self.import_counts();
             s.push_str(&format!("  func[{}] type {} ({} ops)\n", nf as usize + i, f, self.codes[i].body.len()));
             for (n, op) in self.codes[i].body.iter().enumerate() {
                 s.push_str(&format!("    op[{}] {:?}\n", n, op));
@@ -1298,17 +1299,28 @@ fn decode_fc(c: &mut Cursor) -> Result<Op, Error> {
         }
         9 => {
             let dataidx = c.u32()?;
-            let _zero = c.byte()?;
+            let zero = c.byte()?;
+            if zero != 0 {
+                return Err(c.err("data.drop reserved byte must be 0"));
+            }
             DataDrop(dataidx)
         }
         10 => {
-            let _d = c.byte()?;
-            let _s = c.byte()?;
+            // memory.copy: both reserved bytes must be 0 (no multi-memory)
+            for _ in 0..2 {
+                if c.byte()? != 0 {
+                    return Err(c.err("memory.copy reserved byte must be 0"));
+                }
+            }
             MemoryCopy
         }
         11 => {
-            let _d = c.byte()?;
-            let _s = c.byte()?;
+            // memory.fill: both reserved bytes must be 0 (no multi-memory)
+            for _ in 0..2 {
+                if c.byte()? != 0 {
+                    return Err(c.err("memory.fill reserved byte must be 0"));
+                }
+            }
             MemoryFill
         }
         12 => {

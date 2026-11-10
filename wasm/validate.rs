@@ -55,27 +55,8 @@ pub fn validate(m: &Module) -> Result<(), Error> {
         check_limits(&mm.limits, MAX_MEM_PAGES)?;
     }
 
-    // ref.func declared set: elem entries (all modes), func exports,
-    // ref.func inside global init const exprs. Start does NOT declare.
-    let mut declared: BTreeSet<u32> = BTreeSet::new();
-    for e in &m.exports {
-        if e.kind == ExportKind::Func {
-            declared.insert(e.idx);
-        }
-    }
-    for seg in &m.elems {
-        for item in &seg.init {
-            match item {
-                ElemInit::Func(f) => {
-                    declared.insert(*f);
-                }
-                ElemInit::Expr(ce) => collect_declared_refs(ce, &mut declared),
-            }
-        }
-    }
-    for g in &m.globals {
-        collect_declared_refs(&g.init, &mut declared);
-    }
+    // ref.func declared set (elem entries, func exports, global init exprs)
+    let declared = declared_refs(m);
 
     // globals: init expr type must match, declared-before-use for
     // global.get of module-defined globals
@@ -235,6 +216,31 @@ fn collect_declared_refs(ce: &ConstExpr, set: &mut BTreeSet<u32>) {
             set.insert(*f);
         }
     }
+}
+
+/// The ref.func declared set: func exports, elem entries, and ref.func in
+/// global init const exprs (the start function does NOT declare).
+fn declared_refs(m: &Module) -> BTreeSet<u32> {
+    let mut declared = BTreeSet::new();
+    for e in &m.exports {
+        if e.kind == ExportKind::Func {
+            declared.insert(e.idx);
+        }
+    }
+    for seg in &m.elems {
+        for item in &seg.init {
+            match item {
+                ElemInit::Func(f) => {
+                    declared.insert(*f);
+                }
+                ElemInit::Expr(ce) => collect_declared_refs(ce, &mut declared),
+            }
+        }
+    }
+    for g in &m.globals {
+        collect_declared_refs(&g.init, &mut declared);
+    }
+    declared
 }
 
 // ============================================================================
@@ -425,26 +431,6 @@ fn validate_func(
         global_types.push(g.ty);
     }
 
-    let mut declared: BTreeSet<u32> = BTreeSet::new();
-    for e in &m.exports {
-        if e.kind == ExportKind::Func {
-            declared.insert(e.idx);
-        }
-    }
-    for seg in &m.elems {
-        for item in &seg.init {
-            match item {
-                ElemInit::Func(f) => {
-                    declared.insert(*f);
-                }
-                ElemInit::Expr(ce) => collect_declared_refs(ce, &mut declared),
-            }
-        }
-    }
-    for g in &m.globals {
-        collect_declared_refs(&g.init, &mut declared);
-    }
-
     let mut v = FuncValidator {
         m,
         stack: Vec::new(),
@@ -457,7 +443,7 @@ fn validate_func(
         has_data_count,
         locals,
         global_types,
-        declared,
+        declared: declared_refs(m),
     };
 
     v.ctrl.push(Ctrl {
@@ -755,9 +741,8 @@ impl<'a> FuncValidator<'a> {
                     if tys.len() != 1 {
                         return Err(self.err("typed select must have exactly one type"));
                     }
-                    let t = tys[0];
                     // any value type is allowed (refs included)
-                    let _ = t;
+                    let t = tys[0];
                     self.pop_expect(t)?;
                     self.pop_expect(t)?;
                     self.push(t);

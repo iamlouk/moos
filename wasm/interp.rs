@@ -188,6 +188,29 @@ impl Stack {
         self.len = self.len.min(n);
     }
 
+    /// Move the top `arity` values down to slot `height` and set the length —
+    /// the branch/return stack fixup, in place (no allocation). Equivalent to
+    /// `truncate(min(len, height))` + re-push of the top `arity` values, which
+    /// is what the branch semantics need even when fewer than `arity` values
+    /// are present (polymorphic stack after unreachable code).
+    pub fn move_top(&mut self, height: usize, arity: usize) {
+        debug_assert!(height <= self.len && arity <= self.len);
+        if height + arity > self.cap {
+            // rare: height + arity grows past the current length; grow so the
+            // copy below stays in bounds
+            while self.cap < height + arity {
+                self.grow();
+            }
+        }
+        if height + arity != self.len {
+            // overlapping copy is fine: ptr::copy behaves like memmove
+            unsafe {
+                core::ptr::copy(self.ptr.add(self.len - arity), self.ptr.add(height), arity);
+            }
+        }
+        self.len = height + arity;
+    }
+
     pub fn last(&self) -> Option<&Val> {
         let n = self.len;
         if n == 0 { None } else { Some(&self.as_slice()[n - 1]) }
@@ -721,10 +744,11 @@ impl Store {
         if let Some(src) = self.registered.get(module) {
             if let Some(e) = src.module.find_export(name) {
                 if e.kind == ExportKind::Func {
-                    let (src_nf, _, _, _) = src.module.import_counts();
+                    // e.idx is module-wide (imports first) — also covers
+                    // re-exported imported funcs
                     let want = &m.types[typeidx as usize];
-                    let got = &src.module.types
-                        [src.module.funcs[(e.idx - src_nf) as usize] as usize];
+                    let got =
+                        &src.module.types[crate::bytecode::func_typeidx(&src.module, e.idx) as usize];
                     if want == got {
                         return HostFunc::Link {
                             inst: src.clone(),
@@ -1038,8 +1062,11 @@ impl Vm {
         self.exec_num(op)
     }
 
-    pub(crate) fn exec_pub(&mut self, inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
-        self.exec(inst, instr)
+    pub(crate) fn exec_pub(&mut self, _inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
+        // the only caller (jh_exec_slow) passes the current frame's instance;
+        // exec_instr reads it from the frame, so the interp hot loop needs no
+        // Rc clone per instruction
+        self.exec_instr(instr)
     }
 }
 
@@ -1131,9 +1158,7 @@ impl Vm {
         if let Some(frame) = self.frames.pop() {
             let n = frame.code.results.len();
             let base = frame.base;
-            let results: Vec<Val> = self.stack.as_slice()[self.stack.len() - n..].to_vec();
-            self.stack.truncate(base);
-            self.stack.extend(results);
+            self.stack.move_top(base, n);
         }
         self.cur = match self.frames.last_mut() {
             Some(f) => f as *mut Frame,
@@ -1144,43 +1169,50 @@ impl Vm {
     /// Branch to the label `depth` levels out: keep the top `arity` values,
     /// truncate the stack to the label's height, unwind the ctrl stack.
     fn branch(&mut self, depth: u32) {
-        let ci = {
+        let (height, arity, is_loop, start_pc, end_pc) = {
             let f = self.frames.last().unwrap();
-            f.ctrl.len() - 1 - depth as usize
+            let c = f.ctrl[f.ctrl.len() - 1 - depth as usize];
+            (c.height, c.arity as usize, c.is_loop, c.start_pc, c.end_pc)
         };
-        let c = self.frames.last().unwrap().ctrl[ci];
-        let arity = c.arity as usize;
-        let results: Vec<Val> = self.stack.as_slice()[self.stack.len() - arity..].to_vec();
-        self.stack.truncate(c.height);
-        self.stack.extend(results);
+        self.stack.move_top(height, arity);
         let f = self.frames.last_mut().unwrap();
-        if c.is_loop {
+        let ci = f.ctrl.len() - 1 - depth as usize;
+        if is_loop {
             f.ctrl.truncate(ci + 1);
-            f.pc = c.start_pc;
+            f.pc = start_pc;
         } else {
             f.ctrl.truncate(ci);
-            f.pc = c.end_pc;
+            f.pc = end_pc;
         }
     }
 
     fn run(&mut self) -> Result<Vec<Val>, Error> {
-        while self.frames.last().is_some() {
-            let (inst, code, pc) = {
-                let frame = self.frames.last().unwrap();
-                (frame.inst.clone(), frame.code.clone(), frame.pc)
+        loop {
+            let (pc, len) = match self.frames.last() {
+                Some(f) => (f.pc, f.code.code.len()),
+                None => break,
             };
-            if pc >= code.code.len() {
+            if pc >= len {
                 self.ret();
                 continue;
             }
             self.frames.last_mut().unwrap().pc = pc + 1;
-            let instr = code.code[pc].clone();
-            self.exec(&inst, instr)?;
+            // one Instr copy per dispatch; inst/code are read from the frame
+            // in exec_instr — no Rc clone (atomic refcount) per instruction
+            let instr = self.frames.last().unwrap().code.code[pc].clone();
+            self.exec_instr(instr)?;
         }
         Ok(self.stack.take())
     }
 
-    fn exec(&mut self, inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
+    /// The current frame's instance. Only arms that touch instance state
+    /// (memory/table/global/call) call this — the hot numeric/local/branch
+    /// arms never clone an Rc.
+    fn cur_inst(&self) -> Rc<Instance> {
+        self.frames.last().expect("frame").inst.clone()
+    }
+
+    fn exec_instr(&mut self, instr: Instr) -> Result<(), Error> {
         match instr {
             Instr::Unreachable => return Err(Error::Trap(Trap::Unreachable)),
             Instr::Block { arity, end, params } => {
@@ -1241,8 +1273,12 @@ impl Vm {
                 self.branch(targets.get(i).copied().unwrap_or(default));
             }
             Instr::Return => self.ret(),
-            Instr::Call { func } => self.call(inst.clone(), func)?,
+            Instr::Call { func } => {
+                let inst = self.cur_inst();
+                self.call(inst, func)?;
+            }
             Instr::CallIndirect { typeidx, table } => {
+                let inst = self.cur_inst();
                 let i = self.pop_i32() as u32 as usize;
                 let func = {
                     let tables = inst.tables.borrow();
@@ -1265,7 +1301,7 @@ impl Vm {
                 if want != got {
                     return Err(Error::Trap(Trap::IndirectCallTypeMismatch));
                 }
-                self.call(inst.clone(), func)?;
+                self.call(inst, func)?;
             }
             Instr::Drop => {
                 self.stack.pop();
@@ -1277,7 +1313,8 @@ impl Vm {
                 self.stack.push(if c != 0 { a } else { b });
             }
             Instr::LocalGet(i) => {
-                let v = self.stack[self.frames.last().unwrap().base + i as usize];
+                let base = self.frames.last().unwrap().base;
+                let v = self.stack[base + i as usize];
                 self.stack.push(v);
             }
             Instr::LocalSet(i) => {
@@ -1291,14 +1328,15 @@ impl Vm {
                 self.stack[base + i as usize] = v;
             }
             Instr::GlobalGet(i) => {
-                let v = inst.globals.borrow()[i as usize].val;
+                let v = self.cur_inst().globals.borrow()[i as usize].val;
                 self.stack.push(v);
             }
             Instr::GlobalSet(i) => {
                 let v = self.stack.pop().unwrap();
-                inst.globals.borrow_mut()[i as usize].val = v;
+                self.cur_inst().globals.borrow_mut()[i as usize].val = v;
             }
             Instr::TableGet(t) => {
+                let inst = self.cur_inst();
                 let i = self.pop_i32() as u32 as usize;
                 let v = {
                     let tables = inst.tables.borrow();
@@ -1312,6 +1350,7 @@ impl Vm {
                 self.stack.push(v);
             }
             Instr::TableSet(t) => {
+                let inst = self.cur_inst();
                 let v = self.stack.pop().unwrap();
                 let i = self.pop_i32() as u32 as usize;
                 let mut tables = inst.tables.borrow_mut();
@@ -1324,19 +1363,17 @@ impl Vm {
                 tab.elems[i] = v;
             }
             Instr::TableInit { elem, table } => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
-                let vals: Vec<Val> = {
-                    let elems = inst.elems.borrow();
-                    let seg = elems
-                        .get(elem as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
-                    if src + n > seg.len() {
-                        return Err(Error::Trap(Trap::OutOfBoundsTable));
-                    }
-                    seg[src..src + n].to_vec()
-                };
+                let elems = inst.elems.borrow();
+                let seg = elems
+                    .get(elem as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                if src + n > seg.len() {
+                    return Err(Error::Trap(Trap::OutOfBoundsTable));
+                }
                 let mut tables = inst.tables.borrow_mut();
                 let tab = tables
                     .get_mut(table as usize)
@@ -1344,14 +1381,15 @@ impl Vm {
                 if dst + n > tab.elems.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsTable));
                 }
-                tab.elems[dst..dst + n].copy_from_slice(&vals);
+                tab.elems[dst..dst + n].copy_from_slice(&seg[src..src + n]);
             }
             Instr::ElemDrop(e) => {
-                if let Some(seg) = inst.elems.borrow_mut().get_mut(e as usize) {
+                if let Some(seg) = self.cur_inst().elems.borrow_mut().get_mut(e as usize) {
                     seg.clear();
                 }
             }
             Instr::TableCopy { dst, src } => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let s = self.pop_i32() as u32 as usize;
                 let d = self.pop_i32() as u32 as usize;
@@ -1386,6 +1424,7 @@ impl Vm {
                 }
             }
             Instr::TableGrow(t) => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32;
                 let v = self.stack.pop().unwrap();
                 let mut tables = inst.tables.borrow_mut();
@@ -1402,6 +1441,7 @@ impl Vm {
                 }
             }
             Instr::TableSize(t) => {
+                let inst = self.cur_inst();
                 let tables = inst.tables.borrow();
                 let tab = tables
                     .get(t as usize)
@@ -1409,6 +1449,7 @@ impl Vm {
                 self.push_i32(tab.elems.len() as i32);
             }
             Instr::TableFill(t) => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let v = self.stack.pop().unwrap();
                 let d = self.pop_i32() as u32 as usize;
@@ -1427,48 +1468,50 @@ impl Vm {
                 let addr = self.pop_i32() as u32 as u64;
                 let ea = addr + offset;
                 let end = ea + size as u64;
-                let bytes: Vec<u8> = {
+                // read straight from the memory slice — no intermediate Vec
+                let v = {
+                    let inst = &self.frames.last().unwrap().inst;
                     let mems = inst.mems.borrow();
                     let mem = mems.first().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                     if end > mem.data.len() as u64 {
                         return Err(Error::Trap(Trap::OutOfBoundsMemory));
                     }
-                    mem.data[ea as usize..end as usize].to_vec()
-                };
-                let v = match ty {
-                    ValType::I32 => {
-                        let mut a = [0u8; 4];
-                        a[..size as usize].copy_from_slice(&bytes);
-                        let raw = u32::from_le_bytes(a);
-                        if signed && size < 4 {
-                            let shift = 32 - size as u32 * 8;
-                            Val::I32(((raw << shift) as i32 >> shift) as i32)
-                        } else {
-                            Val::I32(raw as i32)
+                    let src = &mem.data[ea as usize..end as usize];
+                    match ty {
+                        ValType::I32 => {
+                            let mut a = [0u8; 4];
+                            a[..size as usize].copy_from_slice(src);
+                            let raw = u32::from_le_bytes(a);
+                            if signed && size < 4 {
+                                let shift = 32 - size as u32 * 8;
+                                Val::I32(((raw << shift) as i32 >> shift) as i32)
+                            } else {
+                                Val::I32(raw as i32)
+                            }
                         }
-                    }
-                    ValType::I64 => {
-                        let mut a = [0u8; 8];
-                        a[..size as usize].copy_from_slice(&bytes);
-                        let raw = u64::from_le_bytes(a);
-                        if signed && size < 8 {
-                            let shift = 64 - size as u32 * 8;
-                            Val::I64(((raw << shift) as i64 >> shift) as i64)
-                        } else {
-                            Val::I64(raw as i64)
+                        ValType::I64 => {
+                            let mut a = [0u8; 8];
+                            a[..size as usize].copy_from_slice(src);
+                            let raw = u64::from_le_bytes(a);
+                            if signed && size < 8 {
+                                let shift = 64 - size as u32 * 8;
+                                Val::I64(((raw << shift) as i64 >> shift) as i64)
+                            } else {
+                                Val::I64(raw as i64)
+                            }
                         }
+                        ValType::F32 => {
+                            let mut a = [0u8; 4];
+                            a.copy_from_slice(src);
+                            Val::F32(u32::from_le_bytes(a))
+                        }
+                        ValType::F64 => {
+                            let mut a = [0u8; 8];
+                            a.copy_from_slice(src);
+                            Val::F64(u64::from_le_bytes(a))
+                        }
+                        _ => unreachable!("validated load type"),
                     }
-                    ValType::F32 => {
-                        let mut a = [0u8; 4];
-                        a.copy_from_slice(&bytes);
-                        Val::F32(u32::from_le_bytes(a))
-                    }
-                    ValType::F64 => {
-                        let mut a = [0u8; 8];
-                        a.copy_from_slice(&bytes);
-                        Val::F64(u64::from_le_bytes(a))
-                    }
-                    _ => unreachable!("validated load type"),
                 };
                 self.stack.push(v);
             }
@@ -1477,26 +1520,31 @@ impl Vm {
                 let addr = self.pop_i32() as u32 as u64;
                 let ea = addr + offset;
                 let end = ea + size as u64;
-                let bytes: Vec<u8> = match v {
-                    Val::I32(x) => (x as u32).to_le_bytes()[..size as usize].to_vec(),
-                    Val::I64(x) => (x as u64).to_le_bytes()[..size as usize].to_vec(),
-                    Val::F32(b) => b.to_le_bytes()[..size as usize].to_vec(),
-                    Val::F64(b) => b.to_le_bytes()[..size as usize].to_vec(),
+                // fixed 8-byte buffer, no Vec allocation per store
+                let mut bytes = [0u8; 8];
+                match v {
+                    Val::I32(x) => bytes[..4].copy_from_slice(&(x as u32).to_le_bytes()),
+                    Val::I64(x) => bytes[..8].copy_from_slice(&(x as u64).to_le_bytes()),
+                    Val::F32(b) => bytes[..4].copy_from_slice(&b.to_le_bytes()),
+                    Val::F64(b) => bytes[..8].copy_from_slice(&b.to_le_bytes()),
                     _ => unreachable!("validated store type"),
-                };
+                }
+                let inst = &self.frames.last().unwrap().inst;
                 let mut mems = inst.mems.borrow_mut();
                 let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if end > mem.data.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
-                mem.data[ea as usize..end as usize].copy_from_slice(&bytes);
+                mem.data[ea as usize..end as usize].copy_from_slice(&bytes[..size as usize]);
             }
             Instr::MemorySize => {
+                let inst = self.cur_inst();
                 let mems = inst.mems.borrow();
                 let mem = mems.first().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 self.push_i32(mem.size_pages() as i32);
             }
             Instr::MemoryGrow => {
+                let inst = self.cur_inst();
                 let delta = self.pop_i32() as u32;
                 let old = {
                     let mut mems = inst.mems.borrow_mut();
@@ -1510,32 +1558,31 @@ impl Vm {
                 self.push_i32(old);
             }
             Instr::MemoryInit { data } => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
-                let bytes: Vec<u8> = {
-                    let datas = inst.datas.borrow();
-                    let seg = datas
-                        .get(data as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
-                    if src + n > seg.len() {
-                        return Err(Error::Trap(Trap::OutOfBoundsMemory));
-                    }
-                    seg[src..src + n].to_vec()
-                };
+                let datas = inst.datas.borrow();
+                let seg = datas
+                    .get(data as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                if src + n > seg.len() {
+                    return Err(Error::Trap(Trap::OutOfBoundsMemory));
+                }
                 let mut mems = inst.mems.borrow_mut();
                 let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
-                mem.data[dst..dst + n].copy_from_slice(&bytes);
+                mem.data[dst..dst + n].copy_from_slice(&seg[src..src + n]);
             }
             Instr::DataDrop(d) => {
-                if let Some(seg) = inst.datas.borrow_mut().get_mut(d as usize) {
+                if let Some(seg) = self.cur_inst().datas.borrow_mut().get_mut(d as usize) {
                     seg.clear();
                 }
             }
             Instr::MemoryCopy => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
@@ -1547,6 +1594,7 @@ impl Vm {
                 mem.data.copy_within(src..src + n, dst);
             }
             Instr::MemoryFill => {
+                let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let v = self.stack.pop().unwrap();
                 let dst = self.pop_i32() as u32 as usize;
@@ -1560,9 +1608,7 @@ impl Vm {
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
-                for b in &mut mem.data[dst..dst + n] {
-                    *b = byte;
-                }
+                mem.data[dst..dst + n].fill(byte);
             }
             Instr::I32Const(v) => self.push_i32(v),
             Instr::I64Const(v) => self.push_i64(v),
@@ -1581,6 +1627,7 @@ impl Vm {
 
     // ----- stack helpers ---------------------------------------------------
 
+    #[inline]
     fn pop_i32(&mut self) -> i32 {
         match self.stack.pop() {
             Some(Val::I32(v)) => v,
@@ -1588,10 +1635,12 @@ impl Vm {
         }
     }
 
+    #[inline]
     fn push_i32(&mut self, v: i32) {
         self.stack.push(Val::I32(v));
     }
 
+    #[inline]
     fn pop_i64(&mut self) -> i64 {
         match self.stack.pop() {
             Some(Val::I64(v)) => v,
@@ -1599,10 +1648,12 @@ impl Vm {
         }
     }
 
+    #[inline]
     fn push_i64(&mut self, v: i64) {
         self.stack.push(Val::I64(v));
     }
 
+    #[inline]
     fn pop_f32(&mut self) -> f32 {
         match self.stack.pop() {
             Some(Val::F32(b)) => f32::from_bits(b),
@@ -1610,10 +1661,12 @@ impl Vm {
         }
     }
 
+    #[inline]
     fn push_f32(&mut self, b: u32) {
         self.stack.push(Val::F32(b));
     }
 
+    #[inline]
     fn pop_f64(&mut self) -> f64 {
         match self.stack.pop() {
             Some(Val::F64(b)) => f64::from_bits(b),
@@ -1621,50 +1674,59 @@ impl Vm {
         }
     }
 
+    #[inline]
     fn push_f64(&mut self, b: u64) {
         self.stack.push(Val::F64(b));
     }
 
+    #[inline]
     fn un_i32(&mut self, f: impl FnOnce(i32) -> i32) {
         let a = self.pop_i32();
         self.push_i32(f(a));
     }
 
+    #[inline]
     fn bin_i32(&mut self, f: impl FnOnce(i32, i32) -> i32) {
         let b = self.pop_i32();
         let a = self.pop_i32();
         self.push_i32(f(a, b));
     }
 
+    #[inline]
     fn rel_i32(&mut self, f: impl FnOnce(i32, i32) -> bool) {
         let b = self.pop_i32();
         let a = self.pop_i32();
         self.push_i32(f(a, b) as i32);
     }
 
+    #[inline]
     fn un_i64(&mut self, f: impl FnOnce(i64) -> i64) {
         let a = self.pop_i64();
         self.push_i64(f(a));
     }
 
+    #[inline]
     fn bin_i64(&mut self, f: impl FnOnce(i64, i64) -> i64) {
         let b = self.pop_i64();
         let a = self.pop_i64();
         self.push_i64(f(a, b));
     }
 
+    #[inline]
     fn rel_i64(&mut self, f: impl FnOnce(i64, i64) -> bool) {
         let b = self.pop_i64();
         let a = self.pop_i64();
         self.push_i32(f(a, b) as i32);
     }
 
+    #[inline]
     fn un_f32(&mut self, f: impl FnOnce(f32) -> f32) {
         let a = self.pop_f32();
         let r = f(a);
         self.push_f32(nan_f32(&[a.to_bits()], r));
     }
 
+    #[inline]
     fn bin_f32(&mut self, f: impl FnOnce(f32, f32) -> f32) {
         let b = self.pop_f32();
         let a = self.pop_f32();
@@ -1672,18 +1734,21 @@ impl Vm {
         self.push_f32(nan_f32(&[a.to_bits(), b.to_bits()], r));
     }
 
+    #[inline]
     fn rel_f32(&mut self, f: impl FnOnce(f32, f32) -> bool) {
         let b = self.pop_f32();
         let a = self.pop_f32();
         self.push_i32(f(a, b) as i32);
     }
 
+    #[inline]
     fn un_f64(&mut self, f: impl FnOnce(f64) -> f64) {
         let a = self.pop_f64();
         let r = f(a);
         self.push_f64(nan_f64(&[a.to_bits()], r));
     }
 
+    #[inline]
     fn bin_f64(&mut self, f: impl FnOnce(f64, f64) -> f64) {
         let b = self.pop_f64();
         let a = self.pop_f64();
@@ -1691,6 +1756,7 @@ impl Vm {
         self.push_f64(nan_f64(&[a.to_bits(), b.to_bits()], r));
     }
 
+    #[inline]
     fn rel_f64(&mut self, f: impl FnOnce(f64, f64) -> bool) {
         let b = self.pop_f64();
         let a = self.pop_f64();
