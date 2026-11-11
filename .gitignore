@@ -2,8 +2,8 @@ build/
 scratch/
 compile_commands.json
 .cache/
-test/fixture/bin/
-test/fixture/tmpdir*/
+tests/fixture/bin/
+tests/fixture/tmpdir*/
 
 # lit artifacts (exec dirs + timing files, anywhere in the tree)
 Output/

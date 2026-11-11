@@ -1,0 +1,11 @@
+# 9p: dtb (via /chosen/moos,default-mount overlay) auto-mounts a host
+# dir; ls and cat read host files through it.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'ls\ncat hello.txt\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'ls\ncat hello.txt\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'ls\ncat hello.txt\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# CHECK: mount: share
+# CHECK: hello.txt
+# CHECK: moosk 9p works

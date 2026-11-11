@@ -1,8 +1,0 @@
-# Second shell on the virtio-serial port (driven over a UNIX socket).
-# REQUIRES: x86_64
-# RUN: rm -rf %t.fs && cp -R %S/fixture %t.fs
-# RUN: %{vshell-x86_64} -share %t.fs | %{FileCheck} %s
-# CHECK-DAG: moosk: hello world
-# CHECK-DAG: run: '{{[^']+}}/tests' started
-# CHECK-DAG: Hello from user!
-# CHECK-DAG: moosk: bye

@@ -49,8 +49,8 @@ $(BUILD)/config.def: configs/targets/$(CONFIG).dhall configs/base.dhall configs/
 # CARGO/RUSTC/RUST_TARGET come from the generated config.mk (dhall toolchain.rust).
 WASM_DIR := $(CURDIR)/build/wasm
 WASM_BIN := $(WASM_DIR)/debug/moos-wasm
-WASM_SRC := $(wildcard wasm/*.rs wasm/arch/*.rs wasm/tests/*.rs) wasm/Cargo.toml \
-            wasm/cbindgen.toml $(wildcard wasm/tests/lit/*)
+WASM_SRC := $(wildcard wasm/*.rs wasm/arch/*.rs) wasm/Cargo.toml \
+            wasm/cbindgen.toml
 
 wasm: $(WASM_BIN)
 $(WASM_BIN): $(WASM_SRC)
@@ -149,11 +149,11 @@ run: build
 	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
 
 # interactive boot WITH the test dtb + the 9p share carrying the
-# userspace bins (make user-build links them into test/fixture/bin/):
+# userspace bins (make user-build links them into tests/fixture/bin/):
 #   make run-interactive-rv64      -> ls, cat hello.txt, run /bin/rv64/tests
 run-interactive: build dtb user-build
 	$(QEMU) $(QEMUFLAGS) -dtb $(BUILD)/moos.dtb \
-	  -fsdev local,id=fsdev0,path=test/fixture,security_model=none \
+	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
 
 run-interactive-rv64:
@@ -178,7 +178,7 @@ compile-commands:
 # process mis-handles same-named headers across different include
 # roots (kernel/moosk.h vs lib/moosk/moosk.h).
 TIDY := /opt/homebrew/opt/llvm/bin/clang-tidy
-TIDY_FILES := $(shell python3 utils/tidy_files.py compile_commands.json)
+TIDY_FILES := $(shell python3 utils/tidy-files.py compile_commands.json)
 tidy: compile-commands
 	printf '%s\n' $(TIDY_FILES) | xargs -P 8 -n 1 $(TIDY) -p . --quiet
 
@@ -197,11 +197,15 @@ size disasm headers symbols: build
 # lit.cfg.py + utils/ runners load configs/*.dhall directly via dhallx
 # (utils/dhallconf.py shells out to the dhallx binary, see `make dhallx`)
 
-# user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
+# user binaries land in tests/fixture/bin/<arch>/ (served by the 9p share)
+# all lit/FileCheck tests live under tests/ (per-area subdirs); the host-CLI
+# suites (tests/wasm, tests/dhallx, tests/fat32) are ALSO runnable per crate
+# via `cargo test` (one #[test] lit driver in each cli.rs). Unit tests only:
+# cargo test --lib, so the lit suites are not run twice here.
 test: dhallx wasm $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
-	$(LLVM_BUILD)/bin/llvm-lit -v test/
-	MOOS_WASM_BIN=$(WASM_BIN) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v wasm/tests/lit
-	DHALL_BIN=$(DHALLX) DHALL_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v dhallx/tests/lit
+	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v tests/
+	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) test --lib --manifest-path wasm/Cargo.toml
+	CARGO_TARGET_DIR=$(DHALLX_DIR) $(CARGO) test --lib --manifest-path dhallx/Cargo.toml
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
@@ -215,14 +219,14 @@ clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
 clean-all:
-	rm -rf $(CURDIR)/build $(CURDIR)/test/fixture/bin
+	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin
 
 # Lists numbers of lines of code
 loc:
 	tokei \
 		--exclude wasm/wasi \
 		--exclude wasm/wasmspec \
-		--exclude test \
+		--exclude tests \
 		--exclude build \
 		--compact \
 		--sort code

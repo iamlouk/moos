@@ -31,7 +31,7 @@ make build/testenv
 # Boots the thing in QEMU.
 make run-interactive-rv64
 
-# Play snake inside moosk (via 9p, the host directory in `test/fixture` will be mounted):
+# Play snake inside moosk (via 9p, the host directory in `tests/fixture` will be mounted):
 run /bin/rv64/snake
 ```
 
@@ -184,7 +184,7 @@ Features still to be planned out in more detail and implemented:
   Even between kernel and user-space impls. shall be shared where possible (see e.g. allocator and string formatting).
   Simplicity and readability is a priority.
   Named constants, no magic numbers.
-  File names should be `snake-case`.
+  File names should be `hyphen-case` (no underscores; vendored trees exempt).
 - No overly long comments, no comments at all on obvious things.
 - Formatting/Style wise: LLVM style C/C++, see `.clang-format`.
   Use `const`, clang bounds safety annotations, guarded-by annotations, etc.

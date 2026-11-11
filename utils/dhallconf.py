@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared Dhall config loading for utils/ scripts — dhall-first, no JSON.
 
-Every consumer (qemu_util.py, run_qemu.py, run_vshell.py, lit.cfg.py, tests)
+Every consumer (qemu-util.py, run-qemu.py, run-vshell.py, lit.cfg.py, tests)
 loads the target configs straight from configs/targets/<target>.dhall via
 the in-tree dhallx binary (`make dhallx`, build/dhallx/debug/dhall).
 `$(BUILD)` inside dhall strings is expanded to the target's build dir.
