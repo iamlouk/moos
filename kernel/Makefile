@@ -25,7 +25,7 @@ LTO    ?= thin
 COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
                  -DMOOSK_DEBUG=$(MOOSK_DEBUG) -Wthread-safety \
                  -DCBINDGEN_FEATURE_KERNEL \
-                 -Iarch/$(ARCH) -I. -I$(BUILD) -I../lib/moosk -I../wasm
+                 -Iarch/$(ARCH) -I. -I$(BUILD) -I../lib/moosk
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
 

@@ -207,8 +207,7 @@ analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
 
 fmt:
-	find kernel wasm include lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
-		grep -v -E 'wasm/(wasi|wasmspec)/' | \
+	find kernel lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
 		xargs $(LLVM_BINDIR)/clang-format -i
 
 # TODO: The default clean target should, like the default all target, clean everything.

@@ -92,7 +92,7 @@ Agents may tick off TODO items in this file.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
 - [x] Move `../dhall` into `./dhallx` (dhallx/ is the in-tree Dhall impl.; the root Makefile builds it with cargo into `build/dhallx` and all config generation + utils/dhallconf.py use it instead of an external `dhall` binary; dhall-lang submodule lives at `dhallx/dhall-lang`)
-- [ ] Replace `wasm` by a nostd rust lib with a extra target to test via CLI in userspace?
+- [x] Replace `wasm` by a nostd rust lib (wasm/ crate, kernel links the staticlib, `run-wasm` runs in-kernel) with a host CLI tool (build/wasm/debug/moos-wasm) to test from userspace.
 - [x] Add a memory leak detection mechanism (MOOSK_DEBUG heap registry in
       lib/moosk/alloc.cc + `heap`/`heap top` shell command; test/heap.test
       checks outstanding allocs return to baseline across a workload).
@@ -163,7 +163,7 @@ Features still to be planned out in more detail and implemented:
 - [ ] More WASM features.
   - [ ] Whatever is still missing test-suite wise.
   - [ ] WASM memory management related ops.
-  - [ ] Floating-Point support (via hard float): That also means saving/restoring all FP regs on traps/interrupts/task-switches.
+  - [x] Floating-Point support (via hard float, all 3 arches incl. in-kernel WASM; FP regs saved/restored on traps/interrupts/task-switches).
 - [x] VirtIO RNG (drivers/virtio/vrng.cc, `rng` shell cmd, test/rng.test;
       WASI random_get now uses it when present, xorshift HACK as fallback).
 - [ ] A proper FS
