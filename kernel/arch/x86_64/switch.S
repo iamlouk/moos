@@ -57,6 +57,10 @@ task_switch:
 task_sp_init:
     lea   -568(%rdi), %rax
     and   $-16, %rax
+    sub   $8, %rax            /* SysV: entry rsp must be 8 mod 16 after ret;
+                               * fxsave alignment is done explicitly in
+                               * task_switch, so the frame itself need not be
+                               * 16-aligned */
     /* frame low -> high: xmm[512], r15 r14 r13 r12 rbx rbp (at +512),
      * ra (at +560; push order in task_switch: call pushes ra, then
      * rbp..r15, then the fxsave area lands below) */

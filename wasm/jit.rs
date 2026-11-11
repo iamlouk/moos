@@ -66,6 +66,9 @@ pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Resu
         if let Some(trap) = vm.take_trap() {
             return Err(Error::Trap(trap));
         }
+        if let Some(code) = vm.take_exit() {
+            return Err(Error::Exit(code));
+        }
         if vm.frames_mut().is_empty() {
             break;
         }
@@ -131,6 +134,10 @@ pub unsafe extern "C" fn jh_call(vm: *mut Vm, pc: u32, func: u32) -> u64 {
     vm.frames_mut().last_mut().unwrap().pc = pc as usize + 1;
     match vm.call_pub(inst, func) {
         Ok(()) => 0,
+        Err(Error::Exit(code)) => {
+            vm.set_exit(code);
+            0
+        }
         Err(Error::Trap(t)) => trap_ordinal(t) as u64 + 1,
         Err(_) => 1,
     }
@@ -168,10 +175,15 @@ pub unsafe extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, ta
         if want != got {
             return Err(Trap::IndirectCallTypeMismatch);
         }
-        vm.call_pub(inst, func).map_err(|e| match e {
-            Error::Trap(t) => t,
-            _ => Trap::Unreachable,
-        })
+        match vm.call_pub(inst, func) {
+            Ok(()) => Ok(()),
+            Err(Error::Exit(code)) => {
+                vm.set_exit(code);
+                Ok(())
+            }
+            Err(Error::Trap(t)) => Err(t),
+            Err(_) => Err(Trap::Unreachable),
+        }
     })();
     match r {
         Ok(()) => 0,

@@ -14,6 +14,9 @@ in        base
             //  { rust = base.toolchain.rust // { target = "x86_64-unknown-none" } }
           , archflags =
               "--target=x86_64-unknown-elf -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -msoft-float"
+              -- soft-float C: the kernel stack is not 16-byte aligned on
+              -- every path, so SSE spills would fault; the Rust wasm staticlib
+              -- uses SSE2 on its own (trap path fxsave/fxrstors XMM state)
           , ldarchflags = "-m elf_x86_64"
           , qemu =
             { binary = "qemu-system-x86_64"

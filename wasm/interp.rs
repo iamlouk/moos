@@ -20,9 +20,14 @@ use crate::Error;
 /// same way); deeper recursion traps instead of exhausting memory.
 const MAX_CALL_DEPTH: usize = 1024;
 
-/// WebAssembly page size / maximum pages (64 KiB, 4 GiB).
+/// WebAssembly page size (64 KiB).
 pub const PAGE_SIZE: usize = 65536;
+/// Max memory size in pages: the 4 GiB spec limit on hosts, a 16 MiB cap in
+/// the kernel so a guest module cannot exhaust kernel memory at instantiate.
+#[cfg(not(feature = "kernel"))]
 pub const MAX_PAGES: u64 = 65536;
+#[cfg(feature = "kernel")]
+pub const MAX_PAGES: u64 = 256;
 
 
 /// Runtime trap reasons (spec trap conditions + resource limits). The
@@ -612,6 +617,18 @@ impl Store {
         Ok(())
     }
 
+    /// Reject memory imports/definitions whose minimum exceeds MAX_PAGES:
+    /// instantiating would try to allocate it up front and OOM-abort.
+    fn check_mem_min(min: u64) -> Result<(), Error> {
+        if min > MAX_PAGES {
+            return Err(Error::Host(alloc::format!(
+                "memory minimum {} pages exceeds the {} page limit",
+                min, MAX_PAGES
+            )));
+        }
+        Ok(())
+    }
+
     /// Decode + validate + instantiate; the instance stays resident under `id`.
     pub fn load_module(&mut self, id: &str, bytes: &[u8]) -> Result<(), Error> {
         let module = Rc::new(crate::binary::decode(bytes)?);
@@ -647,6 +664,7 @@ impl Store {
                     } else {
                         mt.limits.min
                     };
+                    Self::check_mem_min(mt.limits.min)?;
                     mems.push(Memory::new(min, mt.limits.max));
                 }
                 ImportDesc::Table(_) => {
@@ -660,6 +678,7 @@ impl Store {
         // module.mems/funcs/globals/tables hold only DEFINED entries
         // (imports live in module.imports); funcs[] here is module-wide
         for mt in &module.mems {
+            Self::check_mem_min(mt.limits.min)?;
             mems.push(Memory::new(mt.limits.min, mt.limits.max));
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
@@ -981,6 +1000,8 @@ pub struct Vm {
     cur: *mut Frame,
     /// set by a JIT helper when a trap must unwind the run
     trap: Option<Trap>,
+    /// set by a JIT helper when a host call exits the guest (proc_exit)
+    exit: Option<u32>,
 }
 
 impl Vm {
@@ -990,6 +1011,7 @@ impl Vm {
             frames: Vec::new(),
             cur: core::ptr::null_mut(),
             trap: None,
+            exit: None,
         }
     }
 
@@ -1007,6 +1029,14 @@ impl Vm {
 
     pub(crate) fn take_trap(&mut self) -> Option<Trap> {
         self.trap.take()
+    }
+
+    pub(crate) fn set_exit(&mut self, code: u32) {
+        self.exit = Some(code);
+    }
+
+    pub(crate) fn take_exit(&mut self) -> Option<u32> {
+        self.exit.take()
     }
 
     pub(crate) fn grow_stack_pub(&mut self) {

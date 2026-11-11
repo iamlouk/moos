@@ -1,14 +1,10 @@
-/* kernel/wasm.c — run-wasm: load a wasm module from the VFS and run it
- * in KERNEL space through the shared wasm runtime (wasm/). The module
- * is fully validated before instantiation and every guest memory
- * access is bounds-checked at runtime; traps kill the guest, not the
- * kernel. Float-typed modules are rejected by the validator in this
- * build (MOOSK_WASM_NOFP) — TODO(fp): enable hardware fp kernel-wide
- * (rv64 mstatus.FS, arm64 -mgeneral-regs-only off, x86_64 CR4.OSFXSR
- * + fp save/restore in task_switch) and drop the define; see
- * wasm/interp.c.
+/* kernel/wasm.cc — run-wasm: load a wasm module from the VFS and run it in
+ * KERNEL space through the Rust wasm engine (wasm/ crate, nostd staticlib
+ * libmoos_wasm.a; C API in the cbindgen-generated wasm.h). The module is
+ * fully validated before instantiation and every guest memory access is
+ * bounds-checked at runtime; traps kill the guest, not the kernel.
  */
-#include "wasm.hh"
+#include "wasm.h"
 
 #include "console.hh"
 #include "drivers/virtio/vrng.hh"
@@ -21,125 +17,98 @@
 #include "syscall.hh"
 #include "time.hh"
 #include "vfs.hh"
+
+/* extern "C" shims the Rust staticlib calls for allocation + panics (used
+ * before the ctx ops are installed and by the panic handler) */
+extern "C" {
+void *moos_wasm_kmalloc(size_t size, size_t align) {
+  return moosk_alloc_aligned(size, align);
+}
+void moos_wasm_kfree(void *p) { free(p); }
+void moos_wasm_kpanic(const char *msg) { moos::panic("moos-wasm: %s", msg); }
+}
+
 namespace moos {
+namespace {
 
+/* ---- engine ops table (MoosWASMOps) ---- */
 
-/* --------------------------------------------------------- kernel glue */
+void *k_alloc(size_t size, size_t align) { return moosk_alloc_aligned(size, align); }
+void k_dealloc(void *p, size_t, size_t) { free(p); }
 
-static void *wa_alloc(void *ctx, size_t n) {
-  (void)ctx;
-  return malloc(n);
+/* JIT code memory (W^X): contiguous pages, written RW, flipped R|X on
+ * seal, flipped back and freed on code_free. */
+uint8_t *k_code_alloc(size_t size) {
+  size_t npages = (size + hal::page_size - 1) >> hal::page_shift;
+  if (!npages)
+    npages = 1;
+  return (uint8_t *)mm_pages_alloc_contig(npages);
 }
-static void wa_free(void *ctx, void *p) {
-  (void)ctx;
-  free(p);
-}
-static void *wa_calloc(void *ctx, size_t n, size_t m) {
-  (void)ctx;
-  return calloc(n, m);
-}
-static wasm::wasm_alloc wasm_kalloc = {
-    .alloc = wa_alloc, .free = wa_free, .calloc = wa_calloc, .ctx = NULL};
-
-/* jit exec-page hook (W^X): code is copied into a dedicated 2 MiB
- * contiguous block while it is still RW, then the kernel 1:1 leaf is
- * flipped to R|X (never W|X). jit_unpublish flips it back and frees. */
-namespace wasm {
-void *jit_publish(const void *code, size_t len) {
-  if (len > (2UL << 20))
-    return NULL; /* exec pool granularity: one 2 MiB block */
-  const size_t block = 2UL << 20;
-  const size_t npages = block >> hal::page_shift;
-  /* contig alloc is not 2 MiB-aligned: over-allocate, align, free edges */
-  char *raw = (char *)mm_pages_alloc_contig(npages + 1);
-  if (!raw)
-    return NULL;
-  uintptr_t p = ((uintptr_t)raw + block - 1) & ~(block - 1);
-  for (char *q = raw; q < (char *)p; q += hal::page_size)
-    mm_page_free(q);
-  for (char *q = (char *)p + block; q < raw + (npages + 1) * hal::page_size;
-       q += hal::page_size)
-    mm_page_free(q);
-  memcpy((void *)p, code, len);
-  if (hal::mmu_kprotect(p, block, MMU_PROT_R | MMU_PROT_X)) {
-    for (size_t i = 0; i < npages; i++)
-      mm_page_free((char *)p + (i << hal::page_shift));
-    return NULL;
-  }
+void k_code_protect(uint8_t *base, size_t size) {
+#if defined(__x86_64__)
+  /* the x86_64 kernel 1:1 leaves are RWX; there is no per-page kprotect */
+  (void)base;
+  (void)size;
+#else
+  size_t len = (size + hal::page_mask) & ~hal::page_mask;
+  if (hal::mmu_kprotect((uintptr_t)base, len, MMU_PROT_R | MMU_PROT_X))
+    return;
 #if defined(__riscv)
   __asm__ volatile("fence.i" ::: "memory");
 #elif defined(__aarch64__)
   __asm__ volatile("ic iallu\ndsb ish\nisb" ::: "memory");
 #endif
-  return (void *)p;
+#endif
 }
-void jit_unpublish(void *exec, size_t len) {
-  (void)len;
-  uintptr_t pa = (uintptr_t)exec;
-  hal::mmu_kprotect(pa, 2UL << 20, MMU_PROT_R | MMU_PROT_W);
-  for (size_t i = 0; i < (2UL << 20 >> hal::page_shift); i++)
-    mm_page_free((char *)pa + (i << hal::page_shift));
+void k_code_free(uint8_t *base, size_t size) {
+  size_t len = (size + hal::page_mask) & ~hal::page_mask;
+#if !defined(__x86_64__)
+  hal::mmu_kprotect((uintptr_t)base, len, MMU_PROT_R | MMU_PROT_W);
+#endif
+  for (size_t off = 0; off < len; off += hal::page_size)
+    mm_page_free(base + off);
 }
-} // namespace wasm
 
-/* ------------------------------------------------- wasi preview1 backend */
+/* ---- WASI preview1 ops ---- */
 
-static uint32_t k_write(void *ctx, uint32_t fd, const uint8_t *buf,
-                        uint32_t len) {
+uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len) {
   struct console *c = sched_con();
-  (void)ctx;
   if (!c || fd > 2)
-    return 8; /* wasi EBADF */
+    return 8; /* EBADF */
   con_tx_lock(c); /* whole buffer: a print region, see console.hh */
-  for (uint32_t i = 0; i < len; i++)
+  for (size_t i = 0; i < len; i++)
     con_putc(c, (char)buf[i]);
   con_tx_unlock(c);
   return 0;
 }
 
-static uint32_t k_read(void *ctx, uint32_t fd, uint8_t *buf, uint32_t len) {
+int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len) {
   struct console *c = sched_con();
-  (void)ctx;
   if (!c || fd > 0)
-    return 8; /* wasi EBADF */
-  for (uint32_t i = 0; i < len; i++) {
+    return -8; /* -EBADF */
+  for (size_t i = 0; i < len; i++) {
     int ch = con_getc(c);
     if (ch < 0)
-      return (uint32_t)i;
+      return (int64_t)i;
     buf[i] = (uint8_t)ch;
   }
-  return len;
+  return (int64_t)len;
 }
 
-static uint32_t k_close(void *ctx, uint32_t fd) {
-  (void)ctx;
-  (void)fd;
-  return 0;
-}
+uint32_t k_wasi_close(uint32_t) { return 0; }
+uint32_t k_wasi_seek(uint32_t, int64_t, uint8_t, uint64_t *) { return 52; } /* NOSYS */
+uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * 1000000ull; }
 
-static void k_exit(void *ctx, uint32_t code) {
-  /* the engine records stop/exit_code; nothing else to do here */
-  (void)ctx;
-  (void)code;
-}
-
-static uint64_t k_clock(void *ctx, uint32_t id) {
-  (void)ctx;
-  (void)id; /* REALTIME vs MONOTONIC: both report uptime ns for now */
-  return time_uptime_ms() * 1000000ull;
-}
-
-static void k_random(void *ctx, uint8_t *buf, uint32_t len) {
-  (void)ctx;
+void k_wasi_random(uint8_t *buf, size_t len) {
 #if MOOSK_CFG_DRIVERS_VRNG
   if (hal::virtio_rng::vrng_available()) {
-    hal::virtio_rng::vrng_read(buf, len);
+    hal::virtio_rng::vrng_read(buf, (uint32_t)len);
     return;
   }
 #endif
   /* HACK: fixed-seed xorshift fallback when no virtio-rng device is present */
   static uint32_t seed = 0x9e3779b9u;
-  for (uint32_t i = 0; i < len; i++) {
+  for (size_t i = 0; i < len; i++) {
     seed ^= seed << 13;
     seed ^= seed >> 17;
     seed ^= seed << 5;
@@ -147,42 +116,48 @@ static void k_random(void *ctx, uint8_t *buf, uint32_t len) {
   }
 }
 
-static wasm::wasi_backend wasm_kbe = {.ctx = NULL,
-                                .write = k_write,
-                                .read = k_read,
-                                .close = k_close,
-                                .exit = k_exit,
-                                .clock = k_clock,
-                                .random = k_random,
-                                .args = NULL,
-                                .nargs = 0,
-                                .envs = NULL,
-                                .nenvs = 0};
+uint32_t k_wasi_args_count(void) { return 0; }
+size_t k_wasi_arg_len(uint32_t) { return 0; }
+void k_wasi_arg_copy(uint32_t, uint8_t *, size_t) {}
+uint32_t k_wasi_environ_count(void) { return 0; }
+size_t k_wasi_environ_len(uint32_t) { return 0; }
+void k_wasi_environ_copy(uint32_t, uint8_t *, size_t) {}
 
-/* non-WASI imports: trap at runtime (all p1 fns we care about come from
- * wasi_p1_install; anything else the module wants is not provided) */
-static void hf_unsupported(void *ctx, wasm::wctx *t, const wasm::wasm_val *params,
-                           uint32_t nparams, wasm::wasm_val *results,
-                           uint32_t nresults) {
-  (void)ctx;
-  (void)params;
-  (void)nparams;
-  (void)results;
-  (void)nresults;
-  t->trap = wasm::WTRAP_INTERNAL;
-}
+const MoosWASMOps k_wasm_ops = {
+    .version = MOOS_WASM_OPS_VERSION,
+    .alloc = k_alloc,
+    .dealloc = k_dealloc,
+    .code_alloc = k_code_alloc,
+    .code_protect = k_code_protect,
+    .code_free = k_code_free,
+    .wasi =
+        {
+            .version = WASI_OPS_VERSION,
+            .write = k_wasi_write,
+            .read = k_wasi_read,
+            .close = k_wasi_close,
+            .seek = k_wasi_seek,
+            .now_nanos = k_wasi_now_nanos,
+            .random = k_wasi_random,
+            .args_count = k_wasi_args_count,
+            .arg_len = k_wasi_arg_len,
+            .arg_copy = k_wasi_arg_copy,
+            .environ_count = k_wasi_environ_count,
+            .environ_len = k_wasi_environ_len,
+            .environ_copy = k_wasi_environ_copy,
+        },
+};
 
-/* ------------------------------------------------------------ the command */
+/* ---- the command ---- */
 
-static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
+int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
   char abs[VFS_PATH];
   char err[256] = {0};
   struct vfs_file f;
   struct vfs_stat st;
-  wasm::wasm_module *m = NULL;
-  wasm::wasm_instance *in = NULL;
-  wasm::wasm_hostfn *fns = NULL;
-  void **ctxs = NULL;
+  MoosWASMCtx *ctx = NULL;
+  MoosWASMModule *m = NULL;
+  MoosWASMInstance *in = NULL;
   uint8_t *buf = NULL;
   uint64_t off = 0;
   size_t total = 0;
@@ -202,10 +177,12 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
       return 1;
     }
   }
-  if (use_jit && !wasm::wasm_jit_available()) {
+#if !defined(__aarch64__)
+  if (use_jit) {
     sh_printf(con, "run-wasm: no jit backend in this build\n");
     return 1;
   }
+#endif
   if (task_path(abs, sizeof(abs), argv[1])) {
     sh_printf(con, "run-wasm: bad path\n");
     return 1;
@@ -241,58 +218,28 @@ static int cmd_run_wasm(struct console *con, int argc, const char *const *argv) 
     goto out;
   }
 
-  m = wasm::wasm_module_decode(buf, total, &wasm_kalloc, err, sizeof(err));
+  ctx = moos_wasm_ctx_create(&k_wasm_ops);
+  moos_wasm_ctx_set_backend(ctx, use_jit ? 1 : 0);
+  m = moos_wasm_module_load(ctx, buf, total, err, sizeof(err));
   if (!m) {
     sh_printf(con, "run-wasm: malformed: %s\n", err);
     goto out;
   }
-  if (wasm::wasm_module_validate(m, err, sizeof(err))) {
-    sh_printf(con, "run-wasm: invalid: %s\n", err);
-    goto out;
-  }
-  fns = (wasm::wasm_hostfn *)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(wasm::wasm_hostfn));
-  ctxs = (void **)calloc(m->nimp_funcs ? m->nimp_funcs : 1, sizeof(void *));
-  if (!fns || !ctxs) {
-    sh_printf(con, "run-wasm: out of memory\n");
-    goto out;
-  }
-  {
-    wasm::wasm_host_imports hi = {fns, ctxs, NULL, 0};
-
-    wasi_p1_install(m, &hi, &wasm_kbe);
-    for (uint32_t i = 0; i < m->nimp_funcs; i++)
-      if (!fns[i])
-        fns[i] = hf_unsupported;
-
-    /* kernel-side guest resource limits. jit mode nests native
-     * frames (~250 bytes/call) on the 16 KiB task stack, so the
-     * call depth is much lower than the interpreter's tail-call
-     * chain; deeper guest recursion traps "call stack exhausted" */
-    wasm::wasm_limits lim = {256u, /* 16 MiB */
-                       128u * 1024,
-                       use_jit ? 32u : 512u};
-    in = wasm::wasm_instance_new_backend(m, &hi, &lim, &wasm_kalloc,
-                                   use_jit ? "jit" : NULL, err, sizeof(err));
-  }
+  in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
   if (!in) {
     sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
     goto out;
   }
 
   {
-    wasm::wasm_val results[16];
-    int r =
-        wasm::wasm_instance_run(in, "_start", NULL, 0, results, 0, err, sizeof(err));
-    int stopped = 0;
-    uint32_t code = wasm::wasm_instance_exit_code(in, &stopped);
+    int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err, sizeof(err));
 
-    if (r == 0 && stopped)
-      sh_printf(con, "run-wasm: exited (%u)\n", code);
+    if (r > 0)
+      sh_printf(con, "run-wasm: exited (%d)\n", r);
     else if (r == 0)
       sh_printf(con, "run-wasm: _start returned\n");
     else {
-      sh_printf(con, "run-wasm: trap: %s\n", err);
-      rc = 1;
+      sh_printf(con, "run-wasm: %s\n", err);
       goto out;
     }
     rc = 0;
@@ -302,13 +249,15 @@ out:
   if (f_open)
     vfs_close(&f);
   if (in)
-    wasm::wasm_instance_free(in);
+    moos_wasm_instance_free(in);
   if (m)
-    wasm::wasm_module_free(m);
-  free(fns);
-  free(ctxs);
+    moos_wasm_module_free(m);
+  if (ctx)
+    moos_wasm_ctx_destroy(ctx);
   free(buf);
   return rc;
 }
+
+} // namespace
 SHELL_CMD("run-wasm", "run a wasm module in kernel space", cmd_run_wasm);
 } /* namespace moos */

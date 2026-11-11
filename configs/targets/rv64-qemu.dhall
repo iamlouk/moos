@@ -1,5 +1,6 @@
 -- rv64-qemu.dhall — RISC-V QEMU virt (TCG)
--- machine (imafdc + B bundle, soft lp64 kernel ABI, S-mode+MMU on the CPU)
+-- machine (imafdc + B bundle, hard-float lp64d kernel ABI, S-mode+MMU on
+-- the CPU; trap/switch paths save f0-f31+fcsr, see arch/rv64/switch.S)
 -- default bios = OpenSBI fw_dynamic: hart enters moosk at 0x80200000 in S-mode
 let base
     : ../schema.dhall
@@ -11,7 +12,7 @@ in        base
               base.toolchain
             //  { rust = base.toolchain.rust // { target = "riscv64gc-unknown-none-elf" } }
           , archflags =
-              "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64 -mcmodel=medany -ffixed-x4"
+              "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64d -mcmodel=medany -ffixed-x4"
               -- -ffixed-x4: x4/tp holds &cpus[cpu] (per-cpu, asm-visible);
               -- without it the compiler treats tp as a normal register
               -- and this_cpu() reads garbage (the SMP wedges)

@@ -39,6 +39,7 @@ stub_start:
     mov   %ax, %fs
     mov   %ax, %gs
     mov   $__stack_top, %esp
+    and   $-16, %esp          /* SysV: 16-aligned before call (SSE users) */
 
     /* .bss: qemu zeroes to bss_end_addr, but do not rely on it */
     mov   $__bss_start, %edi

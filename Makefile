@@ -82,9 +82,16 @@ $(WASM_KERNEL_A): $(WASM_SRC)
 	  $(CARGO) build --release --no-default-features --features kernel \
 	  --target $(RUST_TARGET) --manifest-path wasm/Cargo.toml
 	cp $(WASM_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_wasm.a $@
+# post-process: freestanding kernel has no stdarg.h/stdlib.h, and the C++
+# consumer needs the declarations wrapped in extern "C"
 $(BUILD)/wasm.h: wasm/kernel.rs wasm/Cargo.toml wasm/cbindgen.toml
 	@mkdir -p $(BUILD)
-	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(BUILD)/wasm.h
+	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(BUILD)/wasm.h.tmp
+	sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d' \
+	    -e 's|^#include <stdint.h>|#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif|' \
+	    $(BUILD)/wasm.h.tmp > $(BUILD)/wasm.h
+	printf '#ifdef __cplusplus\n}\n#endif\n' >> $(BUILD)/wasm.h
+	rm $(BUILD)/wasm.h.tmp
 
 
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
@@ -151,12 +158,6 @@ run-interactive: build dtb user-build
 
 run-interactive-rv64:
 	$(MAKE) CONFIG=rv64-qemu run-interactive
-# host-side wasm tool (test-moosk-wasm): validate/dump/run wasm modules
-# natively + run official wast2json test scripts (wasm/wasmspec)
-wasm-tool:
-	$(MAKE) -C wasm host
-
-
 run-interactive-aarch64:
 	$(MAKE) CONFIG=aarch64-qemu run-interactive
 
@@ -197,7 +198,7 @@ size disasm headers symbols: build
 # (utils/dhallconf.py shells out to the dhallx binary, see `make dhallx`)
 
 # user binaries land in test/fixture/bin/<arch>/ (served by the 9p share)
-test: dhallx wasm wasm-tool $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
+test: dhallx wasm $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
 	$(LLVM_BUILD)/bin/llvm-lit -v test/
 	MOOS_WASM_BIN=$(WASM_BIN) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v wasm/tests/lit
 	DHALL_BIN=$(DHALLX) DHALL_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v dhallx/tests/lit

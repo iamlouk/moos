@@ -24,6 +24,7 @@ LTO    ?= thin
 
 COMMON_KERNEL := $(ARCHFLAGS) -flto=$(LTO) -MMD -MP \
                  -DMOOSK_DEBUG=$(MOOSK_DEBUG) -Wthread-safety \
+                 -DCBINDGEN_FEATURE_KERNEL \
                  -Iarch/$(ARCH) -I. -I$(BUILD) -I../lib/moosk -I../wasm
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_KERNEL)
 LDFLAGS := $(LDARCHFLAGS) -Tarch/$(ARCH)/linker.ld
@@ -44,30 +45,12 @@ ASSRC := $(wildcard arch/$(ARCH)/*.S)
 # operator new/delete, used by moosk.hh string/buf)
 SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc \
           ../lib/moosk/new.cc
-# wasm runtime (validated, bounds-checked; fp modules rejected: the
-# kernel has no fp support yet — TODO(fp), see wasm/interp.c).
-# interp.c references the jit driver api: rv64 links the shared
-# compiler + the rv64 backend (run-wasm --jit); every other arch
-# links the no-backend stubs (jitstub.cc).
-WASMSRC := ../wasm/decode.cc ../wasm/validate.cc ../wasm/interp.cc \
-           ../wasm/wasi.cc
-WASMJITOBJS :=
-ifeq ($(ARCH),rv64)
-WASMSRC += ../wasm/jit.cc
-WASMJITOBJS := $(BUILD)/obj/wasm/arch-rv64-jit.o
-WASMJITCFLAGS := -DWASM_JIT_ARCH_RV64
-else ifeq ($(ARCH),arm64)
-WASMSRC += ../wasm/jit.cc
-WASMJITOBJS := $(BUILD)/obj/wasm/arch-arm64-jit.o
-WASMJITCFLAGS := -DWASM_JIT_ARCH_ARM64
-else
-WASMSRC += ../wasm/jitstub.cc
-endif
+# wasm engine: the nostd Rust staticlib (wasm/ crate, built by the root
+# Makefile's wasm-kernel target into $(BUILD)/wasm-kernel/ + wasm.h)
+WASM_A := $(BUILD)/wasm-kernel/libmoos_wasm.a
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
-         $(patsubst %.cc,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED))) \
-         $(patsubst %.cc,$(BUILD)/obj/wasm/%.o,$(notdir $(WASMSRC))) \
-         $(WASMJITOBJS)
+         $(patsubst %.cc,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))
 
 # generated config macros (from the target's dhall config); every object
 # that includes config.hh needs this before compiling. dhallx resolves the
@@ -99,9 +82,9 @@ all: $(ELF) $(IMAGES)
 
 -include $(DEPS)
 
-$(ELF): $(OBJS) arch/$(ARCH)/linker.ld
+$(ELF): $(OBJS) $(WASM_A) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(WASM_A)
 
 $(BUILD)/moosk.bin: $(ELF)
 	$(OBJCOPY) -O binary $(ELF) $@
@@ -117,22 +100,6 @@ $(BUILD)/obj/%.o: %.S
 $(BUILD)/obj/shared/%.o: ../lib/moosk/%.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# wasm runtime: no LTO (mixed-ABI trouble down that road), kernel mode
-# (MOOSK_WASM_NOFP — validator rejects fp modules in this build)
-WASMCFLAGS := $(filter-out -flto% -Werror,$(CXXFLAGS)) -I../wasm -DMOOSK_WASM_NOFP
-$(BUILD)/obj/wasm/%.o: ../wasm/%.cc
-	@mkdir -p $(dir $@)
-	$(CXX) $(WASMCFLAGS) -c $< -o $@
-
-# the arch backend shares the wasm flags plus its arch define
-$(BUILD)/obj/wasm/arch-rv64-jit.o: ../wasm/arch/rv64/jit.cc
-	@mkdir -p $(dir $@)
-	$(CXX) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
-
-$(BUILD)/obj/wasm/arch-arm64-jit.o: ../wasm/arch/arm64/jit.cc
-	@mkdir -p $(dir $@)
-	$(CXX) $(WASMCFLAGS) $(WASMJITCFLAGS) -c $< -o $@
 
 size: $(ELF)
 	$(SIZE) $(ELF)
