@@ -12,7 +12,16 @@ CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \
          $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o $(BUILD)/lib/new.o
 
+# flags stamp: rebuild all objects when the compile flags change (see
+# user/Makefile for why — stale ABI objects otherwise survive config edits)
+$(BUILD)/lib-flags.stamp: $(BUILD)/config.mk
+	@mkdir -p $(BUILD)
+	@printf '%s' '$(CXXFLAGS) $(ARCHFLAGS)' | cmp -s - $@ || \
+	  printf '%s' '$(CXXFLAGS) $(ARCHFLAGS)' > $@
+
 all: $(BUILD)/lib/libmoosk.a
+
+$(OBJS): $(BUILD)/lib-flags.stamp
 
 $(BUILD)/lib/libmoosk.a: $(OBJS)
 	$(AR) rcs $@ $^

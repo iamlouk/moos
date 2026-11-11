@@ -64,7 +64,9 @@ $(BUILD)/config.def: $(ROOT)/configs/def.dhall $(ROOT)/configs/schema.dhall \
                      $(ROOT)/configs/base.dhall $(ROOT)/configs/targets/$(CONFIG).dhall $(DHALLX)
 	cd $(ROOT) && printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $(BUILD)/config.def
 
-$(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp
+# generated headers (cbindgen) are prerequisites too: editing wasm/kernel.rs
+# or lib/fs/kernel.rs must rebuild every object that includes wasm.h/fs.h
+$(OBJS): $(BUILD)/config.def $(BUILD)/flags.stamp $(BUILD)/wasm.h $(BUILD)/fs.h
 
 # rebuild everything when the compile flags change (stamp mtime only
 # moves when the flags string actually differs)

@@ -22,7 +22,17 @@ CRT := $(BUILD)/user/crt0.o
 APPS := $(patsubst %/,%,$(sort $(dir $(wildcard */*.cc))))
 BINS := $(addprefix $(FIXTURE)/bin/$(ARCH)/,$(APPS))
 
+# rebuild everything when the compile flags change (stamp mtime only moves
+# when the flags string actually differs) — avoids stale objects with a
+# different ABI after config edits
+$(BUILD)/user-flags.stamp: $(BUILD)/config.mk
+	@mkdir -p $(BUILD)
+	@printf '%s' '$(CXXFLAGS) $(ARCHFLAGS) $(LDARCHFLAGS)' | cmp -s - $@ || \
+	  printf '%s' '$(CXXFLAGS) $(ARCHFLAGS) $(LDARCHFLAGS)' > $@
+
 all: $(CRT) $(BINS)
+
+$(CRT) $(BINS): $(BUILD)/user-flags.stamp
 
 $(BUILD)/user/crt0.o: crt0.S
 	@mkdir -p $(dir $@)

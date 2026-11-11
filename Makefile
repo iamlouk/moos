@@ -123,6 +123,16 @@ $(FS_KERNEL_A): $(FS_SRC)
 	  $(CARGO) build --release --no-default-features --features kernel \
 	  --target $(RUST_TARGET) --manifest-path lib/fs/Cargo.toml
 	cp $(FS_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_fs.a $@
+# weaken the allocator/panic shim symbols: the kernel links several Rust
+# staticlibs (wasm + fs), each with its own #[global_allocator]/panic handler;
+# wasm's (first on the link line) must win, so fs's become weak
+	$(OBJCOPY) \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc12___rust_alloc \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_dealloc \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_realloc \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc19___rust_alloc_zeroed \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc26___rust_alloc_error_handler \
+	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc17rust_begin_unwind $@
 # post-process like wasm.h: freestanding kernel has no stdarg.h/stdlib.h,
 # and the C++ consumer needs extern "C"
 $(BUILD)/fs.h: lib/fs/kernel.rs lib/fs/Cargo.toml lib/fs/cbindgen.toml
@@ -165,7 +175,7 @@ user-build:
 	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)' \
 	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
 
-build: wasm-kernel
+build: wasm-kernel fs-kernel
 	$(MAKE) -C kernel $(KERNELARGS)
 
 # boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),
@@ -190,7 +200,7 @@ run: build
 	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
 
 # interactive boot WITH the test dtb + the 9p share carrying the
-# userspace bins (make user-build links them into tests/fixture/bin/):
+# userspace bins (make user-build links them into tests/fixture/bin/<arch>/):
 #   make run-interactive-rv64      -> ls, cat hello.txt, run /bin/rv64/tests
 run-interactive: build dtb user-build
 	$(QEMU) $(QEMUFLAGS) -dtb $(BUILD)/moos.dtb \
