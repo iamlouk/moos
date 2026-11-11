@@ -116,6 +116,7 @@ pub trait JITBackend {
     fn fsub(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, d: bool);
     fn fmul(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, d: bool);
     fn fdiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, d: bool);
+    /// wasm min/max semantics: a NaN operand yields a canonical NaN
     fn fmin(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, d: bool);
     fn fmax(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, d: bool);
     fn fsqrt(&mut self, rd: Self::Reg, rn: Self::Reg, d: bool);
@@ -139,8 +140,6 @@ pub trait JITBackend {
     fn fcmp_rel(&mut self, rd: Self::Reg, ra: Self::Reg, rb: Self::Reg, rel: FRel, d: bool);
     /// emit a conditional branch (fixup) taken when `ra rel rb` holds
     fn b_fcmp_fix(&mut self, ra: Self::Reg, rb: Self::Reg, rel: FRel, d: bool) -> usize;
-    /// canonicalize a NaN in r in place
-    fn canonicalize_nan(&mut self, r: Self::Reg, d: bool);
 
     fn ldr_x(&mut self, rt: Self::Reg, rn: Self::Reg, off: u32);
     fn str_x(&mut self, rt: Self::Reg, rn: Self::Reg, off: u32);
@@ -837,14 +836,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                     F32Sub | F64Sub => self.be.fsub(ra, ra, rb, d),
                     F32Mul | F64Mul => self.be.fmul(ra, ra, rb, d),
                     F32Div | F64Div => self.be.fdiv(ra, ra, rb, d),
-                    F32Min | F64Min => {
-                        self.be.fmin(ra, ra, rb, d);
-                        self.be.canonicalize_nan(ra, d);
-                    }
-                    F32Max | F64Max => {
-                        self.be.fmax(ra, ra, rb, d);
-                        self.be.canonicalize_nan(ra, d);
-                    }
+                    F32Min | F64Min => self.be.fmin(ra, ra, rb, d),
+                    F32Max | F64Max => self.be.fmax(ra, ra, rb, d),
                     F32Copysign | F64Copysign => {
                         // |a| with the sign of b: fabs/fneg are bit ops, then
                         // fcsel on b's sign bit (mi = sign set)

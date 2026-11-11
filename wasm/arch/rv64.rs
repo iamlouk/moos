@@ -118,7 +118,7 @@ impl Rv64JIT {
             }
             Cond::Ne => {
                 self.r_type(0x20, b, a, 0, rd, OP);
-                self.r_type(0, ZR, rd, 3, rd, OP); // sltu rd, x0, rd (snez)
+                self.r_type(0, rd, ZR, 3, rd, OP); // sltu rd, x0, rd (snez)
             }
             Cond::Lt | Cond::Gt | Cond::Le | Cond::Ge => {
                 let (rs1, rs2, invert) = match cc {
@@ -357,8 +357,8 @@ impl JITBackend for Rv64JIT {
     fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 5 } else { 4 }, rm, rn, 0, rd) }
     fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 9 } else { 8 }, rm, rn, 0, rd) }
     fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 0xD } else { 0xC }, rm, rn, 0, rd) }
-    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 0x15 } else { 0x14 }, rm, rn, 0, rd) }
-    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 0x15 } else { 0x14 }, rm, rn, 1, rd) }
+    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fminmax(rd, rn, rm, 0, d) }
+    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fminmax(rd, rn, rm, 1, d) }
     fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(if d { 0x2D } else { 0x2C }, rn, 0, rd) }
     fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 0, rd) } // fsgnj
     fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 1, rd) } // fsgnjn
@@ -451,23 +451,7 @@ impl JITBackend for Rv64JIT {
             FRel::Nan => { self.fp3(f7, ra, ra, 2, T); self.b_fix_at(ZR, T, 0) } // beq t, x0 (t=0 iff NaN)
         }
     }
-    fn canonicalize_nan(&mut self, r: Reg, d: bool) {
-        // t = (r == r) ? 0 : -1 (all ones iff NaN); r = (r & ~t) | (canon & t)
-        let f7 = if d { 0x51 } else { 0x50 };
-        self.fp3(f7, r, r, 2, T); // feq t, r, r
-        self.i_type(1, T, 4, T, OP_IMM); // xori t, t, 1 (t = nan)
-        self.r_type(0x20, T, ZR, 0, T, OP); // neg t, t (mask)
-        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
-        self.mov_imm(T2, bits);
-        self.r_type(0, T, T2, 7, T2, OP); // and t2, t2, mask (canon & mask)
-        let mvx = if d { 0x71 } else { 0x70 };
-        let mvr = if d { 0x79 } else { 0x78 };
-        self.fp2(mvx, r, 0, SC); // fmv.x sc, r
-        self.i_type(-1, T, 4, T, OP_IMM); // xori t, t, -1 (~mask)
-        self.r_type(0, T, SC, 7, SC, OP); // and sc, sc, ~mask
-        self.r_type(0, T2, SC, 6, SC, OP); // or
-        self.fp2(mvr, SC, 0, r); // fmv r, sc
-    }
+
 
     fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 3, rt, LOAD) }
     fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 3, STORE) }
@@ -561,6 +545,28 @@ impl JITBackend for Rv64JIT {
 }
 
 impl Rv64JIT {
+    /// wasm min/max: native fmin/fmax return the non-NaN operand, so select
+    /// the canonical NaN whenever either input is NaN
+    fn fminmax(&mut self, rd: Reg, rn: Reg, rm: Reg, f3: u32, d: bool) {
+        // NaN check first: rd may alias rn, so don't inspect rn after fmin
+        let f7 = if d { 0x51 } else { 0x50 };
+        self.fp3(f7, rn, rn, 2, T); // feq t, rn, rn
+        self.fp3(f7, rm, rm, 2, T2); // feq t2, rm, rm
+        self.r_type(0, T2, T, 7, T, OP); // t = 1 iff neither input is NaN
+        self.fp3(if d { 0x15 } else { 0x14 }, rm, rn, f3, rd);
+        self.r_type(0x20, T, ZR, 0, T, OP); // mask = -t (all ones iff no NaN)
+        let mvx = if d { 0x71 } else { 0x70 }; // fmv.x.d / fmv.x.w
+        let mvr = if d { 0x79 } else { 0x78 }; // fmv.d.x / fmv.w.x
+        self.fp2(mvx, rd, 0, SC);
+        self.r_type(0, T, SC, 7, SC, OP); // sc = fmin bits iff no NaN input
+        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
+        self.mov_imm(T2, bits);
+        self.i_type(-1, T, 4, T, OP_IMM); // t = ~mask (all ones iff NaN input)
+        self.r_type(0, T, T2, 7, T2, OP); // t2 = canon bits iff NaN input
+        self.r_type(0, T2, SC, 6, SC, OP); // or
+        self.fp2(mvr, SC, 0, rd);
+    }
+
     /// wasm frint via frm + fcvt round-trip; out-of-range/NaN -> rd = rn
     fn frint(&mut self, rd: Reg, rn: Reg, mode: u32, d: bool) {
         let f7 = if d { 0x51 } else { 0x50 };
@@ -711,7 +717,6 @@ mod tests {
         e.fmov_dd(f1, f2);
         e.fmov_xf(a, f1, false, true);
         e.fmov_xf(f1, a, true, false);
-        e.canonicalize_nan(f1, true);
         e.ldr_x(a, b, 8);
         e.str_x(a, b, 16);
         e.ldr_w(a, b, 4);

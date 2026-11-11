@@ -355,6 +355,15 @@ impl Arm64JIT {
     fn ret(&mut self) {
         self.word(0xD65F_03C0);
     }
+
+    /// branchless canonical-NaN fixup (fcmp sets V iff NaN, fcsel picks canon)
+    fn canonicalize_nan(&mut self, r: Reg, d: bool) {
+        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
+        self.fcmp(r, r, d);
+        self.mov_imm(Reg::X14, bits);
+        self.fmov_xf(Reg::D0, Reg::X14, true, d);
+        self.fcsel(r, Reg::D0, r, Cond::Vs, d);
+    }
 }
 impl JITBackend for Arm64JIT {
     type Reg = Reg;
@@ -458,8 +467,14 @@ impl JITBackend for Arm64JIT {
     fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fsub(self, rd, rn, rm, d) }
     fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fmul(self, rd, rn, rm, d) }
     fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fdiv(self, rd, rn, rm, d) }
-    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fmin(self, rd, rn, rm, d) }
-    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fmax(self, rd, rn, rm, d) }
+    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fmin(self, rd, rn, rm, d);
+        self.canonicalize_nan(rd, d);
+    }
+    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fmax(self, rd, rn, rm, d);
+        self.canonicalize_nan(rd, d);
+    }
     fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fsqrt(self, rd, rn, d) }
     fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fabs(self, rd, rn, d) }
     fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fneg(self, rd, rn, d) }
@@ -489,15 +504,6 @@ impl JITBackend for Arm64JIT {
         self.fcmp(ra, rb, d);
         self.b_cond_fix(fcond(rel))
     }
-    /// branchless canonical-NaN fixup (fcmp sets V iff NaN, fcsel picks canon)
-    fn canonicalize_nan(&mut self, r: Reg, d: bool) {
-        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
-        self.fcmp(r, r, d);
-        self.mov_imm(Reg::X14, bits);
-        self.fmov_xf(Reg::D0, Reg::X14, true, d);
-        self.fcsel(r, Reg::D0, r, Cond::Vs, d);
-    }
-
     fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldr_x(self, rt, rn, off) }
     fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::str_x(self, rt, rn, off) }
     fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldr_w(self, rt, rn, off) }
