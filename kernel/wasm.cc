@@ -177,7 +177,7 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
       return 1;
     }
   }
-#if !defined(__aarch64__)
+#if !defined(__aarch64__) && !defined(__riscv)
   if (use_jit) {
     sh_printf(con, "run-wasm: no jit backend in this build\n");
     return 1;

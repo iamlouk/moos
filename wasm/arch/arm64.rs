@@ -437,7 +437,12 @@ impl JITBackend for Arm64JIT {
     fn sxth(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::sxth(self, rd, rn, w) }
     fn sxtw(&mut self, rd: Reg, rn: Reg) { Arm64JIT::sxtw(self, rd, rn) }
     fn clz(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::clz(self, rd, rn, w) }
-    fn rbit(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::rbit(self, rd, rn, w) }
+    fn ctz(&mut self, rd: Reg, rn: Reg, w: bool) {
+        // ctz(x) = clz(rbit(x)); rbit is base ARMv8.0 (the CSSC ctz
+        // encoding is ARMv8.1), so this stays native
+        self.rbit(rd, rn, w);
+        self.clz(rd, rn, w);
+    }
     fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::sdiv(self, rd, rn, rm, w) }
     fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::udiv(self, rd, rn, rm, w) }
     fn msub(&mut self, rd: Reg, rn: Reg, rm: Reg, ra: Reg, w: bool) {

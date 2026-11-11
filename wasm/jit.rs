@@ -104,7 +104,7 @@ pub trait JITBackend {
     fn sxth(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn sxtw(&mut self, rd: Self::Reg, rn: Self::Reg);
     fn clz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
-    fn rbit(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
+    fn ctz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn sdiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn udiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn msub(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, ra: Self::Reg, w: bool); // rd = ra - rn*rm
@@ -1015,9 +1015,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             I32Ctz | I64Ctz => {
                 let (a, _) = self.pop();
                 let ra = self.loc_to_reg(a, B::INT_STAGE);
-                // ctz(x) = clz(rbit(x))
-                self.be.rbit(ra, ra, w);
-                self.be.clz(ra, ra, w);
+                self.be.ctz(ra, ra, w);
                 push_res!(ra);
             }
             I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S
@@ -1819,13 +1817,19 @@ pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
 /// Compile all defined functions of a module with the JIT (called from
 /// Store::instantiate when the JIT backend is selected).
 pub fn compile_module(_store: &Store, inst: &mut Instance) -> Result<(), Error> {
-    #[cfg(target_arch = "aarch64")]
-    let be = crate::arch::arm64::Arm64JIT::new();
-    #[cfg(target_arch = "riscv64")]
-    let be = crate::arch::rv64::Rv64JIT::new();
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
     return Err(Error::Host("no JIT backend for this arch".into()));
-    let be = be?;
+    #[cfg(target_arch = "aarch64")]
+    {
+        compile_module_with(crate::arch::arm64::Arm64JIT::new()?, inst)
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        compile_module_with(crate::arch::rv64::Rv64JIT::new()?, inst)
+    }
+}
+
+fn compile_module_with<B: JITBackend>(be: B, inst: &mut Instance) -> Result<(), Error> {
     let module = inst.module.clone();
     let n_imp = module.import_counts().0 as usize;
     for (i, _) in module.funcs.iter().enumerate() {
