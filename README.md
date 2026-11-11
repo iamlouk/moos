@@ -82,10 +82,10 @@ Agents may tick off TODO items in this file.
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
 - [ ] Testsuite improvements
-  - [ ] Slight directory restructuring:
-        A shared utils dir in the root not just for tests, but also e.g. helper scripts for the upcoming config management.
-        The testsuite shall have subdirs per area, by default every target and every thing is tested.
-        No extra second wasm-suite-jit subdir, instead just handle that via the lit extension.
+  - [x] Slight directory restructuring: test/ renamed to tests/, all lit tests
+        under it in per-area subdirs (kernel/, wasm/, dhallx/, fat32/), single
+        root tests/lit.cfg.py, per-crate lit driver = one #[test] in cli.rs.
+        (utils/ shared helper dir + wasm-suite-jit removal still open)
   - [x] No shell scripts like `test/run.sh`, instead: python util scripts that are easer to read.
         Also I don't like `build/testenv` beeing a custom non-self-explanatory file, use dhall or json and python helper scripts.
   - [ ] Improved coverage (fewer, longer/bigger tests are my preference, as in one test testing multiple related things in sequence).
@@ -163,9 +163,14 @@ Features still to be planned out in more detail and implemented:
   - [x] Floating-Point support (via hard float, all 3 arches incl. in-kernel WASM; FP regs saved/restored on traps/interrupts/task-switches).
 - [x] VirtIO RNG (drivers/virtio/vrng.cc, `rng` shell cmd, test/rng.test;
       WASI random_get now uses it when present, xorshift HACK as fallback).
-- [ ] A proper FS
-  - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...?
-  - [ ] On top of a block device layer (which itself may just be VirtIO).
+- [x] A proper FS
+  - [x] FAT32 (read+write, 8.3) via the generic Rust crate lib/fs (moos-fs),
+        on a block device layer (kernel/drivers/block) with virtio-blk
+        (kernel/drivers/virtio/vblk.cc); kernel VFS glue kernel/fs/rust.cc
+        (`mountfs`), host FUSE CLI `moos-fs mount <img> <mnt>` (macFUSE).
+        ext2 later in the same crate. tests/kernel/fat32.test + tests/fat32/.
+  - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...? (9p stays)
+  - [x] On top of a block device layer (which itself may just be VirtIO).
   - [ ] Unix-like mounting of FSes into a existing tree, a better VFS abstraction.
   - [ ] TmpFS support.
   - [ ] Don't use simple string paths, instead track something like VFS nodes.
