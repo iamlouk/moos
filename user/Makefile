@@ -1,7 +1,7 @@
 # user/ — guest applications, one subdir per program.
 # Each subdir builds one freestanding userspace ELF (crt0.S + one .c),
 # linked against libmoosk.a. The final ELF is linked DIRECTLY into
-# test/fixture/bin/$(ARCH)/ so the 9p test share serves it at
+# tests/fixture/bin/$(ARCH)/ so the 9p test share serves it at
 # /bin/$(ARCH)/<name> — no copy step (QEMU 9p does not follow symlinks,
 # so a symlink into build/ is not an option). .o files stay in build/.
 CC     ?= cc
@@ -11,7 +11,7 @@ BUILD  ?= ../build
 ARCH   ?= rv64
 ARCHFLAGS   ?= --target=riscv64-unknown-elf
 LDARCHFLAGS ?= -m elf64lriscv --no-relax
-FIXTURE    ?= ../test/fixture
+FIXTURE    ?= ../tests/fixture
 
 COMMON_USER := $(ARCHFLAGS) \
                -I../lib/moosk
