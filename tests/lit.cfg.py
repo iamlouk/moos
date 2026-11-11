@@ -1,5 +1,6 @@
 import glob
 import os
+import shutil
 import sys
 
 import lit.formats
@@ -76,6 +77,19 @@ def macfuse_works():
 
 if macfuse_works():
     config.available_features.add("macfuse")
+
+# e2fsprogs for ext2 cross-checks (e2fsck on our images, mke2fs/debugfs-made
+# images read by our driver). Homebrew installs it under
+# /opt/homebrew/opt/e2fsprogs/sbin which is NOT on PATH, so probe there too.
+e2fsck = shutil.which("e2fsck") or next(
+    (p for p in ("/opt/homebrew/opt/e2fsprogs/sbin/e2fsck", "/usr/local/sbin/e2fsck") if os.path.exists(p)),
+    None,
+)
+if e2fsck:
+    config.available_features.add("e2fsprogs")
+    e2fsprogs_sbin = os.path.dirname(e2fsck)
+    for tool in ("e2fsck", "mke2fs", "debugfs"):
+        config.substitutions.append(("%{" + tool + "}", os.path.join(e2fsprogs_sbin, tool)))
 llvm_bin = os.environ.get(
     "MOOS_LLVM_BIN",
     os.path.join(os.path.dirname(moos_root), "llvm-project", "build", "rel+deb", "bin"),

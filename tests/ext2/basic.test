@@ -1,0 +1,24 @@
+# Read/write round-trip through the hidden CLI helpers (no FUSE, no host
+# tools): mkfs-ext2, mkdir, write, nested dirs, a multi-block file, and
+# ls/cat/rm read-back. Auto-detected by fs::mount (magic 0xEF53).
+# RUN: %fs mkfs-ext2 %t.img
+# RUN: %fs mkdir %t.img /dir
+# RUN: %fs write %t.img /hello.txt "hello world"
+# RUN: %fs mkdir %t.img /dir/sub
+# RUN: %fs write %t.img /dir/sub/f.txt "nested content here"
+# RUN: sh -c 'big=$(printf "A%.0s" $(seq 1 5000)); %fs write %t.img /big.bin "$big"'
+# RUN: %fs ls %t.img / | %{FileCheck} %s --check-prefix=ROOT
+# ROOT-DAG: dir
+# ROOT-DAG: hello.txt
+# ROOT: - 5000 big.bin
+# RUN: %fs ls %t.img /dir/sub | %{FileCheck} %s --check-prefix=SUB
+# SUB: - 19 f.txt
+# RUN: %fs cat %t.img /hello.txt | %{FileCheck} %s --check-prefix=CAT
+# CAT: hello world
+# RUN: %fs cat %t.img /dir/sub/f.txt | %{FileCheck} %s --check-prefix=CATF
+# CATF: nested content here
+# RUN: %fs cat %t.img /big.bin | wc -c | %{FileCheck} %s --check-prefix=BIG
+# BIG: 5000
+# RUN: %fs rm %t.img /hello.txt
+# RUN: %fs ls %t.img / > %t.ls && %{not} %{FileCheck} %s --check-prefix=GONE %t.ls
+# GONE: hello.txt

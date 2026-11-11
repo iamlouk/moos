@@ -1,0 +1,40 @@
+# Host-tool cross-check (no FUSE needed): an image created + populated by the
+# fs CLI (incl. nested dirs, a multi-block file and an unlink) must pass
+# `e2fsck -fn` clean (rc 0, no Fix?/error output). Also interop the other way:
+# an mke2fs image populated via debugfs is readable by %fs, and writes by %fs
+# into it stay e2fsck-clean.
+# REQUIRES: e2fsprogs
+# RUN: %fs mkfs-ext2 %t.img
+# RUN: sh -c '%{e2fsck} -fn %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC0
+# RC0: rc=0
+# RUN: %{e2fsck} -fn %t.img 2>&1 | %{FileCheck} %s --check-prefix=FRESH
+# FRESH: 10/32 files
+# FRESH-NOT: Fix?
+# FRESH-NOT: error
+# RUN: %fs mkdir %t.img /dir
+# RUN: %fs write %t.img /hello.txt "hello world"
+# RUN: %fs mkdir %t.img /dir/sub
+# RUN: %fs write %t.img /dir/sub/f.txt "nested content here"
+# RUN: sh -c 'big=$(printf "A%.0s" $(seq 1 5000)); %fs write %t.img /big.bin "$big"'
+# RUN: %fs rm %t.img /hello.txt
+# RUN: sh -c '%{e2fsck} -fn %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC1
+# RC1: rc=0
+# RUN: %{e2fsck} -fn %t.img 2>&1 | %{FileCheck} %s --check-prefix=POPL
+# POPL: 14/32 files
+# POPL-NOT: Fix?
+# POPL-NOT: error
+# RUN: %fs cat %t.img /big.bin | wc -c | %{FileCheck} %s --check-prefix=BIG
+# BIG: 5000
+# RUN: %{mke2fs} -q -t ext2 -b 1024 %t-h.img 4096
+# RUN: echo host-data > %t-host.txt
+# RUN: %{debugfs} -w -R "write %t-host.txt host.txt" %t-h.img
+# RUN: %{debugfs} -w -R "mkdir sub" %t-h.img
+# RUN: %{debugfs} -w -R "write %t-host.txt sub/inner.txt" %t-h.img
+# RUN: %fs cat %t-h.img /host.txt | %{FileCheck} %s --check-prefix=HOST
+# HOST: host-data
+# RUN: %fs cat %t-h.img /sub/inner.txt | %{FileCheck} %s --check-prefix=INNER
+# INNER: host-data
+# RUN: %fs write %t-h.img /ours.txt "written-by-moos"
+# RUN: %fs mkdir %t-h.img /mdir
+# RUN: sh -c '%{e2fsck} -fn %t-h.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC2
+# RC2: rc=0
