@@ -4,6 +4,7 @@ compile_commands.json
 .cache/
 tests/fixture/bin/
 tests/fixture/tmpdir*/
+tests/fat32/fixtures/
 
 # lit artifacts (exec dirs + timing files, anywhere in the tree)
 Output/

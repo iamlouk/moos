@@ -94,6 +94,47 @@ $(BUILD)/wasm.h: wasm/kernel.rs wasm/Cargo.toml wasm/cbindgen.toml
 	rm $(BUILD)/wasm.h.tmp
 
 
+# fs — the generic nostd Rust FS crate (lib/fs, fat32 now, ext2 later),
+# built with cargo into build/fs; the host CLI tool is build/fs/debug/moos-fs
+# (FUSE-mounts a .img via macFUSE).
+FS_DIR := $(CURDIR)/build/fs
+FS_BIN := $(FS_DIR)/debug/moos-fs
+FS_SRC := $(wildcard lib/fs/*.rs lib/fs/fat32/*.rs) lib/fs/Cargo.toml \
+          lib/fs/cbindgen.toml
+
+fs: $(FS_BIN)
+$(FS_BIN): $(FS_SRC)
+	CARGO_TARGET_DIR=$(FS_DIR) $(CARGO) build --manifest-path lib/fs/Cargo.toml
+
+# fs staticlib for the kernel: nostd + panic=abort build of the same crate
+# (feature `kernel`: block-device ops-table bridge + C API in lib/fs/kernel.rs),
+# plus the cbindgen header next to it — mirrors wasm-kernel above.
+FS_KERNEL_DIR := $(BUILD)/fs-kernel
+FS_KERNEL_A := $(FS_KERNEL_DIR)/libmoos_fs.a
+ifeq ($(ARCH),x86_64)
+FS_KERNEL_RUSTFLAGS := -C panic=abort -C target-feature=+sse,+sse2,-soft-float
+else
+FS_KERNEL_RUSTFLAGS := -C panic=abort
+endif
+
+fs-kernel: $(FS_KERNEL_A) $(BUILD)/fs.h
+$(FS_KERNEL_A): $(FS_SRC)
+	CARGO_TARGET_DIR=$(FS_KERNEL_DIR) RUSTFLAGS='$(FS_KERNEL_RUSTFLAGS)' \
+	  $(CARGO) build --release --no-default-features --features kernel \
+	  --target $(RUST_TARGET) --manifest-path lib/fs/Cargo.toml
+	cp $(FS_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_fs.a $@
+# post-process like wasm.h: freestanding kernel has no stdarg.h/stdlib.h,
+# and the C++ consumer needs extern "C"
+$(BUILD)/fs.h: lib/fs/kernel.rs lib/fs/Cargo.toml lib/fs/cbindgen.toml
+	@mkdir -p $(BUILD)
+	cd lib/fs && $(CBINDGEN) --config cbindgen.toml --crate moos-fs --output $(BUILD)/fs.h.tmp
+	sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d' \
+	    -e 's|^#include <stdint.h>|#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif|' \
+	    $(BUILD)/fs.h.tmp > $(BUILD)/fs.h
+	printf '#ifdef __cplusplus\n}\n#endif\n' >> $(BUILD)/fs.h
+	rm $(BUILD)/fs.h.tmp
+
+
 KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
               READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
               ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
@@ -193,6 +234,18 @@ lldb:
 size disasm headers symbols: build
 	$(MAKE) -C kernel $(KERNELARGS) $@
 
+# fat32 test fixture images: GENERATED (not committed) by the fs CLI's
+# hidden mkfs/write/mkdir helpers; tests/fat32 lit tests consume them.
+FS_FIXTURES := tests/fat32/fixtures/basic.img
+fs-fixtures: $(FS_FIXTURES)
+tests/fat32/fixtures:
+	mkdir -p $@
+tests/fat32/fixtures/basic.img: $(FS_BIN) | tests/fat32/fixtures
+	$(FS_BIN) mkfs $@ 64
+	$(FS_BIN) write $@ /HELLO.TXT "Hello, FAT32!"
+	$(FS_BIN) mkdir $@ /DOCS
+	$(FS_BIN) write $@ /DOCS/A.TXT aaaa
+
 # ---- test harness ----
 # lit.cfg.py + utils/ runners load configs/*.dhall directly via dhallx
 # (utils/dhallconf.py shells out to the dhallx binary, see `make dhallx`)
@@ -202,10 +255,11 @@ size disasm headers symbols: build
 # suites (tests/wasm, tests/dhallx, tests/fat32) are ALSO runnable per crate
 # via `cargo test` (one #[test] lit driver in each cli.rs). Unit tests only:
 # cargo test --lib, so the lit suites are not run twice here.
-test: dhallx wasm $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
-	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v tests/
+test: dhallx wasm fs fs-fixtures $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
+	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v tests/
 	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) test --lib --manifest-path wasm/Cargo.toml
 	CARGO_TARGET_DIR=$(DHALLX_DIR) $(CARGO) test --lib --manifest-path dhallx/Cargo.toml
+	CARGO_TARGET_DIR=$(FS_DIR) $(CARGO) test --lib --manifest-path lib/fs/Cargo.toml
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
@@ -219,7 +273,7 @@ clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
 clean-all:
-	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin
+	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures
 
 # Lists numbers of lines of code
 loc:
@@ -234,4 +288,4 @@ loc:
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 compile-commands analyze \
           tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
-          wasm wasm-header
+          wasm wasm-header fs fs-kernel fs-fixtures

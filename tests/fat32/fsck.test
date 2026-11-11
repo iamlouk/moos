@@ -1,0 +1,14 @@
+# Host-tool cross-check (no FUSE needed): an image created + populated by the
+# fs CLI must pass macOS fsck_msdos clean, and a second fsck after a FUSE-less
+# write round stays clean.
+# RUN: %fs mkfs %t.img 64
+# RUN: %fs write %t.img /HELLO.TXT "Hello, FAT32!"
+# RUN: %fs mkdir %t.img /DOCS
+# RUN: %fs write %t.img /DOCS/A.TXT aaaa
+# RUN: fsck_msdos -n %t.img 2>&1 | %{FileCheck} %s --check-prefix=FSCK
+# FSCK: {{[0-9]+}} files,
+# FSCK-NOT: error
+# RUN: %fs mkfs %t2.img 64
+# RUN: fsck_msdos -n %t2.img 2>&1 | %{FileCheck} %s --check-prefix=FSCK2
+# FSCK2: {{[0-9]+}} files,
+# FSCK2-NOT: error

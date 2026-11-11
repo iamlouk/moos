@@ -17,6 +17,10 @@ config.maxIndividualTestTime = 60
 # lit matches excludes against basenames only
 config.excludes = ["fixture", "data", "cli.wat", "hello.wat"]
 
+# FUSE mount tests need /dev/macFUSE (macFUSE kext loaded on the host)
+if os.path.exists("/dev/macFUSE"):
+    config.available_features.add("macfuse")
+
 moos_root = os.path.dirname(config.test_source_root)
 llvm_bin = os.environ.get(
     "MOOS_LLVM_BIN",
