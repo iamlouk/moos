@@ -37,7 +37,9 @@ SRC_EXTRA ?= drivers/uart/ns16550a/ns16550a.cc drivers/uart/ns16550a_pio/ns16550
             drivers/uart/pl011/pl011.cc drivers/virtio/virtio.cc drivers/virtio/virtio_mmio.cc \
             drivers/virtio/vserial.cc fs/9p/9p.cc \
             $(if $(filter x86_64,$(ARCH)),drivers/virtio/virtio_pci.cc)
+# fs/fs.cc holds the generic VFS shell cmds (ls/cat/mkdir/write/rm): always in
 CSRCS := $(wildcard *.cc) \
+         fs/fs.cc \
          $(wildcard arch/$(ARCH)/*.cc) \
          $(SRC_EXTRA)
 ASSRC := $(wildcard arch/$(ARCH)/*.S)

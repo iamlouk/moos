@@ -38,6 +38,7 @@ struct vfs_ops {
   /* path is relative to the mount point, no leading '/' */
   int (*open)(const char *path, uint32_t flags, struct vfs_file *out);
   int (*mkdir)(const char *path);
+  int (*unlink)(const char *path);
   int (*stat)(const char *path, struct vfs_stat *st);
   /* len < 0 on error; read/write at absolute offset off */
   long (*read)(struct vfs_file *f, void *buf, size_t len, uint64_t off);
@@ -56,6 +57,7 @@ int vfs_mount(const char *path, const struct vfs_ops *ops) MOOSK_NONNULL(1, 2);
 int vfs_open(const char *path, uint32_t flags, struct vfs_file *out)
     MOOSK_NONNULL(1, 3);
 int vfs_mkdir(const char *path) MOOSK_NONNULL(1);
+int vfs_unlink(const char *path) MOOSK_NONNULL(1);
 int vfs_stat(const char *path, struct vfs_stat *st) MOOSK_NONNULL(1, 2);
 
 /* handle wrappers (dispatch through the file's ops) */

@@ -72,6 +72,14 @@ int vfs_mkdir(const char *path) {
   return m->ops->mkdir(rest);
 }
 
+int vfs_unlink(const char *path) {
+  const char *rest;
+  struct mount *m = find_mount(path, &rest);
+  if (!m)
+    return MOOSK_ENOENT;
+  return m->ops->unlink(rest);
+}
+
 int vfs_stat(const char *path, struct vfs_stat *st) {
   const char *rest;
   struct mount *m = find_mount(path, &rest);

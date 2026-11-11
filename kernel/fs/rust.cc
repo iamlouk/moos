@@ -126,6 +126,15 @@ int rfs_mkdir(const char *path) {
   return fs_err(moos_fs_mkdir(g_mount, path));
 }
 
+int rfs_unlink(const char *path) {
+  if (!g_mount)
+    return MOOSK_ENOENT;
+  int rc = fs_err(moos_fs_unlink(g_mount, path));
+  if (rc == 0)
+    fs_err(moos_fs_flush(g_mount));
+  return rc;
+}
+
 int rfs_stat(const char *path, struct vfs_stat *st) {
   if (!g_mount)
     return MOOSK_ENOENT;
@@ -150,6 +159,8 @@ long rfs_read(struct vfs_file *vf, void *buf, size_t len, uint64_t off) {
 long rfs_write(struct vfs_file *vf, const void *buf, size_t len, uint64_t off) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
   long n = moos_fs_write(g_mount, f->path, off, (const uint8_t *)buf, len);
+  if (n >= 0)
+    moos_fs_flush(g_mount); /* persist to the block device */
   return n < 0 ? fs_err((int32_t)n) : n;
 }
 
@@ -177,6 +188,7 @@ const struct vfs_ops rfs_ops = {
     .name = "rust-fs",
     .open = rfs_open,
     .mkdir = rfs_mkdir,
+    .unlink = rfs_unlink,
     .stat = rfs_stat,
     .read = rfs_read,
     .write = rfs_write,

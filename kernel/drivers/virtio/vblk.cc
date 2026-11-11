@@ -58,14 +58,18 @@ static int vblk_req(uint32_t type, uint64_t sector, void *data, uint32_t len) {
   q.desc[0].len = sizeof(hdr);
   q.desc[0].flags = VQ_DESC_F_NEXT;
   q.desc[0].next = 1;
-  q.desc[1].addr = (uintptr_t)data;
-  q.desc[1].len = len;
-  q.desc[1].flags = (type == VIRTIO_BLK_T_IN ? VQ_DESC_F_WRITE : 0) | VQ_DESC_F_NEXT;
-  q.desc[1].next = 2;
-  q.desc[2].addr = (uintptr_t)&status;
-  q.desc[2].len = 1;
-  q.desc[2].flags = VQ_DESC_F_WRITE;
-  q.desc[2].next = 0;
+  unsigned status_idx = 1;
+  if (len) { /* FLUSH has no data descriptor; QEMU rejects zero-sized ones */
+    q.desc[1].addr = (uintptr_t)data;
+    q.desc[1].len = len;
+    q.desc[1].flags = (type == VIRTIO_BLK_T_IN ? VQ_DESC_F_WRITE : 0) | VQ_DESC_F_NEXT;
+    q.desc[1].next = 2;
+    status_idx = 2;
+  }
+  q.desc[status_idx].addr = (uintptr_t)&status;
+  q.desc[status_idx].len = 1;
+  q.desc[status_idx].flags = VQ_DESC_F_WRITE;
+  q.desc[status_idx].next = 0;
 
   hal_fence_i();
   q.avail->ring[q.avail->idx % q.size] = 0;

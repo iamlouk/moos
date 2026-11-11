@@ -55,6 +55,8 @@ enum {
   P9_RWRITE = 119,
   P9_TCLUNK = 120,
   P9_RCLUNK = 121,
+  P9_TREMOVE = 122,
+  P9_RREMOVE = 123,
 };
 
 /* linux open flags used by 9P2000.L Tlopen */
@@ -380,6 +382,22 @@ static int p9_clunk(uint32_t fid) {
   return p9_rpc(P9_TCLUNK);
 }
 
+/* Tremove: walk to the fid, then remove it server-side */
+static int p9_remove(const char *path) {
+  uint32_t fid = fid_alloc();
+  if (!fid)
+    return MOOSK_EMFILE;
+  int rc = p9_walk(path, fid);
+  if (!rc) {
+    toff = 7;
+    w32(fid);
+    rc = p9_rpc(P9_TREMOVE);
+  }
+  p9_clunk(fid);
+  fid_free(fid);
+  return rc;
+}
+
 /* ---- per-open 9p file state (vfs priv) ---- */
 struct p9file {
   uint32_t fid;
@@ -542,6 +560,13 @@ static int p9_vfs_mkdir(const char *path) {
   return rc;
 }
 
+static int p9_vfs_unlink(const char *path) {
+  p9_lock();
+  int rc = p9_remove(path);
+  p9_unlock();
+  return rc;
+}
+
 static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
   uint32_t fid = fid_alloc();
   if (!fid)
@@ -639,78 +664,11 @@ void fs9p_auto_mount(const struct dtb_node *root) {
   p9_mount();
 }
 
-/* ---- shell commands (generic VFS users) ---- */
-
-/* resolve argv path against the calling task's cwd (syscall.c) */
-int task_path(char *out, size_t cap, const char *name);
-
-static int cmd_ls(struct console *con, int argc, const char *const *argv) {
-  char path[VFS_PATH];
-  if (argc < 2 || task_path(path, sizeof(path), argv[1]))
-    memcpy(path, "/", 2);
-
-  struct vfs_file f;
-  int rc = vfs_open(path, VFS_O_RDONLY | VFS_O_DIRECTORY, &f);
-  if (rc) {
-    pr_err("ls: open '%s': %d\n", path, rc);
-    return rc;
-  }
-
-  uint64_t cookie = 0;
-  char name[256];
-  for (;;) {
-    rc = vfs_readdir(&f, &cookie, name, sizeof(name));
-    if (rc <= 0)
-      break;
-    sh_printf(con, "%s\n", name);
-  }
-  vfs_close(&f);
-  return rc < 0 ? rc : 0;
-}
-SHELL_CMD("ls", "list a directory", cmd_ls);
-
-static int cmd_cat(struct console *con, int argc, const char *const *argv) {
-  if (argc < 2) {
-    pr_err("cat: need a path\n");
-    return -1;
-  }
-  char path[VFS_PATH];
-  int rc = task_path(path, sizeof(path), argv[1]);
-  if (rc)
-    return rc;
-
-  struct vfs_file f;
-  rc = vfs_open(path, VFS_O_RDONLY, &f);
-  if (rc) {
-    pr_err("cat: open '%s': %d\n", path, rc);
-    return rc;
-  }
-
-  char buf[512];
-  uint64_t off = 0;
-  for (;;) {
-    long n = vfs_read(&f, buf, sizeof(buf), off);
-    if (n < 0) {
-      pr_err("cat: read: %ld\n", n);
-      rc = (int)n;
-      break;
-    }
-    if (!n)
-      break;
-    con_tx_lock(con); /* whole chunk: a print region, see console.hh */
-    for (long i = 0; i < n; i++)
-      con_putc(con, buf[i]);
-    con_tx_unlock(con);
-    off += (uint64_t)n;
-  }
-  vfs_close(&f);
-  return rc;
-}
-
 const struct vfs_ops p9_ops = {
     .name = "9p",
     .open = p9_open,
     .mkdir = p9_vfs_mkdir,
+    .unlink = p9_vfs_unlink,
     .stat = p9_vfs_stat,
     .read = p9_vfs_read,
     .write = p9_vfs_write,
@@ -718,6 +676,4 @@ const struct vfs_ops p9_ops = {
     .fstat = p9_vfs_fstat,
     .close = p9_vfs_close,
 };
-
-SHELL_CMD("cat", "print a file", cmd_cat);
 } /* namespace moos */
