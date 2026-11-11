@@ -455,7 +455,9 @@ pub unsafe extern "C" fn moos_fs_flush(m: *mut MoosFSMount) -> i32 {
 }
 
 // The allocator + panic handler only exist in real kernel builds; under the
-// host test harness (std) they would clash with std's own.
+// host test harness (std) they would clash with std's own. When linking
+// several Rust staticlibs (wasm + fs) the kernel Makefile weakens the fs
+// crate's __rust_* symbols so the wasm staticlib's win.
 #[cfg(all(feature = "kernel", not(test)))]
 mod imp {
     use core::alloc::{GlobalAlloc, Layout};
@@ -631,7 +633,7 @@ mod tests {
     fn disk_ops() -> MoosFSMountOps {
         let disk = DISK.get_or_init(|| {
             let mut d = MemDisk::new(64 * 2048, 512);
-            mkfs::mkfs(&mut d, 64 * 2048, b"NO NAME    ").unwrap();
+            mkfs(&mut d, 64 * 2048, b"NO NAME    ").unwrap();
             std::sync::Mutex::new(d)
         });
         let _ = disk;

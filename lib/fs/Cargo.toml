@@ -23,9 +23,8 @@ default = ["std"]
 # std enables the host CLI tool (cli.rs).
 std = ["dep:clap", "dep:fuser", "dep:libc"]
 # kernel: nostd build linked into the kernel as a staticlib; the glue
-# (global allocator, panic handler, block-device ops, C API) lives in kernel.rs.
+# (block-device ops, C API) lives in kernel.rs.
 kernel = []
-
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"], optional = true }
 fuser = { version = "0.16", features = ["libfuse"], optional = true }

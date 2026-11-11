@@ -18,7 +18,7 @@ use fuser::{
 };
 
 use moos_fs::block::BlockDevice;
-use moos_fs::fat32::mkfs;
+use moos_fs::fat32::{mkfs, sectors_for_mib};
 use moos_fs::fs::{self, FileSystem};
 use moos_fs::Error;
 
@@ -408,7 +408,7 @@ fn run(cli: &Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             file.set_len(*size_mib as u64 * 1024 * 1024).map_err(|e| e.to_string())?;
             let mut dev = ImgFile { file, sectors: *size_mib as u64 * 2048 };
-            mkfs::mkfs(&mut dev, mkfs::sectors_for_mib(*size_mib), b"MOOSK   FS ").map_err(|e| format!("{e}"))?;
+            mkfs(&mut dev, sectors_for_mib(*size_mib), b"MOOSK   FS ").map_err(|e| format!("{e}"))?;
             Ok(())
         }
         Cmd::Write { img, path, text } => {

@@ -1,3 +1,4 @@
+import glob
 import os
 import sys
 
@@ -17,8 +18,9 @@ config.maxIndividualTestTime = 60
 # lit matches excludes against basenames only
 config.excludes = ["fixture", "data", "cli.wat", "hello.wat"]
 
-# FUSE mount tests need /dev/macFUSE (macFUSE kext loaded on the host)
-if os.path.exists("/dev/macFUSE"):
+# FUSE mount tests need the macFUSE device node (/dev/macFUSE or, macFUSE
+# 5.x system extension, /dev/macfuse*)
+if os.path.exists("/dev/macFUSE") or glob.glob("/dev/macfuse*"):
     config.available_features.add("macfuse")
 
 moos_root = os.path.dirname(config.test_source_root)
