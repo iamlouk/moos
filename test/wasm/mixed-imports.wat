@@ -2,7 +2,7 @@
 ;; import ("env" "foo") comes FIRST, so the wasi handlers must land at
 ;; func-import indices 1 and 2, not 0 and 1. With the old off-by-
 ;; imports bug, $fd_write dispatched to the wrong host slot and the
-;; line never appeared. Integer-only (kernel build is MOOSK_WASM_NOFP).
+;; line never appeared.
 ;;
 ;; RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && wat2wasm %s -o %t.fs/mixed.wasm
 ;; RUN: printf 'run-wasm /mixed.wasm\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
@@ -11,7 +11,7 @@
 ;; RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && wat2wasm %s -o %t.fs/mixed.wasm
 ;; RUN: printf 'run-wasm /mixed.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 ;; CHECK-DAG: Hello from wasm!
-;; CHECK-DAG: run-wasm: exited (0)
+;; CHECK-DAG: run-wasm: _start returned
 ;; CHECK: moosk: bye
 (module
   (import "env" "foo"

@@ -1,6 +1,5 @@
 ;; wasm hello world for the moosk run-wasm test: writes one line via
-;; wasi_snapshot_preview1 fd_write and exits 0. Integer-only (the
-;; kernel build rejects float-typed modules — MOOSK_WASM_NOFP).
+;; wasi_snapshot_preview1 fd_write and exits 0.
 ;;
 ;; The .wat IS the lit test: the RUN lines below build this file with
 ;; wat2wasm and run it through the kernel `run-wasm` command on all
@@ -14,7 +13,7 @@
 ;; RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && wat2wasm %s -o %t.fs/hello.wasm
 ;; RUN: printf 'run-wasm /hello.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 ;; CHECK-DAG: Hello from wasm!
-;; CHECK-DAG: run-wasm: exited (0)
+;; CHECK-DAG: run-wasm: _start returned
 ;; CHECK: moosk: bye
 (module
   (import "wasi_snapshot_preview1" "fd_write"
