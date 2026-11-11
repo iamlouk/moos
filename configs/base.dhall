@@ -29,6 +29,9 @@ let base
         , vserial = True
         , rng = True
         , p9 = True
+        , block = True
+        , virtio_blk = True
+        , rust_fs = True
         }
       , sched.tick_hz = 100
       , dev =

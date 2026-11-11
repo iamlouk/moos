@@ -33,6 +33,9 @@ in        base
             , vserial = True
             , rng = True
             , p9 = True
+            , block = True
+            , virtio_blk = True
+            , rust_fs = True
             }
           , dev =
             { archdts =

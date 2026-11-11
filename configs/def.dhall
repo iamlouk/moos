@@ -31,6 +31,11 @@ in  λ(cfg : Schema) →
                                               then  "1"
                                               else  "0"}
           #define MOOSK_CFG_DRIVERS_P9 ${if cfg.drivers.p9 then "1" else "0"}
+          #define MOOSK_CFG_DRIVERS_BLOCK ${if cfg.drivers.block then "1" else "0"}
+          #define MOOSK_CFG_DRIVERS_VIRTIO_BLK ${if cfg.drivers.virtio_blk
+                                                  then  "1"
+                                                  else  "0"}
+          #define MOOSK_CFG_DRIVERS_RUST_FS ${if cfg.drivers.rust_fs then "1" else "0"}
           #define MOOSK_CFG_EXTRA_N ${Natural/show
                                         ( List/length
                                             { key : Text, value : Text }

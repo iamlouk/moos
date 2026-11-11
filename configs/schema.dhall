@@ -40,6 +40,9 @@ in  { toolchain :
         , vserial : Bool
         , rng : Bool
         , p9 : Bool
+        , block : Bool
+        , virtio_blk : Bool
+        , rust_fs : Bool
         }
     , sched : { tick_hz : Natural }
     , -- structured device tree (rendered to dts text by configs/dts.dhall)

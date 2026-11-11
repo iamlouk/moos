@@ -48,6 +48,9 @@ SHARED := ../lib/moosk/alloc.cc ../lib/moosk/printf.cc ../lib/moosk/string.cc \
 # wasm engine: the nostd Rust staticlib (wasm/ crate, built by the root
 # Makefile's wasm-kernel target into $(BUILD)/wasm-kernel/ + wasm.h)
 WASM_A := $(BUILD)/wasm-kernel/libmoos_wasm.a
+# FS crate: the nostd Rust staticlib (lib/fs, built by the root Makefile's
+# fs-kernel target into $(BUILD)/fs-kernel/ + fs.h)
+FS_A := $(BUILD)/fs-kernel/libmoos_fs.a
 OBJS  := $(addprefix $(BUILD)/obj/,$(CSRCS:.cc=.o)) \
          $(addprefix $(BUILD)/obj/,$(ASSRC:.S=.o)) \
          $(patsubst %.cc,$(BUILD)/obj/shared/%.o,$(notdir $(SHARED)))
@@ -82,9 +85,9 @@ all: $(ELF) $(IMAGES)
 
 -include $(DEPS)
 
-$(ELF): $(OBJS) $(WASM_A) arch/$(ARCH)/linker.ld
+$(ELF): $(OBJS) $(WASM_A) $(FS_A) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(WASM_A)
+	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(WASM_A) $(FS_A)
 
 $(BUILD)/moosk.bin: $(ELF)
 	$(OBJCOPY) -O binary $(ELF) $@
