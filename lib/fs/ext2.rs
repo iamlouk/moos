@@ -182,6 +182,10 @@ impl Inode {
     pub fn is_dir(&self) -> bool {
         self.mode & MODE_TYPE_MASK == MODE_DIR
     }
+
+    fn zeroed() -> Inode {
+        Inode { mode: 0, size: 0, links: 0, blocks: 0, flags: 0, block: [0; N_BLOCKS] }
+    }
 }
 
 /// One raw directory entry (inode number + name + file type).
@@ -419,6 +423,9 @@ impl<B: BlockDevice> Ext2<B> {
     }
 
     fn free_inode(&mut self, ino: u32, is_dir: bool) -> Result<(), Error> {
+        // Zero the inode: fsck treats a non-zero inode with a clear bitmap bit
+        // as a deleted-but-dirty inode.
+        self.write_inode(ino, &Inode::zeroed())?;
         let g = (ino - 1) / self.sb.inodes_per_group;
         let bit = (ino - 1) % self.sb.inodes_per_group;
         let gd = self.group_desc(g)?;
@@ -995,6 +1002,8 @@ const ROOT_DATA_BLOCK: u32 = INODE_TABLE_BLOCK + INODE_TABLE_BLOCKS; // 9
 const USED_BLOCKS: u32 = ROOT_DATA_BLOCK + 1; // blocks 0..=9
 const SB_OFF: usize = 1024;
 const GDT_OFF: usize = 2 * BS;
+const FIRST_DATA_BLOCK: u32 = 1; // 1 KiB blocks: block 0 is the boot block
+const FIRST_INO: u32 = 11; // inodes 1..=10 reserved
 const BLOCK_BITMAP_BLK: u32 = 3;
 const INODE_BITMAP_BLK: u32 = 4;
 const ROOT_INO_OFF: usize = INODE_TABLE_BLOCK as usize * BS + 128; // inode 2
@@ -1014,7 +1023,7 @@ fn mkfs_image() -> Vec<u8> {
     put32(sb, 4, BLOCKS); // s_blocks_count
     put32(sb, 12, BLOCKS - USED_BLOCKS); // s_free_blocks_count
     put32(sb, 16, INODES - 10); // s_free_inodes_count (1..=10 reserved)
-    put32(sb, 20, 1); // s_first_data_block (1 KiB blocks)
+    put32(sb, 20, FIRST_DATA_BLOCK); // s_first_data_block
     put32(sb, 24, 0); // s_log_block_size -> 1024
     put32(sb, 32, 8192); // s_blocks_per_group
     put32(sb, 36, 8192); // s_frags_per_group
@@ -1022,7 +1031,7 @@ fn mkfs_image() -> Vec<u8> {
     put16(sb, 56, SUPER_MAGIC);
     put16(sb, 58, 1); // s_state = clean
     put32(sb, 76, REV_DYNAMIC);
-    put32(sb, 84, 11); // s_first_ino
+    put32(sb, 84, FIRST_INO); // s_first_ino
     put16(sb, 88, GOOD_OLD_INODE_SIZE);
     put32(sb, 96, INCOMPAT_FILETYPE);
     // group descriptor 0
@@ -1033,11 +1042,21 @@ fn mkfs_image() -> Vec<u8> {
     put16(gdt, 12, (BLOCKS - USED_BLOCKS) as u16);
     put16(gdt, 14, (INODES - 10) as u16);
     put16(gdt, 16, 1); // used_dirs
-    // bitmaps: blocks/inodes 0..=9 used
-    img[BLOCK_BITMAP_BLK as usize * BS] = 0xFF;
-    img[BLOCK_BITMAP_BLK as usize * BS + 1] = 0x03;
-    img[INODE_BITMAP_BLK as usize * BS] = 0xFF;
-    img[INODE_BITMAP_BLK as usize * BS + 1] = 0x03;
+    // Bitmaps are relative to s_first_data_block=1: bit i = block/inode i+1.
+    // Start all-set (that marks the padding bits past the fs size), then clear
+    // the free blocks (10..=4095) / inodes (11..=32).
+    let bb = BLOCK_BITMAP_BLK as usize * BS;
+    img[bb..bb + BS].fill(0xFF);
+    for blk in USED_BLOCKS..BLOCKS {
+        let bit = blk - FIRST_DATA_BLOCK;
+        img[bb + bit as usize / 8] &= !(1u8 << (bit % 8));
+    }
+    let ib = INODE_BITMAP_BLK as usize * BS;
+    img[ib..ib + BS].fill(0xFF);
+    for ino in FIRST_INO..=INODES {
+        let bit = ino - 1;
+        img[ib + bit as usize / 8] &= !(1u8 << (bit % 8));
+    }
     // root inode (2): dir, 1 block, links=2
     let ino = &mut img[ROOT_INO_OFF..ROOT_INO_OFF + 128];
     put16(ino, 0, MODE_DIR | 0o755);
