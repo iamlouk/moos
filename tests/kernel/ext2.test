@@ -1,0 +1,14 @@
+# ext2 over virtio-blk in the kernel: boot with the generated ext2 fixture
+# image (tests/ext2/fixtures/basic.img) attached; the Rust moos-fs crate
+# auto-detects it (magic 0xEF53) at mountfs. All three arches.
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -drive file=%S/../ext2/fixtures/basic.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%S/../ext2/fixtures/basic.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nbye\n' | %{qemu-x86_64} -drive file=%S/../ext2/fixtures/basic.img,if=none,id=hd0,format=raw -device virtio-blk-pci,drive=hd0,disable-legacy=on | %{FileCheck} %s
+# CHECK: virtio-blk up
+# CHECK: block vblk0: 512 B sectors, 8192 sectors (4 MiB)
+# CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk
+# CHECK-DAG: hello.txt
+# CHECK-DAG: docs
+# CHECK: Hello, ext2!
+# CHECK: aaaa
+# CHECK: moosk: bye

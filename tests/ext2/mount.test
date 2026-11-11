@@ -1,0 +1,34 @@
+# ext2 via the generic moos-fs crate: FUSE-mount a copy of the generated
+# fixture image (tests/ext2/fixtures/basic.img, built by `make fs-fixtures`
+# with the hidden mkfs-ext2 helper) and exercise read/readdir/write/mkdir/
+# unlink + persistence across remount through the mount. Auto-detected by
+# fs::mount (magic 0xEF53). Requires a working macFUSE.
+# REQUIRES: macfuse
+# RUN: cp %S/fixtures/basic.img %t.img
+# RUN: mkdir -p %t.mnt
+# RUN: sh -c '%fs mount %t.img %t.mnt >%t.mount.log 2>&1 &'
+# RUN: sh -c 'for i in $(seq 1 50); do mount | grep -q %t.mnt && break; sleep 0.2; done'
+# RUN: ls %t.mnt | %{FileCheck} %s --check-prefix=ROOT
+# ROOT-DAG: hello.txt
+# ROOT-DAG: docs
+# RUN: cat %t.mnt/hello.txt | %{FileCheck} %s --check-prefix=CAT
+# CAT: Hello, ext2!
+# RUN: cat %t.mnt/docs/a.txt | %{FileCheck} %s --check-prefix=CATA
+# CATA: aaaa
+# RUN: echo "written via FUSE" > %t.mnt/new.txt
+# RUN: mkdir %t.mnt/newdir
+# RUN: cat %t.mnt/new.txt | %{FileCheck} %s --check-prefix=NEW
+# NEW: written via FUSE
+# RUN: ls %t.mnt > %t.ls2 && %{FileCheck} %s --check-prefix=ROOT2 %t.ls2
+# ROOT2-DAG: new.txt
+# ROOT2-DAG: newdir
+# RUN: rm %t.mnt/new.txt
+# RUN: ls %t.mnt > %t.ls3 && %{not} %{FileCheck} %s --check-prefix=GONE %t.ls3
+# GONE: new.txt
+# RUN: umount %t.mnt
+# RUN: sh -c '%fs mount %t.img %t.mnt >>%t.mount.log 2>&1 &'
+# RUN: sh -c 'for i in $(seq 1 50); do mount | grep -q %t.mnt && break; sleep 0.2; done'
+# RUN: ls %t.mnt > %t.ls4 && %{FileCheck} %s --check-prefix=ROOT3 %t.ls4
+# ROOT3-DAG: newdir
+# ROOT3-NOT: new.txt
+# RUN: umount %t.mnt

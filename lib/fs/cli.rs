@@ -18,6 +18,7 @@ use fuser::{
 };
 
 use moos_fs::block::BlockDevice;
+use moos_fs::ext2;
 use moos_fs::fat32::{mkfs, sectors_for_mib};
 use moos_fs::fs::{self, FileSystem};
 use moos_fs::Error;
@@ -56,6 +57,10 @@ enum Cmd {
     Mkdir {
         img: PathBuf,
         path: String,
+    },
+    #[command(hide = true)]
+    MkfsExt2 {
+        img: PathBuf,
     },
 }
 
@@ -424,21 +429,34 @@ fn run(cli: &Cli) -> Result<(), String> {
             fs.mkdir(path).map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
+        Cmd::MkfsExt2 { img } => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(img)
+                .map_err(|e| e.to_string())?;
+            file.set_len(4 * 1024 * 1024).map_err(|e| e.to_string())?;
+            let mut dev = ImgFile { file, sectors: 4 * 2048 };
+            ext2::mkfs(&mut dev).map_err(|e| format!("{e}"))
+        }
     }
 }
 
 #[cfg(test)]
 mod lit {
-    //! Drive the lit/FileCheck suite under tests/fat32 from `cargo test`
-    //! (all lit tests of the repo live in the root tests/ dir; each Rust
-    //! crate has this one #[test] driver pointing at its area).
+    //! Drive the lit/FileCheck suites under tests/fat32 + tests/ext2 from
+    //! `cargo test` (all lit tests of the repo live in the root tests/ dir;
+    //! each Rust crate has this one #[test] driver pointing at its areas).
     use std::path::PathBuf;
     use std::process::Command;
 
     #[test]
     fn lit_filecheck_suite() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let lit_dir = manifest.parent().unwrap().parent().unwrap().join("tests").join("fat32");
+        let tests_dir = manifest.parent().unwrap().parent().unwrap().join("tests");
+        let lit_dirs = [tests_dir.join("fat32"), tests_dir.join("ext2")];
 
         let llvm_dir = std::env::var("MOOS_LLVM_DIR")
             .map(PathBuf::from)
@@ -453,7 +471,7 @@ mod lit {
         let output = Command::new("python3")
             .arg(&lit_py)
             .arg("-v")
-            .arg(&lit_dir)
+            .args(&lit_dirs)
             .env(
                 "FAT32_BIN",
                 std::env::var("CARGO_BIN_EXE_moos-fs").unwrap_or_else(|_| {

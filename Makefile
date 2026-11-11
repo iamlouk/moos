@@ -246,15 +246,20 @@ size disasm headers symbols: build
 
 # fat32 test fixture images: GENERATED (not committed) by the fs CLI's
 # hidden mkfs/write/mkdir helpers; tests/fat32 lit tests consume them.
-FS_FIXTURES := tests/fat32/fixtures/basic.img
+FS_FIXTURES := tests/fat32/fixtures/basic.img tests/ext2/fixtures/basic.img
 fs-fixtures: $(FS_FIXTURES)
-tests/fat32/fixtures:
+tests/fat32/fixtures tests/ext2/fixtures:
 	mkdir -p $@
 tests/fat32/fixtures/basic.img: $(FS_BIN) | tests/fat32/fixtures
 	$(FS_BIN) mkfs $@ 64
 	$(FS_BIN) write $@ /HELLO.TXT "Hello, FAT32!"
 	$(FS_BIN) mkdir $@ /DOCS
 	$(FS_BIN) write $@ /DOCS/A.TXT aaaa
+tests/ext2/fixtures/basic.img: $(FS_BIN) | tests/ext2/fixtures
+	$(FS_BIN) mkfs-ext2 $@
+	$(FS_BIN) write $@ /hello.txt "Hello, ext2!"
+	$(FS_BIN) mkdir $@ /docs
+	$(FS_BIN) write $@ /docs/a.txt aaaa
 
 # ---- test harness ----
 # lit.cfg.py + utils/ runners load configs/*.dhall directly via dhallx
@@ -283,7 +288,7 @@ clean:
 	$(MAKE) -C kernel BUILD='$(BUILD)' clean
 
 clean-all:
-	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures
+	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures $(CURDIR)/tests/ext2/fixtures
 
 # Lists numbers of lines of code
 loc:

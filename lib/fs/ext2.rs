@@ -984,94 +984,101 @@ impl<B: BlockDevice> crate::fs::FileSystem for Ext2<B> {
     }
 }
 
+// Minimal hand-built ext2 image: 1 KiB blocks, one group (also used by the
+// host CLI's hidden mkfs-ext2 fixture helper and the unit tests below).
+const BS: usize = 1024;
+const BLOCKS: u32 = 4096; // 4 MiB
+const INODES: u32 = 32;
+const INODE_TABLE_BLOCK: u32 = 5;
+const INODE_TABLE_BLOCKS: u32 = 4; // 32 inodes * 128 B / 1 KiB
+const ROOT_DATA_BLOCK: u32 = INODE_TABLE_BLOCK + INODE_TABLE_BLOCKS; // 9
+const USED_BLOCKS: u32 = ROOT_DATA_BLOCK + 1; // blocks 0..=9
+const SB_OFF: usize = 1024;
+const GDT_OFF: usize = 2 * BS;
+const BLOCK_BITMAP_BLK: u32 = 3;
+const INODE_BITMAP_BLK: u32 = 4;
+const ROOT_INO_OFF: usize = INODE_TABLE_BLOCK as usize * BS + 128; // inode 2
+
+fn put16(b: &mut [u8], off: usize, v: u16) {
+    b[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn put32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+fn mkfs_image() -> Vec<u8> {
+    let mut img = alloc::vec![0u8; BLOCKS as usize * BS];
+    // superblock
+    let sb = &mut img[SB_OFF..SB_OFF + 1024];
+    put32(sb, 0, INODES); // s_inodes_count
+    put32(sb, 4, BLOCKS); // s_blocks_count
+    put32(sb, 12, BLOCKS - USED_BLOCKS); // s_free_blocks_count
+    put32(sb, 16, INODES - 10); // s_free_inodes_count (1..=10 reserved)
+    put32(sb, 20, 1); // s_first_data_block (1 KiB blocks)
+    put32(sb, 24, 0); // s_log_block_size -> 1024
+    put32(sb, 32, 8192); // s_blocks_per_group
+    put32(sb, 36, 8192); // s_frags_per_group
+    put32(sb, 40, INODES); // s_inodes_per_group
+    put16(sb, 56, SUPER_MAGIC);
+    put16(sb, 58, 1); // s_state = clean
+    put32(sb, 76, REV_DYNAMIC);
+    put32(sb, 84, 11); // s_first_ino
+    put16(sb, 88, GOOD_OLD_INODE_SIZE);
+    put32(sb, 96, INCOMPAT_FILETYPE);
+    // group descriptor 0
+    let gdt = &mut img[GDT_OFF..GDT_OFF + GROUP_DESC_SIZE];
+    put32(gdt, 0, BLOCK_BITMAP_BLK);
+    put32(gdt, 4, INODE_BITMAP_BLK);
+    put32(gdt, 8, INODE_TABLE_BLOCK);
+    put16(gdt, 12, (BLOCKS - USED_BLOCKS) as u16);
+    put16(gdt, 14, (INODES - 10) as u16);
+    put16(gdt, 16, 1); // used_dirs
+    // bitmaps: blocks/inodes 0..=9 used
+    img[BLOCK_BITMAP_BLK as usize * BS] = 0xFF;
+    img[BLOCK_BITMAP_BLK as usize * BS + 1] = 0x03;
+    img[INODE_BITMAP_BLK as usize * BS] = 0xFF;
+    img[INODE_BITMAP_BLK as usize * BS + 1] = 0x03;
+    // root inode (2): dir, 1 block, links=2
+    let ino = &mut img[ROOT_INO_OFF..ROOT_INO_OFF + 128];
+    put16(ino, 0, MODE_DIR | 0o755);
+    put32(ino, 4, BS as u32); // i_size
+    put16(ino, 26, 2); // i_links_count
+    put32(ino, 28, 2); // i_blocks (1 KiB = 2 * 512 B)
+    put32(ino, 40, ROOT_DATA_BLOCK); // i_block[0]
+    // root dir block: ".", "..", free tail
+    let dir = &mut img[ROOT_DATA_BLOCK as usize * BS..(ROOT_DATA_BLOCK as usize + 1) * BS];
+    put32(dir, 0, ROOT_INO);
+    put16(dir, 4, 12);
+    dir[6] = 1;
+    dir[7] = FT_DIR;
+    dir[8] = b'.';
+    put32(dir, 12, ROOT_INO);
+    put16(dir, 16, 12);
+    dir[18] = 2;
+    dir[19] = FT_DIR;
+    dir[20] = b'.';
+    dir[21] = b'.';
+    put16(dir, 28, (BS - 24) as u16); // free entry to end of block
+    img
+}
+
+/// Format `dev` as an empty ext2 volume (the minimal test image layout).
+pub fn mkfs<B: BlockDevice>(dev: &mut B) -> Result<(), Error> {
+    let img = mkfs_image();
+    for (i, chunk) in img.chunks(512).enumerate() {
+        dev.write_sectors(i as u64, chunk)?;
+    }
+    dev.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::block::MemDisk;
     use crate::fs::{self, FileSystem};
 
-    // Minimal hand-built ext2 image: 1 KiB blocks, one group.
-    const BS: usize = 1024;
-    const BLOCKS: u32 = 4096; // 4 MiB
-    const INODES: u32 = 32;
-    const INODE_TABLE_BLOCK: u32 = 5;
-    const INODE_TABLE_BLOCKS: u32 = 4; // 32 inodes * 128 B / 1 KiB
-    const ROOT_DATA_BLOCK: u32 = INODE_TABLE_BLOCK + INODE_TABLE_BLOCKS; // 9
-    const USED_BLOCKS: u32 = ROOT_DATA_BLOCK + 1; // blocks 0..=9
-    const SB_OFF: usize = 1024;
-    const GDT_OFF: usize = 2 * BS;
-    const BLOCK_BITMAP_BLK: u32 = 3;
-    const INODE_BITMAP_BLK: u32 = 4;
-    const ROOT_INO_OFF: usize = INODE_TABLE_BLOCK as usize * BS + 128; // inode 2
-
-    fn put16(b: &mut [u8], off: usize, v: u16) {
-        b[off..off + 2].copy_from_slice(&v.to_le_bytes());
-    }
-    fn put32(b: &mut [u8], off: usize, v: u32) {
-        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
-    }
-
-    fn mkfs_image() -> Vec<u8> {
-        let mut img = alloc::vec![0u8; BLOCKS as usize * BS];
-        // superblock
-        let sb = &mut img[SB_OFF..SB_OFF + 1024];
-        put32(sb, 0, INODES); // s_inodes_count
-        put32(sb, 4, BLOCKS); // s_blocks_count
-        put32(sb, 12, BLOCKS - USED_BLOCKS); // s_free_blocks_count
-        put32(sb, 16, INODES - 10); // s_free_inodes_count (1..=10 reserved)
-        put32(sb, 20, 1); // s_first_data_block (1 KiB blocks)
-        put32(sb, 24, 0); // s_log_block_size -> 1024
-        put32(sb, 32, 8192); // s_blocks_per_group
-        put32(sb, 36, 8192); // s_frags_per_group
-        put32(sb, 40, INODES); // s_inodes_per_group
-        put16(sb, 56, SUPER_MAGIC);
-        put16(sb, 58, 1); // s_state = clean
-        put32(sb, 76, REV_DYNAMIC);
-        put32(sb, 84, 11); // s_first_ino
-        put16(sb, 88, GOOD_OLD_INODE_SIZE);
-        put32(sb, 96, INCOMPAT_FILETYPE);
-        // group descriptor 0
-        let gdt = &mut img[GDT_OFF..GDT_OFF + GROUP_DESC_SIZE];
-        put32(gdt, 0, BLOCK_BITMAP_BLK);
-        put32(gdt, 4, INODE_BITMAP_BLK);
-        put32(gdt, 8, INODE_TABLE_BLOCK);
-        put16(gdt, 12, (BLOCKS - USED_BLOCKS) as u16);
-        put16(gdt, 14, (INODES - 10) as u16);
-        put16(gdt, 16, 1); // used_dirs
-        // bitmaps: blocks/inodes 0..=9 used
-        img[BLOCK_BITMAP_BLK as usize * BS] = 0xFF;
-        img[BLOCK_BITMAP_BLK as usize * BS + 1] = 0x03;
-        img[INODE_BITMAP_BLK as usize * BS] = 0xFF;
-        img[INODE_BITMAP_BLK as usize * BS + 1] = 0x03;
-        // root inode (2): dir, 1 block, links=2
-        let ino = &mut img[ROOT_INO_OFF..ROOT_INO_OFF + 128];
-        put16(ino, 0, MODE_DIR | 0o755);
-        put32(ino, 4, BS as u32); // i_size
-        put16(ino, 26, 2); // i_links_count
-        put32(ino, 28, 2); // i_blocks (1 KiB = 2 * 512 B)
-        put32(ino, 40, ROOT_DATA_BLOCK); // i_block[0]
-        // root dir block: ".", "..", free tail
-        let dir = &mut img[ROOT_DATA_BLOCK as usize * BS..(ROOT_DATA_BLOCK as usize + 1) * BS];
-        put32(dir, 0, ROOT_INO);
-        put16(dir, 4, 12);
-        dir[6] = 1;
-        dir[7] = FT_DIR;
-        dir[8] = b'.';
-        put32(dir, 12, ROOT_INO);
-        put16(dir, 16, 12);
-        dir[18] = 2;
-        dir[19] = FT_DIR;
-        dir[20] = b'.';
-        dir[21] = b'.';
-        put16(dir, 28, (BS - 24) as u16); // free entry to end of block
-        img
-    }
-
     fn mkfs(dev: &mut MemDisk) {
-        let img = mkfs_image();
-        for (i, chunk) in img.chunks(512).enumerate() {
-            dev.write_sectors(i as u64, chunk).unwrap();
-        }
+        super::mkfs(dev).unwrap();
     }
 
     fn disk() -> MemDisk {
