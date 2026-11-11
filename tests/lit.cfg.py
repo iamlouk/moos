@@ -18,12 +18,64 @@ config.maxIndividualTestTime = 60
 # lit matches excludes against basenames only
 config.excludes = ["fixture", "data", "cli.wat", "hello.wat"]
 
-# FUSE mount tests need the macFUSE device node (/dev/macFUSE or, macFUSE
-# 5.x system extension, /dev/macfuse*)
-if os.path.exists("/dev/macFUSE") or glob.glob("/dev/macfuse*"):
-    config.available_features.add("macfuse")
+
 
 moos_root = os.path.dirname(config.test_source_root)
+
+# FUSE mount tests need a WORKING macFUSE, not just the device node: on
+# macOS 26+ macFUSE 5.x is a FSKit extension and /dev/macfuse* exists as soon
+# as the pkg is installed, but mounts fail until the extension is enabled AND
+# the FSKit daemons reloaded (reboot / killall cfprefsd fskitd). So probe with
+# a real mount via the fs CLI when its binary is available. MOOS_MACFUSE=1
+# forces the feature on; old kext-era /dev/macFUSE counts directly.
+def macfuse_works():
+    if os.environ.get("MOOS_MACFUSE"):
+        return True
+    if os.path.exists("/dev/macFUSE"):
+        return True
+    if not glob.glob("/dev/macfuse*"):
+        return False
+    bin_path = os.environ.get("FAT32_BIN") or os.path.join(
+        moos_root, "build", "fs", "debug", "moos-fs"
+    )
+    if not os.path.exists(bin_path):
+        return False
+    import subprocess
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory() as d:
+        img = os.path.join(d, "probe.img")
+        mnt = os.path.join(d, "mnt")
+        os.mkdir(mnt)
+        try:
+            subprocess.run(
+                [bin_path, "mkfs", img, "64"], check=True, capture_output=True, timeout=30
+            )
+            proc = subprocess.Popen(
+                [bin_path, "mount", img, mnt],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                for _ in range(50):  # up to 10 s
+                    if os.path.ismount(mnt):
+                        return True
+                    if proc.poll() is not None:
+                        return False
+                    time.sleep(0.2)
+                return False
+            finally:
+                subprocess.run(["umount", mnt], capture_output=True)
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    proc.kill()
+        except Exception:
+            return False
+
+if macfuse_works():
+    config.available_features.add("macfuse")
 llvm_bin = os.environ.get(
     "MOOS_LLVM_BIN",
     os.path.join(os.path.dirname(moos_root), "llvm-project", "build", "rel+deb", "bin"),
