@@ -62,6 +62,22 @@ enum Cmd {
     MkfsExt2 {
         img: PathBuf,
     },
+    #[command(hide = true)]
+    Ls {
+        img: PathBuf,
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    #[command(hide = true)]
+    Cat {
+        img: PathBuf,
+        path: String,
+    },
+    #[command(hide = true)]
+    Rm {
+        img: PathBuf,
+        path: String,
+    },
 }
 
 /// .img-file-backed BlockDevice mock (512-byte sectors).
@@ -427,6 +443,26 @@ fn run(cli: &Cli) -> Result<(), String> {
         Cmd::Mkdir { img, path } => {
             let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
             fs.mkdir(path).map_err(|e| format!("{e}"))?;
+            fs.flush().map_err(|e| format!("{e}"))
+        }
+        Cmd::Ls { img, path } => {
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            for e in fs.read_dir(path).map_err(|e| format!("{e}"))? {
+                println!("{} {} {}", if e.is_dir() { 'd' } else { '-' }, e.size, e.name);
+            }
+            Ok(())
+        }
+        Cmd::Cat { img, path } => {
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let entry = fs.lookup(path).map_err(|e| format!("{e}"))?;
+            let mut buf = vec![0u8; entry.size as usize];
+            let n = fs.read_file(path, 0, &mut buf).map_err(|e| format!("{e}"))?;
+            std::io::stdout().write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Cmd::Rm { img, path } => {
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            fs.unlink(path).map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
         Cmd::MkfsExt2 { img } => {
