@@ -73,13 +73,11 @@ Agents may tick off TODO items in this file.
   - [x] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
         with arch specific impls. (lowers the risk of depending on arch specific impl. details).
 - [ ] WASM
-  - [x] Less per-target functions, more tables. My ideal solution would be a table format in the generic
-        header with per-target implementations, and a minimal set of per-target encoding helpers and
-        ABI description and prologue/epilogue gen. Fewer, bigger tables would be my preference.
+  - [x] Rust rewrite done (wasm/ crate, nostd lib + host cli.rs; C engine deleted): one `JITBackend`
+        emitter trait per arch (arm64 + rv64), all JIT driving logic shared in jit.rs.
   - [ ] Simple basic optimizations (target-independent table-driven),
         e.g. selection of the "with immediate" variants of instrs. if the WASM has a instr. that pushes a constant
         followed by a arith instr. (assoziativity aware).
-  - [ ] Use the allowed C++ features and moosk C++ lib stuff to make code simpler and shorter.
   - [ ] Move to WASI Preview 2
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
@@ -108,8 +106,8 @@ Features still to be planned out in more detail and implemented:
   - [x] Something (maybe a python helper script) generates a C header from the Dhall config.
   - [ ] I want basically everything configurable via that!
 - [ ] SMP (multicore support, all architectures)
-  - [x] RV64 (QEMU virt): works at -smp 1/2/3; -smp 4 still flaky (rare
-        wedges under load, needs more debugging). Boot hart may be any
+  - [x] RV64 (QEMU virt): works at -smp 1/2/3/4 (the rare -smp 4 shell wedge
+        investigated 2026-11-09 no longer reproduces). Boot hart may be any
         hart (SBI HSM hart_start, per-cpu boot stacks, per-hart PLIC
         S-contexts, sPI resched IPIs). OpenSBI clobbers tp/sscratch on
         every ecall: always use the sbi_ecall wrapper (which also saves
@@ -148,10 +146,9 @@ Features still to be planned out in more detail and implemented:
   - [x] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
         wakeups vs cross-hart ISRs); all waitq users must use it, never
         check-then-`sched_wait` in separate sections.
-  - [ ] Remaining SMP/rare faults: rv64 -smp 4 ~1/6 runs the shell spins
-        (leaf spinlock loop) and never reads input; arm64 -smp 4 console
-        output occasionally interleaves. All LOUD (panics with per-cpu
-        dumps) instead of silent wedges.
+  - [ ] Remaining SMP/rare faults: arm64 -smp 4 console output occasionally
+        interleaves. Faults are LOUD (panics with per-cpu dumps) instead of
+        silent wedges. (The rv64 -smp 4 shell wedge no longer reproduces.)
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.
