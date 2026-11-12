@@ -322,7 +322,7 @@ pub fn call(
         }
         WASIOp::ClockTimeGet => {
             let timep = pop_i32(stack) as u32;
-            let _precision = pop_i32(stack);
+            let _precision = pop_i64(stack); /* i64 in wasi preview1 */
             let clock_id = pop_i32(stack) as u32;
             let nanos = be.now_nanos(clock_id);
             if !wr_u64(inst, timep, nanos) {

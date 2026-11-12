@@ -27,7 +27,7 @@ extern i32 wasi_fd_write(i32 fd, i32 iovs, i32 iovs_len, i32 nwritten);
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_read")))
 extern i32 wasi_fd_read(i32 fd, i32 iovs, i32 iovs_len, i32 nread);
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get")))
-extern i32 wasi_clock_time_get(i32 clock_id, i64 precision, i64 time_ptr);
+extern i32 wasi_clock_time_get(i32 clock_id, i64 precision, i32 time_ptr);
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_sizes_get")))
 extern i32 wasi_args_sizes_get(i32 argc_ptr, i32 buf_size_ptr);
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("args_get")))
@@ -231,7 +231,7 @@ static void handle_key(int c) {
 
 static i64 now_ms(void) {
   i64 t = 0;
-  wasi_clock_time_get(0, 1000000, (i64)(unsigned long)&t);
+  wasi_clock_time_get(0, 1000000, (i32)(unsigned long)&t);
   return t / 1000000;
 }
 
