@@ -1,0 +1,43 @@
+# virtio-gpu + wasm snake, end to end, headless: utils/run-qemu-mon.py adds
+# a -monitor unix socket and sends the monitor commands from a marker script
+# once the marker appears in the guest output (no fixed sleeps). QEMU quits
+# via a monitor 'quit' after the second screendump.
+# 1) shell fb cmds: clear 0x203040 + red rect at (100,100,50,50) + flush,
+#    screendump -> %t-a1.ppm / %t-r1.ppm
+# 2) run-wasm /bin/snake-wasm.wasm step 10 (deterministic: score 2, head
+#    cell (14,6)), screendump -> %t-a2.ppm / %t-r2.ppm
+# x86_64 has no virtio-gpu (pci variant deferred), so no x86_64 leg here.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: echo 'fb flush ok|screendump %t-a1.ppm' > %t-amon.txt
+# RUN: echo '_start returned|screendump %t-a2.ppm' >> %t-amon.txt
+# RUN: echo '_start returned|quit' >> %t-amon.txt
+# RUN: printf 'fb\nfb clear 0x203040\nfb rect 100 100 50 50 0xff0000\nfb flush\nrun-wasm /bin/snake-wasm.wasm step 10\n' | %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -share %t.fs --mon %t-amon --script %t-amon.txt | %{FileCheck} %s
+# RUN: %S/../../utils/ppm-check.py %t-a1.ppm 0,0,32,48,64 110,110,255,0,0 200,200,32,48,64 | %{FileCheck} --check-prefix=A1 %s
+# RUN: %S/../../utils/ppm-check.py %t-a2.ppm 0,0,16,20,24 230,100,64,255,80 210,100,31,158,46 330,100,224,32,32 | %{FileCheck} --check-prefix=A2 %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: echo 'fb flush ok|screendump %t-r1.ppm' > %t-rmon.txt
+# RUN: echo '_start returned|screendump %t-r2.ppm' >> %t-rmon.txt
+# RUN: echo '_start returned|quit' >> %t-rmon.txt
+# RUN: printf 'fb\nfb clear 0x203040\nfb rect 100 100 50 50 0xff0000\nfb flush\nrun-wasm /bin/snake-wasm.wasm step 10\n' | %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} %s
+# RUN: %S/../../utils/ppm-check.py %t-r1.ppm 0,0,32,48,64 110,110,255,0,0 200,200,32,48,64 | %{FileCheck} --check-prefix=R1 %s
+# RUN: %S/../../utils/ppm-check.py %t-r2.ppm 0,0,16,20,24 230,100,64,255,80 210,100,31,158,46 330,100,224,32,32 | %{FileCheck} --check-prefix=R2 %s
+# CHECK: vgpu: 640x480 fb at 0x
+# CHECK: moosk: fb 640x480 stride 2560 base 0x
+# CHECK: moosk: fb cleared 0x00203040
+# CHECK: moosk: fb flush ok
+# CHECK: snake-wasm: stepped 10 score 2
+# CHECK: run-wasm: _start returned
+# A1: PIXEL 0 0 = 32 48 64
+# A1: PIXEL 110 110 = 255 0 0
+# A1: PIXEL 200 200 = 32 48 64
+# A2: PIXEL 0 0 = 16 20 24
+# A2: PIXEL 230 100 = 64 255 80
+# A2: PIXEL 210 100 = 31 158 46
+# A2: PIXEL 330 100 = 224 32 32
+# R1: PIXEL 0 0 = 32 48 64
+# R1: PIXEL 110 110 = 255 0 0
+# R1: PIXEL 200 200 = 32 48 64
+# R2: PIXEL 0 0 = 16 20 24
+# R2: PIXEL 230 100 = 64 255 80
+# R2: PIXEL 210 100 = 31 158 46
+# R2: PIXEL 330 100 = 224 32 32

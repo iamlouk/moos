@@ -178,8 +178,12 @@ Features still to be planned out in more detail and implemented:
 - [ ] Rust integration
   - [ ] Rust bindings to the moosk syscall iface.
   - [ ] Rust nostd user-space support.
-- [ ] VirtIO GPU support
-  - [ ] Allow access to a frame buffer or whatever and have the game of life as a userspace app?
+- [x] VirtIO GPU support (2D framebuffer only, no virgl/3D): drivers/virtio/vgpu.cc
+      + `fb` shell cmd (aarch64/rv64 mmio; x86_64 pci deferred), dhall `drivers.gpu`.
+      WASM apps render via the `moos.*` host module (fb_map/fb_dims/fb_flush, wasm crate
+      + kernel/wasm.cc); user/snake-wasm = C snake on the fb (clang wasm32 backend).
+      tests/kernel/gpu.test (headless monitor screendump + pixel FileCheck).
+  - [ ] Game of life or so as another userspace/wasm app on the framebuffer
 - [ ] QuickJS based JS tasks
 
 ## Coding Style / Conventions
