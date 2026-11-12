@@ -70,9 +70,6 @@ template <typename T> constexpr const T max(const T a, const T b) {
 template <typename T> struct weakref;
 
 template <typename T> struct refcnt {
-  friend struct weakref<T>;
-
-private:
   struct allocation {
     unsigned strong = 0;
     unsigned weak = 0;
@@ -98,7 +95,6 @@ private:
       }
   }
 
-public:
   constexpr refcnt() noexcept : a(nullptr) {}
 
   template <typename... Args>
@@ -140,7 +136,6 @@ public:
 };
 
 template <typename T> struct weakref {
-private:
   typename refcnt<T>::allocation *a = nullptr;
 
   void release() noexcept {
@@ -151,7 +146,6 @@ private:
       }
   }
 
-public:
   weakref(const refcnt<T> &rc) : a(rc.a) {
     if (a)
       a->weak += 1;
@@ -430,23 +424,14 @@ struct string {
   strref slice(unsigned from) const noexcept;
   strref ref() const noexcept;
 
-  bool operator==(const string &other) const {
-    if (size() != other.size())
-      return false;
-    for (unsigned i = 0; i < size(); i++)
-      if (data()[i] != other.data()[i])
-        return false;
-    return true;
-  }
+  bool operator==(const string &other) const;
 };
 
 template <typename T> struct view {
-private:
   T *pointer = nullptr;
   unsigned length = 0;
   [[maybe_unused]] unsigned pad0 = 0;
 
-public:
   constexpr view() noexcept : pointer(nullptr), length(0) {}
   constexpr view(T *ptr, unsigned len) noexcept : pointer(ptr), length(len) {}
 
@@ -485,7 +470,6 @@ public:
 };
 
 template <typename T> struct buf {
-private:
   T *pointer = nullptr;
   unsigned length = 0;
   unsigned capacity = 0;
@@ -496,7 +480,6 @@ private:
     }
   }
 
-public:
   constexpr buf() noexcept : pointer(nullptr), length(0), capacity(0) {}
 
   explicit buf(unsigned cap) : length(0), capacity(cap) {
@@ -632,6 +615,10 @@ inline strref string::slice(unsigned from) const noexcept {
 
 inline strref string::ref() const noexcept { return strref(data(), size()); }
 
+inline bool string::operator==(const string &other) const {
+  return ref() == other.ref();
+}
+
 struct bitset {
   string s = {};
 
@@ -679,7 +666,6 @@ template <typename T> hash_t hash(const refcnt<T> &rc) {
 }
 
 template <typename K, typename V> struct hmap {
-private:
   struct entry {
     K key = {};
     V value = {};
@@ -708,7 +694,6 @@ private:
           emplace(move(old_table[i].key), move(old_table[i].value));
   }
 
-public:
   explicit hmap(size_t cap = 16) { rehash(cap); }
 
   ~hmap() = default;

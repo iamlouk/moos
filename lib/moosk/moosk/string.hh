@@ -1,5 +1,5 @@
 /* Freestanding string/mem helpers, shared by kernel and userspace
- * (lib/moosk/string.c is compiled into both; the alloc/printf shape). */
+ * (lib/moosk/string.cc is compiled into both; the alloc/printf shape). */
 #ifndef MOOSK_STRING_H
 #define MOOSK_STRING_H
 
