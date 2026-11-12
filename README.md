@@ -33,6 +33,11 @@ make run-interactive-rv64
 
 # Play snake inside moosk (via 9p, the host directory in `tests/fixture` will be mounted):
 run /bin/rv64/snake
+
+# Play the WASM snake in a QEMU GUI window on aarch64 virt (virtio-gpu framebuffer,
+# steer with the arrow keys in the QEMU window via virtio-keyboard; the wasm binary
+# is auto-run through dtb /chosen/bootargs via qemu -append):
+make snake
 ```
 
 ## TODOs
