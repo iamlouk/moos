@@ -487,7 +487,7 @@ impl<B: BlockDevice> Fat32<B> {
     fn read_at(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         let ss = self.dev.sector_size() as u64;
         let nsec = buf.len() as u64 / ss;
-        if buf.len() as u64 % ss != 0 || lba.checked_add(nsec).map_or(true, |e| e > self.dev.num_sectors()) {
+        if !(buf.len() as u64).is_multiple_of(ss) || lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
             return Err(Error::Io);
         }
         self.dev.read_sectors(lba, buf)
@@ -645,7 +645,7 @@ impl<B: BlockDevice> Fat32<B> {
     fn write_sector_at(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         let ss = self.dev.sector_size() as u64;
         let nsec = buf.len() as u64 / ss;
-        if buf.len() as u64 % ss != 0 || lba.checked_add(nsec).map_or(true, |e| e > self.dev.num_sectors()) {
+        if !(buf.len() as u64).is_multiple_of(ss) || lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
             return Err(Error::Io);
         }
         self.dev.write_sectors(lba, buf)

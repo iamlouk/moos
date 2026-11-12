@@ -104,11 +104,13 @@ impl BlockDevice for ImgFile {
         self.sectors
     }
     fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
-        self.file.seek(SeekFrom::Start(lba * SECTOR)).map_err(|_| Error::Io)?;
+        let off = lba.checked_mul(SECTOR).ok_or(Error::Io)?;
+        self.file.seek(SeekFrom::Start(off)).map_err(|_| Error::Io)?;
         self.file.read_exact(buf).map_err(|_| Error::Io)
     }
     fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
-        self.file.seek(SeekFrom::Start(lba * SECTOR)).map_err(|_| Error::Io)?;
+        let off = lba.checked_mul(SECTOR).ok_or(Error::Io)?;
+        self.file.seek(SeekFrom::Start(off)).map_err(|_| Error::Io)?;
         self.file.write_all(buf).map_err(|_| Error::Io)
     }
     fn flush(&mut self) -> Result<(), Error> {
@@ -454,10 +456,18 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
         Cmd::Cat { img, path } => {
             let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
-            let entry = fs.lookup(path).map_err(|e| format!("{e}"))?;
-            let mut buf = vec![0u8; entry.size as usize];
-            let n = fs.read_file(path, 0, &mut buf).map_err(|e| format!("{e}"))?;
-            std::io::stdout().write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            // stream in chunks: entry.size is an on-disk u64 and may be garbage
+            const CHUNK: usize = 64 * 1024;
+            let mut off = 0u64;
+            let mut buf = vec![0u8; CHUNK];
+            loop {
+                let n = fs.read_file(path, off, &mut buf).map_err(|e| format!("{e}"))?;
+                if n == 0 {
+                    break;
+                }
+                std::io::stdout().write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                off += n as u64;
+            }
             Ok(())
         }
         Cmd::Rm { img, path } => {

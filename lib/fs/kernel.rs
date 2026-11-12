@@ -542,7 +542,7 @@ mod imp {
             }
         }
         let _ = write!(w, "{}", info.message());
-        let _ = write!(w, "\n");
+        let _ = writeln!(w);
         unsafe { moos_fs_kpanic(w.buf.as_ptr() as *const c_char) }
     }
 }
@@ -738,6 +738,30 @@ mod tests {
             let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len());
             assert!(m.is_null());
             assert!(CStr::from_ptr(err.as_ptr()).to_str().unwrap().contains("not a FAT32"));
+        }
+    }
+
+    #[test]
+    fn corrupt_maps_to_its_own_code() {
+        assert_eq!(err_code(Error::Corrupt), MOOS_FS_ECORRUPT);
+    }
+
+    #[test]
+    fn c_api_zero_len_and_null_safety() {
+        let ops = disk_ops();
+        unsafe {
+            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0);
+            assert!(!m.is_null());
+            let path = c"/HELLO.TXT".as_ptr();
+            // len 0 with null buf is fine (no from_raw_parts on null)
+            assert_eq!(moos_fs_read(m, path, 0, core::ptr::null_mut(), 0), 0);
+            assert_eq!(moos_fs_write(m, path, 0, core::ptr::null(), 0), 0);
+            // null mount handle -> empty last error, not a panic
+            assert_eq!(
+                CStr::from_ptr(moos_fs_mount_last_error(core::ptr::null())).to_str().unwrap(),
+                ""
+            );
+            moos_fs_mount_destroy(m);
         }
     }
 

@@ -91,10 +91,16 @@ impl SuperBlock {
             inode_size,
             incompat_features: le_u32(b, 96),
         };
+        let block_size = sb.block_size() as u64;
         if sb.log_block_size > 3
             || sb.blocks_per_group == 0
             || sb.inodes_per_group == 0
             || sb.inode_size < GOOD_OLD_INODE_SIZE
+            || !sb.inode_size.is_power_of_two()
+            || sb.inode_size as u64 > block_size
+            // bitmaps are one block: more bits than that can never be addressed
+            || sb.blocks_per_group as u64 > 8 * block_size
+            || sb.inodes_per_group as u64 > 8 * block_size
             || sb.inodes_count == 0
             || sb.blocks_count <= sb.first_data_block
         {
@@ -216,10 +222,15 @@ impl<B: BlockDevice> Ext2<B> {
         dev.read_sectors(lba0, &mut raw)?;
         let sb = SuperBlock::parse(&raw[SUPERBLOCK_BYTE_OFFSET - lba0 as usize * ss..])?;
         let block_size = sb.block_size();
-        if block_size % ss != 0 || block_size > dev.num_sectors() as usize * ss {
+        let dev_bytes = dev.num_sectors().checked_mul(ss as u64).ok_or(Error::Io)?;
+        if block_size % ss != 0 || block_size as u64 > dev_bytes {
             return Err(Error::UnsupportedSectorSize);
         }
         let groups = (sb.blocks_count - sb.first_data_block).div_ceil(sb.blocks_per_group);
+        // inode numbers must map into an existing group
+        if sb.inodes_count.div_ceil(sb.inodes_per_group) > groups {
+            return Err(Error::Corrupt);
+        }
         let gdt_block = (SUPERBLOCK_BYTE_OFFSET / block_size) as u32 + 1;
         Ok(Ext2 {
             dev,
@@ -244,7 +255,8 @@ impl<B: BlockDevice> Ext2<B> {
             return Err(Error::Io);
         }
         let lba = byte_off / ss;
-        if lba + buf.len() as u64 / ss > self.dev.num_sectors() {
+        let nsec = buf.len() as u64 / ss;
+        if lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
             return Err(Error::Io);
         }
         self.dev.read_sectors(lba, buf)
@@ -263,7 +275,8 @@ impl<B: BlockDevice> Ext2<B> {
             return Err(Error::Io);
         }
         let lba = byte_off / ss;
-        if lba + buf.len() as u64 / ss > self.dev.num_sectors() {
+        let nsec = buf.len() as u64 / ss;
+        if lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
             return Err(Error::Io);
         }
         self.dev.write_sectors(lba, buf)
@@ -347,13 +360,20 @@ impl<B: BlockDevice> Ext2<B> {
     fn bitmap_get(&mut self, blk: u32, bit: u32) -> Result<bool, Error> {
         let mut buf = alloc::vec![0u8; self.block_size];
         self.read_block(blk, &mut buf)?;
-        Ok(buf[(bit / 8) as usize] & (1 << (bit % 8)) != 0)
+        let byte = (bit / 8) as usize;
+        if byte >= buf.len() {
+            return Err(Error::Corrupt); // bit past the bitmap block
+        }
+        Ok(buf[byte] & (1 << (bit % 8)) != 0)
     }
 
     fn bitmap_set(&mut self, blk: u32, bit: u32, val: bool) -> Result<(), Error> {
         let mut buf = alloc::vec![0u8; self.block_size];
         self.read_block(blk, &mut buf)?;
         let byte = (bit / 8) as usize;
+        if byte >= buf.len() {
+            return Err(Error::Corrupt);
+        }
         let mask = 1u8 << (bit % 8);
         if val {
             buf[byte] |= mask;
@@ -368,15 +388,19 @@ impl<B: BlockDevice> Ext2<B> {
         for g in 0..self.groups {
             let gd = self.group_desc(g)?;
             for bit in 0..self.sb.blocks_per_group {
-                let blk = self.sb.first_data_block + g * self.sb.blocks_per_group + bit;
-                if blk >= self.sb.blocks_count {
+                // u64 math: first_data_block + g*bpg + bit can exceed u32 on a
+                // corrupt superblock
+                let blk = self.sb.first_data_block as u64
+                    + g as u64 * self.sb.blocks_per_group as u64
+                    + bit as u64;
+                if blk >= self.sb.blocks_count as u64 {
                     break;
                 }
                 if !self.bitmap_get(gd.block_bitmap, bit)? {
                     self.bitmap_set(gd.block_bitmap, bit, true)?;
                     self.update_group_desc(g, |d| d.free_blocks = d.free_blocks.saturating_sub(1))?;
                     self.sb.free_blocks = self.sb.free_blocks.saturating_sub(1);
-                    return Ok(blk);
+                    return Ok(blk as u32);
                 }
             }
         }
@@ -402,10 +426,11 @@ impl<B: BlockDevice> Ext2<B> {
         for g in 0..self.groups {
             let gd = self.group_desc(g)?;
             for bit in 0..self.sb.inodes_per_group {
-                let ino = g * self.sb.inodes_per_group + bit + 1;
-                if ino > self.sb.inodes_count || ino < self.sb.first_ino {
+                let ino = g as u64 * self.sb.inodes_per_group as u64 + bit as u64 + 1;
+                if ino > self.sb.inodes_count as u64 || ino < self.sb.first_ino as u64 {
                     continue;
                 }
+                let ino = ino as u32;
                 if !self.bitmap_get(gd.inode_bitmap, bit)? {
                     self.bitmap_set(gd.inode_bitmap, bit, true)?;
                     self.update_group_desc(g, |d| {
@@ -605,8 +630,12 @@ impl<B: BlockDevice> Ext2<B> {
         if offset >= inode.size {
             return Ok(0);
         }
-        let want = (inode.size - offset).min(buf.len() as u64) as usize;
         let bs = self.block_size;
+        // block indexes are u32; refuse to truncate a huge offset into one
+        if offset / bs as u64 > u32::MAX as u64 {
+            return Err(Error::NoSpace);
+        }
+        let want = (inode.size - offset).min(buf.len() as u64) as usize;
         let mut done = 0usize;
         let mut pos = offset;
         let mut logical = (offset / bs as u64) as u32;
@@ -831,10 +860,15 @@ impl<B: BlockDevice> Ext2<B> {
             return Err(Error::IsADirectory);
         }
         let bs = self.block_size;
-        let end = offset + data.len() as u64;
+        let end = offset
+            .checked_add(data.len() as u64)
+            .ok_or(Error::NoSpace)?;
         let mut pos = offset;
         let mut done = 0usize;
         while done < data.len() {
+            if pos / bs as u64 > u32::MAX as u64 {
+                return Err(Error::NoSpace); // block index would truncate
+            }
             let logical = (pos / bs as u64) as u32;
             let in_blk = (pos % bs as u64) as usize;
             let n = (bs - in_blk).min(data.len() - done);
@@ -1083,6 +1117,9 @@ fn mkfs_image() -> Vec<u8> {
 
 /// Format `dev` as an empty ext2 volume (the minimal test image layout).
 pub fn mkfs<B: BlockDevice>(dev: &mut B) -> Result<(), Error> {
+    if dev.sector_size() != 512 {
+        return Err(Error::UnsupportedSectorSize);
+    }
     let img = mkfs_image();
     for (i, chunk) in img.chunks(512).enumerate() {
         dev.write_sectors(i as u64, chunk)?;
@@ -1374,5 +1411,75 @@ mod tests {
         }
         let mut fs = Ext2::mount(d).unwrap();
         assert_eq!(fs.read_inode(ino), Err(Error::Unsupported));
+    }
+
+    /// A 1024-byte superblock buffer with the magic set and `patch` applied.
+    fn sb_with(patch: impl FnOnce(&mut [u8])) -> Vec<u8> {
+        let mut img = mkfs_image();
+        let sb = &mut img[SB_OFF..SB_OFF + 1024];
+        patch(sb);
+        img
+    }
+
+    fn mount_img(img: &[u8]) -> Result<Ext2<MemDisk>, Error> {
+        let mut d = MemDisk::new((img.len() / 512) as u64, 512);
+        for (i, chunk) in img.chunks(512).enumerate() {
+            d.write_sectors(i as u64, chunk).unwrap();
+        }
+        Ext2::mount(d)
+    }
+
+    #[test]
+    fn parse_rejects_bad_superblock_fields() {
+        // inode_size not a power of two / larger than the block: read_inode's
+        // `buf[off..off+inode_size]` would slice past the block (panic)
+        let img = sb_with(|sb| put16(sb, 88, 200));
+        assert!(matches!(mount_img(&img), Err(Error::NotExt2)));
+        let img = sb_with(|sb| put16(sb, 88, 2048));
+        assert!(matches!(mount_img(&img), Err(Error::NotExt2)));
+        // bitmap fields larger than one bitmap block: bitmap_get/set would
+        // index past the block (panic)
+        let img = sb_with(|sb| put32(sb, 32, 0xFFFF_FFFF));
+        assert!(matches!(mount_img(&img), Err(Error::NotExt2)));
+        let img = sb_with(|sb| put32(sb, 40, 0xFFFF_FFFF));
+        assert!(matches!(mount_img(&img), Err(Error::NotExt2)));
+        // more inodes than groups can hold
+        let img = sb_with(|sb| put32(sb, 0, 1_000_000));
+        assert!(matches!(mount_img(&img), Err(Error::Corrupt)));
+    }
+
+    #[test]
+    fn corrupt_dir_entry_is_error_not_panic() {
+        // rec_len of the first root entry extends past the block
+        let img = sb_with(|_| {});
+        let mut img = img;
+        put16(&mut img, ROOT_DATA_BLOCK as usize * BS + 4, 5000);
+        let mut fs = mount_img(&img).unwrap();
+        assert_eq!(fs.read_dir_raw(ROOT_INO), Err(Error::Io));
+        // rec_len smaller than the fixed part
+        let mut img = sb_with(|_| {});
+        put16(&mut img, ROOT_DATA_BLOCK as usize * BS + 4, 4);
+        let mut fs = mount_img(&img).unwrap();
+        assert_eq!(fs.read_dir_raw(ROOT_INO), Err(Error::Io));
+    }
+
+    #[test]
+    fn huge_offsets_are_rejected() {
+        let mut fs = mounted();
+        fs.create("/a.txt", 0).unwrap();
+        fs.write_at("/a.txt", 0, b"x").unwrap();
+        assert_eq!(fs.write_at("/a.txt", u64::MAX - 1, &[0u8; 4]), Err(Error::NoSpace));
+        let mut buf = [0u8; 8];
+        // plain huge read offset past EOF returns 0
+        assert_eq!(fs.read_file("/a.txt", 100, &mut buf).unwrap(), 0);
+        // corrupt inode claiming a u64::MAX size: an offset past the u32
+        // block-index range must error, not alias to a low block
+        let mut img = mkfs_image();
+        let ino_off = INODE_TABLE_BLOCK as usize * BS + 10 * 128; // inode 11
+        put16(&mut img, ino_off, MODE_REG | 0o644);
+        put32(&mut img, ino_off + 4, u32::MAX);
+        put32(&mut img, ino_off + 108, u32::MAX); // i_dir_acl = size high
+        let mut fs = mount_img(&img).unwrap();
+        assert_eq!(fs.read_inode_data(11, u64::MAX - 1, &mut buf), Err(Error::NoSpace));
     }
 }

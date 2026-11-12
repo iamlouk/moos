@@ -42,7 +42,7 @@ impl BlockDevice for MemDisk {
             .checked_mul(ss)
             .and_then(|s| s.checked_add(buf.len() as u64));
         match range {
-            Some(end) if buf.len() as u64 % ss == 0 && end <= self.data.len() as u64 => {
+            Some(end) if (buf.len() as u64).is_multiple_of(ss) && end <= self.data.len() as u64 => {
                 let start = (end - buf.len() as u64) as usize;
                 buf.copy_from_slice(&self.data[start..end as usize]);
                 Ok(())
@@ -56,7 +56,7 @@ impl BlockDevice for MemDisk {
             .checked_mul(ss)
             .and_then(|s| s.checked_add(buf.len() as u64));
         match range {
-            Some(end) if buf.len() as u64 % ss == 0 && end <= self.data.len() as u64 => {
+            Some(end) if (buf.len() as u64).is_multiple_of(ss) && end <= self.data.len() as u64 => {
                 let start = (end - buf.len() as u64) as usize;
                 self.data[start..end as usize].copy_from_slice(buf);
                 Ok(())
