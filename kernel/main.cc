@@ -34,6 +34,24 @@ static void shell_task(struct moos::task *t) {
   if (moos::cfg::drivers_p9)
     moos::fs9p_auto_mount(moos::dtb_root());
 #endif
+  /* /chosen/bootargs (QEMU -append): ';'-separated shell commands, pushed
+   * into the boot console rx ring so the shell runs them as if typed */
+  const char *bootargs = moos::dtb_bootargs();
+  if (bootargs && *bootargs) {
+    moos::printk("moosk: bootargs: %s\n", bootargs);
+    struct moos::console *con = moos::console_boot();
+    moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
+    for (const char *p = bootargs; *p;) {
+      const char *end = p;
+      while (*end && *end != ';')
+        end++;
+      for (const char *c = p; c < end; c++)
+        moos::con_rx_push(con, *c);
+      moos::con_rx_push(con, '\n');
+      p = *end ? end + 1 : end;
+    }
+    moos::hal::hal_irq_enable();
+  }
   moos::shell_run(moos::console_boot());
 }
 
@@ -112,8 +130,8 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::task_create("shell", shell_task);
 
   /* second shell on the virtio-serial console: config-gated (kernel.shell2
-   * dhall flag, default off); bootargs-driven auto-run (dtb /chosen) is the
-   * more flexible mechanism planned for later */
+   * dhall flag, default off); dtb /chosen bootargs auto-run lives in
+   * shell_task above */
 #if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
   moos::task_create("shell2", vserial_task);
 #endif

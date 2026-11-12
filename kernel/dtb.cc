@@ -258,4 +258,13 @@ uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx) {
   return ((uint64_t)dtb_prop_u32(p, idx * 2) << 32) |
          dtb_prop_u32(p, idx * 2 + 1);
 }
+
+const char *dtb_bootargs(void) {
+  const struct dtb_node *chosen = dtb_get_child(root_node, "chosen");
+  const struct dtb_prop *p = chosen ? dtb_get_prop(chosen, "bootargs") : NULL;
+  if (!p || !p->len)
+    return NULL;
+  const char *s = (const char *)p->val;
+  return bounded_nul(s, s + p->len) ? s : NULL; /* must be NUL-terminated */
+}
 } /* namespace moos */
