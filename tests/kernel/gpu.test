@@ -21,6 +21,14 @@
 # RUN: printf 'fb\nfb clear 0x203040\nfb rect 100 100 50 50 0xff0000\nfb flush\nrun-wasm /bin/snake-wasm.wasm step 10\n' | %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} %s
 # RUN: %S/../../utils/ppm-check.py %t-r1.ppm 0,0,32,48,64 110,110,255,0,0 200,200,32,48,64 | %{FileCheck} --check-prefix=R1 %s
 # RUN: %S/../../utils/ppm-check.py %t-r2.ppm 0,0,16,20,24 230,100,64,255,80 210,100,31,158,46 330,100,224,32,32 | %{FileCheck} --check-prefix=R2 %s
+# 3) interactive snake via -append bootargs (arm64 leg): the first frame is
+#    drawn+flushed before the input loop (kernel fd_read is non-blocking),
+#    sendkey steers via virtio-keyboard; screendump bg pixel proves a frame
+#    reached the scanout (pure black before that fix)
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'snake-wasm: playing|sendkey up\nsnake-wasm: playing|screendump %t-i1.ppm\nsnake-wasm: playing|quit\n' > %t-imon.txt
+# RUN: %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -append 'run-wasm /bin/snake-wasm.wasm' -share %t.fs --mon %t-imon --script %t-imon.txt | %{FileCheck} --check-prefix=I1 %s
+# RUN: %S/../../utils/ppm-check.py %t-i1.ppm 0,0,16,20,24 | %{FileCheck} --check-prefix=I1P %s
 # CHECK: vgpu: 640x480 fb at 0x
 # CHECK: moosk: fb 640x480 stride 2560 base 0x
 # CHECK: moosk: fb cleared 0x00203040
@@ -41,3 +49,6 @@
 # R2: PIXEL 230 100 = 64 255 80
 # R2: PIXEL 210 100 = 31 158 46
 # R2: PIXEL 330 100 = 224 32 32
+# I1: moosk: bootargs: run-wasm /bin/snake-wasm.wasm
+# I1: snake-wasm: playing (q quits)
+# I1P: PIXEL 0 0 = 16 20 24

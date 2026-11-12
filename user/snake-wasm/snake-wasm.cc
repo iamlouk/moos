@@ -323,6 +323,8 @@ extern "C" int _start(void) {
     return 0;
   }
 
+  draw(); /* first frame before the loop so the display is not black */
+  print("snake-wasm: playing (q quits)\n");
   i64 last = now_ms();
   for (;;) {
     int c = key_read();

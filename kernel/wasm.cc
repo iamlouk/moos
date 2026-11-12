@@ -89,13 +89,17 @@ int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len) {
   struct console *c = sched_con();
   if (!c || fd > 0)
     return -8; /* -EBADF */
-  for (size_t i = 0; i < len; i++) {
-    int ch = con_getc(c);
+  /* non-blocking: drain what is pending, 0 = no input (callers like the
+   * snake game poll stdin in their loop; a blocking read here would stall
+   * them before their first frame) */
+  size_t i = 0;
+  while (i < len) {
+    int ch = con_getc_nb(c);
     if (ch < 0)
-      return (int64_t)i;
-    buf[i] = (uint8_t)ch;
+      break;
+    buf[i++] = (uint8_t)ch;
   }
-  return (int64_t)len;
+  return (int64_t)i;
 }
 
 uint32_t k_wasi_close(uint32_t) { return 0; }
