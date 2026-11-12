@@ -38,8 +38,9 @@ run /bin/rv64/snake
 # steer with the arrow keys in the QEMU window via virtio-keyboard; the wasm binary
 # is auto-run through dtb /chosen/bootargs via qemu -append):
 make snake
-# VNC variant if the cocoa window stays black:
-make snake-vnc   # then connect a VNC client to 127.0.0.1:5900
+# Alternatives if the cocoa window stays black on macOS 26+:
+make snake-vnc     # then connect a VNC client to 127.0.0.1:5900
+make snake-curses  # renders in this terminal (ANSI), arrow keys from here
 ```
 
 ## TODOs
