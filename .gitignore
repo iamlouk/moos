@@ -14,3 +14,6 @@ Output/
 # python caches, anywhere in the tree
 __pycache__/
 *.py[cod]
+
+# cargo default target dirs (convention: CARGO_TARGET_DIR under build/)
+target/
