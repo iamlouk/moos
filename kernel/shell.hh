@@ -12,9 +12,12 @@ struct shell_cmd {
   int (*fn)(struct console *con, int argc, const char *const *argv);
 };
 
-/* Registers _fn as command _name; place in any .cc file. */
+/* Registers _fn (static function or non-capturing lambda) as command _name;
+ * place in any .cc file. The symbol name uses __COUNTER__ so lambdas work. */
+#define MOOSK_SHELL_CAT_(_a, _b) _a##_b
+#define MOOSK_SHELL_CAT(_a, _b) MOOSK_SHELL_CAT_(_a, _b)
 #define SHELL_CMD(_name, _help, _fn)                                           \
-  static const struct shell_cmd __shell_cmd_##_fn                              \
+  static const struct shell_cmd MOOSK_SHELL_CAT(__shell_cmd_, __COUNTER__)     \
       __attribute__((used, section(".shell_cmds"))) = {                        \
           .name = _name,                                                       \
           .help = _help,                                                       \

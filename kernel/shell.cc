@@ -44,96 +44,89 @@ extern "C" const struct shell_cmd __shell_cmds_start[];
 extern "C" const struct shell_cmd __shell_cmds_end[];
 /* NOLINTEND(bugprone-reserved-identifier) */
 
-static int cmd_hello(struct console *con, int argc, const char *const *argv) {
-  (void)argc;
-  (void)argv;
-  sh_printf(con, "moosk: hello world\n");
-  return 0;
-}
-SHELL_CMD("hello", "print hello world", cmd_hello);
+SHELL_CMD("hello", "print hello world",
+          [](struct console *con, int, const char *const *) -> int {
+            sh_printf(con, "moosk: hello world\n");
+            return 0;
+          });
 
-static int cmd_uptime(struct console *con, int argc, const char *const *argv) {
-  uint64_t ms = time_uptime_ms();
-  (void)argc;
-  (void)argv;
-  sh_printf(con, "uptime: %u.%03u s\n", (uint32_t)(ms / 1000),
-            (uint32_t)(ms % 1000));
-  return 0;
-}
-SHELL_CMD("uptime", "seconds since boot", cmd_uptime);
+SHELL_CMD("uptime", "seconds since boot",
+          [](struct console *con, int, const char *const *) -> int {
+            uint64_t ms = time_uptime_ms();
+            sh_printf(con, "uptime: %u.%03u s\n", (uint32_t)(ms / 1000),
+                      (uint32_t)(ms % 1000));
+            return 0;
+          });
 
 /* config [name [value]]: get/set kernel tunables at runtime */
-static int cmd_config(struct console *con, int argc, const char *const *argv) {
-  if (argc == 3)
-    return cfg::rt_set(argv[1], argv[2]);
-  if (argc == 2) {
-    char val[32];
-    if (cfg::rt_get(argv[1], val, sizeof(val)))
-      return MOOSK_ENOENT;
-    sh_printf(con, "%s = %s\n", argv[1], val);
-    return 0;
-  }
-  for (const cfg::rt_entry *e = cfg::rt_first(); e < cfg::rt_end(); e++)
-    sh_printf(con, "%s.%s - %s\n", e->sec, e->name, e->desc);
-  return 0;
-}
-SHELL_CMD("config", "list or set kernel tunables", cmd_config);
+SHELL_CMD("config", "list or set kernel tunables",
+          [](struct console *con, int argc, const char *const *argv) -> int {
+            if (argc == 3)
+              return cfg::rt_set(argv[1], argv[2]);
+            if (argc == 2) {
+              char val[32];
+              if (cfg::rt_get(argv[1], val, sizeof(val)))
+                return MOOSK_ENOENT;
+              sh_printf(con, "%s = %s\n", argv[1], val);
+              return 0;
+            }
+            for (const cfg::rt_entry *e = cfg::rt_first(); e < cfg::rt_end();
+                 e++)
+              sh_printf(con, "%s.%s - %s\n", e->sec, e->name, e->desc);
+            return 0;
+          });
 
 /* env [KEY[=VAL]]: list/set the current task's env-like config (inherited
  * by spawned tasks) */
-static int cmd_env(struct console *con, int argc, const char *const *argv) {
-  struct task *t = sched_current();
-  if (argc == 1) {
-    for (unsigned i = 0; i < t->env_n; i++)
-      sh_printf(con, "%s=%s\n", t->env[i].key, t->env[i].val);
-    return 0;
-  }
-  const char *eq = strchr(argv[1], '=');
-  if (eq) {
-    char key[TASK_ENV_KEY_MAX];
-    size_t k = (size_t)(eq - argv[1]);
-    if (k >= sizeof(key))
-      return MOOSK_ENAMETOOLONG;
-    memcpy(key, argv[1], k);
-    key[k] = '\0';
-    return task_env_set(t, key, eq + 1);
-  }
-  const char *v = task_env_get(t, argv[1]);
-  if (!v)
-    return MOOSK_ENOENT;
-  sh_printf(con, "%s=%s\n", argv[1], v);
-  return 0;
-}
-SHELL_CMD("env", "list/set this task's env config (inherited on spawn)", cmd_env);
+SHELL_CMD("env", "list/set this task's env config (inherited on spawn)",
+          [](struct console *con, int argc, const char *const *argv) -> int {
+            struct task *t = sched_current();
+            if (argc == 1) {
+              for (unsigned i = 0; i < t->env_n; i++)
+                sh_printf(con, "%s=%s\n", t->env[i].key, t->env[i].val);
+              return 0;
+            }
+            const char *eq = strchr(argv[1], '=');
+            if (eq) {
+              char key[TASK_ENV_KEY_MAX];
+              size_t k = (size_t)(eq - argv[1]);
+              if (k >= sizeof(key))
+                return MOOSK_ENAMETOOLONG;
+              memcpy(key, argv[1], k);
+              key[k] = '\0';
+              return task_env_set(t, key, eq + 1);
+            }
+            const char *v = task_env_get(t, argv[1]);
+            if (!v)
+              return MOOSK_ENOENT;
+            sh_printf(con, "%s=%s\n", argv[1], v);
+            return 0;
+          });
 
-static int cmd_help(struct console *con, int argc, const char *const *argv) {
-  (void)argc;
-  (void)argv;
-  for (const struct shell_cmd *c = __shell_cmds_start; c != __shell_cmds_end;
-       c++)
-    sh_printf(con, "%s: %s\n", c->name, c->help);
-  return 0;
-}
-SHELL_CMD("help", "list commands", cmd_help);
+SHELL_CMD("help", "list commands",
+          [](struct console *con, int, const char *const *) -> int {
+            for (const struct shell_cmd *c = __shell_cmds_start;
+                 c != __shell_cmds_end; c++)
+              sh_printf(con, "%s: %s\n", c->name, c->help);
+            return 0;
+          });
 
 /* cwd is per-task: these builtins change the shell task's cwd only,
  * never a user task's (a process can only chdir itself via the syscall) */
-static int cmd_cd(struct console *con, int argc, const char *const *argv) {
-  const char *dir = argc > 1 ? argv[1] : "/"; /* bare cd -> root */
-  int rc = task_chdir(dir);
-  if (rc)
-    sh_printf(con, "cd: '%s' failed: %d\n", dir, rc);
-  return rc;
-}
-SHELL_CMD("cd", "change directory", cmd_cd);
+SHELL_CMD("cd", "change directory",
+          [](struct console *con, int argc, const char *const *argv) -> int {
+            const char *dir = argc > 1 ? argv[1] : "/"; /* bare cd -> root */
+            int rc = task_chdir(dir);
+            if (rc)
+              sh_printf(con, "cd: '%s' failed: %d\n", dir, rc);
+            return rc;
+          });
 
-static int cmd_pwd(struct console *con, int argc, const char *const *argv) {
-  (void)argc;
-  (void)argv;
-  sh_printf(con, "cwd: %s\n", task_cwd());
-  return 0;
-}
-SHELL_CMD("pwd", "print working directory", cmd_pwd);
+SHELL_CMD("pwd", "print working directory",
+          [](struct console *con, int, const char *const *) -> int {
+            sh_printf(con, "cwd: %s\n", task_cwd());
+            return 0;
+          });
 
 /* echo one already-read byte back to the terminal. The echo is a print
  * region like any other: without the tx lock it interleaves with a
