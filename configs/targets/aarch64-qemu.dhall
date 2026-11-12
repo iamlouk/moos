@@ -1,6 +1,6 @@
 -- aarch64-qemu.dhall — AArch64 QEMU virt, hvf on this MacBook
 -- native virtualization via Hypervisor.framework (GICv3 only on hvf);
--- virtio-mmio-transports=8 keeps devices in the dtb-listed slots
+-- virtio-mmio-transports=9 keeps devices in the dtb-listed slots
 -- (arm virt attaches to transports in decreasing address order)
 let base
     : ../schema.dhall
@@ -19,7 +19,7 @@ in        base
             , mem = "128M"
             , smp = 4
             , flags =
-                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=8 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -kernel \$(BUILD)/moosk"
+                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=9 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device -kernel \$(BUILD)/moosk"
             , vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
             }
@@ -36,7 +36,7 @@ in        base
             , block = True
             , virtio_blk = True
             , rust_fs = True
-            , gpu = False
+            , gpu = True
             }
           , dev =
             { archdts =
@@ -73,6 +73,7 @@ in        base
               , { base = 0xa000a00, size = 0x200, irq = [ 0, 0x15, 0x4 ] }
               , { base = 0xa000c00, size = 0x200, irq = [ 0, 0x16, 0x4 ] }
               , { base = 0xa000e00, size = 0x200, irq = [ 0, 0x17, 0x4 ] }
+              , { base = 0xa001000, size = 0x200, irq = [ 0, 0x18, 0x4 ] }
               ]
             , earlycon = Some "pl011"
             , stdout = "/uart@9000000"

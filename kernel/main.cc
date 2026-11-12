@@ -6,6 +6,7 @@
 #include "dtb.hh"
 #include "earlycon.hh"
 #include "drivers/virtio/vblk.hh"
+#include "drivers/virtio/vgpu.hh"
 #include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
@@ -98,6 +99,10 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
 #if MOOSK_CFG_DRIVERS_VIRTIO_BLK
   if (moos::hal::virtio_blk::vblk_init() == 0)
     moos::printk("moosk: virtio-blk up\n");
+#endif
+#if MOOSK_CFG_DRIVERS_GPU
+  if (moos::hal::virtio_gpu::vgpu_init() == 0)
+    moos::printk("moosk: virtio-gpu up\n");
 #endif
   moos::task_create("shell", shell_task);
 
