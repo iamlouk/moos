@@ -184,13 +184,28 @@ static int key_read(void) {
   return c;
 }
 
+static i64 now_ms(void);
+
+/* key_read that briefly waits: ESC [ X arrives as one burst but the byte
+ * ring can hand the bytes out one at a time (SMP) — don't lose the sequence */
+static int key_wait(void) {
+  i64 deadline = now_ms() + 20;
+  for (;;) {
+    int c = key_read();
+    if (c >= 0)
+      return c;
+    if (now_ms() >= deadline)
+      return -1;
+  }
+}
+
 static void handle_key(int c) {
   if (c == 'q')
     wasi_proc_exit(0);
   if (c == 27) { /* ESC [ X = arrow keys */
-    if (key_read() != '[')
+    if (key_wait() != '[')
       return;
-    switch (key_read()) {
+    switch (key_wait()) {
     case 'A':
       c = 'w';
       break;

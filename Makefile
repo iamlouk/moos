@@ -225,7 +225,11 @@ snake-aarch64: build dtb user-build
 	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(QEMUFLAGS)) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
+	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
+	  2>&1 | tee $(BUILD)/snake.log
+# debug the GUI window from another terminal, e.g.:
+#   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 
 # compile_commands.json for clangd etc: compiledb(1) parses a make
 # dry run (-n -B: never executes, every command printed). compiledb
