@@ -215,6 +215,18 @@ run-interactive-aarch64:
 run-interactive-x86_64:
 	$(MAKE) CONFIG=x86_64-qemu run-interactive
 
+# play snake in a QEMU GUI window (aarch64 virt): the virtio-gpu scanout is
+# the cocoa display, arrow keys typed in the QEMU window reach the guest via
+# virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs
+snake:
+	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
+
+snake-aarch64: build dtb user-build
+	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(QEMUFLAGS)) \
+	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
+	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
+
 # compile_commands.json for clangd etc: compiledb(1) parses a make
 # dry run (-n -B: never executes, every command printed). compiledb
 # keeps ONE entry per file, last seen wins — arm64 runs first so the
@@ -301,6 +313,7 @@ loc:
 		--sort code
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
-          run-interactive-aarch64 run-interactive-x86_64 compile-commands analyze \
+          run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
+          compile-commands analyze \
           tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
           wasm wasm-header fs fs-kernel fs-fixtures
