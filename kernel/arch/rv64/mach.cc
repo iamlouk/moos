@@ -16,6 +16,9 @@ namespace hal {
 /* QEMU riscv64 virt defaults, overridden by dtb when present */
 static uintptr_t plic_base = 0x0c000000;
 static uint32_t timebase_hz = 10000000;
+/* QEMU virt PCIe ECAM (config space window); present on every rv64 virt
+ * machine, mapped 1:1 below so PCI drivers can scan it */
+#define PCIE_ECAM_BASE 0x4010000000UL
 
 /* ---- Sv39 MMU: 1:1 map of low MMIO + RAM ---- */
 #define PTE_V (1UL << 0)
@@ -37,6 +40,9 @@ static uint64_t l1pt[512] __attribute__((aligned(4096)));
 void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* root entry 0: 1 GiB leaf over low MMIO (test, plic, uart, virtio) */
   l2pt[0] = PTE_LEAF;
+  /* PCIe ECAM 1 GiB leaf: without it any PCI config-space access (e.g. the
+   * bochs-display scan) takes a load page fault on a real machine region */
+  l2pt[PCIE_ECAM_BASE >> 30] = PTE_LEAF;
   /* root entry for RAM -> level-1 table, 2 MiB leaves, 1:1.
    * leaf/table PTEs carry the PPN at bit 10: pa >> 2 */
   l2pt[ram_base >> 30] = ((uintptr_t)l1pt >> 2) | PTE_V;
