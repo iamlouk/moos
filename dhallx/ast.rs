@@ -55,7 +55,6 @@ impl PartialEq for VarDef {
     }
 }
 
-/// A variable use.
 /// A variable use. `index` is name-based de Bruijn (`V(x, n)` counts
 /// same-name binders; 0 after parsing); `def` points at the binder, or is
 /// `None` when free.

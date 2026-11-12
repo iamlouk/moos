@@ -124,7 +124,8 @@ impl<'a> TypeChecker<'a> {
                 // `showConstructor e` has type `Text` when `e` is a union or
                 // Optional value (special rule — no forall signature fits)
                 if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == SHOW_CONSTRUCTOR)
-                    || matches!(&func.expr, Expr::Var(v) if v.name.as_ref() == SHOW_CONSTRUCTOR)
+                    // a bound `showConstructor` shadows the builtin
+                    || matches!(&func.expr, Expr::Var(v) if v.def.is_none() && v.name.as_ref() == SHOW_CONSTRUCTOR)
                 {
                     let arg_ty = self.infer(arg)?;
                     let arg_ty = normalize(self.ctx, &arg_ty);

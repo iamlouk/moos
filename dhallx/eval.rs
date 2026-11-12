@@ -1191,7 +1191,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 (normalize(ctx, then_branch), normalize(ctx, else_branch))
             };
             match &c.expr {
-                // `if x then y else y` -> y (compare exprs; Node eq includes sloc)
+                // `if x then y else y` -> y (same expression in both branches)
                 _ if t.expr == e.expr => t,
                 // `if x then True else False` -> x
                 _ if matches!(t.expr, Expr::Bool(true)) && matches!(e.expr, Expr::Bool(false)) => c,
@@ -1209,8 +1209,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         // Annotations vanish
         Expr::Annot { expr, .. } => normalize(ctx, expr),
 
-        // `[] : List T` stores the element type (unwrap a ListType annotation)
-        // `[] : List T` keeps its full annotation (standard normal form)
+        // `[] : List T` keeps its (normalized) annotation (standard normal form)
         Expr::EmptyList(t) => Node::new(Expr::EmptyList(Box::new(normalize(ctx, t))), sloc),
 
         // `with` on a record literal: replace/add the field, recursing into

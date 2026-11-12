@@ -2,7 +2,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::{Display, Write};
+use core::fmt::Display;
 use hashbrown::{HashMap, HashSet};
 
 use crate::{Error, SLoc};
@@ -224,34 +224,6 @@ impl Tok {
         }
     }
 
-    pub fn dump(toks: impl Iterator<Item = Tok>) -> Result<String, core::fmt::Error> {
-        let mut s = String::new();
-        let mut ident = String::new();
-        let mut newline = false;
-        for t in toks {
-            if t == Tok::RBrace && !ident.is_empty() {
-                ident.pop();
-            }
-            if newline {
-                s.write_str(&ident)?;
-                newline = false;
-            }
-            write!(&mut s, "{} ", t)?;
-            match t {
-                Tok::SemiColon | Tok::RBrace => {
-                    newline = true;
-                    s.write_char('\n')?;
-                }
-                Tok::LBrace => {
-                    newline = true;
-                    s.write_char('\n')?;
-                    ident.push('\t');
-                }
-                _ => {}
-            }
-        }
-        Ok(s)
-    }
 }
 
 /// File being lexed
@@ -661,6 +633,22 @@ impl File {
             }
             if multiline && c == '\'' && self.peek_char() == Some('\'') {
                 self.read_char(); // consume second '\''
+                // `'''` escapes a literal `''`; `''${` escapes a literal `${`
+                // (otherwise `''` terminates the string)
+                match self.peek_char() {
+                    Some('\'') => {
+                        self.read_char();
+                        state.buf.push_str("''");
+                        continue;
+                    }
+                    Some('$') if self.data.get(self.pos + 1).cloned() == Some(b'{') => {
+                        self.read_char(); // '$'
+                        self.read_char(); // '{'
+                        state.buf.push_str("${");
+                        continue;
+                    }
+                    _ => {}
+                }
                 state.in_string = false;
                 let res = state.get_buf(); // Uses string pooling
                 return Ok((sloc, Tok::StrLitMl(res)));
@@ -868,7 +856,10 @@ impl File {
                     self.read_char(); // consume the '/'
                     self.read_import_path(state, sloc, "~/", false)
                 } else {
-                    Ok((sloc, Tok::CombineTypes))
+                    Err(Error::Lex(
+                        sloc,
+                        "'~' is only valid as part of an import path (`~/`)".to_string(),
+                    ))
                 }
             }
             '`' => {
