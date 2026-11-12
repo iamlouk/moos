@@ -44,6 +44,8 @@ in        base
             , gpu = False
             , kbd = False
             }
+          , kernel.shell2 = True
+
           , dev =
             { archdts =
               < X86_64 =
