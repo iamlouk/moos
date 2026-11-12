@@ -34,13 +34,13 @@ make run-interactive-rv64
 # Play snake inside moosk (via 9p, the host directory in `tests/fixture` will be mounted):
 run /bin/rv64/snake
 
-# Play the WASM snake in a QEMU GUI window on aarch64 virt (virtio-gpu framebuffer,
-# steer with the arrow keys in the QEMU window via virtio-keyboard; the wasm binary
-# is auto-run through dtb /chosen/bootargs via qemu -append):
+# Play the WASM snake in a QEMU GUI window on aarch64 virt (virtio-gpu framebuffer
+# served over VNC; steer with arrow keys in the VNC client via virtio-keyboard;
+# the wasm binary is auto-run through dtb /chosen/bootargs via qemu -append).
+# macOS Screen Sharing opens automatically as the VNC client:
 make snake
-# On macOS 26+ the stock Homebrew QEMU cocoa display shows a black window
-# (no Metal/OpenGL); use VNC + Screen Sharing instead:
-make snake-vnc   # then: open vnc://127.0.0.1:5900
+# cocoa variant (broken on macOS 26+: black window):
+make snake-cocoa
 ```
 
 ## TODOs
