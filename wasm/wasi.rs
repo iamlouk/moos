@@ -183,10 +183,12 @@ fn rd_u32(inst: &Instance, addr: u32) -> Option<u32> {
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// Read iovec entry `i`; None = out of bounds (-> EFAULT).
+/// Read iovec entry `i`; None = out of bounds (-> EFAULT). Address math
+/// wraps at 2^32 like a wasm i32 address (never an overflow panic).
 fn rd_iovec(inst: &Instance, iovs: u32, i: u32) -> Option<(u32, u32)> {
-    let base = rd_u32(inst, iovs + i * IOVEC_STRIDE)?;
-    let len = rd_u32(inst, iovs + i * IOVEC_STRIDE + IOVEC_LEN_OFF)?;
+    let at = iovs.wrapping_add(i.wrapping_mul(IOVEC_STRIDE));
+    let base = rd_u32(inst, at)?;
+    let len = rd_u32(inst, at.wrapping_add(IOVEC_LEN_OFF))?;
     Some((base, len))
 }
 
@@ -196,6 +198,18 @@ fn wr_u32(inst: &Instance, addr: u32, v: u32) -> bool {
 
 fn wr_u64(inst: &Instance, addr: u32, v: u64) -> bool {
     mem_write(inst, addr, &v.to_le_bytes())
+}
+
+/// Byte length of mems[0] (0 when the instance has no memory).
+fn mem_len(inst: &Instance) -> u64 {
+    let mems = inst.mems.borrow();
+    mems.first().map(|m| m.data.len() as u64).unwrap_or(0)
+}
+
+/// In-bounds check for a guest buffer; false = EFAULT. Checked BEFORE any
+/// scratch allocation sized by the guest-supplied length.
+fn buf_in_bounds(inst: &Instance, addr: u32, len: u32) -> bool {
+    addr as u64 + len as u64 <= mem_len(inst)
 }
 
 fn pop_i32(stack: &mut crate::interp::Stack) -> i32 {
@@ -253,13 +267,15 @@ fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<
 fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> bool {
     let mut off = bufp;
     for (i, s) in strs.iter().enumerate() {
-        if !wr_u32(inst, argv + i as u32 * PTR_SIZE, off) {
+        if !wr_u32(inst, argv.wrapping_add((i as u32).wrapping_mul(PTR_SIZE)), off) {
             return false;
         }
-        if !mem_write(inst, off, s) || !mem_write(inst, off + s.len() as u32, &[0]) {
+        if !mem_write(inst, off, s)
+            || !mem_write(inst, off.wrapping_add(s.len() as u32), &[0])
+        {
             return false;
         }
-        off += s.len() as u32 + 1;
+        off = off.wrapping_add(s.len() as u32 + 1);
     }
     true
 }
@@ -314,6 +330,10 @@ pub fn call(
                 if len == 0 {
                     continue;
                 }
+                if !buf_in_bounds(inst, base, len) {
+                    err = FAULT;
+                    break;
+                }
                 let mut buf = alloc::vec![0u8; len as usize];
                 let n = match be.read(fd, &mut buf) {
                     Ok(n) => n.min(len),
@@ -362,6 +382,10 @@ pub fn call(
         WASIOp::RandomGet => {
             let len = pop_i32(stack) as u32;
             let ptr = pop_i32(stack) as u32;
+            if !buf_in_bounds(inst, ptr, len) {
+                push_i32(stack, FAULT as i32);
+                return Ok(());
+            }
             let mut buf = alloc::vec![0u8; len as usize];
             be.random(&mut buf);
             if !mem_write(inst, ptr, &buf) {

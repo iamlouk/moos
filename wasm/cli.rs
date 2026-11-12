@@ -200,15 +200,18 @@ fn serve(backend: Backend) -> Result<(), Error> {
     Ok(())
 }
 
-/// Serve error line: single "err " prefix (the Error category prefix is
-/// redundant; runwast.py never matches on "err" lines).
-fn serve_err(e: &Error) -> String {
+/// Error message without the category prefix (serve lines carry their own
+/// "err "/"bad " prefix; runwast.py never matches on them).
+fn msg_of(e: &Error) -> String {
     match e {
-        Error::Host(msg) | Error::Decode(msg) | Error::Validate(msg) => {
-            format!("err {}", msg)
-        }
-        other => format!("err {}", other),
+        Error::Host(msg) | Error::Decode(msg) | Error::Validate(msg) => msg.clone(),
+        other => other.to_string(),
     }
+}
+
+/// Serve error line: single "err " prefix.
+fn serve_err(e: &Error) -> String {
+    format!("err {}", msg_of(e))
 }
 
 /// One request line -> one response line.
@@ -232,7 +235,7 @@ fn handle_line(store: &mut Store, line: &str) -> String {
                 .and_then(|m| moos_wasm::validate::validate(&m).map(|_| m))
             {
                 Ok(_) => "ok".to_string(),
-                Err(e) => format!("bad {}", e),
+                Err(e) => format!("bad {}", msg_of(&e)),
             }
         }
         "register" if toks.len() >= 3 => {

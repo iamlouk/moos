@@ -31,6 +31,12 @@ pub const FB_NONE: u32 = u32::MAX;
 pub const MAX_PAGES: u64 = 65536;
 #[cfg(feature = "kernel")]
 pub const MAX_PAGES: u64 = 256;
+/// Max table entries (spec allows 2^32-1; cap so a guest module cannot
+/// force a huge allocation at instantiate or via table.grow).
+#[cfg(not(feature = "kernel"))]
+pub const MAX_TABLE_ENTRIES: u64 = 1 << 24;
+#[cfg(feature = "kernel")]
+pub const MAX_TABLE_ENTRIES: u64 = 1 << 20;
 
 
 /// Runtime trap reasons (spec trap conditions + resource limits). The
@@ -639,6 +645,17 @@ impl Store {
         Ok(())
     }
 
+    /// Same for table minimums (16 bytes per entry).
+    fn check_table_min(min: u64) -> Result<(), Error> {
+        if min > MAX_TABLE_ENTRIES {
+            return Err(Error::Host(alloc::format!(
+                "table minimum {} entries exceeds the {} entry limit",
+                min, MAX_TABLE_ENTRIES
+            )));
+        }
+        Ok(())
+    }
+
     /// Decode + validate + instantiate; the instance stays resident under `id`.
     pub fn load_module(&mut self, id: &str, bytes: &[u8]) -> Result<(), Error> {
         let module = Rc::new(crate::binary::decode(bytes)?);
@@ -699,6 +716,9 @@ impl Store {
                 func,
                 jit: None,
             });
+        }
+        for t in &module.tables {
+            Self::check_table_min(t.limits.min)?;
         }
         let tables: Vec<Table> = module.tables.iter().map(|t| Table::new(*t)).collect();
         for g in &module.globals {
@@ -1463,7 +1483,7 @@ impl Vm {
                     .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
                 let old = tab.elems.len() as u64;
                 let new = old + n as u64;
-                if new > u32::MAX as u64 || tab.max.is_some_and(|m| new > m) {
+                if new > MAX_TABLE_ENTRIES || tab.max.is_some_and(|m| new > m) {
                     self.push_i32(-1);
                 } else {
                     tab.elems.resize(new as usize, v);

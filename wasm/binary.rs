@@ -675,7 +675,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
             }
             continue;
         }
-        if id == 0 || id > SEC_DATA {
+        if id > SEC_DATA {
             return Err(Error::Decode(alloc::format!("unknown section id {}", id)));
         }
         if id < next_sec {
