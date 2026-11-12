@@ -656,7 +656,8 @@ impl Store {
         for imp in &module.imports {
             match &imp.desc {
                 ImportDesc::Func(typeidx) => {
-                    let host = self.resolve_func_import(&imp.module, &imp.name, *typeidx, &module);
+                    let host =
+                        self.resolve_func_import(&imp.module, &imp.name, *typeidx, &module)?;
                     funcs.push(FuncInst::Host {
                         typeidx: *typeidx,
                         host,
@@ -738,14 +739,16 @@ impl Store {
     }
 
     /// Func import -> registered instance's same-typed export, spectest print
-    /// (no-op), or nop (unresolved func imports never fail linking).
+    /// (no-op), or nop (unresolved func imports never fail linking). WASI /
+    /// moos imports must declare the exact preview1 signature — a mismatch
+    /// is a link error, never a runtime pop of the wrong type.
     fn resolve_func_import(
         &self,
         module: &str,
         name: &str,
         typeidx: u32,
         m: &Module,
-    ) -> HostFunc {
+    ) -> Result<HostFunc, Error> {
         if let Some(src) = self.registered.get(module) {
             if let Some(e) = src.module.find_export(name) {
                 if e.kind == ExportKind::Func {
@@ -755,35 +758,44 @@ impl Store {
                     let got =
                         &src.module.types[crate::bytecode::func_typeidx(&src.module, e.idx) as usize];
                     if want == got {
-                        return HostFunc::Link {
+                        return Ok(HostFunc::Link {
                             inst: src.clone(),
                             func: e.idx,
-                        };
+                        });
                     }
                 }
             }
         }
         if module == "spectest" {
-            HostFunc::Print
-        } else if module == crate::wasi::P1_MODULE {
-            match self.wasi.clone() {
-                Some(be) => HostFunc::WASI {
+            return Ok(HostFunc::Print);
+        }
+        if module == crate::wasi::P1_MODULE || module == crate::wasi::MOOS_MODULE {
+            let is_p1 = module == crate::wasi::P1_MODULE;
+            let (p, r) = if is_p1 {
+                crate::wasi::wasi_signature(crate::wasi::wasi_op(name))
+            } else {
+                crate::wasi::moos_signature(crate::wasi::moos_op(name))
+            };
+            let t = &m.types[typeidx as usize];
+            if t.params != p || t.results != r {
+                return Err(Error::Host(alloc::format!(
+                    "incompatible import type for \"{}\".\"{}\"",
+                    module, name
+                )));
+            }
+            return Ok(match self.wasi.clone() {
+                Some(be) if is_p1 => HostFunc::WASI {
                     op: crate::wasi::wasi_op(name),
                     be,
                 },
-                None => HostFunc::Nop,
-            }
-        } else if module == crate::wasi::MOOS_MODULE {
-            match self.wasi.clone() {
                 Some(be) => HostFunc::Moos {
                     op: crate::wasi::moos_op(name),
                     be,
                 },
                 None => HostFunc::Nop,
-            }
-        } else {
-            HostFunc::Nop
+            });
         }
+        Ok(HostFunc::Nop)
     }
 
     /// spectest globals have the spec-interpreter default values; any other

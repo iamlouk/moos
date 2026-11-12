@@ -549,6 +549,14 @@ impl<'a> Cursor<'a> {
         Ok(self.uleb(32)? as u32)
     }
 
+    /// Capacity clamp for a decoded element count: each element consumes at
+    /// least one input byte, so a count larger than the remaining input is
+    /// malformed — clamp so it fails as a decode error below instead of
+    /// aborting on a huge allocation up front.
+    pub fn cap(&self, count: u32) -> usize {
+        (count as usize).min(self.remaining())
+    }
+
     /// Signed LEB128, spec-strict: in the final byte, every value bit
     pub fn sleb(&mut self, bits: u32) -> Result<i64, Error> {
         let max_bytes = (bits as usize).div_ceil(7);
@@ -653,9 +661,12 @@ pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
         }
         if id == SEC_DATACOUNT {
             // must appear before the code section (it slots between elem
-            // and code, but is legal anywhere earlier too)
+            // and code, but is legal anywhere earlier too), at most once
             if next_sec > SEC_CODE {
                 return Err(Error::Decode("data count section too late".into()));
+            }
+            if m.data_count.is_some() {
+                return Err(Error::Decode("duplicate data count section".into()));
             }
             let mut s = Cursor::new(payload);
             m.data_count = Some(s.u32()?);
@@ -753,13 +764,13 @@ fn decode_types(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             return Err(c.err("expected functype 0x60"));
         }
         let np = c.u32()?;
-        let mut params = Vec::with_capacity(np as usize);
+        let mut params = Vec::with_capacity(c.cap(np));
         for _ in 0..np {
             let b = c.byte()?;
             params.push(ValType::from_byte(b).ok_or_else(|| c.err("bad value type"))?);
         }
         let nr = c.u32()?;
-        let mut results = Vec::with_capacity(nr as usize);
+        let mut results = Vec::with_capacity(c.cap(nr));
         for _ in 0..nr {
             let b = c.byte()?;
             results.push(ValType::from_byte(b).ok_or_else(|| c.err("bad value type"))?);
@@ -894,7 +905,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             0 => {
                 let offset = Some(decode_const_expr(c)?);
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Func(c.u32()?));
                 }
@@ -906,7 +917,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                     return Err(c.err("bad elemkind"));
                 }
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Func(c.u32()?));
                 }
@@ -920,7 +931,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                     return Err(c.err("bad elemkind"));
                 }
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Func(c.u32()?));
                 }
@@ -932,7 +943,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                     return Err(c.err("bad elemkind"));
                 }
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Func(c.u32()?));
                 }
@@ -941,7 +952,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             4 => {
                 let offset = Some(decode_const_expr(c)?);
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Expr(decode_const_expr(c)?));
                 }
@@ -950,7 +961,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             5 => {
                 let rt = decode_reftype(c)?;
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Expr(decode_const_expr(c)?));
                 }
@@ -961,7 +972,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                 let offset = Some(decode_const_expr(c)?);
                 let rt = decode_reftype(c)?;
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Expr(decode_const_expr(c)?));
                 }
@@ -970,7 +981,7 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             7 => {
                 let rt = decode_reftype(c)?;
                 let count = c.u32()?;
-                let mut init = Vec::with_capacity(count as usize);
+                let mut init = Vec::with_capacity(c.cap(count));
                 for _ in 0..count {
                     init.push(ElemInit::Expr(decode_const_expr(c)?));
                 }
@@ -1015,7 +1026,7 @@ fn decode_datas(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
 fn decode_code(entry: &[u8]) -> Result<Code, Error> {
     let mut c = Cursor::new(entry);
     let nlocals = c.u32()?;
-    let mut locals = Vec::with_capacity(nlocals as usize);
+    let mut locals = Vec::with_capacity(c.cap(nlocals));
     for _ in 0..nlocals {
         let count = c.u32()?;
         let b = c.byte()?;
@@ -1051,7 +1062,7 @@ fn decode_op(c: &mut Cursor) -> Result<Op, Error> {
         0x0D => BrIf(c.u32()?),
         0x0E => {
             let n = c.u32()?;
-            let mut targets = Vec::with_capacity(n as usize);
+            let mut targets = Vec::with_capacity(c.cap(n));
             for _ in 0..n {
                 targets.push(c.u32()?);
             }
@@ -1065,7 +1076,7 @@ fn decode_op(c: &mut Cursor) -> Result<Op, Error> {
         0x1B => Select(Vec::new()),
         0x1C => {
             let n = c.u32()?;
-            let mut tys = Vec::with_capacity(n as usize);
+            let mut tys = Vec::with_capacity(c.cap(n));
             for _ in 0..n {
                 let b = c.byte()?;
                 tys.push(ValType::from_byte(b).ok_or_else(|| c.err("bad select type"))?);

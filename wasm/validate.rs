@@ -413,11 +413,13 @@ struct FuncCtx<'a> {
 fn validate_func(m: &Module, code: &Code, ftype: &FuncType, ctx: &FuncCtx) -> Result<(), Error> {
     let mut locals: Vec<ValType> = ftype.params.clone();
     for (count, ty) in &code.locals {
+        // check before expanding: a single huge count must fail validation,
+        // not allocate it first
+        if locals.len().saturating_add(*count as usize) > MAX_LOCALS {
+            return Err(Error::Validate("too many locals".into()));
+        }
         for _ in 0..*count {
             locals.push(*ty);
-        }
-        if locals.len() > MAX_LOCALS {
-            return Err(Error::Validate("too many locals".into()));
         }
     }
 

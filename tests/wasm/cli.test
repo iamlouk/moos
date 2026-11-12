@@ -16,6 +16,7 @@
 # --- serve protocol (field names hex-encoded: i=69 l=6c f=66 d=64
 # --- fr=6672 er=6572 af=6166 ad=6164 ai=6169 g=67) ---
 # RUN: printf 'load 0 %t.wasm\nvalidate %t.wasm\ninvoke 0 69 -\ninvoke 0 6c -\ninvoke 0 66 -\ninvoke 0 64 -\ninvoke 0 6672 -\ninvoke 0 6572 -\ninvoke 0 6166 f32:3223322624\ninvoke 0 6164 f64:4609434218613702656\ninvoke 0 6169 i32:4294967295,i64:42\nget 0 67\nset 0 67 i64:9\nget 0 67\ninvoke 0 zz -\ninvoke 0 627965 -\nregister 6d 0\nfree 0\nfree 0\ninvoke 9 69 -\nbogus\n' | %moos-wasm serve > %t.out 2>&1
+# RUN: %FileCheck %s < %t.out
 # CHECK: {{^}}ok{{$}}
 # CHECK: {{^}}ok{{$}}
 # CHECK: {{^}}ok i32:4294967295{{$}}
@@ -30,7 +31,7 @@
 # CHECK: {{^}}ok i64:7{{$}}
 # CHECK: {{^}}ok{{$}}
 # CHECK: {{^}}ok i64:9{{$}}
-# CHECK: {{^}}err host error: bad field hex{{$}}
+# CHECK: {{^}}err bad field hex{{$}}
 # CHECK: {{^}}exit 7{{$}}
 # CHECK: {{^}}ok{{$}}
 # CHECK: {{^}}ok{{$}}

@@ -381,11 +381,17 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 if ctrl.len() > 1 {
                     let c = ctrl.pop().unwrap();
                     let end = code.len() as u32; // pc AFTER the End instr
+                    // Fall-through fixups (if/else) must land ON the End so
+                    // the runtime pops the frame; branch fixups (Block/If
+                    // end slots) land past it because branch() already
+                    // truncated the ctrl stack.
+                    let end_instr = end - 1;
                     for (i, slot) in &c.end_fixups {
-                        patch(&mut code, *i, *slot, end);
+                        let fallthrough =
+                            matches!((&code[*i], slot), (Instr::Jmp { .. }, Slot::End))
+                                || matches!(slot, Slot::ElsePc);
+                        patch(&mut code, *i, *slot, if fallthrough { end_instr } else { end });
                     }
-                    // if-without-else: false condition falls through to end
-                    // (the ElsePc fixup is still pending in end_fixups)
                 }
             }
             Op::Br(d) => code.push(Instr::Br { depth: *d }),

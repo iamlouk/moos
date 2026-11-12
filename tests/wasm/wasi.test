@@ -3,3 +3,11 @@
 # RUN: python3 %S/../runwast.py --tool %moos-wasm %S/wasi.wast | %FileCheck %s
 # RUN: python3 %S/../runwast.py --tool %moos-wasm --backend jit %S/wasi.wast | %FileCheck %s
 # CHECK: SUMMARY: pass {{[1-9][0-9]*}}, fail 0, skip {{[0-9]+}}
+
+# A WASI import declaring the wrong signature (clock_time_get is preview1
+# (i32, i64, i32), not (i32, i32, i32)) must be a link error at load time,
+# never a runtime panic in a host call.
+# RUN: printf '(module (import "wasi_snapshot_preview1" "clock_time_get" (func (param i32 i32 i32) (result i32))))' > %t.badsig.wat
+# RUN: wat2wasm %t.badsig.wat -o %t.badsig.wasm
+# RUN: printf 'load 0 %t.badsig.wasm\n' | %moos-wasm serve 2>&1 | %FileCheck %s --check-prefix=BADSIG
+# BADSIG: {{^}}err incompatible import type for "wasi_snapshot_preview1"."clock_time_get"{{$}}

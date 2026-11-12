@@ -4,6 +4,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use crate::binary::ValType;
 use crate::interp::{Instance, Val};
 use crate::Error;
 
@@ -62,6 +63,23 @@ pub fn wasi_op(name: &str) -> WASIOp {
         .unwrap_or(WASIOp::Enosys)
 }
 
+/// preview1 signature (params, results) of each op. Import declarations are
+/// checked against this at link time so a host call can never pop the wrong
+/// types (the pop helpers would otherwise hit unreachable!).
+pub fn wasi_signature(op: WASIOp) -> (&'static [ValType], &'static [ValType]) {
+    use ValType::*;
+    match op {
+        WASIOp::ProcExit => (&[I32], &[]),
+        WASIOp::FdWrite | WASIOp::FdRead => (&[I32, I32, I32, I32], &[I32]),
+        WASIOp::FdClose => (&[I32], &[I32]),
+        WASIOp::FdSeek => (&[I32, I64, I32, I32], &[I32]),
+        WASIOp::ClockTimeGet => (&[I32, I64, I32], &[I32]),
+        WASIOp::RandomGet | WASIOp::ArgsGet | WASIOp::ArgsSizesGet | WASIOp::EnvironGet
+        | WASIOp::EnvironSizesGet => (&[I32, I32], &[I32]),
+        WASIOp::Enosys => (&[], &[I32]),
+    }
+}
+
 /// One `moos.*` host function, looked up by import name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoosOp {
@@ -84,6 +102,16 @@ pub fn moos_op(name: &str) -> MoosOp {
         .find(|(n, _)| *n == name)
         .map(|(_, op)| *op)
         .unwrap_or(MoosOp::Enosys)
+}
+
+/// Signature of each `moos.*` op (see [`wasi_signature`]).
+pub fn moos_signature(op: MoosOp) -> (&'static [ValType], &'static [ValType]) {
+    use ValType::*;
+    match op {
+        MoosOp::FbMap | MoosOp::FbFlush => (&[], &[I32]),
+        MoosOp::FbDims => (&[], &[I64]),
+        MoosOp::Enosys => (&[], &[I32]),
+    }
 }
 
 /// Embedder-provided IO/syscall backend for the WASI host calls.

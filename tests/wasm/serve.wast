@@ -30,6 +30,29 @@
   (func $h (result i32) (i32.const 9))
   (func (export "call-ind") (param i32) (result i32)
     (call_indirect (type $t) (local.get 0)))
+  ;; regression: a br after an if-end must hit the enclosing label on BOTH
+  ;; paths (the if's ctrl frame must be popped even when End is skipped via
+  ;; else_pc / the then-branch jmp)
+  (func (export "br-after-if") (param i32) (result i32)
+    (block $b
+      local.get 0
+      if
+        nop
+      end
+      i32.const 7
+      br 1)
+    i32.const 9)
+  (func (export "br-after-if-else") (param i32) (result i32)
+    (block $b
+      local.get 0
+      if
+        nop
+      else
+        nop
+      end
+      i32.const 7
+      br 1)
+    i32.const 9)
 )
 (assert_return (invoke "add" (i32.const 40) (i32.const 2)) (i32.const 42))
 (assert_return (invoke "fib" (i32.const 10)) (i32.const 55))
@@ -45,3 +68,7 @@
 (assert_return (invoke "call-ind" (i32.const 1)) (i32.const 9))
 (assert_trap (invoke "call-ind" (i32.const 3)) "uninitialized element")
 (assert_trap (invoke "call-ind" (i32.const 100)) "undefined element")
+(assert_return (invoke "br-after-if" (i32.const 0)) (i32.const 7))
+(assert_return (invoke "br-after-if" (i32.const 1)) (i32.const 7))
+(assert_return (invoke "br-after-if-else" (i32.const 0)) (i32.const 7))
+(assert_return (invoke "br-after-if-else" (i32.const 1)) (i32.const 7))
