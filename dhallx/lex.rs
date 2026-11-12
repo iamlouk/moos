@@ -1502,7 +1502,12 @@ impl Lexer {
                 Tok::NaturalLit(_) | Tok::IntegerLit(_) | Tok::DoubleLit(_) => {
                     return self.directive_cond(true);
                 }
-                _ => unimplemented!("directive: #if with non-numeric arg."),
+                _ => {
+                    return Err(Error::Lex(
+                        sloc,
+                        "#if expects a numeric literal argument".to_string(),
+                    ))
+                }
             }
         }
 
@@ -1518,7 +1523,9 @@ impl Lexer {
         }
 
         if dir.eq_to_str("else") {
-            self.ifdef_stack.pop().unwrap();
+            if self.ifdef_stack.pop().is_none() {
+                return Err(Error::Lex(sloc, "#else without a matching #if".to_string()));
+            }
             self.directive_cond(false)?;
             return Ok(());
         }
@@ -1530,7 +1537,10 @@ impl Lexer {
             return Ok(());
         }
 
-        unimplemented!("directive: {} (sloc: {:?})", dir, sloc)
+        Err(Error::Lex(
+            sloc,
+            format!("unknown preprocessor directive: {}", dir),
+        ))
     }
 
     fn directive_cond(&mut self, enabled: bool) -> Result<(), Error> {
