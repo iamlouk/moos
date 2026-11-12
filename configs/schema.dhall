@@ -44,8 +44,11 @@ in  { toolchain :
         , virtio_blk : Bool
         , rust_fs : Bool
         , gpu : Bool
+        , kbd : Bool
         }
     , sched : { tick_hz : Natural }
+    , -- kernel runtime behavior switches
+      kernel : { shell2 : Bool }
     , -- structured device tree (rendered to dts text by configs/dts.dhall)
       dev :
         { -- arch-specific dts scaffolding (cpus, interrupt controller)

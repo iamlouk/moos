@@ -33,8 +33,10 @@ let base
         , virtio_blk = True
         , rust_fs = True
         , gpu = False
+        , kbd = False
         }
       , sched.tick_hz = 100
+      , kernel.shell2 = False
       , dev =
         { archdts =
             < X86_64 =

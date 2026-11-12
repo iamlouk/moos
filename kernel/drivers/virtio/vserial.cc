@@ -148,6 +148,8 @@ static int vs_getc_nb(void) { return rx.pop(); }
 
 static bool vs_rx_pending(void) { return rx.pending(); }
 
+static void vs_rx_push(char c) { rx.push(c); }
+
 const struct uart_ops vserial_uart_ops = {
     .name = "virtio-console",
     .init = vs_init,
@@ -157,6 +159,7 @@ const struct uart_ops vserial_uart_ops = {
     .rx_isr = vs_rx_isr,
     .getc_nb = vs_getc_nb,
     .rx_pending = vs_rx_pending,
+    .rx_push = vs_rx_push,
 };
 
 /* probe + bring up the port; returns the console channel, NULL if the

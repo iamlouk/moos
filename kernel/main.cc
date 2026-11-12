@@ -7,6 +7,7 @@
 #include "earlycon.hh"
 #include "drivers/virtio/vblk.hh"
 #include "drivers/virtio/vgpu.hh"
+#include "drivers/virtio/vkbd.hh"
 #include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
@@ -36,7 +37,7 @@ static void shell_task(struct moos::task *t) {
   moos::shell_run(moos::console_boot());
 }
 
-#if MOOSK_CFG_DRIVERS_VSERIAL
+#if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
 /* kernel task: probe the virtconsole port, run a second shell on it */
 static void vserial_task(struct moos::task *t) {
   (void)t;
@@ -104,13 +105,16 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   if (moos::hal::virtio_gpu::vgpu_init() == 0)
     moos::printk("moosk: virtio-gpu up\n");
 #endif
+#if MOOSK_CFG_DRIVERS_KBD
+  if (moos::hal::virtio_kbd::vkbd_init() == 0)
+    moos::printk("moosk: virtio-keyboard up\n");
+#endif
   moos::task_create("shell", shell_task);
 
-  // FIXME: Don't do this by default. This should be a config option and
-  // flexible. Ideally I even want this to be configureable via something
-  // akin of the linux kernel command line (which I think uses the DTB /chosen
-  // bootargs node).
-#if MOOSK_CFG_DRIVERS_VSERIAL
+  /* second shell on the virtio-serial console: config-gated (kernel.shell2
+   * dhall flag, default off); bootargs-driven auto-run (dtb /chosen) is the
+   * more flexible mechanism planned for later */
+#if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
   moos::task_create("shell2", vserial_task);
 #endif
 

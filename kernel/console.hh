@@ -21,6 +21,9 @@ struct uart_ops {
   void (*rx_isr)(void);
   int (*getc_nb)(void);     /* ring pop, -1 if empty */
   bool (*rx_pending)(void); /* ring non-empty, does NOT pop */
+  /* optional: inject one input byte (e.g. virtio-keyboard events) into the
+   * rx ring; NULL = channel cannot be fed (input dropped) */
+  void (*rx_push)(char c);
 };
 
 /* console channel: driver vtable + instance state */
@@ -61,6 +64,8 @@ void con_tx_lock(struct console *c) MOOSK_NONNULL(1) MOOSK_ACQUIRE(c->tx);
 void con_tx_unlock(struct console *c) MOOSK_NONNULL(1) MOOSK_RELEASE(c->tx);
 /* irq entry for channel c's device: drain + wake readers */
 void console_rx_isr_con(struct console *c);
+/* inject one input byte into channel c (rx_push op) + wake readers */
+void con_rx_push(struct console *c, char ch);
 
 /* channel-0 shorthands (printk & friends) */
 void console_putc(char c);

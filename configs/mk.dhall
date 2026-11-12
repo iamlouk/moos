@@ -29,6 +29,7 @@ in  λ(cfg : Schema) →
             ++  (if d.virtio_blk then "drivers/virtio/vblk.cc " else "")
             ++  (if d.rust_fs then "fs/rust.cc " else "")
             ++  (if d.gpu then "drivers/virtio/vgpu.cc " else "")
+            ++  (if d.kbd then "drivers/virtio/vkbd.cc " else "")
 
       let vser = merge { Some = λ(t : Text) → t, None = "" } q.vserialflags
 

@@ -31,6 +31,7 @@ const struct uart_ops ns16550a_pio_uart_ops = {
     .rx_isr = []() { uart.rx_isr(); },
     .getc_nb = []() { return uart.getc_nb(); },
     .rx_pending = []() { return uart.rx_pending(); },
+    .rx_push = [](char c) { uart.rx_push(c); },
 };
 
 } /* namespace ns16550a_pio */

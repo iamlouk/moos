@@ -122,6 +122,7 @@ struct uart {
   int getc_nb(void) { return rx.pop(); }
 
   bool rx_pending(void) { return rx.pending(); }
+  void rx_push(char c) { rx.push(c); }
 };
 
 } /* namespace ns16550a_core */

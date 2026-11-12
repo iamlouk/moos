@@ -42,6 +42,7 @@ in        base
             , virtio_blk = True
             , rust_fs = True
             , gpu = False
+            , kbd = False
             }
           , dev =
             { archdts =

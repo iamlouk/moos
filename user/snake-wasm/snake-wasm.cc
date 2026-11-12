@@ -172,9 +172,41 @@ static void turn(struct pt d) {
     dir = d;
 }
 
+/* non-blocking single char read, -1 if none */
+static int key_read(void) {
+  i32 iov[2] = {0, 0};
+  i32 n = 0;
+  u8 c = 0;
+  iov[0] = (i32)(unsigned long)&c;
+  iov[1] = 1;
+  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) != 0 || n != 1)
+    return -1;
+  return c;
+}
+
 static void handle_key(int c) {
   if (c == 'q')
     wasi_proc_exit(0);
+  if (c == 27) { /* ESC [ X = arrow keys */
+    if (key_read() != '[')
+      return;
+    switch (key_read()) {
+    case 'A':
+      c = 'w';
+      break;
+    case 'B':
+      c = 's';
+      break;
+    case 'C':
+      c = 'd';
+      break;
+    case 'D':
+      c = 'a';
+      break;
+    default:
+      return;
+    }
+  }
   switch (c) {
   case 'w':
   case 'k':
@@ -195,18 +227,6 @@ static void handle_key(int c) {
   default:
     break;
   }
-}
-
-/* non-blocking single char read, -1 if none */
-static int key_read(void) {
-  i32 iov[2] = {0, 0};
-  i32 n = 0;
-  u8 c = 0;
-  iov[0] = (i32)(unsigned long)&c;
-  iov[1] = 1;
-  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) != 0 || n != 1)
-    return -1;
-  return c;
 }
 
 static i64 now_ms(void) {

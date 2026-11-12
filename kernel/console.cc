@@ -128,6 +128,12 @@ void console_rx_isr_con(struct console *c) {
   sched_wake_all(&c->rx_wq);
 }
 
+void con_rx_push(struct console *c, char ch) {
+  if (c->ops && c->ops->rx_push)
+    c->ops->rx_push(ch);
+  sched_wake_all(&c->rx_wq);
+}
+
 /* ---- channel-0 shorthands (printk & friends) ---- */
 void console_putc(char c) { con_putc(console_boot(), c); }
 void console_puts(const char *s) { con_puts(console_boot(), s); }
