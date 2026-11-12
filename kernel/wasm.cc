@@ -119,9 +119,23 @@ void k_wasi_random(uint8_t *buf, size_t len) {
   }
 }
 
-uint32_t k_wasi_args_count(void) { return 0; }
-size_t k_wasi_arg_len(uint32_t) { return 0; }
-void k_wasi_arg_copy(uint32_t, uint8_t *, size_t) {}
+/* WASI argv for the module being run: argv[0] = the module path, then any
+ * extra run-wasm arguments. Static because the ops table is filled once;
+ * set by cmd_run_wasm before instantiate (the shell runs under the BKL, so
+ * one in-flight invocation at a time). */
+#define WASM_MAX_ARGS 9
+#define WASM_MAX_ARG_LEN 128
+static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN];
+static uint32_t g_wasm_nargs;
+
+uint32_t k_wasi_args_count(void) { return g_wasm_nargs; }
+size_t k_wasi_arg_len(uint32_t i) {
+  return i < g_wasm_nargs ? strlen(g_wasm_args[i]) : 0;
+}
+void k_wasi_arg_copy(uint32_t i, uint8_t *buf, size_t len) {
+  if (i < g_wasm_nargs && len <= WASM_MAX_ARG_LEN)
+    memcpy(buf, g_wasm_args[i], len);
+}
 uint32_t k_wasi_environ_count(void) { return 0; }
 size_t k_wasi_environ_len(uint32_t) { return 0; }
 void k_wasi_environ_copy(uint32_t, uint8_t *, size_t) {}
@@ -212,16 +226,23 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
   int use_jit = 0;
 
   if (argc < 2) {
-    sh_printf(con, "usage: run-wasm <path.wasm> [--jit]\n");
+    sh_printf(con, "usage: run-wasm <path.wasm> [--jit] [args...]\n");
     return 1;
   }
-  for (int i = 2; i < argc; i++) {
-    if (strcmp(argv[i], "--jit") == 0)
+  /* argv[0] for the guest = the module path; further positional args are
+   * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
+  g_wasm_nargs = 0;
+  for (int i = 1; i < argc && g_wasm_nargs < WASM_MAX_ARGS; i++) {
+    if (strcmp(argv[i], "--jit") == 0) {
       use_jit = 1;
-    else {
-      sh_printf(con, "run-wasm: unknown option '%s'\n", argv[i]);
+      continue;
+    }
+    size_t l = strlen(argv[i]);
+    if (l >= WASM_MAX_ARG_LEN) {
+      sh_printf(con, "run-wasm: argument too long '%s'\n", argv[i]);
       return 1;
     }
+    memcpy(g_wasm_args[g_wasm_nargs++], argv[i], l + 1);
   }
 #if !defined(__aarch64__) && !defined(__riscv)
   if (use_jit) {
