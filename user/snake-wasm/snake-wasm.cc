@@ -199,12 +199,13 @@ static int key_wait(void) {
   }
 }
 
-static void handle_key(int c) {
+/* returns true if a movement key was pressed (starts the game) */
+static bool handle_key(int c) {
   if (c == 'q')
     wasi_proc_exit(0);
   if (c == 27) { /* ESC [ X = arrow keys */
     if (key_wait() != '[')
-      return;
+      return false;
     switch (key_wait()) {
     case 'A':
       c = 'w';
@@ -219,28 +220,28 @@ static void handle_key(int c) {
       c = 'a';
       break;
     default:
-      return;
+      return false;
     }
   }
   switch (c) {
   case 'w':
   case 'k':
     turn((struct pt){.x = 0, .y = -1});
-    break;
+    return true;
   case 's':
   case 'j':
     turn((struct pt){.x = 0, .y = 1});
-    break;
+    return true;
   case 'a':
   case 'h':
     turn((struct pt){.x = -1, .y = 0});
-    break;
+    return true;
   case 'd':
   case 'l':
     turn((struct pt){.x = 1, .y = 0});
-    break;
+    return true;
   default:
-    break;
+    return false;
   }
 }
 
@@ -339,14 +340,18 @@ extern "C" int _start(void) {
   }
 
   draw(); /* first frame before the loop so the display is not black */
-  print("snake-wasm: playing (q quits)\n");
+  print("snake-wasm: playing (arrow key to start, q quits)\n");
+  bool started = false;
   i64 last = now_ms();
   for (;;) {
     int c = key_read();
     while (c >= 0) {
-      handle_key(c);
+      if (handle_key(c))
+        started = true; /* any key starts the movement */
       c = key_read();
     }
+    if (!started)
+      continue;
     i64 now = now_ms();
     if (now - last >= TICK_MS) {
       last = now;

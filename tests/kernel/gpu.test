@@ -28,6 +28,7 @@
 #    bg pixel was pure black before the non-blocking-read fix.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'snake-wasm: playing|sendkey up\n_start returned|screendump %t-i1.ppm\n_start returned|quit\n' > %t-imon.txt
+# (sendkey up both starts the game and turns the snake up -> dies at top wall)
 # RUN: %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -append 'run-wasm /bin/snake-wasm.wasm' -share %t.fs --mon %t-imon --script %t-imon.txt | %{FileCheck} --check-prefix=I1 %s
 # RUN: %S/../../utils/ppm-check.py %t-i1.ppm 0,0,16,20,24 632,104,16,20,24 | %{FileCheck} --check-prefix=I1P %s
 # CHECK: vgpu: 640x480 fb at 0x
@@ -51,7 +52,7 @@
 # R2: PIXEL 210 100 = 31 158 46
 # R2: PIXEL 330 100 = 224 32 32
 # I1: moosk: bootargs: run-wasm /bin/snake-wasm.wasm
-# I1: snake-wasm: playing (q quits)
+# I1: snake-wasm: playing (arrow key to start, q quits)
 # I1: snake-wasm: game over, score 0
 # I1: run-wasm: _start returned
 # I1P: PIXEL 0 0 = 16 20 24

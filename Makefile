@@ -236,7 +236,8 @@ snake-aarch64: build dtb user-build
 
 # VNC variant (workaround if cocoa shows a black window): serve the scanout
 # over VNC, connect with any VNC client to 127.0.0.1:5900 (QEMU VNC has no
-# password on localhost; macOS Screen Sharing may still prompt — try empty).
+# password on localhost; macOS Screen Sharing on 26+ refuses empty passwords,
+# use a third-party client like TigerVNC/RealVNC/Chicken).
 snake-vnc:
 	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
 
@@ -247,6 +248,19 @@ snake-vnc-aarch64: build dtb user-build
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
 	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
 	  2>&1 | tee $(BUILD)/snake.log
+
+# curses variant: renders the virtio-gpu scanout as ANSI graphics directly in
+# this terminal (no separate window); arrow keys typed here reach the guest
+# via virtio-keyboard. Serial goes to a log file to avoid clobbering curses.
+snake-curses:
+	$(MAKE) CONFIG=aarch64-qemu snake-curses-aarch64
+
+snake-curses-aarch64: build dtb user-build
+	$(QEMU) $(subst -nographic,-display curses -serial file:$(BUILD)/snake-serial.log,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
+	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
+	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
+	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off
 
 # compile_commands.json for clangd etc: compiledb(1) parses a make
 # dry run (-n -B: never executes, every command printed). compiledb
@@ -335,7 +349,7 @@ loc:
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
-          snake-vnc snake-vnc-aarch64 \
+          snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
           compile-commands analyze \
           tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
           wasm wasm-header fs fs-kernel fs-fixtures
