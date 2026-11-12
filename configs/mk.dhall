@@ -59,7 +59,8 @@ in  λ(cfg : Schema) →
           RUST_TARGET := ${t.rust.target}
 
           OPT   ?= ${if b.debug then "Og" else b.opt}
-          WARNFLAGS  := -Wall -Wextra -Werror
+          -- GNU extensions allowed in the C++ parts (e.g. C array designators)
+          WARNFLAGS  := -Wall -Wextra -Werror -Wno-c99-designator -Wno-gnu
           BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
                         -fno-stack-protector
           CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++

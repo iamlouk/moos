@@ -37,29 +37,27 @@ struct virtio_input_event {
 
 #define N_EVENTS 64 /* events per posted buffer */
 
-/* linux keycodes (input-event-codes.h) -> ascii; arrows handled separately */
-static const struct {
-  uint16_t code;
-  char ch;
-} keymap[] = {
-    {1, 27},   /* ESC */
-    {2, '1'}, {3, '2'}, {4, '3'}, {5, '4'}, {6, '5'}, {7, '6'},
-    {8, '7'}, {9, '8'}, {10, '9'}, {11, '0'},
-    {12, '-'}, {13, '='},
-    {14, 0x7f}, /* BACKSPACE */
-    {15, '\t'}, /* TAB */
-    {16, 'q'}, {17, 'w'}, {18, 'e'}, {19, 'r'}, {20, 't'}, {21, 'y'},
-    {22, 'u'}, {23, 'i'}, {24, 'o'}, {25, 'p'},
-    {26, '['}, {27, ']'},
-    {28, '\n'}, /* ENTER */
-    {30, 'a'}, {31, 's'}, {32, 'd'}, {33, 'f'}, {34, 'g'}, {35, 'h'},
-    {36, 'j'}, {37, 'k'}, {38, 'l'},
-    {39, ';'}, {40, '\''}, {41, '`'},
-    {43, '\\'},
-    {44, 'z'}, {45, 'x'}, {46, 'c'}, {47, 'v'}, {48, 'b'}, {49, 'n'},
-    {50, 'm'},
-    {51, ','}, {52, '.'}, {53, '/'},
-    {57, ' '}, /* SPACE */
+/* linux keycodes (input-event-codes.h) -> ascii, 0 = unmapped;
+ * arrows handled separately in key_bytes() */
+static const char keymap[128] = {
+    [1] = 27,   /* ESC */
+    [2] = '1', [3] = '2', [4] = '3', [5] = '4', [6] = '5', [7] = '6',
+    [8] = '7', [9] = '8', [10] = '9', [11] = '0',
+    [12] = '-', [13] = '=',
+    [14] = 0x7f, /* BACKSPACE */
+    [15] = '\t', /* TAB */
+    [16] = 'q', [17] = 'w', [18] = 'e', [19] = 'r', [20] = 't', [21] = 'y',
+    [22] = 'u', [23] = 'i', [24] = 'o', [25] = 'p',
+    [26] = '[', [27] = ']',
+    [28] = '\n', /* ENTER */
+    [30] = 'a', [31] = 's', [32] = 'd', [33] = 'f', [34] = 'g', [35] = 'h',
+    [36] = 'j', [37] = 'k', [38] = 'l',
+    [39] = ';', [40] = '\'', [41] = '`',
+    [43] = '\\',
+    [44] = 'z', [45] = 'x', [46] = 'c', [47] = 'v', [48] = 'b', [49] = 'n',
+    [50] = 'm',
+    [51] = ',', [52] = '.', [53] = '/',
+    [57] = ' ', /* SPACE */
 };
 
 static struct virtio::virtio_dev dev;
@@ -88,11 +86,10 @@ static int key_bytes(uint16_t code, char out[3]) {
   default:
     break;
   }
-  for (unsigned i = 0; i < sizeof(keymap) / sizeof(*keymap); i++)
-    if (keymap[i].code == code) {
-      out[0] = keymap[i].ch;
-      return 1;
-    }
+  if (code < 128 && keymap[code]) {
+    out[0] = keymap[code];
+    return 1;
+  }
   return 0;
 }
 
