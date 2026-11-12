@@ -24,6 +24,50 @@ static void con_emit(void *oarg, char c) {
   console_putc(c);
 }
 
+/* Deferred IRQ-context output: an ISR cannot take the tx sleep lock, so
+ * printk from IRQ context buffers the formatted line here; the next
+ * task-context printk drains it under the tx lock so lines don't
+ * interleave byte-by-byte across harts. */
+#define DEFER_N 8
+#define DEFER_LEN 120
+static char defer_ring[DEFER_N][DEFER_LEN];
+static unsigned defer_head, defer_tail;
+static moosk::spinlock defer_lock;
+
+static void defer_push(const char *fmt, va_list ap) {
+  hal::hal_irq_disable();
+  defer_lock.lock();
+  unsigned next = (defer_head + 1) % DEFER_N;
+  if (next != defer_tail) { /* full: drop */
+    moosk_vsnprintf(defer_ring[defer_head], DEFER_LEN, fmt, ap);
+    defer_head = next;
+  }
+  defer_lock.unlock();
+  hal::hal_irq_enable();
+}
+
+/* emit pending IRQ-context lines; called with tx lock held, task ctx */
+static void defer_drain(struct console *con) {
+  char buf[DEFER_LEN];
+  for (;;) {
+    hal::hal_irq_disable();
+    defer_lock.lock();
+    if (defer_head == defer_tail) {
+      defer_lock.unlock();
+      hal::hal_irq_enable();
+      return;
+    }
+    const char *src = defer_ring[defer_tail];
+    for (int i = 0; i < DEFER_LEN && src[i]; i++)
+      buf[i] = src[i];
+    buf[DEFER_LEN - 1] = 0;
+    defer_tail = (defer_tail + 1) % DEFER_N;
+    defer_lock.unlock();
+    hal::hal_irq_enable();
+    con_puts(con, buf);
+  }
+}
+
 /* channel-agnostic format entry (shell, other consoles) */
 void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap) {
   moosk_vprintf(out, oarg, fmt, ap);
@@ -39,18 +83,17 @@ void printk(const char *fmt, ...) {
   va_start(ap, fmt);
   struct console *con = console_boot();
   bool lock = sched_started() && !trap_in_irq();
-  if (lock)
+  if (lock) {
     con_tx_lock(con);
-  else
-    /* atomic: the unlocked path runs in IRQ context on EVERY hart, so
-     * two harts can bump this concurrently — a plain ++/-- can lose an
-     * update and silently disable the putc tripwire */
-    __atomic_fetch_add(&con->nolock_depth, 1, __ATOMIC_ACQ_REL);
-  moosk_vprintf(con_emit, NULL, fmt, ap);
-  if (lock)
+    defer_drain(con); /* flush IRQ-context lines before our own */
+    moosk_vprintf(con_emit, NULL, fmt, ap);
     con_tx_unlock(con);
-  else
-    __atomic_fetch_sub(&con->nolock_depth, 1, __ATOMIC_ACQ_REL);
+  } else {
+    /* IRQ context: cannot sleep on the tx lock; defer to the next
+     * task-context printk so the line doesn't interleave with a
+     * locked emitter on another hart */
+    defer_push(fmt, ap);
+  }
   va_end(ap);
 }
 
