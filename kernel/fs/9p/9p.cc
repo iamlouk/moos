@@ -144,8 +144,10 @@ static uint64_t r64(size_t off) {
 }
 
 /* ---- rpc: send tbuf, expect reply type == req + 1.
+ * min_rsize: every field this call site reads must be inside the reply —
+ * a short reply would otherwise read stale bytes from a previous response.
  * Returns 0, or a negative linux errno (server Rlerror / transport). */
-static int p9_rpc(uint8_t type) {
+static int p9_rpc(uint8_t type, uint32_t min_rsize) {
   uint32_t total = (uint32_t)toff;
   volatile uint8_t *p = tbuf;
   p[0] = (uint8_t)total;
@@ -167,12 +169,18 @@ static int p9_rpc(uint8_t type) {
     return MOOSK_EIO;
   }
   if (rtype == P9_RLERROR) {
+    if (rsize < 11) /* errno[4] at offset 7 */
+      return MOOSK_EIO;
     int e = (int)r32(7);
     pr_dbg("9p: Rlerror %d for T%u\n", e, type);
     return e ? -e : MOOSK_EIO; /* server errno; 0 would read as success */
   }
   if (rtype != type + 1) {
     pr_err("9p: bad reply %u for T%u\n", rtype, type);
+    return MOOSK_EIO;
+  }
+  if (rsize < min_rsize) {
+    pr_err("9p: short R%u: rsize %u < %u\n", rtype, rsize, min_rsize);
     return MOOSK_EIO;
   }
   pr_dbg("9p: T%u -> R%u size %u\n", type, rtype, rsize);
@@ -225,14 +233,14 @@ static int p9_walk(const char *path, uint32_t newfid) {
   w16((uint16_t)n);
   for (unsigned i = 0; i < n; i++)
     wstr(comps[i]);
-  return p9_rpc(P9_TWALK);
+  return p9_rpc(P9_TWALK, 9);
 }
 
 static int p9_lopen(uint32_t fid, uint32_t flags) {
   toff = 7;
   w32(fid);
   w32(flags);
-  return p9_rpc(P9_TLOPEN);
+  return p9_rpc(P9_TLOPEN, 24);
 }
 
 /* lcreate: parent dir dfid, name; leaves newfid open for writing */
@@ -243,7 +251,7 @@ static int p9_lcreate(uint32_t dfid, const char *name) {
   w32(0x1);   /* O_WRONLY: accmode only reaches the server */
   w32(0755u); /* mode */
   w32(0);     /* gid */
-  return p9_rpc(P9_TLCREATE);
+  return p9_rpc(P9_TLCREATE, 24);
 }
 
 static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
@@ -251,7 +259,7 @@ static int p9_read(uint32_t fid, uint64_t off, uint32_t count, uint32_t *out) {
   w32(fid);
   w64(off);
   w32(count);
-  int rc = p9_rpc(P9_TREAD);
+  int rc = p9_rpc(P9_TREAD, 11);
   if (rc)
     return rc;
   /* the server's count is untrusted: it must fit inside the reply
@@ -281,10 +289,11 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
   for (uint32_t i = 0; i < count; i++)
     d[i] = s[i];
   toff += count;
-  int rc = p9_rpc(P9_TWRITE);
+  int rc = p9_rpc(P9_TWRITE, 11);
   if (rc)
     return rc;
-  return (int)r32(7); /* bytes written */
+  uint32_t w = r32(7); /* bytes written; untrusted: clamp to the request */
+  return (int)(w > count ? count : w);
 }
 
 /* split path into parent ("" = root/cwd) + name at the last '/'.
@@ -331,7 +340,7 @@ static int p9_mkdir(const char *path) {
   wstr(name);
   w32(0755u); /* mode */
   w32(0);     /* gid */
-  rc = p9_rpc(P9_TMKDIR);
+  rc = p9_rpc(P9_TMKDIR, 7);
 out:
   /* dfid was attached by the walk: clunk it server-side too, a mere
    * fid_free leaks the server-side fid and the next Twalk that
@@ -346,7 +355,7 @@ static int p9_getattr(uint32_t fid, uint32_t *mode, uint64_t *size) {
   toff = 7;
   w32(fid);
   w64(P9_STATS_MODE | P9_STATS_SIZE);
-  int rc = p9_rpc(P9_TGETATTR);
+  int rc = p9_rpc(P9_TGETATTR, 64);
   if (rc)
     return rc;
   *mode = r32(28);
@@ -361,7 +370,7 @@ static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
   w32(fid);
   w64(off);
   w32(count);
-  int rc = p9_rpc(P9_TREADDIR);
+  int rc = p9_rpc(P9_TREADDIR, 11);
   if (rc)
     return rc;
   /* same untrusted-count rule as p9_read: the copy into the caller's
@@ -379,7 +388,7 @@ static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
 static int p9_clunk(uint32_t fid) {
   toff = 7;
   w32(fid);
-  return p9_rpc(P9_TCLUNK);
+  return p9_rpc(P9_TCLUNK, 7);
 }
 
 /* Tremove: walk to the fid, then remove it server-side */
@@ -391,7 +400,7 @@ static int p9_remove(const char *path) {
   if (!rc) {
     toff = 7;
     w32(fid);
-    rc = p9_rpc(P9_TREMOVE);
+    rc = p9_rpc(P9_TREMOVE, 7);
   }
   p9_clunk(fid);
   fid_free(fid);
@@ -497,6 +506,8 @@ static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
 static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
                           size_t cap) {
   struct p9file *f = (struct p9file *)vf->priv;
+  if (!cap)
+    return MOOSK_EINVAL;
 
   /* refill the per-file batch cache when exhausted */
   if (f->rdpos >= f->rdlen) {
@@ -620,7 +631,7 @@ static int p9_mount(void) {
   toff = 7;
   w32(P9_MSIZE);
   wstr("9P2000.L");
-  int rc = p9_rpc(P9_TVERSION);
+  int rc = p9_rpc(P9_TVERSION, 11);
   if (!rc) {
     /* msize = min(ours, server's): every later message is so bound */
     uint32_t m = r32(7);
@@ -632,7 +643,7 @@ static int p9_mount(void) {
     wstr("guest");
     wstr("");      /* aname: whole export */
     w32(P9_NOFID); /* n_uname */
-    rc = p9_rpc(P9_TATTACH);
+    rc = p9_rpc(P9_TATTACH, 20);
   }
   p9_unlock();
   if (rc)

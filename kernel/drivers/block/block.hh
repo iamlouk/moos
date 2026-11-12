@@ -1,7 +1,6 @@
 /* Block device layer: ops-table abstraction so FS drivers (e.g. the Rust
- * lib/fat32 crate via its kernel bridge) sit on top of ANY block device —
- * virtio-blk today, ramdisk/other transports later. Registry + shell cmd.
- * (Long-term home: kernel/drivers/block/block.hh — drafted here in scratch/.) */
+ * moos-fs crate via its kernel bridge) sit on top of ANY block device —
+ * virtio-blk today, ramdisk/other transports later. Registry + shell cmd. */
 #ifndef MOOSK_BLOCK_H
 #define MOOSK_BLOCK_H
 

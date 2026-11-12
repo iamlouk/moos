@@ -256,7 +256,11 @@ static int pci_queue_init(struct virtio_dev *d, unsigned idx,
   uint16_t size = c->queue_size; /* RO on pci: use the device's size */
   if (!size || size > VIRTIO_QUEUE_SIZE_MAX)
     return MOOSK_EIO;
-  (void)qsize;
+  /* callers size their descriptor use by qsize (vkbd posts one buffer per
+   * slot, vq_xfer uses desc 0+1): a smaller device queue would overflow the
+   * rings — same rule as the mmio transport's QNUMMAX check */
+  if (size < qsize)
+    return MOOSK_EIO;
 
   q->dev = d;
   q->idx = (uint16_t)idx;

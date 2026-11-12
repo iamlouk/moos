@@ -102,7 +102,15 @@ static void vkbd_drain(void) {
      * event, flushing on EV_SYN — a single big buffer always reports
      * queue-full and drops the batch) */
     uint32_t id = e->id;
+    if (id >= N_EVENTS) { /* corrupt id from the device: drop, don't repost */
+      eventq.last_used++;
+      continue;
+    }
+    /* one descriptor = one event slot: never parse more events than the
+     * posted buffer can hold */
     uint32_t n = e->len / sizeof(struct virtio_input_event);
+    if (n > 1)
+      n = 1;
     for (uint32_t i = 0; i < n; i++) {
       struct virtio_input_event ev = evbuf[id];
       n_events++;
@@ -157,14 +165,16 @@ int vkbd_init(void) {
   trap_irq_register(loc.irq, vkbd_isr);
   irq_enable(loc.irq);
 
-  for (unsigned i = 0; i < N_EVENTS; i++) {
+  /* post one buffer per event slot, capped at the actual queue size */
+  unsigned npost = N_EVENTS < eventq.size ? N_EVENTS : eventq.size;
+  for (unsigned i = 0; i < npost; i++) {
     eventq.desc[i].addr = (uintptr_t)&evbuf[i];
     eventq.desc[i].len = sizeof(evbuf[i]);
     eventq.desc[i].flags = VQ_DESC_F_WRITE;
     eventq.desc[i].next = 0;
     eventq.avail->ring[i] = (uint16_t)i;
   }
-  eventq.avail->idx = N_EVENTS;
+  eventq.avail->idx = (uint16_t)npost;
   hal_fence_i();
   virtio::virtio_notify(&eventq);
 

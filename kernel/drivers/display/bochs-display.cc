@@ -1,5 +1,7 @@
 /* bochs-display PCI driver for aarch64 virt: scan PCIe ECAM for 1234:1111,
- * map BAR0 (vram) + BAR2 (VBE regs), set 640x480x32 LFB mode. */
+ * map BAR0 (vram) + BAR2 (VBE regs), set 640x480x32 LFB mode.
+ * aarch64-only: the ECAM region is only MMU-mapped there (an rv64 probe
+ * would load-fault at ECAM_BASE; x86 has gpu=False in the dhall config). */
 #include <stdint.h>
 
 #include "bochs-display.hh"
@@ -9,6 +11,8 @@
 namespace moos {
 namespace hal {
 namespace bochs_display {
+
+#if defined(__aarch64__)
 
 /* aarch64 virt PCIe ECAM base (from QEMU virt machine) */
 #define ECAM_BASE 0x4010000000UL
@@ -136,6 +140,11 @@ int get_fb(struct fb *out) {
   *out = fb;
   return 0;
 }
+#else  /* !__aarch64__: no ECAM mapping, never probe */
+bool available(void) { return false; }
+int get_fb(struct fb *) { return -1; }
+int init(void) { return -1; }
+#endif /* __aarch64__ */
 
 } /* namespace bochs_display */
 } /* namespace hal */

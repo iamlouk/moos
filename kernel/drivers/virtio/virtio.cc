@@ -89,6 +89,8 @@ void virtio_config_read(const struct virtio_dev *d, unsigned off, void *buf,
 
 int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
             uint32_t resp_cap, uint32_t *resp_len) {
+  if (q->size < 2) /* the two-descriptor chain needs desc 0 and 1 */
+    return MOOSK_EIO;
   q->desc[0].addr = (uintptr_t)req;
   q->desc[0].len = req_len;
   q->desc[0].flags = VQ_DESC_F_NEXT;

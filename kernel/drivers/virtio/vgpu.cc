@@ -152,7 +152,7 @@ int vgpu_fb(struct vgpu_fb *out) {
 int vgpu_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
   if (!ready)
     return -1;
-  if (x >= fb.width || y >= fb.height)
+  if (x >= fb.width || y >= fb.height || !w || !h)
     return -1;
   if (x + w > fb.width)
     w = fb.width - x;
