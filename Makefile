@@ -216,31 +216,32 @@ run-interactive-x86_64:
 	$(MAKE) CONFIG=x86_64-qemu run-interactive
 
 # play snake in a QEMU GUI window (aarch64 virt): the virtio-gpu scanout is
-# served over VNC, arrow keys typed in the VNC client window reach the guest
-# via virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs.
+# the cocoa display, arrow keys typed in the QEMU window reach the guest via
+# virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs.
 # Single CPU: SMP key-event timing is racy for the interactive game.
-#   make snake   then   open vnc://127.0.0.1:5900   (macOS Screen Sharing)
 snake:
 	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
 
 snake-aarch64: build dtb user-build
-	@{ $(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
+	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
 	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
-	  2>&1 | tee $(BUILD)/snake.log & \
-	  QPID=$$!; sleep 3; open vnc://127.0.0.1:5900 2>/dev/null; wait $$QPID; }
+	  2>&1 | tee $(BUILD)/snake.log
+# debug the GUI window from another terminal, e.g.:
+#   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 # debug the display from another terminal, e.g.:
 #   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 
-# cocoa variant (broken on macOS 26+: stock Homebrew QEMU has no Metal/GL,
-# the window stays all-black):
-snake-cocoa:
-	$(MAKE) CONFIG=aarch64-qemu snake-cocoa-aarch64
+# VNC variant (workaround if cocoa shows a black window): serve the scanout
+# over VNC, connect with any VNC client to 127.0.0.1:5900 (QEMU VNC has no
+# password on localhost; macOS Screen Sharing may still prompt — try empty).
+snake-vnc:
+	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
 
-snake-cocoa-aarch64: build dtb user-build
-	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
+snake-vnc-aarch64: build dtb user-build
+	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
@@ -334,7 +335,7 @@ loc:
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
-          snake-cocoa snake-cocoa-aarch64 \
+          snake-vnc snake-vnc-aarch64 \
           compile-commands analyze \
           tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
           wasm wasm-header fs fs-kernel fs-fixtures
