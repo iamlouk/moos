@@ -38,6 +38,9 @@ run /bin/rv64/snake
 # steer with the arrow keys in the QEMU window via virtio-keyboard; the wasm binary
 # is auto-run through dtb /chosen/bootargs via qemu -append):
 make snake
+# On macOS 26+ the stock Homebrew QEMU cocoa display shows a black window
+# (no Metal/OpenGL); use VNC + Screen Sharing instead:
+make snake-vnc   # then: open vnc://127.0.0.1:5900
 ```
 
 ## TODOs

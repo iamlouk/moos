@@ -231,6 +231,22 @@ snake-aarch64: build dtb user-build
 # debug the GUI window from another terminal, e.g.:
 #   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 
+# snake via VNC instead of the (broken on macOS 26+) cocoa display:
+#   make snake-vnc   then   open vnc://127.0.0.1:5900
+# (macOS Screen Sharing as the VNC client; arrow keys in that window
+# reach the guest via virtio-keyboard)
+snake-vnc:
+	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
+
+snake-vnc-aarch64: build dtb user-build
+	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(QEMUFLAGS)) \
+	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
+	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
+	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
+	  2>&1 | tee $(BUILD)/snake.log
+#   open vnc://127.0.0.1:5900   to play
+
 # compile_commands.json for clangd etc: compiledb(1) parses a make
 # dry run (-n -B: never executes, every command printed). compiledb
 # keeps ONE entry per file, last seen wins — arm64 runs first so the
@@ -318,6 +334,7 @@ loc:
 
 .PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
+          snake-vnc snake-vnc-aarch64 \
           compile-commands analyze \
           tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
           wasm wasm-header fs fs-kernel fs-fixtures
