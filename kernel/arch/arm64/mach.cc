@@ -127,6 +127,7 @@ void *aspace_create(void) {
   }
   as->l0[0] = (uintptr_t)as->l1 | MMU_DESC_TABLE;
   as->l1[0] = l1pt[0]; /* shared 1 GiB device block */
+  as->l1[0x4000000000UL >> 30] = l1pt[0x4000000000UL >> 30]; /* PCIe ECAM */
   as->l1[1] = (uintptr_t)as->l2 | MMU_DESC_TABLE;
   for (unsigned i = 0; i < 64; i++)
     if (l2pt[i] & MMU_DESC_VALID) /* copy kernel RAM blocks, S-mode */
@@ -303,7 +304,7 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
    * PTW memory attrs must match the tables' cacheability (WBWA normal,
    * attr1) — with IRGN0/ORGN0=NC the hardware walker reads DRAM directly
    * and misses freshly written, still-dirty table lines (hvf/Apple). */
-  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | (1UL << 8) /* IRGN0 */
+  hal_sysreg_write(tcr_el1, (5UL << 32) /* IPS=40-bit PA */ | (1UL << 23) | (1UL << 8) /* IRGN0 */
                                 | (1UL << 10)                      /* ORGN0 */
                                 | (3UL << 12) /* SH0: inner */
                                 | 16UL);
@@ -313,10 +314,15 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   l0pt[0] = (uintptr_t)l1pt | MMU_DESC_TABLE;
   /* 1 GiB device block over low MMIO (gic, uart, virtio, ...) */
   l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
+  /* 1 GiB device block at 0x4000000000: PCIe ECAM (0x4010000000) */
+  l1pt[0x4000000000UL >> 30] = (0x4000000000UL) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   l1pt[ram_base >> 30] = (uintptr_t)l2pt | MMU_DESC_TABLE;
   for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
     l2pt[i] =
         (ram_base + (i << 21)) | (1UL << 2) | MMU_SH | MMU_AF | MMU_DESC_VALID;
+  mmu_clean_page(l0pt);
+  mmu_clean_page(l1pt);
+  mmu_clean_page(l2pt);
 
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();
@@ -333,7 +339,7 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
  * progress. */
 void mmu_secondary_init(void) {
   hal_sysreg_write(mair_el1, MMU_ATTR_DEVICE | (MMU_ATTR_NORMAL << 8));
-  hal_sysreg_write(tcr_el1, (5UL << 16) | (1UL << 23) | (1UL << 8) |
+  hal_sysreg_write(tcr_el1, (5UL << 32) | (1UL << 23) | (1UL << 8) |
                                 (1UL << 10) | (3UL << 12) | 16UL);
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();

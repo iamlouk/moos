@@ -223,7 +223,8 @@ snake:
 	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
 
 snake-aarch64: build dtb user-build
-	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
+	$(QEMU) $(shell echo '$(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS)))' | sed 's/-device virtio-gpu-device[^ ]*//') \
+	  -device bochs-display \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \

@@ -8,6 +8,7 @@
 #include "drivers/virtio/vblk.hh"
 #include "drivers/virtio/vgpu.hh"
 #include "drivers/virtio/vkbd.hh"
+#include "fb.hh"
 #include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
@@ -114,8 +115,8 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
     moos::printk("moosk: virtio-blk up\n");
 #endif
 #if MOOSK_CFG_DRIVERS_GPU
-  if (moos::hal::virtio_gpu::vgpu_init() == 0)
-    moos::printk("moosk: virtio-gpu up\n");
+  if (moos::fb_init() == 0)
+    moos::printk("moosk: framebuffer up\n");
 #endif
 #if MOOSK_CFG_DRIVERS_KBD
   if (moos::hal::virtio_kbd::vkbd_init() == 0)
