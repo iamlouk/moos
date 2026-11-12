@@ -34,6 +34,22 @@ $(DHALLX): $(DHALLX_SRC)
 # per-target make vars: $(BUILD)/config.mk is GENERATED from the dhall
 # config by `dhallx --text` (see configs/mk.dhall; make re-execs after
 # rebuilding an included makefile)
+
+# stock Homebrew QEMU on macOS 26+ has an all-black cocoa window (main GCD
+# queue never drains under [NSApp run]); ~/dev/qemu build-cocoa carries the
+# ui/cocoa.m CFRunLoopPerformBlock fix (branch cocoa-tahoe-fix).  Prefer it
+# when present for this arch — `make QEMU=...` still overrides.
+ifeq ($(CONFIG),aarch64-qemu)
+_PATCHED_QEMU_ARCH := aarch64
+else ifeq ($(CONFIG),rv64-qemu)
+_PATCHED_QEMU_ARCH := riscv64
+else ifeq ($(CONFIG),x86_64-qemu)
+_PATCHED_QEMU_ARCH := x86_64
+endif
+ifneq ($(wildcard $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)),)
+QEMU ?= $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
+endif
+
 include $(BUILD)/config.mk
 $(BUILD)/config.mk: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall $(DHALLX)
 	@mkdir -p $(BUILD)
@@ -220,8 +236,10 @@ run-interactive-x86_64:
 # virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs.
 # Single CPU: SMP key-event timing is racy for the interactive game.
 # NOTE: on macOS 26+ the stock Homebrew QEMU cocoa backend shows an all-black
-# window (dispatch_async(main_queue) never drained by [NSApp run]) — use
-# `make snake-vnc` with a third-party VNC client instead.
+# window. The QEMU wildcard above prefers ~/dev/qemu/build-cocoa (branch
+# cocoa-tahoe-fix: main-runloop dispatch, app activation, full-image blit)
+# when built — with it, plain `make snake` works on this machine; without it,
+# fall back to `make snake-vnc` + a third-party VNC client.
 snake:
 	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
 
