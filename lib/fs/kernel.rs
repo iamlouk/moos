@@ -72,7 +72,7 @@ impl BlockDevice for OpsBlockDevice {
     fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         let ss = self.sector_size() as usize;
         let nsec = buf.len() / ss;
-        if !buf.len().is_multiple_of(ss) || nsec == 0 {
+        if !buf.len().is_multiple_of(ss) || nsec == 0 || nsec > u32::MAX as usize {
             return Err(Error::Io);
         }
         let rc = unsafe { ((*self.ops).read_sectors)(lba, buf.as_mut_ptr(), nsec as u32) };
@@ -85,7 +85,7 @@ impl BlockDevice for OpsBlockDevice {
     fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         let ss = self.sector_size() as usize;
         let nsec = buf.len() / ss;
-        if !buf.len().is_multiple_of(ss) || nsec == 0 {
+        if !buf.len().is_multiple_of(ss) || nsec == 0 || nsec > u32::MAX as usize {
             return Err(Error::Io);
         }
         let rc = unsafe { ((*self.ops).write_sectors)(lba, buf.as_ptr(), nsec as u32) };
@@ -126,6 +126,7 @@ pub const MOOS_FS_EISDIR: i32 = -7;
 pub const MOOS_FS_ENOSPC: i32 = -8;
 pub const MOOS_FS_EUNSUPPORTED: i32 = -9;
 pub const MOOS_FS_EINVAL: i32 = -10;
+pub const MOOS_FS_ECORRUPT: i32 = -11;
 
 fn err_code(e: Error) -> i32 {
     match e {
@@ -139,6 +140,7 @@ fn err_code(e: Error) -> i32 {
         Error::IsADirectory => MOOS_FS_EISDIR,
         Error::NoSpace => MOOS_FS_ENOSPC,
         Error::Unsupported => MOOS_FS_EUNSUPPORTED,
+        Error::Corrupt => MOOS_FS_ECORRUPT,
     }
 }
 
@@ -244,7 +246,10 @@ pub unsafe extern "C" fn moos_fs_mount_destroy(m: *mut MoosFSMount) {
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_mount_last_error(m: *const MoosFSMount) -> *const c_char {
     static EMPTY: &[u8] = b"\0";
-    let v = m.as_ref().unwrap().last_error.borrow();
+    let Some(m) = m.as_ref() else {
+        return EMPTY.as_ptr() as *const c_char;
+    };
+    let v = m.last_error.borrow();
     if v.is_empty() {
         return EMPTY.as_ptr() as *const c_char;
     }
@@ -348,7 +353,11 @@ pub unsafe extern "C" fn moos_fs_read(
     if buf.is_null() && len > 0 {
         return MOOS_FS_EINVAL as i64;
     }
-    let buf = core::slice::from_raw_parts_mut(buf, len);
+    let buf: &mut [u8] = if len == 0 {
+        &mut []
+    } else {
+        core::slice::from_raw_parts_mut(buf, len)
+    };
     match m.fs.read_file(path, off, buf) {
         Ok(n) => n as i64,
         Err(e) => {
@@ -378,7 +387,11 @@ pub unsafe extern "C" fn moos_fs_write(
     if buf.is_null() && len > 0 {
         return MOOS_FS_EINVAL as i64;
     }
-    let buf = core::slice::from_raw_parts(buf, len);
+    let buf: &[u8] = if len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(buf, len)
+    };
     match m.fs.write_at(path, off, buf) {
         Ok(n) => n as i64,
         Err(e) => {

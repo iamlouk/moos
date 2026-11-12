@@ -29,6 +29,9 @@ pub enum Error {
     IsADirectory,
     NoSpace,
     Unsupported,
+    /// Malformed on-disk structure (FAT chain out of range, bad geometry,
+    /// directory entry past its block, ...).
+    Corrupt,
 }
 
 impl fmt::Display for Error {
@@ -44,6 +47,7 @@ impl fmt::Display for Error {
             Error::IsADirectory => "is a directory",
             Error::NoSpace => "no space left on device",
             Error::Unsupported => "unsupported file system",
+            Error::Corrupt => "corrupt on-disk structure",
         };
         f.write_str(s)
     }
