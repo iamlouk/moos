@@ -493,7 +493,7 @@ void timer_arm(uint64_t delta) {
 void timer_irq_enable(void) {
   trap_irq_register(IRQ_TIMER_PPI, sched_tick);
   irq_enable(IRQ_TIMER_PPI);
-  /* reschedule IPI (SGI 0): another hart made a task runnable */
+  /* reschedule IPI (SGI 1): another hart made a task runnable */
   trap_irq_register(IRQ_RESCHED_SGI, sched_ipi);
   irq_enable(IRQ_RESCHED_SGI);
 }
@@ -573,7 +573,7 @@ void mach_smp_boot_secondaries(unsigned ncpus) {
   }
 }
 
-/* reschedule IPI: GIC SGI 0 to one hart. ICC_SGI1R_EL1 carries the
+/* reschedule IPI: GIC SGI 1 (IRQ_RESCHED_SGI) to one hart. ICC_SGI1R_EL1 carries the
  * target list as a bitmask of Aff0 values (QEMU virt MPIDRs are flat
  * 0..N-1, so Aff1..3 are 0 and the mask bit is the MPIDR itself). */
 void mach_ipi_resched(unsigned cpu) {

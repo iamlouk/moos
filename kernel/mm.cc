@@ -8,7 +8,6 @@
 #include "moosk/alloc.hh"
 #include "moosk/string.hh"
 #include "printk.hh"
-#include "sched.hh"
 #include "shell.hh"
 #include "util.hh"
 

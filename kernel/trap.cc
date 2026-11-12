@@ -14,7 +14,14 @@ namespace moos {
 
 static trap_irq_fn handlers[MAX_IRQ];
 
-void trap_irq_register(uint32_t irq, trap_irq_fn fn) { handlers[irq] = fn; }
+void trap_irq_register(uint32_t irq, trap_irq_fn fn) {
+  /* TRIPWIRE (permanent): handlers[] has MAX_IRQ slots and x86_64 keys it
+   * by IDT vector — an out-of-range key is a buffer overflow, not a lost
+   * handler. Panic loudly instead. */
+  if (irq >= MAX_IRQ)
+    panic("trap: irq register %u >= MAX_IRQ %d\n", irq, MAX_IRQ);
+  handlers[irq] = fn;
+}
 
 void trap_irqs_enable(void) { hal::irqs_enable(); }
 

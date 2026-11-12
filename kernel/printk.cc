@@ -35,7 +35,11 @@ static unsigned defer_head, defer_tail;
 static moosk::spinlock defer_lock;
 
 static void defer_push(const char *fmt, va_list ap) {
-  hal::hal_irq_disable();
+  /* save/restore, NOT disable/enable: in IRQ context SIE is already 0 and
+   * an unconditional enable would leave interrupts ON for the rest of the
+   * ISR — a sched_wake_all later in the same ISR (uart/vserial rx path)
+   * would then trip the "sched_lock with irqs enabled" panic */
+  unsigned long ie = hal::hal_irq_save();
   defer_lock.lock();
   unsigned next = (defer_head + 1) % DEFER_N;
   if (next != defer_tail) { /* full: drop */
@@ -43,18 +47,18 @@ static void defer_push(const char *fmt, va_list ap) {
     defer_head = next;
   }
   defer_lock.unlock();
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 /* emit pending IRQ-context lines; called with tx lock held, task ctx */
 static void defer_drain(struct console *con) {
   char buf[DEFER_LEN];
   for (;;) {
-    hal::hal_irq_disable();
+    unsigned long ie = hal::hal_irq_save();
     defer_lock.lock();
     if (defer_head == defer_tail) {
       defer_lock.unlock();
-      hal::hal_irq_enable();
+      hal::hal_irq_restore(ie);
       return;
     }
     const char *src = defer_ring[defer_tail];
@@ -63,7 +67,7 @@ static void defer_drain(struct console *con) {
     buf[DEFER_LEN - 1] = 0;
     defer_tail = (defer_tail + 1) % DEFER_N;
     defer_lock.unlock();
-    hal::hal_irq_enable();
+    hal::hal_irq_restore(ie);
     con_puts(con, buf);
   }
 }
@@ -82,7 +86,12 @@ void printk(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   struct console *con = console_boot();
-  bool lock = sched_started() && !trap_in_irq();
+  /* Take the tx lock in ANY non-IRQ context, including the pre-scheduler
+   * boot context (single-threaded there, and sleep_lock handles !started
+   * directly) — only IRQ context must defer. Deferring boot-context lines
+   * overflowed the small defer ring and silently dropped boot banner
+   * lines (boot.test checks them). */
+  bool lock = !trap_in_irq();
   if (lock) {
     con_tx_lock(con);
     defer_drain(con); /* flush IRQ-context lines before our own */
