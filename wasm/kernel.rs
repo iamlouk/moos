@@ -22,6 +22,7 @@ pub extern "C" fn moos_wasm_version() -> *const core::ffi::c_char {
 
 /// Version of the [`MoosWASMWASIOps`] table layout.
 pub const WASI_OPS_VERSION: u32 = 1;
+pub const MOOS_OPS_VERSION: u32 = 1;
 
 /// Versioned WASI ops table filled in by the kernel and handed to the engine.
 #[repr(C)]
@@ -110,14 +111,48 @@ impl WASIBackend for KernelWASI {
             unsafe { (*self.ops).environ_copy },
         )
     }
+    #[cfg(feature = "kernel")]
+    fn fb_dims(&self) -> u64 {
+        match current_ops() {
+            Some(o) => unsafe { (o.moos.fb_dims)() },
+            None => 0,
+        }
+    }
+    #[cfg(feature = "kernel")]
+    fn fb_size(&self) -> u32 {
+        match current_ops() {
+            Some(o) => unsafe { (o.moos.fb_size)() },
+            None => 0,
+        }
+    }
+    #[cfg(feature = "kernel")]
+    fn fb_flush(&mut self, src: &[u8]) -> u32 {
+        match current_ops() {
+            Some(o) => unsafe { (o.moos.fb_flush)(src.as_ptr(), src.len() as u32) },
+            None => crate::wasi::errno::NOSYS,
+        }
+    }
 }
 
-pub const MOOS_WASM_OPS_VERSION: u32 = 1;
+pub const MOOS_WASM_OPS_VERSION: u32 = 2;
 
 static EMPTY_CSTR: &[u8] = b"\0";
 
+/// `moos.*` host ops: the framebuffer (0 = no gpu on this machine).
+#[repr(C)]
+pub struct MoosWASMMoosOps {
+    pub version: u32,
+    /// framebuffer size in bytes, 0 when no virtio-gpu
+    pub fb_size: extern "C" fn() -> u32,
+    /// `(width << 32) | height`, 0 when no virtio-gpu
+    pub fb_dims: extern "C" fn() -> u64,
+    /// push `len` bytes (a frame copied out of the wasm memory) to the
+    /// display; returns a wasi-style errno
+    pub fb_flush: extern "C" fn(src: *const u8, len: u32) -> u32,
+}
+
 /// Full versioned ops table handed to [`moos_wasm_ctx_create`]: allocator,
-/// JIT code memory (W^X), and the WASI table.
+/// JIT code memory (W^X), and the WASI + moos tables.
 #[repr(C)]
 pub struct MoosWASMOps {
     pub version: u32,
@@ -127,6 +162,7 @@ pub struct MoosWASMOps {
     pub code_protect: extern "C" fn(base: *mut u8, size: usize),
     pub code_free: extern "C" fn(base: *mut u8, size: usize),
     pub wasi: MoosWASMWASIOps,
+    pub moos: MoosWASMMoosOps,
 }
 
 /// C-visible value (tag = Val discriminant, payload = raw bits).
@@ -589,6 +625,15 @@ mod tests {
     }
     extern "C" fn mock_code_protect(_base: *mut u8, _size: usize) {}
     extern "C" fn mock_code_free(_base: *mut u8, _size: usize) {}
+    extern "C" fn mock_fb_size() -> u32 {
+        0
+    }
+    extern "C" fn mock_fb_dims() -> u64 {
+        0
+    }
+    extern "C" fn mock_fb_flush(_src: *const u8, _len: u32) -> u32 {
+        crate::wasi::errno::NOSYS
+    }
 
     fn full_ops() -> MoosWASMOps {
         let w = mock_ops();
@@ -600,6 +645,12 @@ mod tests {
             code_protect: mock_code_protect,
             code_free: mock_code_free,
             wasi: w,
+            moos: MoosWASMMoosOps {
+                version: MOOS_OPS_VERSION,
+                fb_size: mock_fb_size,
+                fb_dims: mock_fb_dims,
+                fb_flush: mock_fb_flush,
+            },
         }
     }
 

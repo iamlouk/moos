@@ -19,7 +19,7 @@ in        base
             , mem = "128M"
             , smp = 4
             , flags =
-                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=9 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device -kernel \$(BUILD)/moosk"
+                "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=9 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device,xres=640,yres=480 -kernel \$(BUILD)/moosk"
             , vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
             }

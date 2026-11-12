@@ -22,6 +22,9 @@ const MAX_CALL_DEPTH: usize = 1024;
 
 /// WebAssembly page size (64 KiB).
 pub const PAGE_SIZE: usize = 65536;
+
+/// `Instance::fb_off` value when no framebuffer region is mapped.
+pub const FB_NONE: u32 = u32::MAX;
 /// Max memory size in pages: the 4 GiB spec limit on hosts, a 16 MiB cap in
 /// the kernel so a guest module cannot exhaust kernel memory at instantiate.
 #[cfg(not(feature = "kernel"))]
@@ -516,6 +519,11 @@ pub enum HostFunc {
         op: crate::wasi::WASIOp,
         be: crate::wasi::SharedBackend,
     },
+    /// moos.* host call (framebuffer; ops table in wasi.rs)
+    Moos {
+        op: crate::wasi::MoosOp,
+        be: crate::wasi::SharedBackend,
+    },
 }
 
 #[derive(Clone)]
@@ -554,6 +562,8 @@ pub struct Instance {
     /// can be refreshed through a shared &Instance
     pub mem0_ptr: core::cell::Cell<*mut u8>,
     pub mem0_len: core::cell::Cell<usize>,
+    /// byte offset of the framebuffer region in mems[0] (FB_NONE = unmapped)
+    pub fb_off: core::cell::Cell<u32>,
 }
 
 // Store: resident instances + the module-name registry (wast `register`)
@@ -710,6 +720,7 @@ impl Store {
             globals_ptr,
             mem0_ptr: core::cell::Cell::new(mem0_ptr),
             mem0_len: core::cell::Cell::new(mem0_len),
+            fb_off: core::cell::Cell::new(FB_NONE),
         });
         // active elem/data segments: bounds-checked and applied, then
         // implicitly dropped per spec
@@ -758,6 +769,14 @@ impl Store {
             match self.wasi.clone() {
                 Some(be) => HostFunc::WASI {
                     op: crate::wasi::wasi_op(name),
+                    be,
+                },
+                None => HostFunc::Nop,
+            }
+        } else if module == crate::wasi::MOOS_MODULE {
+            match self.wasi.clone() {
+                Some(be) => HostFunc::Moos {
+                    op: crate::wasi::moos_op(name),
                     be,
                 },
                 None => HostFunc::Nop,
@@ -1151,6 +1170,9 @@ impl Vm {
             HostFunc::WASI { op, be } => {
                 // wasi::call pops the params and pushes the results itself
                 crate::wasi::call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
+            }
+            HostFunc::Moos { op, be } => {
+                crate::wasi::moos_call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
             }
         }
     }

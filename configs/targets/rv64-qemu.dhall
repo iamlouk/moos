@@ -23,7 +23,7 @@ in        base
             , smp = 4
             , -- modern virtio-mmio (v2) transports: the drivers negotiate VERSION_1
               flags =
-                "-machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device -kernel \$(BUILD)/moosk"
+                "-machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device,xres=640,yres=480 -kernel \$(BUILD)/moosk"
             , -- interactive second shell: virtconsole on a host TCP socket (telnet it)
               vserialflags = Some
                 "-chardev socket,id=vs0,host=127.0.0.1,port=4545,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"

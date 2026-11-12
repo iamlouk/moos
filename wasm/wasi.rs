@@ -10,6 +10,9 @@ use crate::Error;
 /// The preview1 import module name.
 pub const P1_MODULE: &str = "wasi_snapshot_preview1";
 
+/// The moos-specific import module name (framebuffer).
+pub const MOOS_MODULE: &str = "moos";
+
 /// preview1 errno values (subset we emit).
 pub mod errno {
     pub const SUCCESS: u32 = 0;
@@ -59,6 +62,30 @@ pub fn wasi_op(name: &str) -> WASIOp {
         .unwrap_or(WASIOp::Enosys)
 }
 
+/// One `moos.*` host function, looked up by import name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoosOp {
+    FbMap,
+    FbFlush,
+    FbDims,
+    /// known module, unknown function: ENOSYS
+    Enosys,
+}
+
+static MOOS_OPS: &[(&str, MoosOp)] = &[
+    ("fb_map", MoosOp::FbMap),
+    ("fb_flush", MoosOp::FbFlush),
+    ("fb_dims", MoosOp::FbDims),
+];
+
+pub fn moos_op(name: &str) -> MoosOp {
+    MOOS_OPS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, op)| *op)
+        .unwrap_or(MoosOp::Enosys)
+}
+
 /// Embedder-provided IO/syscall backend for the WASI host calls.
 pub trait WASIBackend {
     /// Write `buf` to `fd`; returns an errno (0 = ok).
@@ -74,6 +101,19 @@ pub trait WASIBackend {
     fn random(&mut self, buf: &mut [u8]);
     fn args(&self) -> Vec<Vec<u8>>;
     fn environ(&self) -> Vec<Vec<u8>>;
+    /// Framebuffer size in bytes (0 = no framebuffer). Default: none.
+    fn fb_size(&self) -> u32 {
+        0
+    }
+    /// Framebuffer dimensions packed as `(width << 32) | height`.
+    fn fb_dims(&self) -> u64 {
+        0
+    }
+    /// Push a frame (`fb_size` bytes, copied out of the wasm linear memory
+    /// at the offset returned by fb_map) to the display; wasi-style errno.
+    fn fb_flush(&mut self, _src: &[u8]) -> u32 {
+        errno::NOSYS
+    }
 }
 
 /// Shared backend handle (the store owns one; each WASI import clones the Rc).
@@ -327,6 +367,67 @@ pub fn call(
             push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
         }
         WASIOp::Enosys => {
+            push_i32(stack, NOSYS as i32);
+        }
+    }
+    Ok(())
+}
+
+/// `moos.*` host calls. `fb_map() -> i32` grows the linear memory by the fb
+/// size and returns the byte offset the framebuffer region starts at (the
+/// guest then writes pixels with plain stores); `fb_flush() -> i32` copies
+/// that region out of the memory and pushes it to the display. -1/ENOSYS
+/// when the backend has no framebuffer.
+pub fn moos_call(
+    op: MoosOp,
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) -> Result<(), Error> {
+    use errno::*;
+    match op {
+        MoosOp::FbMap => {
+            let fb = be.fb_size();
+            let mut off = -1i32;
+            if fb != 0 {
+                let pages = fb.div_ceil(crate::interp::PAGE_SIZE as u32);
+                let mut mems = inst.mems.borrow_mut();
+                if let Some(m) = mems.first_mut() {
+                    let old_pages = m.grow(pages);
+                    if old_pages >= 0 {
+                        off = old_pages * crate::interp::PAGE_SIZE as i32;
+                        inst.mem0_ptr.set(m.data.as_ptr() as *mut u8);
+                        inst.mem0_len.set(m.data.len());
+                        inst.fb_off.set(off as u32);
+                    }
+                }
+            }
+            push_i32(stack, off);
+        }
+        MoosOp::FbFlush => {
+            let off = inst.fb_off.get();
+            let fb = be.fb_size();
+            // borrow the fb region in place — copying it would need a
+            // fb-sized scratch allocation
+            let mems = inst.mems.borrow();
+            let e = match (mems.first(), off, fb) {
+                (Some(m), off, fb)
+                    if off != crate::interp::FB_NONE
+                        && fb != 0
+                        && (off as u64 + fb as u64) <= m.data.len() as u64 =>
+                {
+                    be.fb_flush(&m.data[off as usize..(off + fb) as usize])
+                }
+                _ => NOSYS,
+            };
+            drop(mems);
+            push_i32(stack, e as i32);
+        }
+        MoosOp::FbDims => {
+            let d = be.fb_dims();
+            stack.push(Val::I64(d as i64));
+        }
+        MoosOp::Enosys => {
             push_i32(stack, NOSYS as i32);
         }
     }

@@ -6,11 +6,14 @@
  */
 #include "wasm.h"
 
+#include "config.hh"
 #include "console.hh"
+#include "drivers/virtio/vgpu.hh"
 #include "drivers/virtio/vrng.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
+#include "moosk/string.hh"
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
@@ -123,6 +126,42 @@ uint32_t k_wasi_environ_count(void) { return 0; }
 size_t k_wasi_environ_len(uint32_t) { return 0; }
 void k_wasi_environ_copy(uint32_t, uint8_t *, size_t) {}
 
+/* moos.* host ops: the virtio-gpu framebuffer. The wasm side grows its
+ * linear memory by fb_size (moos.fb_map) and hands frames back here. */
+uint32_t k_moos_fb_size(void) {
+#if MOOSK_CFG_DRIVERS_GPU
+  struct hal::virtio_gpu::vgpu_fb fb;
+  if (hal::virtio_gpu::vgpu_fb(&fb) == 0)
+    return fb.stride * fb.height;
+#endif
+  return 0;
+}
+
+uint64_t k_moos_fb_dims(void) {
+#if MOOSK_CFG_DRIVERS_GPU
+  struct hal::virtio_gpu::vgpu_fb fb;
+  if (hal::virtio_gpu::vgpu_fb(&fb) == 0)
+    return ((uint64_t)fb.width << 32) | fb.height;
+#endif
+  return 0;
+}
+
+uint32_t k_moos_fb_flush(const uint8_t *src, uint32_t len) {
+#if MOOSK_CFG_DRIVERS_GPU
+  struct hal::virtio_gpu::vgpu_fb fb;
+  if (hal::virtio_gpu::vgpu_fb(&fb) != 0)
+    return 29; /* EIO */
+  if (len != fb.stride * fb.height)
+    return 22; /* EINVAL */
+  memcpy(fb.base, src, len);
+  return hal::virtio_gpu::vgpu_flush(0, 0, fb.width, fb.height) == 0 ? 0 : 29;
+#else
+  (void)src;
+  (void)len;
+  return 52; /* ENOSYS */
+#endif
+}
+
 const MoosWASMOps k_wasm_ops = {
     .version = MOOS_WASM_OPS_VERSION,
     .alloc = k_alloc,
@@ -145,6 +184,13 @@ const MoosWASMOps k_wasm_ops = {
             .environ_count = k_wasi_environ_count,
             .environ_len = k_wasi_environ_len,
             .environ_copy = k_wasi_environ_copy,
+        },
+    .moos =
+        {
+            .version = MOOS_OPS_VERSION,
+            .fb_size = k_moos_fb_size,
+            .fb_dims = k_moos_fb_dims,
+            .fb_flush = k_moos_fb_flush,
         },
 };
 
