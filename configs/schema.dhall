@@ -43,6 +43,7 @@ in  { toolchain :
         , block : Bool
         , virtio_blk : Bool
         , rust_fs : Bool
+        , gpu : Bool
         }
     , sched : { tick_hz : Natural }
     , -- structured device tree (rendered to dts text by configs/dts.dhall)

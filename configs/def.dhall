@@ -36,6 +36,7 @@ in  λ(cfg : Schema) →
                                                   then  "1"
                                                   else  "0"}
           #define MOOSK_CFG_DRIVERS_RUST_FS ${if cfg.drivers.rust_fs then "1" else "0"}
+          #define MOOSK_CFG_DRIVERS_GPU ${if cfg.drivers.gpu then "1" else "0"}
           #define MOOSK_CFG_EXTRA_N ${Natural/show
                                         ( List/length
                                             { key : Text, value : Text }

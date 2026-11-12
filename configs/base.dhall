@@ -32,6 +32,7 @@ let base
         , block = True
         , virtio_blk = True
         , rust_fs = True
+        , gpu = False
         }
       , sched.tick_hz = 100
       , dev =
