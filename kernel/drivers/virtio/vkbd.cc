@@ -112,10 +112,14 @@ static void vkbd_drain(void) {
           n_arrows++;
       }
       if (ev.type == EV_KEY && ev.value == KEY_PRESS) {
-        char out[3];
+        char out[3] = {0, 0, 0};
         int k = key_bytes(ev.code, out);
         for (int j = 0; j < k; j++)
           con_rx_push(con, out[j]);
+        /* echo what was pressed (e.g. from the QEMU GUI window) to serial */
+        pr_dbg("kbd: press code %u -> %d byte(s) %02x %02x %02x\n", ev.code, k,
+               (unsigned char)out[0], (unsigned char)out[1],
+               (unsigned char)out[2]);
       }
     }
     eventq.last_used++;
