@@ -16,6 +16,11 @@ endif
 BUILD := $(CURDIR)/build/$(CONFIG)
 .DEFAULT_GOAL := all
 
+# bash + pipefail: recipes piping through tee (snake*) must not mask QEMU's
+# exit status behind tee's 0
+SHELL := /bin/bash
+.SHELLFLAGS := -o pipefail -c
+
 # host LLVM toolchain (not part of the per-target dhall configs — this is a
 # property of the build host, overridable from the environment)
 LLVM_PREFIX ?= /opt/homebrew/opt/llvm
@@ -271,21 +276,6 @@ snake-vnc-aarch64: build dtb user-build
 #   then: vncviewer 127.0.0.1:5900   (or any VNC client)
 # debug the display from another terminal, e.g.:
 #   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
-
-# VNC variant (workaround if cocoa shows a black window): serve the scanout
-# over VNC, connect with any VNC client to 127.0.0.1:5900 (QEMU VNC has no
-# password on localhost; macOS Screen Sharing on 26+ refuses empty passwords,
-# use a third-party client like TigerVNC/RealVNC/Chicken).
-snake-vnc:
-	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
-
-snake-vnc-aarch64: build dtb user-build
-	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
-	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
-	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
-	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
-	  2>&1 | tee $(BUILD)/snake.log
 
 # curses variant: renders the virtio-gpu scanout as ANSI graphics directly in
 # this terminal (no separate window); arrow keys typed here reach the guest
