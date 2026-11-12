@@ -219,12 +219,14 @@ run-interactive-x86_64:
 # the cocoa display, arrow keys typed in the QEMU window reach the guest via
 # virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs.
 # Single CPU: SMP key-event timing is racy for the interactive game.
+# NOTE: on macOS 26+ the stock Homebrew QEMU cocoa backend shows an all-black
+# window (dispatch_async(main_queue) never drained by [NSApp run]) — use
+# `make snake-vnc` with a third-party VNC client instead.
 snake:
 	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
 
 snake-aarch64: build dtb user-build
-	$(QEMU) $(shell echo '$(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS)))' | sed 's/-device virtio-gpu-device[^ ]*//') \
-	  -device bochs-display \
+	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
@@ -232,6 +234,23 @@ snake-aarch64: build dtb user-build
 	  2>&1 | tee $(BUILD)/snake.log
 # debug the GUI window from another terminal, e.g.:
 #   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
+
+# snake via VNC (works on macOS 26+ where cocoa is broken): serve the
+# virtio-gpu scanout over VNC, connect with a third-party VNC client to
+# 127.0.0.1:5900 (macOS Screen Sharing on 26+ refuses no-auth connections;
+# use TigerVNC/RealVNC/Chicken instead). Arrow keys in the VNC window reach
+# the guest via virtio-keyboard.
+snake-vnc:
+	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
+
+snake-vnc-aarch64: build dtb user-build
+	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
+	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
+	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
+	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
+	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
+	  2>&1 | tee $(BUILD)/snake.log
+#   then: vncviewer 127.0.0.1:5900   (or any VNC client)
 # debug the display from another terminal, e.g.:
 #   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 
