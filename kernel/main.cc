@@ -34,22 +34,16 @@ static void shell_task(struct moos::task *t) {
   if (moos::cfg::drivers_p9)
     moos::fs9p_auto_mount(moos::dtb_root());
 #endif
-  /* /chosen/bootargs (QEMU -append): ';'-separated shell commands, pushed
-   * into the boot console rx ring so the shell runs them as if typed */
+  /* /chosen/bootargs (QEMU -append): pushed into the boot console rx ring
+   * verbatim, the shell runs them as if typed (';' separates commands) */
   const char *bootargs = moos::dtb_bootargs();
   if (bootargs && *bootargs) {
     moos::printk("moosk: bootargs: %s\n", bootargs);
     struct moos::console *con = moos::console_boot();
     moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
-    for (const char *p = bootargs; *p;) {
-      const char *end = p;
-      while (*end && *end != ';')
-        end++;
-      for (const char *c = p; c < end; c++)
-        moos::con_rx_push(con, *c);
-      moos::con_rx_push(con, '\n');
-      p = *end ? end + 1 : end;
-    }
+    for (const char *c = bootargs; *c; c++)
+      moos::con_rx_push(con, *c);
+    moos::con_rx_push(con, '\n');
     moos::hal::hal_irq_enable();
   }
   moos::shell_run(moos::console_boot());

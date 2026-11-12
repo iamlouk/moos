@@ -181,6 +181,41 @@ static void read_line(struct console *con, char *buf, size_t cap) {
   buf[n] = 0;
 }
 
+/* tokenize one command in place and dispatch it */
+static void run_cmd(struct console *con, char *line, char *argv[MAX_ARGS]) {
+  int argc = 0;
+  char *p = line;
+  while (*p && argc < MAX_ARGS) {
+    while (*p == ' ')
+      p++;
+    if (!*p)
+      break;
+    argv[argc++] = p;
+    while (*p && *p != ' ')
+      p++;
+    if (*p)
+      *p++ = 0;
+  }
+  if (!argc)
+    return;
+
+  const struct shell_cmd *found = NULL;
+  for (const struct shell_cmd *c = __shell_cmds_start; c != __shell_cmds_end;
+       c++) {
+    if (!strcmp(c->name, argv[0])) {
+      found = c;
+      break;
+    }
+  }
+  if (!found) {
+    con_printf(con, "moosk: unknown command '%s'\n", argv[0]);
+    return;
+  }
+  int rc = found->fn(con, argc, (const char *const *)argv);
+  if (rc)
+    con_printf(con, "%s: rc=%d\n", found->name, rc);
+}
+
 void shell_run(struct console *con) {
   char line[LINE_MAX];
   char *argv[MAX_ARGS];
@@ -192,38 +227,18 @@ void shell_run(struct console *con) {
     con_printf(con, "moosk:%s> ", cwd ? cwd : "/");
     read_line(con, line, sizeof(line));
 
-    /* tokenize in place */
-    int argc = 0;
-    char *p = line;
-    while (*p && argc < MAX_ARGS) {
-      while (*p == ' ')
-        p++;
-      if (!*p)
+    /* ';' separates multiple commands on one line (bootargs use this too) */
+    for (char *seg = line;;) {
+      char *sep = seg;
+      while (*sep && *sep != ';')
+        sep++;
+      bool more = *sep == ';';
+      *sep = 0;
+      run_cmd(con, seg, argv);
+      if (!more)
         break;
-      argv[argc++] = p;
-      while (*p && *p != ' ')
-        p++;
-      if (*p)
-        *p++ = 0;
+      seg = sep + 1;
     }
-    if (!argc)
-      continue;
-
-    const struct shell_cmd *found = NULL;
-    for (const struct shell_cmd *c = __shell_cmds_start; c != __shell_cmds_end;
-         c++) {
-      if (!strcmp(c->name, argv[0])) {
-        found = c;
-        break;
-      }
-    }
-    if (!found) {
-      con_printf(con, "moosk: unknown command '%s'\n", argv[0]);
-      continue;
-    }
-    int rc = found->fn(con, argc, (const char *const *)argv);
-    if (rc)
-      con_printf(con, "%s: rc=%d\n", found->name, rc);
   }
 }
 } /* namespace moos */
