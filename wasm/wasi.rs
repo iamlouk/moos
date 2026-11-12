@@ -596,7 +596,6 @@ mod tests {
         let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
         let (res, _) = run(WASIOp::FdClose, &inst, &[i32v(99)], &mut be);
         assert_eq!(res, vec![i32v(0)]);
-        // fd_seek offset is i64 — pop_i32 here panics (caught by wasi.test)
         let (res, _) = run(
             WASIOp::FdSeek,
             &inst,
@@ -605,8 +604,14 @@ mod tests {
         );
         assert_eq!(res, vec![i32v(errno::NOSYS as i32)]);
         assert_eq!(rd_u32(&inst, 24), Some(0));
-        // clock writes the backend's nanos
-        let (res, _) = run(WASIOp::ClockTimeGet, &inst, &[i32v(0), i32v(0), i32v(32)], &mut be);
+        // clock_time_get precision param is i64 (preview1 signature); clock
+        // writes the backend's nanos
+        let (res, _) = run(
+            WASIOp::ClockTimeGet,
+            &inst,
+            &[i32v(0), Val::I64(0), i32v(32)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         let lo = rd_u32(&inst, 32).unwrap() as u64;
         let hi = rd_u32(&inst, 36).unwrap() as u64;
