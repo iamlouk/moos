@@ -1121,25 +1121,21 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             self.exec_slow(pc);
             return;
         }
-        // relations and eqz always produce i32; other ops follow the width
-        let push_ty = match op {
-            I32Eqz | I64Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
-            | I32LeS | I32LeU | I32GeS | I32GeU | I64Eq | I64Ne | I64LtS | I64LtU
-            | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS | I64GeU => ValType::I32,
-            _ => {
-                if w {
-                    ValType::I32
-                } else {
-                    ValType::I64
-                }
-            }
-        };
+        // stage the result directly into the allocated window slot (one
+        // mov at most, instead of staging through INT_STAGE and moving again)
         macro_rules! push_res {
             ($r:expr) => {{
-                if $r != B::INT_STAGE {
-                    self.be.mov(B::INT_STAGE, $r);
+                let loc = self.alloc(Kind::Int);
+                match loc {
+                    Loc::X(r2) => {
+                        if $r != r2 {
+                            self.be.mov(r2, $r);
+                        }
+                        self.int_win[B::int_win_idx(r2)] = self.depth as i32;
+                        self.depth += 1;
+                    }
+                    _ => unreachable!("int window"),
                 }
-                self.push_val(Loc::X(B::INT_STAGE), push_ty);
             }};
         }
         match op {
@@ -1334,10 +1330,17 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             };
             self.be.cmp_imm(ra, imm, w);
             self.be.cset(ra, cc, w);
-            if ra != B::INT_STAGE {
-                self.be.mov(B::INT_STAGE, ra);
+            let loc = self.alloc(Kind::Int);
+            match loc {
+                Loc::X(r2) => {
+                    if ra != r2 {
+                        self.be.mov(r2, ra);
+                    }
+                    self.int_win[B::int_win_idx(r2)] = self.depth as i32;
+                    self.depth += 1;
+                }
+                _ => unreachable!("int window"),
             }
-            self.push_val(Loc::X(B::INT_STAGE), ValType::I32);
             return true;
         }
         match op {
@@ -1360,10 +1363,17 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             }
             _ => unreachable!(),
         }
-        if ra != B::INT_STAGE {
-            self.be.mov(B::INT_STAGE, ra);
+        let loc = self.alloc(Kind::Int);
+        match loc {
+            Loc::X(r2) => {
+                if ra != r2 {
+                    self.be.mov(r2, ra);
+                }
+                self.int_win[B::int_win_idx(r2)] = self.depth as i32;
+                self.depth += 1;
+            }
+            _ => unreachable!("int window"),
         }
-        self.push_val(Loc::X(B::INT_STAGE), if w { ValType::I32 } else { ValType::I64 });
         true
     }
 }
