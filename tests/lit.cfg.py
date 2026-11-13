@@ -14,7 +14,13 @@ config.test_format = lit.formats.ShTest()
 config.suffixes = [".test", ".wat", ".dhall"]
 config.test_source_root = os.path.dirname(os.path.abspath(__file__))
 config.test_exec_root = config.test_source_root
-config.maxIndividualTestTime = 60
+# A backstop, not the real limit: utils/qemu-util.py kills a wedged guest
+# after MOOS_QEMU_BUDGET (60 s) so FileCheck reports a plain FAIL. This has
+# to sit above the worst case of a test that boots several guests in
+# sequence — fat32.test boots three (rv64, arm64, x86_64) and takes ~60 s
+# even on an idle host, so a 60 s per-test timeout made it flake under
+# parallel load.
+config.maxIndividualTestTime = 300
 # 9p share fixtures + dhall import data dirs are not tests
 # lit matches excludes against basenames only
 config.excludes = ["fixture", "data", "cli.wat", "hello.wat"]
