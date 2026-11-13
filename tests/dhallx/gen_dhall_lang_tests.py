@@ -38,14 +38,14 @@ def run_dhall(path, *flags, env=None):
 
 
 # Environment the dhall-lang import tests expect (their harness sets these):
-# DHALL_TEST_VAR is set, DHALL_TEST_UNSET is unset, HOME points at the
-# tests/import/home fixture dir.
-IMPORT_ENV_PREFIX = "env -u DHALL_TEST_UNSET DHALL_TEST_VAR=42 HOME=%lang/tests/import/home"
+# DHALL_TEST_VAR is set to "6 * 7" (see dhall-lang/tests/README.md),
+# DHALL_TEST_UNSET is unset, HOME points at the tests/import/home fixture dir.
+IMPORT_ENV_PREFIX = 'env -u DHALL_TEST_UNSET DHALL_TEST_VAR="6 * 7" HOME=%lang/tests/import/home'
 
 
 def import_env():
     env = dict(os.environ)
-    env["DHALL_TEST_VAR"] = "42"
+    env["DHALL_TEST_VAR"] = "6 * 7"
     env.pop("DHALL_TEST_UNSET", None)
     env["HOME"] = os.path.join(DHALL_LANG, "tests", "import", "home")
     return env

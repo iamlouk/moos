@@ -22,6 +22,14 @@ const UNICODE_ESCAPE_MAX_HEX_DIGITS: usize = 6;
 const MAX_CODEPOINT: u32 = 0x10FFFF;
 /// UTF-16 surrogate halves are not valid codepoints
 const SURROGATE_RANGE: core::ops::RangeInclusive<u32> = 0xD800..=0xDFFF;
+/// UTF-8 lead-byte prefixes: ASCII, then 110/1110/11110 masks for 2/3/4 bytes
+const UTF8_ASCII_MAX: u8 = 0x80;
+const UTF8_LEAD_MASK_2: u8 = 0xE0;
+const UTF8_LEAD_2: u8 = 0xC0;
+const UTF8_LEAD_MASK_3: u8 = 0xF0;
+const UTF8_LEAD_3: u8 = 0xE0;
+const UTF8_LEAD_MASK_4: u8 = 0xF8;
+const UTF8_LEAD_4: u8 = 0xF0;
 
 /// Dhall tokens
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
@@ -409,10 +417,10 @@ impl File {
     fn char_at(&self, pos: usize) -> Option<(char, usize)> {
         let first_byte = *self.data.get(pos)?;
         let char_len = match first_byte {
-            b if b < 0x80 => 1,
-            b if (b & 0xE0) == 0xC0 => 2,
-            b if (b & 0xF0) == 0xE0 => 3,
-            b if (b & 0xF8) == 0xF0 => 4,
+            b if b < UTF8_ASCII_MAX => 1,
+            b if (b & UTF8_LEAD_MASK_2) == UTF8_LEAD_2 => 2,
+            b if (b & UTF8_LEAD_MASK_3) == UTF8_LEAD_3 => 3,
+            b if (b & UTF8_LEAD_MASK_4) == UTF8_LEAD_4 => 4,
             _ => return None, // Invalid UTF-8
         };
         let bytes = self.data.get(pos..pos + char_len)?;

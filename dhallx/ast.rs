@@ -95,7 +95,7 @@ impl Display for Var {
 
 /// An expression in the Dhall AST
 /// Most children are Box<Node>; lambda bodies are Rc<Node> for sharing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Expr {
     Natural(u64),
     Integer(i64),
@@ -319,6 +319,144 @@ pub enum Expr {
     InterpolatedText(Vec<InterpolationPart>),
     /// `0x"..."` bytes literal; raw hex content, case preserved
     Bytes(Rc<str>),
+}
+
+/// Doubles compare by binary encoding (the standard's equivalence rule):
+/// `NaN ≡ NaN`, and `+0.0 ≢ -0.0` (different bit patterns). All other
+/// variants compare structurally, exactly like the former derived impl.
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        use Expr::*;
+        macro_rules! bin {
+            ($a:expr, $b:expr, $V:ident) => {
+                matches!(($a, $b), ($V(a0, a1), $V(b0, b1)) if a0 == b0 && a1 == b1)
+            };
+        }
+        if bin!(self, other, And)
+            || bin!(self, other, Or)
+            || bin!(self, other, Equal)
+            || bin!(self, other, NotEqual)
+            || bin!(self, other, Less)
+            || bin!(self, other, LessOrEqual)
+            || bin!(self, other, Greater)
+            || bin!(self, other, GreaterOrEqual)
+            || bin!(self, other, Add)
+            || bin!(self, other, Subtract)
+            || bin!(self, other, Multiply)
+            || bin!(self, other, Divide)
+            || bin!(self, other, Modulo)
+            || bin!(self, other, TextConcat)
+        {
+            return true;
+        }
+        match (self, other) {
+            (Double(a), Double(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            (Natural(a), Natural(b)) => a == b,
+            (Integer(a), Integer(b)) => a == b,
+            (Bool(a), Bool(b)) => a == b,
+            (Text(a), Text(b)) => a == b,
+            (Bytes(a), Bytes(b)) => a == b,
+            (Var(a), Var(b)) => a == b,
+            (Builtin(a), Builtin(b)) => a == b,
+            (NaturalType, NaturalType)
+            | (IntegerType, IntegerType)
+            | (DoubleType, DoubleType)
+            | (BoolType, BoolType)
+            | (TextType, TextType)
+            | (BytesType, BytesType)
+            | (TypeType, TypeType)
+            | (KindType, KindType)
+            | (SortType, SortType)
+            | (EmptyRecord, EmptyRecord) => true,
+            (Lambda { binder: ab, body: ay }, Lambda { binder: bb, body: by }) => {
+                ab == bb && ay == by
+            }
+            (App { func: af, arg: aa }, App { func: bf, arg: ba }) => af == bf && aa == ba,
+            (
+                Let { binder: ab, value: av, body: ay },
+                Let { binder: bb, value: bv, body: by },
+            ) => ab == bb && av == bv && ay == by,
+            (
+                If { condition: ac, then_branch: at, else_branch: ae },
+                If { condition: bc, then_branch: bt, else_branch: be },
+            ) => ac == bc && at == bt && ae == be,
+            (
+                Annot { expr: ae, type_annotation: at },
+                Annot { expr: be, type_annotation: bt },
+            ) => ae == be && at == bt,
+            (
+                Assert { expr: ae, type_annotation: at },
+                Assert { expr: be, type_annotation: bt },
+            ) => ae == be && at == bt,
+            (AssertEquiv { left: al, right: ar }, AssertEquiv { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (Forall { binder: ab, body: ay }, Forall { binder: bb, body: by }) => {
+                ab == bb && ay == by
+            }
+            (Combine { left: al, right: ar }, Combine { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (
+                Merge { handlers: ah, union: au, annot: aa },
+                Merge { handlers: bh, union: bu, annot: ba },
+            ) => ah == bh && au == bu && aa == ba,
+            (ToMap { record: ar, annot: aa }, ToMap { record: br, annot: ba }) => {
+                ar == br && aa == ba
+            }
+            (Record(a), Record(b)) => a == b,
+            (RecordType(a), RecordType(b)) => a == b,
+            (
+                FieldAccess { record: ar, field: af },
+                FieldAccess { record: br, field: bf },
+            ) => ar == br && af == bf,
+            (
+                ProjectByLabels { record: ar, fields: af },
+                ProjectByLabels { record: br, fields: bf },
+            ) => ar == br && af == bf,
+            (
+                ProjectByType { record: ar, selector: asel },
+                ProjectByType { record: br, selector: bsel },
+            ) => ar == br && asel == bsel,
+            (
+                FieldModification { record: ar, path: ap, value: av },
+                FieldModification { record: br, path: bp, value: bv },
+            ) => ar == br && ap == bp && av == bv,
+            (ListLiteral(a), ListLiteral(b)) => a == b,
+            (EmptyList(a), EmptyList(b)) => a == b,
+            (ListType(a), ListType(b)) => a == b,
+            (ListAppend { list: al, element: ae }, ListAppend { list: bl, element: be }) => {
+                al == bl && ae == be
+            }
+            (OptionalSome(a), OptionalSome(b)) => a == b,
+            (OptionalNone(a), OptionalNone(b)) => a == b,
+            (OptionalType(a), OptionalType(b)) => a == b,
+            (
+                UnionLiteral { constructor: ac, value: av, union_type: au },
+                UnionLiteral { constructor: bc, value: bv, union_type: bu },
+            ) => ac == bc && av == bv && au == bu,
+            (UnionType(a), UnionType(b)) => a == b,
+            (CombineTypes { left: al, right: ar }, CombineTypes { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (TypeEquiv { left: al, right: ar }, TypeEquiv { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (Prefer { left: al, right: ar }, Prefer { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (TypeApp { tycon: at, arg: aa }, TypeApp { tycon: bt, arg: ba }) => {
+                at == bt && aa == ba
+            }
+            (Import(a), Import(b)) => a == b,
+            (ImportAlt { left: al, right: ar }, ImportAlt { left: bl, right: br }) => {
+                al == bl && ar == br
+            }
+            (Not(a), Not(b)) => a == b,
+            (InterpolatedText(a), InterpolatedText(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// What an import points at
@@ -593,10 +731,13 @@ impl Display for Expr {
             Expr::Natural(n) => write!(f, "{}", n),
             Expr::Integer(n) => write!(f, "{}", n),
             Expr::Double(n) => {
+                // Infinities print as the re-parseable Dhall literals
+                // `+Infinity`/`-Infinity` (Rust's `inf`/`-inf` are not);
+                // NaN prints as `NaN` via the `{}` arm below.
+                if n.is_infinite() {
+                    return write!(f, "{}", if *n > 0.0 { "+Infinity" } else { "-Infinity" });
+                }
                 // `fract` is std-only; `n % 1.0 == 0.0` is the core equivalent
-                // TODO: infinities print as Rust's `inf`/`-inf`, which is not
-                // re-parseable Dhall (`+Infinity`/`-Infinity` would be); the
-                // generated lit suite pins the current spelling
                 if n % 1.0 == 0.0 {
                     write!(f, "{}.0", n)
                 } else {

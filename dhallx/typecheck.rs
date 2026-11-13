@@ -388,9 +388,10 @@ impl<'a> TypeChecker<'a> {
                         // Bare alternative: the constructor is a value of
                         // the union type itself
                         Some((_, None)) => Ok(Rc::new(union_ty)),
-                        // Constructor: payload -> union
+                        // Constructor: payload -> union; the binder is named
+                        // after the alternative, as in the standard
                         Some((_, Some(payload))) => {
-                            let mut binder = VarDef::new(Rc::from("_"), sloc.clone());
+                            let mut binder = VarDef::new(field.clone(), sloc.clone());
                             Rc::get_mut(&mut binder)
                                 .unwrap()
                                 .declared_type = Some(Rc::new(payload.as_ref().clone()));
@@ -821,7 +822,8 @@ impl<'a> TypeChecker<'a> {
                         ),
                     ));
                 }
-                Ok(t(Expr::RecordType(Vec::new()), &sloc))
+                // `assert : e : T` has type `T`, like an annotation
+                Ok(Rc::new(type_annotation.as_ref().clone()))
             }
             Expr::AssertEquiv { left, right } => {
                 let lt = self.infer(left)?;
@@ -835,7 +837,14 @@ impl<'a> TypeChecker<'a> {
                         ),
                     ));
                 }
-                Ok(t(Expr::RecordType(Vec::new()), &sloc))
+                // `assert : a ≡ b` has type `a ≡ b`
+                Ok(t(
+                    Expr::TypeEquiv {
+                        left: left.clone(),
+                        right: right.clone(),
+                    },
+                    &sloc,
+                ))
             }
 
             // Interpolated text: all embedded expressions must be Text
@@ -1305,10 +1314,11 @@ mod tests {
             ty_str("<Left : Natural | Right : Bool>.Left 1"),
             "<Left : Natural | Right : Bool>"
         );
-        // Constructor selected from the union type
+        // Constructor selected from the union type; the binder is named
+        // after the alternative, as in the standard
         assert_eq!(
             ty_str("(<Left : Natural | Right : Bool>).Left"),
-            "forall _ : Natural -> <Left : Natural | Right : Bool>"
+            "forall Left : Natural -> <Left : Natural | Right : Bool>"
         );
         // Bare alternative constructor is a value of the union type
         assert_eq!(ty_str("<a | b : Natural>.a"), "<a | b : Natural>");
@@ -1348,7 +1358,10 @@ mod tests {
 
     #[test]
     fn assert_checks() {
-        assert_eq!(ty_str("assert : 1 + 1 : Natural"), "{}");
+        // `assert : e : T` has type `T`; `assert : a ≡ b` has type `a ≡ b`
+        assert_eq!(ty_str("assert : 1 + 1 : Natural"), "Natural");
+        assert_eq!(ty_str("assert : 1 ≡ 2 - 1"), "1 ≡ 2 - 1");
         assert!(err_str("assert : 1 : Bool").contains("assert failed"));
+        assert!(err_str("assert : 1 ≡ True").contains("assert equivalence failed"));
     }
 }
