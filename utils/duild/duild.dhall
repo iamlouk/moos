@@ -34,9 +34,12 @@ let Target =
 -- Merge over this to get defaults for every optional-ish field:
 --   duild.targetDefaults // { name = "...", cmd = [...], outputs = [...] }
 let targetDefaults : Target =
-      { deps = [] : List Text
+      { name = ""                       -- always overridden
+      , deps = [] : List Text
       , inputs = [] : List Text
       , implicitInputs = [] : List Text
+      , outputs = [] : List Text
+      , cmd = [] : List Step
       , onError = < Stop | Continue >.Stop
       , env = Map/empty Text Text
       , depfile = None Text

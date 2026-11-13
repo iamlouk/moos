@@ -1,0 +1,22 @@
+[package]
+name = "duild"
+version = "0.1.0"
+edition = "2021"
+description = "duild (dhall build): renders per-variant build.ninja from dhall build graphs"
+
+[lib]
+name = "duild"
+path = "lib.rs"
+
+[[bin]]
+name = "duild"
+path = "cli.rs"
+
+[dependencies]
+dhallrs = { path = "../../dhallx", features = ["std"] }
+clap = { version = "4.6.7", features = ["derive"] }
+serde_json = "1"
+
+[features]
+default = ["std"]
+std = []

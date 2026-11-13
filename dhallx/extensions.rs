@@ -15,10 +15,15 @@ fn genuine(msg: String) -> Error {
     Error::EvaluationError(crate::SLoc::unknown(), format!("{}: {}", GENUINE_SENTINEL, msg))
 }
 
-fn arg_text(args: &[Rc<Node>], i: usize) -> Result<Rc<str>, Error> {
+/// Argument extraction failure is a REFUSAL (the application stays stuck —
+/// the arg may become a literal after substitution), not a genuine error
+fn arg_text(name: &str, args: &[Rc<Node>], i: usize) -> Result<Rc<str>, Error> {
     match &args[i].expr {
         crate::ast::Expr::Text(s) => Ok(s.clone()),
-        _ => Err(genuine(format!("expected a Text literal at arg {}", i))),
+        _ => Err(Error::EvaluationError(
+            crate::SLoc::unknown(),
+            format!("{}: expected a Text literal at arg {}", name, i),
+        )),
     }
 }
 
@@ -132,18 +137,18 @@ fn wildcard_match(pat: &str, s: &str) -> bool {
 fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
     match name {
         "duild/fs/glob" => {
-            let pat = arg_text(args, 0)?;
+            let pat = arg_text(name, args, 0)?;
             let matches = glob(&pat)?;
             Ok(list_lit(matches.into_iter().map(text_lit).collect()))
         }
         "duild/fs/read" => {
-            let path = arg_text(args, 0)?;
+            let path = arg_text(name, args, 0)?;
             let s = std::fs::read_to_string(path.as_ref())
                 .map_err(|e| genuine(format!("duild/fs/read: {}: {}", path, e)))?;
             Ok(text_lit(s))
         }
         "duild/fs/exists" => {
-            let path = arg_text(args, 0)?;
+            let path = arg_text(name, args, 0)?;
             Ok(Rc::new(Node::new(
                 crate::ast::Expr::Bool(std::path::Path::new(path.as_ref()).exists()),
                 crate::SLoc::unknown(),
@@ -343,4 +348,5 @@ mod tests {
         }
     }
 }
+
 
