@@ -61,7 +61,10 @@ in  λ(cfg : Schema) →
 
           OPT   ?= ${if b.debug then "Og" else b.opt}
           # GNU extensions allowed in the C++ parts (e.g. C array designators)
-          WARNFLAGS  := -Wall -Wextra -Werror -Wno-c99-designator -Wno-gnu
+          # -Wundef: `#if MOOSK_CFG_FOO` with FOO undefined silently evaluates
+          # to 0, so a config switch that is misspelled or not rendered turns
+          # the guarded code off without a word. Make that an error.
+          WARNFLAGS  := -Wall -Wextra -Werror -Wundef -Wno-c99-designator -Wno-gnu
           BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
                         -fno-stack-protector
           # -fno-c++-static-destructors: a freestanding kernel never runs
