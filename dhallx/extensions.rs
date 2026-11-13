@@ -179,6 +179,26 @@ mod tests {
         let mut ctx = Context::new();
         crate::register_superset_builtins(&mut ctx);
         register_duild_extensions(&mut ctx);
+        ctx.set_fetch_import(|ctx, import, base| {
+            use crate::ast::{ImportExpr, ImportKind};
+            let sloc = crate::SLoc::new(base, 0, 0);
+            match &import.kind {
+                ImportKind::Local(p) => {
+                    let full = if p.starts_with('/') {
+                        p.to_string()
+                    } else {
+                        format!("{}/{}", base, p)
+                    };
+                    let src = std::fs::read_to_string(&full)
+                        .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
+                    Ok(Rc::new(
+                        Parser::parse_with_label_ctx(&full, &src, ctx)
+                            .map_err(|e| Error::Import(sloc.clone(), format!("{}", e)))?,
+                    ))
+                }
+                _ => Err(Error::Import(sloc, "unsupported in test".to_string())),
+            }
+        });
         ctx
     }
 
@@ -219,4 +239,26 @@ mod tests {
         assert!(ctx.take_eval_error().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The duild dhall library (utils/duild/*.dhall) typechecks standalone with
+    /// the duild extensions registered — the gate for the library schema
+    #[test]
+    fn duild_library_typechecks() {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let lib = manifest.parent().unwrap().join("utils/duild/duild.dhall");
+        let tc = manifest.parent().unwrap().join("utils/duild/toolchains.dhall");
+        for path in [lib, tc] {
+            let src = std::fs::read_to_string(&path).unwrap();
+            let ctx = test_ctx();
+            let node = Parser::parse_with_label_ctx(
+                &path.to_string_lossy(),
+                &src,
+                &ctx,
+            )
+            .unwrap();
+            let node = ctx.resolve_imports(&node).unwrap();
+            typecheck(&ctx, &node).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+        }
+    }
 }
+

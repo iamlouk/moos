@@ -1,8 +1,5 @@
--- duild.dhall — DRAFT v2 project-agnostic duild library. Matches PLAN.md §0.
--- `duild/Map` is the opaque extension type from dhallx/extensions.rs
--- (Map : Type -> Type -> Type; Text/Natural keys only, panics else).
-
-let Map = duild/Map
+-- duild.dhall — project-agnostic duild library (v3, matches PLAN.md §0).
+-- `Map` is the dhallx core extension type (Map : Type -> Type -> Type).
 
 let Env = Map Text Text
 
@@ -13,13 +10,6 @@ let Toolchains =
       , QEMU  : Optional { binary : Text, flags : List Text }
       }
 
-let Variant =
-      { id : Text                       -- build/<id>/ ; new dims-based ids (rv64-release)
-      , config : ./config-schema.dhall  -- placeholder: existing config fields
-      , toolchains : Toolchains
-      , build : Build
-      }
-
 let Step =
       { exe : Text
       , args : List Text
@@ -27,23 +17,56 @@ let Step =
 
 let Target =
       { name : Text
-      , deps : List Text                 -- same variant scope
-      , inputs : List Text               -- repo-root-relative, on the command line
-      , implicitInputs : List Text       -- rebuild-only (linker.ld, generated headers)
+      , deps : List Text
+      , inputs : List Text
+      , implicitInputs : List Text
       , outputs : List Text              -- build/<id>/ relative; [] => phony
-      , cmd : List Step                  -- shell-joined by renderer: && for Stop, ; for Continue
-      , onError : < Stop | Continue >   -- default Stop (via mkTarget defaults)
-      , env : Env                        -- merged over inherited env, child wins
-      , depfile : Optional Text          -- -MMD/-MF depfile consumed by ninja
+      , cmd : List Step
+      , onError : < Stop | Continue >
+      , env : Env
+      , depfile : Optional Text
       , restat : Bool
-      , pool : Optional Text             -- e.g. console pool for interactive
-      , description : Optional Text      -- ninja description= line
+      , pool : Optional Text
+      , description : Optional Text
+      , compileFile : Optional Text      -- when set: emit a compile_commands.json entry
+      }
+
+-- Merge over this to get defaults for every optional-ish field:
+--   duild.targetDefaults // { name = "...", cmd = [...], outputs = [...] }
+let targetDefaults : Target =
+      { deps = [] : List Text
+      , inputs = [] : List Text
+      , implicitInputs = [] : List Text
+      , onError = < Stop | Continue >.Stop
+      , env = Map/empty Text Text
+      , depfile = None Text
+      , restat = False
+      , pool = None Text
+      , description = None Text
+      , compileFile = None Text
       }
 
 let Build =
       { rootEnv : Env
       , targets : List Target
-      , default : List Text              -- conventionally [ "all" ]
+      , default : List Text
       }
 
-in  { Map, Env, Toolchains, Variant, Step, Target, Build }
+let Variant =
+      { id : Text
+      , toolchains : Toolchains
+      , build : Build
+      }
+
+-- List append (dhallx `++` is Text-only): via List/build/List/fold fusion
+let listConcat : forall (a : Type) -> List a -> List a -> List a =
+      λ(a : Type) → λ(xs : List a) → λ(ys : List a) →
+        List/build a (λ(list : Type) → λ(cons : a -> list -> list) → λ(nil : list) →
+          List/fold a xs list (λ(x : a) → λ(rest : list) → cons x rest)
+            (List/fold a ys list (λ(y : a) → λ(rest2 : list) → cons y rest2) nil))
+
+-- Source helpers (opt-in glob, decision 19)
+let glob = duild/fs/glob
+let sources = λ(dir : Text) → glob (dir ++ "/*.cc")
+
+in  { Env, Toolchains, Step, Target, targetDefaults, Build, Variant, listConcat, glob, sources }
