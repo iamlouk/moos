@@ -15,7 +15,9 @@ FIXTURE    ?= ../tests/fixture
 
 .DEFAULT_GOAL := all
 
-COMMON_USER := $(ARCHFLAGS) \
+# -Wthread-safety (enforced via -Werror in COMMON_CXXFLAGS): same
+# annotation analysis as the kernel lib (moosk/attrs.hh is shared)
+COMMON_USER := $(ARCHFLAGS) -Wthread-safety \
                -I../lib/moosk
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_USER)
 

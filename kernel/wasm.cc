@@ -131,15 +131,21 @@ void k_wasi_random(uint8_t *buf, size_t len) {
  * by this lock, held from before the args are set until the invoke ends. */
 #define WASM_MAX_ARGS 9
 #define WASM_MAX_ARG_LEN 128
-static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN];
-static uint32_t g_wasm_nargs;
 static moos::sleep_lock g_wasm_args_lock("run-wasm args");
+static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN]
+    MOOSK_GUARDED_BY(g_wasm_args_lock);
+static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
 
-uint32_t k_wasi_args_count(void) { return g_wasm_nargs; }
-size_t k_wasi_arg_len(uint32_t i) {
+/* called from guest host-calls while cmd_run_wasm holds the args lock
+ * across the whole invoke */
+uint32_t k_wasi_args_count(void) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  return g_wasm_nargs;
+}
+size_t k_wasi_arg_len(uint32_t i) MOOSK_REQUIRES(&g_wasm_args_lock) {
   return i < g_wasm_nargs ? strlen(g_wasm_args[i]) : 0;
 }
-void k_wasi_arg_copy(uint32_t i, uint8_t *buf, size_t len) {
+void k_wasi_arg_copy(uint32_t i, uint8_t *buf, size_t len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (i < g_wasm_nargs && len <= WASM_MAX_ARG_LEN)
     memcpy(buf, g_wasm_args[i], len);
 }

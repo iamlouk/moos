@@ -116,9 +116,10 @@ int virtio_pci_find(uint32_t devid, struct virtio_loc *loc);
 void virtio_mmio_dump(struct console *con);
 void virtio_pci_dump(struct console *con);
 
-/* synchronous two-descriptor chain: req -> resp, waits for completion */
+/* synchronous two-descriptor chain: req -> resp, waits for completion
+ * (task ctx: sleeps on the queue waitq; boot ctx: bounded spin) */
 int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
-            uint32_t resp_cap, uint32_t *resp_len);
+            uint32_t resp_cap, uint32_t *resp_len) MOOSK_MAY_BLOCK;
 
 #endif /* VIRTIO_H */
 } /* namespace virtio */

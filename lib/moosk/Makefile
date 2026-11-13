@@ -5,7 +5,10 @@ AR     ?= ar
 BUILD  ?= ../build
 ARCHFLAGS ?= --target=riscv64-unknown-elf
 
-COMMON_LIB := $(ARCHFLAGS) -Og \
+# -Wthread-safety (enforced via -Werror in COMMON_CXXFLAGS): the MOOSK_*
+# lock annotations in moosk/attrs.hh are shared with the kernel, so the
+# userspace lib is analyzed with the same pass
+COMMON_LIB := $(ARCHFLAGS) -Og -Wthread-safety \
               -I.. -I.
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 

@@ -28,6 +28,12 @@ static struct {
   int state; /* 0 = fresh, 1 = ready, -1 = no arena */
 } buddy;
 
+/* SMP: harts allocate concurrently (the kernel's mm_lock only wraps its
+ * own mm_alloc/mm_free wrappers — malloc/calloc/free callers bypass it),
+ * so the buddy freelists need their own lock. Uncontended on single
+ * cpu / userland. */
+static moosk::spinlock buddy_lock;
+
 void moosk_alloc_init(void *base, size_t size) {
   buddy.base = (uint8_t *)base;
   buddy.max_order = 0;
@@ -41,7 +47,7 @@ void moosk_alloc_init(void *base, size_t size) {
   buddy.state = 1;
 }
 
-static void ensure_init(void) {
+static void ensure_init(void) MOOSK_REQUIRES(&buddy_lock) {
   if (buddy.state)
     return;
   struct moosk_arena *a = moosk_arena_provider();
@@ -58,7 +64,7 @@ static int order_for(size_t n) {
   return o;
 }
 
-static void *alloc_order(int o) {
+static void *alloc_order(int o) MOOSK_REQUIRES(&buddy_lock) {
   if (buddy.state != 1 || o > buddy.max_order)
     return 0;
 
@@ -79,12 +85,6 @@ static void *alloc_order(int o) {
   return b;
 }
 
-/* SMP: harts allocate concurrently (the kernel's mm_lock only wraps its
- * own mm_alloc/mm_free wrappers — malloc/calloc/free callers bypass it),
- * so the buddy freelists need their own lock. Uncontended on single
- * cpu / userland. */
-static moosk::spinlock buddy_lock;
-
 /* weak no-op default: userspace has no irq/lock contexts to enforce */
 __attribute__((weak)) void moosk_alloc_may_alloc_check(void) {}
 
@@ -99,11 +99,14 @@ struct heap_ent {
   size_t size;
   void *caller;
 };
-static struct heap_ent heap_tab[HEAP_TRACK_CAP];
-static size_t heap_out_bytes, heap_out_count;
-static uint64_t heap_allocs, heap_frees;
+static struct heap_ent heap_tab[HEAP_TRACK_CAP] MOOSK_GUARDED_BY(buddy_lock);
+static size_t heap_out_bytes MOOSK_GUARDED_BY(buddy_lock);
+static size_t heap_out_count MOOSK_GUARDED_BY(buddy_lock);
+static uint64_t heap_allocs MOOSK_GUARDED_BY(buddy_lock);
+static uint64_t heap_frees MOOSK_GUARDED_BY(buddy_lock);
 
-static void track_add(void *p, size_t n, void *caller) {
+static void track_add(void *p, size_t n, void *caller)
+    MOOSK_REQUIRES(&buddy_lock) {
   unsigned i = (unsigned)(((uintptr_t)p >> 4) & (HEAP_TRACK_CAP - 1));
   unsigned tomb = HEAP_TRACK_CAP;
   for (unsigned k = 0; k < HEAP_TRACK_CAP; k++) {
@@ -130,7 +133,7 @@ static void track_add(void *p, size_t n, void *caller) {
   heap_allocs++;
 }
 
-static void track_del(void *p) {
+static void track_del(void *p) MOOSK_REQUIRES(&buddy_lock) {
   unsigned i = (unsigned)(((uintptr_t)p >> 4) & (HEAP_TRACK_CAP - 1));
   for (unsigned k = 0; k < HEAP_TRACK_CAP; k++) {
     unsigned j = (i + k) & (HEAP_TRACK_CAP - 1);

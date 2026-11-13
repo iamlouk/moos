@@ -16,18 +16,20 @@ void mm_add_reserved(uintptr_t start, size_t len);
 /* build the free-page list from RAM above the kernel image */
 void mm_page_init(uintptr_t ram_base, size_t ram_size);
 
-/* arch-page alloc/free (hal::page_size); NULL when out */
-void *mm_page_alloc(void) MOOSK_MALLOC;
-void mm_page_free(void *page) MOOSK_TAKES(1);
+/* arch-page alloc/free (hal::page_size); NULL when out. The allocator
+ * paths take spinlocks only — they NEVER sleep (malloc/free must stay
+ * legal under sched_lock and in irq ctx), hence MOOSK_NO_BLOCK. */
+void *mm_page_alloc(void) MOOSK_MALLOC MOOSK_NO_BLOCK;
+void mm_page_free(void *page) MOOSK_TAKES(1) MOOSK_NO_BLOCK;
 
 /* n physically contiguous pages, or NULL */
-void *mm_pages_alloc_contig(size_t n) MOOSK_MALLOC;
+void *mm_pages_alloc_contig(size_t n) MOOSK_MALLOC MOOSK_NO_BLOCK;
 
-unsigned long mm_free_pages(void);
+unsigned long mm_free_pages(void) MOOSK_NO_BLOCK;
 
 /* pow-2 aligned allocation from the kernel arena (buddy), locked */
-void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC;
-void mm_free(void *p) MOOSK_TAKES(1);
+void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC MOOSK_NO_BLOCK;
+void mm_free(void *p) MOOSK_TAKES(1) MOOSK_NO_BLOCK;
 
 /* ---- shared page-permission layer ----
  * Arch-agnostic prot flags passed to aspace_map(); the arch

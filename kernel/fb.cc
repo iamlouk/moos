@@ -14,17 +14,20 @@
 
 namespace moos {
 
-static struct fb cur;
-static bool up;
+static sleep_lock fb_lock("fb");
 /* cur/up are set once in fb_init (boot, single-threaded) and read-only
  * after, but flush/draw commands can now run concurrently with BKL-free
- * wasm guest host-calls (moos.fb_flush) on another hart. */
-static sleep_lock fb_lock("fb");
+ * wasm guest host-calls (moos.fb_flush) on another hart — all accesses
+ * after boot go under fb_lock. */
+static struct fb cur MOOSK_GUARDED_BY(fb_lock);
+static bool up MOOSK_GUARDED_BY(fb_lock);
 #if MOOSK_CFG_DRIVERS_GPU
 static bool use_bochs;
 #endif
 
-int fb_init(void) {
+/* boot probe: single-threaded pre-scheduler context, fb_lock not needed
+ * yet (and cur/up are only published here) */
+int fb_init(void) MOOSK_NO_TSA {
 #if MOOSK_CFG_DRIVERS_GPU
   if (hal::bochs_display::init() == 0) {
     struct hal::bochs_display::fb b;
@@ -48,18 +51,22 @@ int fb_init(void) {
   return -1;
 }
 
-bool fb_available(void) { return up; }
+/* read-only after the boot-time fb_init, but not under fb_lock: callers
+ * may be in no-block contexts; the value never changes post-boot */
+bool fb_available(void) MOOSK_NO_TSA { return up; }
 
 int fb_get(struct fb *out) {
-  if (!up)
-    return -1;
   fb_lock.lock("fb_get");
+  if (!up) {
+    fb_lock.unlock("fb_get");
+    return -1;
+  }
   *out = cur;
   fb_lock.unlock("fb_get");
   return 0;
 }
 
-static int fb_flush_locked(void) {
+static int fb_flush_locked(void) MOOSK_REQUIRES(&fb_lock) {
   if (!up)
     return -1;
 #if MOOSK_CFG_DRIVERS_GPU
@@ -103,7 +110,7 @@ static int hex_parse(const char *s, uint32_t *out) {
 }
 
 static void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                         uint32_t argb) {
+                         uint32_t argb) MOOSK_REQUIRES(&fb_lock) {
   if (x >= cur.width || y >= cur.height)
     return;
   if (x + w > cur.width)
