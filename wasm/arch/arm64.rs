@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use crate::interp::layout as L;
-use crate::jit::{Cond, FRel, JITBackend, ShiftKind};
+use crate::jit::{AluOp, Cond, FRel, JITBackend, ShiftKind};
 use crate::Error;
 
 /// arm64 registers (named, no raw numbers).
@@ -139,6 +139,83 @@ impl Arm64JIT {
     fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
         let base = if w { 0x1100_0000 } else { 0x9100_0000 };
         self.word(base | ((imm & 0xFFF) << 10) | (rn.x() << 5) | rd.x());
+    }
+
+    /// add/sub with a raw 12-bit immediate (optionally <<12); and/orr/eor
+    /// take *logical* immediates (a compressed bitmask encoding — arbitrary
+    /// values are not encodable), so those materialize into x15 and use the
+    /// register form
+    fn alu_imm(&mut self, op: AluOp, rd: Reg, rn: Reg, imm: u64, w: bool) {
+        let v = if w { imm as u32 as u64 } else { imm };
+        let sf = if w { 0 } else { 0x8000_0000 };
+        let rbase = match op {
+            AluOp::Add => 0x8B00_0000,
+            AluOp::Sub => 0xCB00_0000,
+            AluOp::And => 0x8A00_0000,
+            AluOp::Or => 0xAA00_0000,
+            AluOp::Xor => 0xCA00_0000,
+        } | sf;
+        match op {
+            AluOp::Add | AluOp::Sub => {
+                let base = if matches!(op, AluOp::Add) { 0x1100_0000 } else { 0x5100_0000 } | sf;
+                if v <= 0xFFF {
+                    self.word(base | ((v as u32) << 10) | (rn.x() << 5) | rd.x());
+                } else if v & 0xFFF == 0 && (v >> 12) <= 0xFFF {
+                    self.word(base | (1 << 22) | (((v >> 12) as u32) << 10) | (rn.x() << 5) | rd.x());
+                } else {
+                    self.mov_imm(Reg::X15, v);
+                    self.word(rbase | (Reg::X15.x() << 16) | (rn.x() << 5) | rd.x());
+                }
+            }
+            _ => {
+                self.mov_imm(Reg::X15, v);
+                self.word(rbase | (Reg::X15.x() << 16) | (rn.x() << 5) | rd.x());
+            }
+        }
+    }
+
+    /// cmp (subs zr) against a 12-bit immediate, else materialize into x15
+    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) {
+        let v = if w { imm as u32 as u64 } else { imm };
+        let base = if w { 0x7100_001F } else { 0xF100_001F };
+        if v <= 0xFFF {
+            self.word(base | ((v as u32) << 10) | (rn.x() << 5));
+        } else if v & 0xFFF == 0 && (v >> 12) <= 0xFFF {
+            self.word(base | (1 << 22) | (((v >> 12) as u32) << 10) | (rn.x() << 5));
+        } else {
+            self.mov_imm(Reg::X15, v);
+            self.cmp(rn, Reg::X15, w);
+        }
+    }
+
+    /// shift by immediate: lsl/lsr = UBFM, asr = SBFM, ror = EXTR rd, rn, rn
+    fn shift_imm(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, amount: u32, w: bool) {
+        let sh = amount & if w { 31 } else { 63 };
+        match kind {
+            ShiftKind::Lsl => {
+                // lsl #sh = ubfm rd, rn, #(width-sh) mod width, #(width-1-sh)
+                let m = if w { 32u32 } else { 64 };
+                let immr = (m - sh) % m;
+                let imms = m - 1 - sh;
+                let base = if w { 0x5300_0000 } else { 0xD340_0000 };
+                self.word(base | (immr << 16) | (imms << 10) | (rn.x() << 5) | rd.x());
+            }
+            ShiftKind::Lsr => {
+                let base = if w { 0x5300_0000 } else { 0xD340_0000 };
+                let imms = if w { 31 } else { 63 };
+                self.word(base | (sh << 16) | (imms << 10) | (rn.x() << 5) | rd.x());
+            }
+            ShiftKind::Asr => {
+                let base = if w { 0x1300_0000 } else { 0x9340_0000 };
+                let imms = if w { 31 } else { 63 };
+                self.word(base | (sh << 16) | (imms << 10) | (rn.x() << 5) | rd.x());
+            }
+            ShiftKind::Ror => {
+                // extr rd, rn, rn, #sh
+                let base = if w { 0x1380_0000 } else { 0x9380_0000 };
+                self.word(base | (rn.x() << 16) | (sh << 10) | (rn.x() << 5) | rd.x());
+            }
+        }
     }
 
     fn shift_var(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, rm: Reg, w: bool) {
@@ -371,6 +448,7 @@ impl JITBackend for Arm64JIT {
     // logical roles -> physical regs (arm64 ABI: x19-x28 + d8-d15 callee-saved)
     const VM: Reg = Reg::X19;
     const FRAME_BASE: Reg = Reg::X28;
+    const FRAME_PTR: Reg = Reg::X27; // stack.ptr + frame_base*16
     const ZR: Reg = Reg::ZR;
     const RET0: Reg = Reg::X0;
     const SCRATCH_A: Reg = Reg::X9;
@@ -392,7 +470,7 @@ impl JITBackend for Arm64JIT {
         [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5][i]
     }
     fn win_x(i: usize) -> Reg {
-        [Reg::X20, Reg::X21, Reg::X22, Reg::X23, Reg::X24, Reg::X25, Reg::X26, Reg::X27][i]
+        [Reg::X20, Reg::X21, Reg::X22, Reg::X23, Reg::X24, Reg::X25, Reg::X26][i]
     }
     fn win_d(i: usize) -> Reg {
         [Reg::D8, Reg::D9, Reg::D10, Reg::D11, Reg::D12, Reg::D13, Reg::D14, Reg::D15][i]
@@ -419,13 +497,17 @@ impl JITBackend for Arm64JIT {
     }
     fn mov_imm(&mut self, rd: Reg, v: u64) {
         self.movz(rd, v, 0);
-        self.movk(rd, v, 16);
-        self.movk(rd, v, 32);
-        self.movk(rd, v, 48);
+        for shift in [16, 32, 48] {
+            if (v >> shift) != 0 {
+                self.movk(rd, v, shift);
+            }
+        }
     }
     fn mov_imm_w(&mut self, rd: Reg, v: u32) {
         self.movz_w(rd, v);
-        self.movk_w(rd, v, 16);
+        if v >> 16 != 0 {
+            self.movk_w(rd, v, 16);
+        }
     }
     fn add(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::add(self, rd, rn, rm, w) }
     fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::sub(self, rd, rn, rm, w) }
@@ -437,6 +519,13 @@ impl JITBackend for Arm64JIT {
         Arm64JIT::add_shifted(self, rd, rn, rm, amount, w)
     }
     fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) { Arm64JIT::add_imm(self, rd, rn, imm, w) }
+    fn alu_imm(&mut self, op: AluOp, rd: Reg, rn: Reg, imm: u64, w: bool) {
+        Arm64JIT::alu_imm(self, op, rd, rn, imm, w)
+    }
+    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) { Arm64JIT::cmp_imm(self, rn, imm, w) }
+    fn shift_imm(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, amount: u32, w: bool) {
+        Arm64JIT::shift_imm(self, kind, rd, rn, amount, w)
+    }
     fn neg(&mut self, rd: Reg, rm: Reg, w: bool) { self.sub(rd, Reg::ZR, rm, w) }
     fn shift_var(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         Arm64JIT::shift_var(self, kind, rd, rn, rm, w)
@@ -606,5 +695,38 @@ impl JITBackend for Arm64JIT {
         self.ldp_post(Self::VM, Reg::X20, Reg::SP, 16, false);
         self.ldp_post(Reg::X29, Reg::X30, Reg::SP, 16, false);
         self.ret();
+    }
+}
+
+#[cfg(test)]
+mod compile_tests {
+    use crate::arch::arm64::Arm64JIT;
+
+    /// compile the single defined func of a tiny wasm module with the arm64
+    /// backend and dump the code (for llvm-mc disassembly)
+    #[test]
+    fn dump_compiled() {
+        let Ok(wat) = std::env::var("ARM_DUMP_WAT") else {
+            return; // set ARM_DUMP_WAT=<file.wat> to dump compiled code
+        };
+        let wasm = "/tmp/arm_dump.wasm";
+        let out = std::process::Command::new("/opt/homebrew/bin/wat2wasm")
+            .arg(&wat).arg("-o").arg(wasm).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let bytes = std::fs::read(wasm).unwrap();
+        let m = crate::binary::decode(&bytes).unwrap();
+        crate::validate::validate(&m).unwrap();
+        let f = crate::bytecode::compile_func(&m, m.import_counts().0).unwrap();
+        let be = Arm64JIT::new().unwrap();
+        let c = crate::jit::compile_func(&be, &m, &f).unwrap();
+        let entry = c.entry(0);
+        // read enough words: scan until ret — just dump 4 KiB
+        let mut code = Vec::new();
+        unsafe {
+            for i in 0..1024 {
+                code.extend_from_slice(&std::ptr::read_unaligned(entry.add(i * 4) as *const u32).to_le_bytes());
+            }
+        }
+        std::fs::write("/tmp/arm64_func.bin", &code).unwrap();
     }
 }

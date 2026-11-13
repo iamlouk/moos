@@ -50,6 +50,12 @@ pub enum ShiftKind {
     Lsl, Asr, Lsr, Ror,
 }
 
+/// Integer ALU op for the fused const-immediate variants.
+#[derive(Clone, Copy)]
+pub enum AluOp {
+    Add, Sub, And, Or, Xor,
+}
+
 /// Per-arch emitter: register file + instruction encodings. The shared driver
 /// only ever touches machine code through these methods.
 pub trait JITBackend {
@@ -57,6 +63,10 @@ pub trait JITBackend {
 
     const VM: Self::Reg; // pinned Vm pointer for the whole block
     const FRAME_BASE: Self::Reg; // current frame's base slot index
+    /// stack.ptr + frame_base * VAL_SIZE: cached address of local slot 0;
+    /// refreshed after the prologue, the block-grow loop and any helper
+    /// that may reallocate the stack
+    const FRAME_PTR: Self::Reg;
     const ZR: Self::Reg;
     const RET0: Self::Reg;
     const SCRATCH_A: Self::Reg;
@@ -97,6 +107,13 @@ pub trait JITBackend {
     fn mul(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn add_shifted(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, amount: u32, w: bool);
     fn add_imm(&mut self, rd: Self::Reg, rn: Self::Reg, imm: u32, w: bool);
+    /// ALU op with an immediate operand (imm = full-width value; for w the
+    /// low 32 bits are the i32 operand)
+    fn alu_imm(&mut self, op: AluOp, rd: Self::Reg, rn: Self::Reg, imm: u64, w: bool);
+    /// record a compare of rn against an immediate (consumed like `cmp`)
+    fn cmp_imm(&mut self, rn: Self::Reg, imm: u64, w: bool);
+    /// shift by an immediate amount (amount pre-masked to the width)
+    fn shift_imm(&mut self, kind: ShiftKind, rd: Self::Reg, rn: Self::Reg, amount: u32, w: bool);
     fn neg(&mut self, rd: Self::Reg, rm: Self::Reg, w: bool);
     fn shift_var(&mut self, kind: ShiftKind, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn lsr_imm(&mut self, rd: Self::Reg, rn: Self::Reg, imm: u32, w: bool);
@@ -183,8 +200,11 @@ macro_rules! haddr {
 const VAL_SIZE_SHIFT: u32 = 4;
 /// wasm memory page is 64 KiB: memory.size = mem_len >> WASM_PAGE_SHIFT.
 const WASM_PAGE_SHIFT: u32 = 16;
-/// number of int / FP registers in the operand window.
-const WINDOW: usize = 8;
+/// number of int / FP registers in the operand window. 7 (not 8) leaves one
+/// callee-saved reg for FRAME_PTR.
+const WINDOW: usize = 7;
+/// largest load/store offset encodable on both backends (rv64 imm12).
+const LDST_IMM_MAX: u32 = 2040;
 
 /// Canonical NaN bit patterns (spec constants; same as interp's).
 const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
@@ -208,6 +228,15 @@ fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, FRel) {
         (hi_f.to_bits(), lo_f.to_bits(), lo_rel)
     } else {
         ((hi_f as f32).to_bits() as u64, (lo_f as f32).to_bits() as u64, lo_rel)
+    }
+}
+
+/// const instr -> (value, is_i32_width)
+fn const_val(i: &Instr) -> Option<(u64, bool)> {
+    match i {
+        Instr::I32Const(v) => Some((*v as u32 as u64, true)),
+        Instr::I64Const(v) => Some((*v as u64, false)),
+        _ => None,
     }
 }
 
@@ -251,11 +280,28 @@ struct Cx<'a, B: JITBackend> {
     /// native-branch fixups: (fixup id, target pc) patched once all block
     /// body offsets are known
     br_fixups: Vec<(usize, u32)>,
-    /// word offset of this block's body (after the prologue) — native branch
-    /// targets land here, skipping the prologue (SP stays balanced)
+    /// word offset of this block's body (after prologue+reload) — native
+    /// branch targets land here, skipping the prologue (SP stays balanced)
+    /// and the reload (the branch site leaves the window canonical)
     body_start: usize,
     /// function has float operands crossing block boundaries -> save fp window
     uses_fp: bool,
+    /// window slot assignment matches the canonical post-reload layout (no
+    /// spill since the last flush/reload); then native branch sites need no
+    /// code to hand the window to the target block
+    win_clean: bool,
+}
+
+/// byte offset of slot `c`'s payload from FRAME_PTR, if directly encodable.
+fn payload_off(c: u32) -> Option<u32> {
+    let o = ((c as u64) << VAL_SIZE_SHIFT) + L::VAL_PAYLOAD_OFF as u64;
+    if o <= LDST_IMM_MAX as u64 { Some(o as u32) } else { None }
+}
+
+/// byte offset of slot `c`'s tag from FRAME_PTR, if directly encodable.
+fn tag_off(c: u32) -> Option<u32> {
+    let o = (c as u64) << VAL_SIZE_SHIFT;
+    if o <= LDST_IMM_MAX as u64 { Some(o as u32) } else { None }
 }
 
 impl<'a, B: JITBackend> Cx<'a, B> {
@@ -271,14 +317,80 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         None
     }
 
-    /// address of stack slot `c` (c = local index, or nlocals + operand
-    /// depth) into SCRATCH_A; payload at [SCRATCH_A, #VAL_PAYLOAD_OFF]
-    fn slot_addr(&mut self, c: u32) {
+    /// FRAME_PTR = stack.ptr + frame_base * VAL_SIZE (cached local-slot-0
+    /// address); must be re-emitted after anything that may realloc the stack
+    fn refresh_frame_ptr(&mut self) {
         let be = &mut self.be;
         be.ldr_x(B::SCRATCH_A, B::VM, (L::VM_STACK + L::STACK_PTR) as u32);
-        be.add_shifted(B::SCRATCH_A, B::SCRATCH_A, B::FRAME_BASE, VAL_SIZE_SHIFT, false);
-        be.mov_imm_w(B::SCRATCH_B, c);
-        be.add_shifted(B::SCRATCH_A, B::SCRATCH_A, B::SCRATCH_B, VAL_SIZE_SHIFT, false);
+        be.add_shifted(B::FRAME_PTR, B::SCRATCH_A, B::FRAME_BASE, VAL_SIZE_SHIFT, false);
+    }
+
+    /// address of stack slot `c` (c = local index, or nlocals + operand
+    /// depth) into SCRATCH_A via the cached FRAME_PTR
+    fn slot_addr(&mut self, c: u32) {
+        let off = (c as u64) << VAL_SIZE_SHIFT;
+        let be = &mut self.be;
+        if off <= LDST_IMM_MAX as u64 {
+            be.add_imm(B::SCRATCH_A, B::FRAME_PTR, off as u32, false);
+        } else {
+            be.mov_imm(B::SCRATCH_B, off);
+            be.add(B::SCRATCH_A, B::FRAME_PTR, B::SCRATCH_B, false);
+        }
+    }
+
+    /// store int reg `r` into slot c's payload
+    fn str_slot_x(&mut self, c: u32, r: B::Reg) {
+        match payload_off(c) {
+            Some(off) => self.be.str_x(r, B::FRAME_PTR, off),
+            None => {
+                self.slot_addr(c);
+                self.be.str_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+            }
+        }
+    }
+
+    /// store fp reg `r` into slot c's payload
+    fn str_slot_d(&mut self, c: u32, r: B::Reg) {
+        match payload_off(c) {
+            Some(off) => self.be.str_d(r, B::FRAME_PTR, off),
+            None => {
+                self.slot_addr(c);
+                self.be.str_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+            }
+        }
+    }
+
+    /// store 32-bit reg `r` into slot c's tag
+    fn str_slot_tag(&mut self, c: u32, r: B::Reg) {
+        match tag_off(c) {
+            Some(off) => self.be.str_w(r, B::FRAME_PTR, off),
+            None => {
+                self.slot_addr(c);
+                self.be.str_w(r, B::SCRATCH_A, L::VAL_TAG_OFF as u32);
+            }
+        }
+    }
+
+    /// load slot c's payload into int reg `r`
+    fn ldr_slot_x(&mut self, c: u32, r: B::Reg) {
+        match payload_off(c) {
+            Some(off) => self.be.ldr_x(r, B::FRAME_PTR, off),
+            None => {
+                self.slot_addr(c);
+                self.be.ldr_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+            }
+        }
+    }
+
+    /// load slot c's payload into fp reg `r`
+    fn ldr_slot_d(&mut self, c: u32, r: B::Reg) {
+        match payload_off(c) {
+            Some(off) => self.be.ldr_d(r, B::FRAME_PTR, off),
+            None => {
+                self.slot_addr(c);
+                self.be.ldr_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+            }
+        }
     }
 
     /// spill operand depth d from its window reg to its stack slot (tag +
@@ -295,14 +407,15 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             .and_then(|t| t.get(d as usize))
             .copied()
             .unwrap_or(ValType::I32);
-        self.slot_addr(self.nlocals + d);
+        let c = self.nlocals + d;
         match loc {
-            Loc::X(r) => self.be.str_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
-            Loc::D(r) => self.be.str_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
+            Loc::X(r) => self.str_slot_x(c, r),
+            Loc::D(r) => self.str_slot_d(c, r),
             Loc::Mem(_) => {}
         }
         self.be.mov_imm_w(B::SCRATCH_B, tag_of(ty));
-        self.be.str_w(B::SCRATCH_B, B::SCRATCH_A, L::VAL_TAG_OFF as u32);
+        self.str_slot_tag(c, B::SCRATCH_B);
+        self.win_clean = false;
         for i in 0..WINDOW {
             if self.int_win[i] == d as i32 {
                 self.int_win[i] = -1;
@@ -313,10 +426,9 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         }
     }
 
-    /// write stack.len, then all window regs back to their stack slots and
-    /// empty the window
+    /// spill all window regs back to their stack slots and empty the window
+    /// (stack.len is NOT written here — see flush_len)
     fn flush(&mut self) {
-        self.emit_store_len();
         let ds: Vec<u32> = self
             .int_win
             .iter()
@@ -327,33 +439,73 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         for d in ds {
             self.spill(d);
         }
+        self.win_clean = true; // empty window == canonical layout
     }
 
-    /// load the top min(depth, WINDOW) operands of block-entry pc into the window
+    /// flush + write stack.len: required before every helper that reads the
+    /// stack (calls, exec_slow, br_stack/br_table/ret) and before returning
+    /// to the runner at function level
+    fn flush_len(&mut self) {
+        self.flush();
+        self.emit_store_len();
+    }
+
+    /// load the top min(depth, WINDOW) operands of block-entry pc into the
+    /// window, in canonical slot order
     fn reload(&mut self, pc: usize) {
         self.int_win = [-1; WINDOW];
         self.fp_win = [-1; WINDOW];
+        self.win_clean = true;
         self.depth = self.lay.depth[pc];
         let d0 = self.depth;
         let n = d0.min(WINDOW as u32);
         for i in 0..n {
             let d = if d0 >= WINDOW as u32 { d0 - WINDOW as u32 + i } else { i };
             let ty = self.lay.types[pc][d as usize];
-            self.slot_addr(self.nlocals + d);
+            let c = self.nlocals + d;
             match Kind::of(ty) {
                 Kind::Float => {
                     let j = self.fp_win.iter().position(|x| *x == -1).unwrap();
                     let r = B::win_d(j);
-                    self.be.ldr_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+                    self.ldr_slot_d(c, r);
                     self.fp_win[j] = d as i32;
                 }
                 _ => {
                     let j = self.int_win.iter().position(|x| *x == -1).unwrap();
                     let r = B::win_x(j);
-                    self.be.ldr_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+                    self.ldr_slot_x(c, r);
                     self.int_win[j] = d as i32;
                 }
             }
+        }
+    }
+
+    /// Hand the window to a natively-branched-to block `target`: when the
+    /// window is clean it already matches the target's canonical layout, so
+    /// only dead entries (depth >= target depth) are dropped — no code. When
+    /// dirty, spill everything and reload the target's window inline.
+    fn native_br_window(&mut self, target: usize) {
+        let dt = self.lay.depth[target];
+        if self.win_clean && dt <= self.depth {
+            // window holds the top min(depth, WINDOW) depths in canonical
+            // order; spill the entries at depths >= dt (they may still be
+            // live as the target's block results, e.g. a Jmp to an End
+            // whose layout depth is smaller) so memory stays consistent
+            let dti = dt as i32;
+            for i in 0..WINDOW {
+                if self.int_win[i] >= dti {
+                    let d = self.int_win[i] as u32;
+                    self.spill(d);
+                }
+                if self.fp_win[i] >= dti {
+                    let d = self.fp_win[i] as u32;
+                    self.spill(d);
+                }
+            }
+            self.win_clean = true;
+        } else {
+            self.flush();
+            self.reload(target);
         }
     }
 
@@ -524,13 +676,14 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     }
 
     fn exec_slow(&mut self, pc: usize) {
-        self.flush();
+        self.flush_len();
         self.be.mov(B::arg(0), B::VM);
         self.be.mov_imm_w(B::arg(1), pc as u32);
         self.be
             .call_helper(haddr!(jh_exec_slow as unsafe extern "C" fn(*mut Vm, u32) -> u64));
         self.trap_check();
         self.pc = pc + 1;
+        self.refresh_frame_ptr(); // exec_slow may have grown the stack
         self.reload(pc + 1);
     }
 
@@ -545,10 +698,9 @@ impl<'a, B: JITBackend> Cx<'a, B> {
 
     /// store reg `r` (payload only) into local slot `i`
     fn store_local(&mut self, i: u32, r: B::Reg, ty: ValType) {
-        self.slot_addr(i);
         match Kind::of(ty) {
-            Kind::Float => self.be.str_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
-            _ => self.be.str_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
+            Kind::Float => self.str_slot_d(i, r),
+            _ => self.str_slot_x(i, r),
         }
     }
 
@@ -593,10 +745,9 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Instr::LocalGet(i) => {
                 let ty = self.local_ty(*i);
                 let loc = self.alloc(Kind::of(ty));
-                self.slot_addr(*i);
                 match loc {
-                    Loc::X(r) => self.be.ldr_x(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
-                    Loc::D(r) => self.be.ldr_d(r, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32),
+                    Loc::X(r) => self.ldr_slot_x(*i, r),
+                    Loc::D(r) => self.ldr_slot_d(*i, r),
                     Loc::Mem(_) => unreachable!(),
                 }
                 self.push_val(loc, ty);
@@ -1139,6 +1290,82 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             }
         }
     }
+
+    /// Fused const-immediate binop: `instr` at `pc` is the const (not yet
+    /// pushed); compile `a OP imm` for the binop at `pc`, skipping the const
+    /// push. Returns false when `op` has no immediate variant of this width.
+    fn compile_num_imm(&mut self, pc: usize, op: NumOp, imm: u64, w: bool) -> bool {
+        use NumOp::*;
+        let op_w = matches!(op, I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
+            | I32LeS | I32LeU | I32GeS | I32GeU | I32Add | I32Sub | I32And | I32Or
+            | I32Xor | I32Shl | I32ShrS | I32ShrU);
+        let fusable = matches!(
+            op,
+            I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
+            | I32GeU | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU
+            | I64GeS | I64GeU | I32Add | I32Sub | I32And | I32Or | I32Xor | I64Add
+            | I64Sub | I64And | I64Or | I64Xor | I32Shl | I32ShrS | I32ShrU | I64Shl
+            | I64ShrS | I64ShrU
+        );
+        if !fusable || op_w != w {
+            return false;
+        }
+        self.pc = pc;
+        // the const sits at the top of the stack semantically but was never
+        // pushed: pop only `a` (the value below the const)
+        let (a, _) = self.pop();
+        let ra = self.loc_to_reg(a, B::INT_STAGE);
+        let cmp_op = matches!(op, I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
+            | I32LeS | I32LeU | I32GeS | I32GeU | I64Eq | I64Ne | I64LtS | I64LtU
+            | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS | I64GeU);
+        if cmp_op {
+            let cc = match op {
+                I32Eq | I64Eq => Cond::Eq,
+                I32Ne | I64Ne => Cond::Ne,
+                I32LtS | I64LtS => Cond::Lt,
+                I32LtU | I64LtU => Cond::Lo,
+                I32GtS | I64GtS => Cond::Gt,
+                I32GtU | I64GtU => Cond::Hi,
+                I32LeS | I64LeS => Cond::Le,
+                I32LeU | I64LeU => Cond::Ls,
+                I32GeS | I64GeS => Cond::Ge,
+                I32GeU | I64GeU => Cond::Hs,
+                _ => unreachable!(),
+            };
+            self.be.cmp_imm(ra, imm, w);
+            self.be.cset(ra, cc, w);
+            if ra != B::INT_STAGE {
+                self.be.mov(B::INT_STAGE, ra);
+            }
+            self.push_val(Loc::X(B::INT_STAGE), ValType::I32);
+            return true;
+        }
+        match op {
+            I32Add | I64Add => self.be.alu_imm(AluOp::Add, ra, ra, imm, w),
+            I32Sub | I64Sub => self.be.alu_imm(AluOp::Sub, ra, ra, imm, w),
+            I32And | I64And => self.be.alu_imm(AluOp::And, ra, ra, imm, w),
+            I32Or | I64Or => self.be.alu_imm(AluOp::Or, ra, ra, imm, w),
+            I32Xor | I64Xor => self.be.alu_imm(AluOp::Xor, ra, ra, imm, w),
+            I32Shl | I64Shl => {
+                let sh = (imm as u32) & if w { 31 } else { 63 };
+                self.be.shift_imm(ShiftKind::Lsl, ra, ra, sh, w);
+            }
+            I32ShrS | I64ShrS => {
+                let sh = (imm as u32) & if w { 31 } else { 63 };
+                self.be.shift_imm(ShiftKind::Asr, ra, ra, sh, w);
+            }
+            I32ShrU | I64ShrU => {
+                let sh = (imm as u32) & if w { 31 } else { 63 };
+                self.be.shift_imm(ShiftKind::Lsr, ra, ra, sh, w);
+            }
+            _ => unreachable!(),
+        }
+        if ra != B::INT_STAGE {
+            self.be.mov(B::INT_STAGE, ra);
+        }
+        self.push_val(Loc::X(B::INT_STAGE), if w { ValType::I32 } else { ValType::I64 });
+        true
+    }
 }
 
 /// One compiled function: code buffer + per-pc entry table + br_table side
@@ -1204,6 +1431,7 @@ pub fn compile_func<B: JITBackend>(be: &B, m: &Module, f: &Func) -> Result<Box<d
         br_fixups: Vec::new(),
         body_start: 0,
         uses_fp,
+        win_clean: false,
     };
     // block_off/body_off in word units; entries are byte addrs
     let mut block_off = alloc::vec![0usize; n];
@@ -1254,6 +1482,8 @@ pub fn compile_func<B: JITBackend>(be: &B, m: &Module, f: &Func) -> Result<Box<d
 /// terminal. Emits prologue/epilogue and the trap path with fixups.
 fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
     cx.be.prologue(cx.uses_fp);
+    cx.refresh_frame_ptr();
+    cx.reload(start); // runner-entry path only; native entries land past this
     cx.body_start = cx.be.pc();
     cx.trap_fixups.clear();
     cx.end_fixups.clear();
@@ -1266,7 +1496,7 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
     } else {
         cx.pc = start;
         cx.emit_block_grow(start, end);
-        cx.reload(start);
+        cx.refresh_frame_ptr(); // the grow loop may have realloc'd the stack
         let mut pc = start;
         let mut terminal = false;
         while pc < end {
@@ -1276,18 +1506,32 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
                 terminal = true;
                 break;
             }
+            // fused const-immediate: a const immediately followed by a binop
+            // in the same block compiles as one immediate op, skipping the
+            // const push entirely
+            if pc + 1 < end {
+                if let Some((v, w)) = const_val(&instr) {
+                    if let Instr::Num(op) = cx.f.code[pc + 1] {
+                        if cx.compile_num_imm(pc + 1, op, v, w) {
+                            pc += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
             cx.compile_op(pc, &instr);
             pc += 1;
         }
         if !terminal {
-            cx.flush();
             if end < cx.lay.starts.len() {
                 // native fallthrough to the next block's body (no runner
                 // round-trip); `end` is a block start
+                cx.native_br_window(end);
                 let fx = cx.be.b_fix();
                 cx.br_fixups.push((fx, end as u32));
             } else {
                 // fallthrough past the function body: return via the runner
+                cx.flush_len();
                 cx.store_pc(end);
                 let fx = cx.be.b_fix();
                 cx.end_fixups.push(fx);
@@ -1320,11 +1564,12 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
         }
         // Block/Loop/If/End/Jmp are native: ctrl is never read on the JIT path
         Instr::Block { .. } | Instr::Loop { .. } => {
-            cx.flush();
             if pc + 1 < cx.lay.starts.len() {
+                cx.native_br_window(pc + 1);
                 let fx = cx.be.b_fix();
                 cx.br_fixups.push((fx, (pc + 1) as u32));
             } else {
+                cx.flush_len();
                 cx.store_pc(pc + 1);
                 let fx = cx.be.b_fix();
                 cx.end_fixups.push(fx);
@@ -1333,37 +1578,42 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
         Instr::If { else_pc, .. } => {
             let saved_int = cx.int_win;
             let saved_fp = cx.fp_win;
+            let saved_clean = cx.win_clean;
+            let saved_depth = cx.depth;
             let (loc, _) = cx.pop();
             let rc = cx.loc_to_reg(loc, B::MEM_ADDR);
             if rc != B::MEM_ADDR {
                 cx.be.mov_w(B::MEM_ADDR, rc);
             }
             let els = cx.be.cb_fix(B::MEM_ADDR, false, true); // cond==0 -> else
-            // then (cond!=0): fall through to pc+1
-            cx.flush();
+            // then (cond!=0): native branch to pc+1
+            cx.native_br_window(pc + 1);
             let f1 = cx.be.b_fix();
             cx.br_fixups.push((f1, (pc + 1) as u32));
             let else_at = cx.be.pc();
             cx.be.patch_fix(els, else_at);
-            // else: flush + b to else_pc body (restore window first — flush cleared it)
+            // else: restore the pre-branch window, native branch to else_pc
             cx.int_win = saved_int;
             cx.fp_win = saved_fp;
-            cx.flush();
+            cx.win_clean = saved_clean;
+            cx.depth = saved_depth;
+            cx.native_br_window(*else_pc as usize);
             let f2 = cx.be.b_fix();
             cx.br_fixups.push((f2, *else_pc));
         }
         Instr::Jmp { target } => {
-            cx.flush();
+            cx.native_br_window(*target as usize);
             let fx = cx.be.b_fix();
             cx.br_fixups.push((fx, *target));
         }
         Instr::End => {
-            cx.flush();
             if pc + 1 < cx.lay.starts.len() {
+                cx.native_br_window(pc + 1);
                 let fx = cx.be.b_fix();
                 cx.br_fixups.push((fx, (pc + 1) as u32));
             } else {
                 // function-level End: return via the runner
+                cx.flush_len();
                 cx.store_pc(pc + 1);
                 let fx = cx.be.b_fix();
                 cx.end_fixups.push(fx);
@@ -1371,20 +1621,31 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
         }
         Instr::Br { .. } => {
             if let Some(bi) = cx.lay.br[pc] {
-                // native: stack fixup via cold helper, then direct b to target body
-                cx.flush();
-                cx.be.mov_imm(B::arg(1), (cx.nlocals + bi.height) as u64);
-                cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false); // abs height
-                cx.be.mov_imm_w(B::arg(2), bi.arity);
-                cx.be.mov(B::arg(0), B::VM);
-                cx.be.call_helper(
-                    haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
-                );
-                let fx = cx.be.b_fix();
-                cx.br_fixups.push((fx, bi.target));
+                if bi.arity == 0 {
+                    // no label values: pure native branch — no helper call,
+                    // no stack.len write (lazy len recomputes it at the next
+                    // flush_len)
+                    cx.native_br_window(bi.target as usize);
+                    let fx = cx.be.b_fix();
+                    cx.br_fixups.push((fx, bi.target));
+                } else {
+                    // native: stack fixup via cold helper, then direct b to target body
+                    cx.flush_len();
+                    cx.be.mov_imm(B::arg(1), (cx.nlocals + bi.height) as u64);
+                    cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false); // abs height
+                    cx.be.mov_imm_w(B::arg(2), bi.arity);
+                    cx.be.mov(B::arg(0), B::VM);
+                    cx.be.call_helper(
+                        haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
+                    );
+                    cx.refresh_frame_ptr(); // move_top may have grown the stack
+                    cx.reload(bi.target as usize);
+                    let fx = cx.be.b_fix();
+                    cx.br_fixups.push((fx, bi.target));
+                }
             } else {
                 // func-level label = return
-                cx.flush();
+                cx.flush_len();
                 cx.be.mov(B::arg(0), B::VM);
                 cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
             }
@@ -1400,30 +1661,41 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                 // cond==0 falls through to pc+1; cond!=0 takes the native branch.
                 let saved_int = cx.int_win;
                 let saved_fp = cx.fp_win;
+                let saved_clean = cx.win_clean;
+                let saved_depth = cx.depth;
                 let fall = cx.be.cb_fix(B::MEM_ADDR, false, true);
-                cx.flush();
-                cx.be.mov_imm(B::arg(1), (cx.nlocals + bi.height) as u64);
-                cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false);
-                cx.be.mov_imm_w(B::arg(2), bi.arity);
-                cx.be.mov(B::arg(0), B::VM);
-                cx.be.call_helper(
-                    haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
-                );
+                if bi.arity == 0 {
+                    cx.native_br_window(bi.target as usize);
+                } else {
+                    cx.flush_len();
+                    cx.be.mov_imm(B::arg(1), (cx.nlocals + bi.height) as u64);
+                    cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false);
+                    cx.be.mov_imm_w(B::arg(2), bi.arity);
+                    cx.be.mov(B::arg(0), B::VM);
+                    cx.be.call_helper(
+                        haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
+                    );
+                    cx.refresh_frame_ptr();
+                    cx.reload(bi.target as usize);
+                }
                 let fx = cx.be.b_fix();
                 cx.br_fixups.push((fx, bi.target));
                 let fall_at = cx.be.pc();
                 cx.be.patch_fix(fall, fall_at);
                 cx.int_win = saved_int;
                 cx.fp_win = saved_fp;
-                cx.flush();
+                cx.win_clean = saved_clean;
+                cx.depth = saved_depth;
+                cx.native_br_window(pc + 1);
                 let fx2 = cx.be.b_fix();
                 cx.br_fixups.push((fx2, (pc + 1) as u32));
             } else {
                 let fall = cx.be.cb_fix(B::MEM_ADDR, false, true);
                 let saved_int = cx.int_win;
                 let saved_fp = cx.fp_win;
+                let saved_clean = cx.win_clean;
                 let saved_depth = cx.depth;
-                cx.flush();
+                cx.flush_len();
                 cx.be.mov(B::arg(0), B::VM);
                 cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
                 let taken_end = cx.be.b_fix();
@@ -1432,16 +1704,17 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                 cx.be.patch_fix(fall, fall_at);
                 cx.int_win = saved_int;
                 cx.fp_win = saved_fp;
+                cx.win_clean = saved_clean;
                 cx.depth = saved_depth;
+                cx.flush_len();
                 cx.store_pc(pc + 1);
-                cx.flush();
                 let fall_end = cx.be.b_fix();
                 cx.end_fixups.push(fall_end);
             }
         }
         Instr::BrTable { .. } => {
             // static per-target dispatch (no ctrl read); sets frame.pc, exits to runner
-            cx.flush();
+            cx.flush_len();
             let (off, n) = cx
                 .br_tables
                 .iter()
@@ -1457,12 +1730,12 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
             );
         }
         Instr::Return => {
-            cx.flush();
+            cx.flush_len();
             cx.be.mov(B::arg(0), B::VM);
             cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
         }
         Instr::Call { func } => {
-            cx.flush();
+            cx.flush_len();
             cx.be.mov(B::arg(0), B::VM);
             cx.be.mov_imm_w(B::arg(1), pc as u32);
             cx.be.mov_imm_w(B::arg(2), *func);
@@ -1472,7 +1745,7 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
             cx.trap_check();
         }
         Instr::CallIndirect { typeidx, table } => {
-            cx.flush();
+            cx.flush_len();
             cx.be.mov(B::arg(0), B::VM);
             cx.be.mov_imm_w(B::arg(1), pc as u32);
             cx.be.mov_imm_w(B::arg(2), *typeidx);

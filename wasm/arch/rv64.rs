@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::interp::layout as L;
-use crate::jit::{Cond, FRel, JITBackend, ShiftKind};
+use crate::jit::{AluOp, Cond, FRel, JITBackend, ShiftKind};
 use crate::Error;
 
 /// rv64 registers: X(n) = integer reg n, F(n) = FP reg n.
@@ -212,6 +212,7 @@ impl JITBackend for Rv64JIT {
     // a0-a5 = x10-x15 are the C ABI args)
     const VM: Reg = Reg::X(8); // s0
     const FRAME_BASE: Reg = Reg::X(9); // s1
+    const FRAME_PTR: Reg = Reg::X(25); // s9: stack.ptr + frame_base*16
     const ZR: Reg = ZR;
     const RET0: Reg = Reg::X(10); // a0
     const SCRATCH_A: Reg = Reg::X(28); // t3
@@ -299,6 +300,64 @@ impl JITBackend for Rv64JIT {
     }
     fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
         self.i_type(imm as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+    }
+    fn alu_imm(&mut self, op: AluOp, rd: Reg, rn: Reg, imm: u64, w: bool) {
+        let fits = (-2048..2048).contains(&(imm as i64));
+        match op {
+            AluOp::Add => {
+                if fits {
+                    self.i_type(imm as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                } else {
+                    self.mov_imm(T, imm);
+                    self.alu(0, 0, rd, rn, T, w);
+                }
+            }
+            AluOp::Sub => {
+                let n = imm.wrapping_neg();
+                if (-2048..2048).contains(&(n as i64)) {
+                    self.i_type(n as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                } else {
+                    self.mov_imm(T, n);
+                    self.alu(0x20, 0, rd, rn, T, w);
+                }
+            }
+            // and/or/eor are 64-bit on sign-extended i32 values (exact for the
+            // low 32 bits); the imm forms sign-extend imm12 the same way
+            AluOp::And | AluOp::Or | AluOp::Xor => {
+                let f3 = match op {
+                    AluOp::And => 7,
+                    AluOp::Or => 6,
+                    _ => 4,
+                };
+                if fits {
+                    self.i_type(imm as i64 as i32, rn, f3, rd, OP_IMM);
+                } else {
+                    self.mov_imm(T, imm);
+                    self.alu(0, f3, rd, rn, T, false);
+                }
+            }
+        }
+    }
+    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) {
+        // SCRATCH_D is never touched by the cond_to/csel consumers
+        if w {
+            // sign-extended u32: 64-bit signed cmp == i32 signed cmp, and the
+            // unsigned-w path in cond_to masks both operands to 32 bits
+            self.mov_imm_w(Self::SCRATCH_D, imm as u32);
+        } else {
+            self.mov_imm(Self::SCRATCH_D, imm);
+        }
+        self.cmp = Some((rn, Self::SCRATCH_D, w));
+    }
+    fn shift_imm(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, amount: u32, w: bool) {
+        let sh = amount & if w { 31 } else { 63 };
+        let (f7, f3) = match kind {
+            ShiftKind::Lsl => (0, 1),
+            ShiftKind::Lsr => (0, 5),
+            ShiftKind::Asr => (0x20, 5),
+            ShiftKind::Ror => (0x30, 5), // Zbb rori/roriw
+        };
+        self.i_type(((f7 << 5) | sh) as i32, rn, f3, rd, if w { OP_IMM32 } else { OP_IMM });
     }
     fn neg(&mut self, rd: Reg, rm: Reg, w: bool) {
         self.r_type(0x20, rm, ZR, 0, rd, if w { OP32 } else { OP }); // sub rd, x0, rm
