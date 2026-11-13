@@ -85,7 +85,7 @@ struct task {
    * (switch log, ps/sched introspection) takes another, so a snapshot
    * never aliases a task that another hart is about to free. */
   moosk::refcnt<moosk::string> name;
-  moosk::string init_cwd;     /* cwd inherited by spawned user tasks */
+  moosk::string init_cwd;            /* cwd inherited by spawned user tasks */
   moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
@@ -100,7 +100,7 @@ struct task {
   enum tstate state MOOSK_GUARDED_BY(sched_lock);
   struct waitq exit_wq; /* parent blocked in sched_wait_task */
   int exit_code MOOSK_GUARDED_BY(sched_lock);
-  bool hold;   /* reaper keeps the struct until it is waited on */
+  bool hold; /* reaper keeps the struct until it is waited on */
   bool exited MOOSK_GUARDED_BY(sched_lock); /* ran task_die; exit_wq kicked */
   bool bkl_held; /* big kernel lock (SMP stopgap): task runs kernel code */
   bool is_idle;  /* per-cpu idle: never on the shared ready list */
@@ -111,8 +111,8 @@ struct task {
    * false whenever a task becomes enqueueable, true by task_switch right
    * after it stores ->sp. */
   bool saved MOOSK_GUARDED_BY(sched_lock);
-  struct waitq *wq MOOSK_GUARDED_BY(sched_lock); /* set while T_WAIT */
-  struct task *next MOOSK_GUARDED_BY(sched_lock); /* ready/wq/dead links */
+  struct waitq *wq MOOSK_GUARDED_BY(sched_lock);     /* set while T_WAIT */
+  struct task *next MOOSK_GUARDED_BY(sched_lock);    /* ready/wq/dead links */
   struct task *allnext MOOSK_GUARDED_BY(sched_lock); /* all-tasks list link */
   struct task_env env[TASK_ENV_MAX]; /* inherited key/value config */
   unsigned env_n;
@@ -134,9 +134,9 @@ void sched_ipi(void);
 int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
 /* argv_va is the USER virtual address of the guest argv[] array (the
  * loader already packed it onto the user stack) */
-struct task *task_create_user(moosk::strref name, void *aspace,
-                              uintptr_t entry, uintptr_t usp, int argc,
-                              uintptr_t argv_va, bool wait);
+struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
+                              uintptr_t usp, int argc, uintptr_t argv_va,
+                              bool wait);
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;

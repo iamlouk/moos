@@ -51,7 +51,11 @@ impl Bpb {
         }
         let total = {
             let t16 = le_u16(sector0, 19) as u32;
-            if t16 != 0 { t16 } else { le_u32(sector0, 32) }
+            if t16 != 0 {
+                t16
+            } else {
+                le_u32(sector0, 32)
+            }
         };
         let bpb = Bpb {
             bytes_per_sector: bps,
@@ -69,8 +73,7 @@ impl Bpb {
         }
         // u64 math: a corrupt image can make reserved + num_fats*fat_size or
         // total_sectors - data_start overflow/underflow u32.
-        let data_start =
-            bpb.reserved_sectors as u64 + bpb.num_fats as u64 * bpb.fat_size_32 as u64;
+        let data_start = bpb.reserved_sectors as u64 + bpb.num_fats as u64 * bpb.fat_size_32 as u64;
         if data_start >= bpb.total_sectors as u64 {
             return Err(Error::Corrupt);
         }
@@ -98,8 +101,7 @@ impl Bpb {
     }
     /// First sector of a data cluster (cluster >= 2).
     pub fn cluster_to_sector(&self, cluster: u32) -> u64 {
-        self.data_start_sector() as u64
-            + (cluster as u64 - 2) * self.sectors_per_cluster as u64
+        self.data_start_sector() as u64 + (cluster as u64 - 2) * self.sectors_per_cluster as u64
     }
     /// Sector holding the FAT entry for `cluster` + offset within it.
     pub fn fat_entry_loc(&self, cluster: u32) -> (u64, usize) {
@@ -136,286 +138,317 @@ mod tests {
         assert_eq!(bpb.cluster_to_sector(2), bpb.data_start_sector() as u64);
     }
 
-use super::*;
-use crate::block::MemDisk;
+    use super::*;
+    use crate::block::MemDisk;
 
-fn mounted() -> Fat32<MemDisk> {
-    let mut disk = MemDisk::new(64 * 2048, 512);
-    mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
-    Fat32::mount(disk).unwrap()
-}
-
-#[test]
-fn mount_and_root_is_empty() {
-    let mut fs = mounted();
-    let root = fs.read_dir(fs.bpb().root_cluster).unwrap();
-    assert!(root.is_empty());
-}
-
-#[test]
-fn lookup_missing_fails() {
-    let mut fs = mounted();
-    assert_eq!(fs.lookup("/NOPE.TXT"), Err(Error::NotFound));
-}
-
-#[test]
-fn short_name_roundtrip() {
-    assert_eq!(&to_short_name("hello.txt"), b"HELLO   TXT");
-    assert_eq!(&to_short_name("A"), b"A          ");
-}
-
-/// Hand-write a HELLO.TXT into a fresh image, then read it through the FS.
-#[test]
-fn read_file_roundtrip() {
-    use crate::fat32::Bpb;
-    let mut disk = MemDisk::new(64 * 2048, 512);
-    mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
-    let mut s0 = vec![0u8; 512];
-    disk.read_sectors(0, &mut s0).unwrap();
-    let bpb = Bpb::parse(&s0).unwrap();
-
-    let content = b"Hello, FAT32!\n";
-    // data in cluster 3
-    let mut data = vec![0u8; 512];
-    data[..content.len()].copy_from_slice(content);
-    disk.write_sectors(bpb.cluster_to_sector(3), &data).unwrap();
-    // FAT[3] = EOF in both FATs
-    let (fat_sec, fat_off) = bpb.fat_entry_loc(3);
-    for fat in 0..bpb.num_fats as u64 {
-        let mut s = vec![0u8; 512];
-        disk.read_sectors(bpb.fat_start_sector() as u64 + fat * bpb.fat_size_32 as u64 + (fat_sec - bpb.fat_start_sector() as u64), &mut s).unwrap();
-        let _ = fat_sec;
-        let off = fat_off;
-        s[off..off + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
-        disk.write_sectors(bpb.fat_start_sector() as u64 + fat * bpb.fat_size_32 as u64 + (fat_sec - bpb.fat_start_sector() as u64), &s).unwrap();
+    fn mounted() -> Fat32<MemDisk> {
+        let mut disk = MemDisk::new(64 * 2048, 512);
+        mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
+        Fat32::mount(disk).unwrap()
     }
-    // root dir entry for HELLO.TXT in cluster 2
-    let mut dir = vec![0u8; 512];
-    dir[0..11].copy_from_slice(b"HELLO   TXT");
-    dir[11] = 0x20; // archive
-    dir[20..22].copy_from_slice(&0u16.to_le_bytes()); // cluster hi
-    dir[26..28].copy_from_slice(&3u16.to_le_bytes()); // cluster lo
-    dir[28..32].copy_from_slice(&(content.len() as u32).to_le_bytes());
-    disk.write_sectors(bpb.cluster_to_sector(2), &dir).unwrap();
 
-    let mut fs = Fat32::mount(disk).unwrap();
-    let root = fs.read_dir(fs.bpb().root_cluster).unwrap();
-    assert_eq!(root.len(), 1);
-    assert_eq!(root[0].display_name(), "HELLO.TXT");
-    let e = fs.lookup("/hello.txt").unwrap();
-    let mut buf = vec![0u8; 64];
-    let n = fs.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(&buf[..n], content);
-    // offset read
-    let n = fs.read_file(&e, 7, &mut buf).unwrap();
-    assert_eq!(&buf[..n], b"FAT32!\n");
-}
-
-#[test]
-fn write_then_read_roundtrip() {
-    let mut fs = mounted();
-    fs.create("/A.TXT", 0x20).unwrap();
-    let data = b"hello fat32 write path";
-    let n = fs.write_at("/A.TXT", 0, data).unwrap();
-    assert_eq!(n, data.len());
-    let e = fs.lookup("/a.txt").unwrap();
-    assert_eq!(e.size as usize, data.len());
-    let mut buf = vec![0u8; 64];
-    let n = fs.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(&buf[..n], data);
-    // persists across remount
-    let disk = fs.into_inner();
-    let mut fs2 = Fat32::mount(disk).unwrap();
-    let e = fs2.lookup("/A.TXT").unwrap();
-    let n = fs2.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(&buf[..n], data);
-}
-
-#[test]
-fn write_spans_multiple_clusters() {
-    let mut fs = mounted();
-    fs.create("/BIG.BIN", 0x20).unwrap();
-    let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
-    fs.write_at("/BIG.BIN", 0, &data).unwrap();
-    // overwrite the middle
-    fs.write_at("/BIG.BIN", 2048, &[0xAA; 100]).unwrap();
-    let e = fs.lookup("/BIG.BIN").unwrap();
-    assert_eq!(e.size, 5000);
-    let mut buf = vec![0u8; 5000];
-    let n = fs.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(n, 5000);
-    for (i, b) in buf.iter().enumerate() {
-        let want = if (2048..2148).contains(&i) { 0xAA } else { (i as u32 % 251) as u8 };
-        assert_eq!(*b, want, "mismatch at {i}");
+    #[test]
+    fn mount_and_root_is_empty() {
+        let mut fs = mounted();
+        let root = fs.read_dir(fs.bpb().root_cluster).unwrap();
+        assert!(root.is_empty());
     }
-}
 
-#[test]
-fn mkdir_nested_and_unlink() {
-    let mut fs = mounted();
-    fs.mkdir("/DIR").unwrap();
-    fs.create("/DIR/B.TXT", 0x20).unwrap();
-    fs.write_at("/DIR/B.TXT", 0, b"nested").unwrap();
-    let e = fs.lookup("/dir/b.txt").unwrap();
-    let mut buf = vec![0u8; 16];
-    let n = fs.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(&buf[..n], b"nested");
-    // rm of non-empty dir fails, then works after unlink
-    assert!(fs.unlink("/DIR").is_err());
-    fs.unlink("/DIR/B.TXT").unwrap();
-    assert_eq!(fs.lookup("/DIR/B.TXT"), Err(Error::NotFound));
-    fs.unlink("/DIR").unwrap();
-    assert!(fs.read_dir(fs.bpb().root_cluster).unwrap().is_empty());
-    fs.flush().unwrap();
-}
-
-/// Hand-build a valid FAT32 boot sector (512 B sectors) with the given
-/// geometry fields, for malformed-image tests.
-fn boot_sector_with(total_sectors: u32, spc: u8, fat_size: u32, root_cluster: u32) -> [u8; 512] {
-    let mut b = [0u8; 512];
-    b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
-    le16(&mut b, 11, 512);
-    b[13] = spc;
-    le16(&mut b, 14, 32); // reserved
-    b[16] = 2; // num fats
-    le16(&mut b, 19, 0);
-    le32(&mut b, 32, total_sectors);
-    le32(&mut b, 36, fat_size);
-    le32(&mut b, 44, root_cluster);
-    b[82..90].copy_from_slice(b"FAT32   ");
-    le16(&mut b, 510, BOOT_SIGNATURE);
-    b
-}
-
-#[test]
-fn parse_rejects_undersized_geometry_without_panic() {
-    // valid FAT32-looking BPB but total_sectors < reserved + fats*fat_size:
-    // cluster_count() would underflow u32 (panic in debug, wrap in release)
-    let mut s = boot_sector_with(100, 1, 1000, 2);
-    s[22] = 0; // fat_size_16 stays 0
-    assert_eq!(Bpb::parse(&s), Err(Error::Corrupt));
-    // root cluster past the data region
-    let mut s = boot_sector_with(64 * 2048, 1, 1009, 0x0FFF_FFF0);
-    let _ = &mut s;
-    assert_eq!(Bpb::parse(&s), Err(Error::Corrupt));
-}
-
-#[test]
-fn mount_rejects_bpb_larger_than_device() {
-    let mut disk = MemDisk::new(1024, 512); // 512 KiB device
-    let boot = boot_sector_with(64 * 2048, 1, 1009, 2); // claims 64 MiB
-    disk.write_sectors(0, &boot).unwrap();
-    assert!(matches!(Fat32::mount(disk), Err(Error::Corrupt)));
-}
-
-/// Point FAT[3] at `val` in both FATs of a fresh mkfs image.
-fn set_fat3(disk: &mut MemDisk, val: u32) {
-    let mut s0 = vec![0u8; 512];
-    disk.read_sectors(0, &mut s0).unwrap();
-    let bpb = Bpb::parse(&s0).unwrap();
-    let (sec, off) = bpb.fat_entry_loc(3);
-    for fat in 0..bpb.num_fats as u64 {
-        let s = bpb.fat_start_sector() as u64 + fat * bpb.fat_size_32 as u64 + (sec - bpb.fat_start_sector() as u64);
-        let mut buf = vec![0u8; 512];
-        disk.read_sectors(s, &mut buf).unwrap();
-        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
-        disk.write_sectors(s, &buf).unwrap();
+    #[test]
+    fn lookup_missing_fails() {
+        let mut fs = mounted();
+        assert_eq!(fs.lookup("/NOPE.TXT"), Err(Error::NotFound));
     }
-}
 
-#[test]
-fn chain_rejects_fat_loop_and_out_of_range() {
-    let mut disk = MemDisk::new(64 * 2048, 512);
-    mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
-    // self-loop: FAT[3] = 3 must terminate with Corrupt, not spin forever
-    set_fat3(&mut disk, 3);
-    let mut fs = Fat32::mount(disk).unwrap();
-    assert_eq!(fs.chain(3), Err(Error::Corrupt));
-    // two-node loop 3 <-> 4
-    let mut disk = MemDisk::new(64 * 2048, 512);
-    mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
-    set_fat3(&mut disk, 4);
-    {
+    #[test]
+    fn short_name_roundtrip() {
+        assert_eq!(&to_short_name("hello.txt"), b"HELLO   TXT");
+        assert_eq!(&to_short_name("A"), b"A          ");
+    }
+
+    /// Hand-write a HELLO.TXT into a fresh image, then read it through the FS.
+    #[test]
+    fn read_file_roundtrip() {
+        use crate::fat32::Bpb;
+        let mut disk = MemDisk::new(64 * 2048, 512);
+        mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
         let mut s0 = vec![0u8; 512];
         disk.read_sectors(0, &mut s0).unwrap();
         let bpb = Bpb::parse(&s0).unwrap();
-        let (sec, off) = bpb.fat_entry_loc(4);
+
+        let content = b"Hello, FAT32!\n";
+        // data in cluster 3
+        let mut data = vec![0u8; 512];
+        data[..content.len()].copy_from_slice(content);
+        disk.write_sectors(bpb.cluster_to_sector(3), &data).unwrap();
+        // FAT[3] = EOF in both FATs
+        let (fat_sec, fat_off) = bpb.fat_entry_loc(3);
         for fat in 0..bpb.num_fats as u64 {
-            let s = bpb.fat_start_sector() as u64 + fat * bpb.fat_size_32 as u64 + (sec - bpb.fat_start_sector() as u64);
+            let mut s = vec![0u8; 512];
+            disk.read_sectors(
+                bpb.fat_start_sector() as u64
+                    + fat * bpb.fat_size_32 as u64
+                    + (fat_sec - bpb.fat_start_sector() as u64),
+                &mut s,
+            )
+            .unwrap();
+            let _ = fat_sec;
+            let off = fat_off;
+            s[off..off + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+            disk.write_sectors(
+                bpb.fat_start_sector() as u64
+                    + fat * bpb.fat_size_32 as u64
+                    + (fat_sec - bpb.fat_start_sector() as u64),
+                &s,
+            )
+            .unwrap();
+        }
+        // root dir entry for HELLO.TXT in cluster 2
+        let mut dir = vec![0u8; 512];
+        dir[0..11].copy_from_slice(b"HELLO   TXT");
+        dir[11] = 0x20; // archive
+        dir[20..22].copy_from_slice(&0u16.to_le_bytes()); // cluster hi
+        dir[26..28].copy_from_slice(&3u16.to_le_bytes()); // cluster lo
+        dir[28..32].copy_from_slice(&(content.len() as u32).to_le_bytes());
+        disk.write_sectors(bpb.cluster_to_sector(2), &dir).unwrap();
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        let root = fs.read_dir(fs.bpb().root_cluster).unwrap();
+        assert_eq!(root.len(), 1);
+        assert_eq!(root[0].display_name(), "HELLO.TXT");
+        let e = fs.lookup("/hello.txt").unwrap();
+        let mut buf = vec![0u8; 64];
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], content);
+        // offset read
+        let n = fs.read_file(&e, 7, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"FAT32!\n");
+    }
+
+    #[test]
+    fn write_then_read_roundtrip() {
+        let mut fs = mounted();
+        fs.create("/A.TXT", 0x20).unwrap();
+        let data = b"hello fat32 write path";
+        let n = fs.write_at("/A.TXT", 0, data).unwrap();
+        assert_eq!(n, data.len());
+        let e = fs.lookup("/a.txt").unwrap();
+        assert_eq!(e.size as usize, data.len());
+        let mut buf = vec![0u8; 64];
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], data);
+        // persists across remount
+        let disk = fs.into_inner();
+        let mut fs2 = Fat32::mount(disk).unwrap();
+        let e = fs2.lookup("/A.TXT").unwrap();
+        let n = fs2.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], data);
+    }
+
+    #[test]
+    fn write_spans_multiple_clusters() {
+        let mut fs = mounted();
+        fs.create("/BIG.BIN", 0x20).unwrap();
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        fs.write_at("/BIG.BIN", 0, &data).unwrap();
+        // overwrite the middle
+        fs.write_at("/BIG.BIN", 2048, &[0xAA; 100]).unwrap();
+        let e = fs.lookup("/BIG.BIN").unwrap();
+        assert_eq!(e.size, 5000);
+        let mut buf = vec![0u8; 5000];
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(n, 5000);
+        for (i, b) in buf.iter().enumerate() {
+            let want = if (2048..2148).contains(&i) {
+                0xAA
+            } else {
+                (i as u32 % 251) as u8
+            };
+            assert_eq!(*b, want, "mismatch at {i}");
+        }
+    }
+
+    #[test]
+    fn mkdir_nested_and_unlink() {
+        let mut fs = mounted();
+        fs.mkdir("/DIR").unwrap();
+        fs.create("/DIR/B.TXT", 0x20).unwrap();
+        fs.write_at("/DIR/B.TXT", 0, b"nested").unwrap();
+        let e = fs.lookup("/dir/b.txt").unwrap();
+        let mut buf = vec![0u8; 16];
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"nested");
+        // rm of non-empty dir fails, then works after unlink
+        assert!(fs.unlink("/DIR").is_err());
+        fs.unlink("/DIR/B.TXT").unwrap();
+        assert_eq!(fs.lookup("/DIR/B.TXT"), Err(Error::NotFound));
+        fs.unlink("/DIR").unwrap();
+        assert!(fs.read_dir(fs.bpb().root_cluster).unwrap().is_empty());
+        fs.flush().unwrap();
+    }
+
+    /// Hand-build a valid FAT32 boot sector (512 B sectors) with the given
+    /// geometry fields, for malformed-image tests.
+    fn boot_sector_with(
+        total_sectors: u32,
+        spc: u8,
+        fat_size: u32,
+        root_cluster: u32,
+    ) -> [u8; 512] {
+        let mut b = [0u8; 512];
+        b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        le16(&mut b, 11, 512);
+        b[13] = spc;
+        le16(&mut b, 14, 32); // reserved
+        b[16] = 2; // num fats
+        le16(&mut b, 19, 0);
+        le32(&mut b, 32, total_sectors);
+        le32(&mut b, 36, fat_size);
+        le32(&mut b, 44, root_cluster);
+        b[82..90].copy_from_slice(b"FAT32   ");
+        le16(&mut b, 510, BOOT_SIGNATURE);
+        b
+    }
+
+    #[test]
+    fn parse_rejects_undersized_geometry_without_panic() {
+        // valid FAT32-looking BPB but total_sectors < reserved + fats*fat_size:
+        // cluster_count() would underflow u32 (panic in debug, wrap in release)
+        let mut s = boot_sector_with(100, 1, 1000, 2);
+        s[22] = 0; // fat_size_16 stays 0
+        assert_eq!(Bpb::parse(&s), Err(Error::Corrupt));
+        // root cluster past the data region
+        let mut s = boot_sector_with(64 * 2048, 1, 1009, 0x0FFF_FFF0);
+        let _ = &mut s;
+        assert_eq!(Bpb::parse(&s), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn mount_rejects_bpb_larger_than_device() {
+        let mut disk = MemDisk::new(1024, 512); // 512 KiB device
+        let boot = boot_sector_with(64 * 2048, 1, 1009, 2); // claims 64 MiB
+        disk.write_sectors(0, &boot).unwrap();
+        assert!(matches!(Fat32::mount(disk), Err(Error::Corrupt)));
+    }
+
+    /// Point FAT[3] at `val` in both FATs of a fresh mkfs image.
+    fn set_fat3(disk: &mut MemDisk, val: u32) {
+        let mut s0 = vec![0u8; 512];
+        disk.read_sectors(0, &mut s0).unwrap();
+        let bpb = Bpb::parse(&s0).unwrap();
+        let (sec, off) = bpb.fat_entry_loc(3);
+        for fat in 0..bpb.num_fats as u64 {
+            let s = bpb.fat_start_sector() as u64
+                + fat * bpb.fat_size_32 as u64
+                + (sec - bpb.fat_start_sector() as u64);
             let mut buf = vec![0u8; 512];
             disk.read_sectors(s, &mut buf).unwrap();
-            buf[off..off + 4].copy_from_slice(&3u32.to_le_bytes());
+            buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
             disk.write_sectors(s, &buf).unwrap();
         }
     }
-    let mut fs = Fat32::mount(disk).unwrap();
-    assert_eq!(fs.chain(3), Err(Error::Corrupt));
-    // out-of-range link (cluster 1 is reserved, not EOF)
-    let mut disk = MemDisk::new(64 * 2048, 512);
-    mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
-    set_fat3(&mut disk, 1);
-    let mut fs = Fat32::mount(disk).unwrap();
-    assert_eq!(fs.chain(3), Err(Error::Corrupt));
-    // first cluster itself out of range
-    assert_eq!(fs.chain(0x0FFF_FFF0), Err(Error::Corrupt));
-    // empty file (cluster 0) is an empty chain, not an error
-    assert_eq!(fs.chain(0).unwrap(), Vec::<u32>::new());
-}
 
-#[test]
-fn write_past_4gib_is_rejected() {
-    let mut fs = mounted();
-    fs.create("/A.TXT", 0x20).unwrap();
-    assert_eq!(fs.write_at("/A.TXT", u64::MAX - 3, &[0u8; 8]), Err(Error::NoSpace));
-    assert_eq!(fs.write_at("/A.TXT", u32::MAX as u64, &[0u8; 1]), Err(Error::NoSpace));
-}
-
-/// Hand-built FAT32 image with sectors_per_cluster = 2 (needs >= ~128 MiB to
-/// reach the 65525-cluster minimum): dir entries past the first sector of a
-/// cluster must land in the second sector, not panic.
-#[test]
-fn dir_entries_across_cluster_sectors_spc2() {
-    const TOTAL: u32 = 128 * 2048; // 128 MiB
-    const SPC: u8 = 2;
-    const FAT_SIZE: u32 = 1016; // ceil((TOTAL-32 + 2*SPC) / (128*SPC + 2))
-    let mut disk = MemDisk::new(TOTAL as u64, 512);
-    let boot = boot_sector_with(TOTAL, SPC, FAT_SIZE, 2);
-    disk.write_sectors(0, &boot).unwrap();
-    // FAT sector 0 of both FATs: media, EOC, root cluster EOF
-    let mut fat0 = vec![0u8; 512];
-    fat0[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
-    fat0[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
-    fat0[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
-    for fat in 0..2u64 {
-        disk.write_sectors(32 + fat * FAT_SIZE as u64, &fat0).unwrap();
+    #[test]
+    fn chain_rejects_fat_loop_and_out_of_range() {
+        let mut disk = MemDisk::new(64 * 2048, 512);
+        mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
+        // self-loop: FAT[3] = 3 must terminate with Corrupt, not spin forever
+        set_fat3(&mut disk, 3);
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.chain(3), Err(Error::Corrupt));
+        // two-node loop 3 <-> 4
+        let mut disk = MemDisk::new(64 * 2048, 512);
+        mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
+        set_fat3(&mut disk, 4);
+        {
+            let mut s0 = vec![0u8; 512];
+            disk.read_sectors(0, &mut s0).unwrap();
+            let bpb = Bpb::parse(&s0).unwrap();
+            let (sec, off) = bpb.fat_entry_loc(4);
+            for fat in 0..bpb.num_fats as u64 {
+                let s = bpb.fat_start_sector() as u64
+                    + fat * bpb.fat_size_32 as u64
+                    + (sec - bpb.fat_start_sector() as u64);
+                let mut buf = vec![0u8; 512];
+                disk.read_sectors(s, &mut buf).unwrap();
+                buf[off..off + 4].copy_from_slice(&3u32.to_le_bytes());
+                disk.write_sectors(s, &buf).unwrap();
+            }
+        }
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.chain(3), Err(Error::Corrupt));
+        // out-of-range link (cluster 1 is reserved, not EOF)
+        let mut disk = MemDisk::new(64 * 2048, 512);
+        mkfs(&mut disk, 64 * 2048, b"NO NAME    ").unwrap();
+        set_fat3(&mut disk, 1);
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.chain(3), Err(Error::Corrupt));
+        // first cluster itself out of range
+        assert_eq!(fs.chain(0x0FFF_FFF0), Err(Error::Corrupt));
+        // empty file (cluster 0) is an empty chain, not an error
+        assert_eq!(fs.chain(0).unwrap(), Vec::<u32>::new());
     }
-    // zero the root dir cluster (2 sectors)
-    let bpb = Bpb::parse(&boot).unwrap();
-    let zero = vec![0u8; 1024];
-    disk.write_sectors(bpb.cluster_to_sector(2), &zero).unwrap();
 
-    let mut fs = Fat32::mount(disk).unwrap();
-    assert_eq!(fs.bpb().sectors_per_cluster, SPC);
-    // 16 entries fit in the first 512-byte sector; #17..#20 are in sector 2
-    for i in 0..20u8 {
-        let name = alloc::format!("/F{i:02}.TXT");
-        fs.create(&name, 0x20).unwrap();
+    #[test]
+    fn write_past_4gib_is_rejected() {
+        let mut fs = mounted();
+        fs.create("/A.TXT", 0x20).unwrap();
+        assert_eq!(
+            fs.write_at("/A.TXT", u64::MAX - 3, &[0u8; 8]),
+            Err(Error::NoSpace)
+        );
+        assert_eq!(
+            fs.write_at("/A.TXT", u32::MAX as u64, &[0u8; 1]),
+            Err(Error::NoSpace)
+        );
     }
-    let entries = fs.read_dir(fs.bpb().root_cluster).unwrap();
-    assert_eq!(entries.len(), 20);
-    // write to the last file: its dir entry lives in the cluster's 2nd sector
-    let n = fs.write_at("/F19.TXT", 0, b"second sector").unwrap();
-    assert_eq!(n, 13);
-    let e = fs.lookup("/f19.txt").unwrap();
-    let mut buf = vec![0u8; 32];
-    let n = fs.read_file(&e, 0, &mut buf).unwrap();
-    assert_eq!(&buf[..n], b"second sector");
-    // and unlink it again (entry deletion in the 2nd sector)
-    fs.unlink("/F19.TXT").unwrap();
-    assert_eq!(fs.lookup("/F19.TXT"), Err(Error::NotFound));
-    assert_eq!(fs.read_dir(fs.bpb().root_cluster).unwrap().len(), 19);
-}
 
+    /// Hand-built FAT32 image with sectors_per_cluster = 2 (needs >= ~128 MiB to
+    /// reach the 65525-cluster minimum): dir entries past the first sector of a
+    /// cluster must land in the second sector, not panic.
+    #[test]
+    fn dir_entries_across_cluster_sectors_spc2() {
+        const TOTAL: u32 = 128 * 2048; // 128 MiB
+        const SPC: u8 = 2;
+        const FAT_SIZE: u32 = 1016; // ceil((TOTAL-32 + 2*SPC) / (128*SPC + 2))
+        let mut disk = MemDisk::new(TOTAL as u64, 512);
+        let boot = boot_sector_with(TOTAL, SPC, FAT_SIZE, 2);
+        disk.write_sectors(0, &boot).unwrap();
+        // FAT sector 0 of both FATs: media, EOC, root cluster EOF
+        let mut fat0 = vec![0u8; 512];
+        fat0[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
+        fat0[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        fat0[8..12].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        for fat in 0..2u64 {
+            disk.write_sectors(32 + fat * FAT_SIZE as u64, &fat0)
+                .unwrap();
+        }
+        // zero the root dir cluster (2 sectors)
+        let bpb = Bpb::parse(&boot).unwrap();
+        let zero = vec![0u8; 1024];
+        disk.write_sectors(bpb.cluster_to_sector(2), &zero).unwrap();
+
+        let mut fs = Fat32::mount(disk).unwrap();
+        assert_eq!(fs.bpb().sectors_per_cluster, SPC);
+        // 16 entries fit in the first 512-byte sector; #17..#20 are in sector 2
+        for i in 0..20u8 {
+            let name = alloc::format!("/F{i:02}.TXT");
+            fs.create(&name, 0x20).unwrap();
+        }
+        let entries = fs.read_dir(fs.bpb().root_cluster).unwrap();
+        assert_eq!(entries.len(), 20);
+        // write to the last file: its dir entry lives in the cluster's 2nd sector
+        let n = fs.write_at("/F19.TXT", 0, b"second sector").unwrap();
+        assert_eq!(n, 13);
+        let e = fs.lookup("/f19.txt").unwrap();
+        let mut buf = vec![0u8; 32];
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"second sector");
+        // and unlink it again (entry deletion in the 2nd sector)
+        fs.unlink("/F19.TXT").unwrap();
+        assert_eq!(fs.lookup("/F19.TXT"), Err(Error::NotFound));
+        assert_eq!(fs.read_dir(fs.bpb().root_cluster).unwrap().len(), 19);
+    }
 }
 
 use crate::block::BlockDevice;
@@ -487,7 +520,11 @@ impl<B: BlockDevice> Fat32<B> {
     fn read_at(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         let ss = self.dev.sector_size() as u64;
         let nsec = buf.len() as u64 / ss;
-        if !(buf.len() as u64).is_multiple_of(ss) || lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
+        if !(buf.len() as u64).is_multiple_of(ss)
+            || lba
+                .checked_add(nsec)
+                .is_none_or(|e| e > self.dev.num_sectors())
+        {
             return Err(Error::Io);
         }
         self.dev.read_sectors(lba, buf)
@@ -606,7 +643,12 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     /// Read up to `buf.len()` bytes of a file at `offset`; returns bytes read.
-    pub fn read_file(&mut self, entry: &DirEntry, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn read_file(
+        &mut self,
+        entry: &DirEntry,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
         if entry.is_dir() {
             return Err(Error::IsADirectory);
         }
@@ -645,7 +687,11 @@ impl<B: BlockDevice> Fat32<B> {
     fn write_sector_at(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         let ss = self.dev.sector_size() as u64;
         let nsec = buf.len() as u64 / ss;
-        if !(buf.len() as u64).is_multiple_of(ss) || lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
+        if !(buf.len() as u64).is_multiple_of(ss)
+            || lba
+                .checked_add(nsec)
+                .is_none_or(|e| e > self.dev.num_sectors())
+        {
             return Err(Error::Io);
         }
         self.dev.write_sectors(lba, buf)
@@ -741,10 +787,18 @@ impl<B: BlockDevice> Fat32<B> {
     /// Sector + in-sector offset of a cluster-relative byte offset.
     fn slot_sector_off(&self, cluster: u32, off: usize) -> (u64, usize) {
         let ss = self.dev.sector_size() as usize;
-        (self.bpb.cluster_to_sector(cluster) + (off / ss) as u64, off % ss)
+        (
+            self.bpb.cluster_to_sector(cluster) + (off / ss) as u64,
+            off % ss,
+        )
     }
 
-    fn write_entry(&mut self, dir_cluster: u32, name: &[u8; 11], entry: &[u8; DIR_ENTRY_SIZE]) -> Result<(), Error> {
+    fn write_entry(
+        &mut self,
+        dir_cluster: u32,
+        name: &[u8; 11],
+        entry: &[u8; DIR_ENTRY_SIZE],
+    ) -> Result<(), Error> {
         let (c, off, exists) = self.dir_slot(dir_cluster, name)?;
         if exists {
             return Err(Error::Io); // caller must check existence first
@@ -758,7 +812,13 @@ impl<B: BlockDevice> Fat32<B> {
     }
 
     /// Update cluster/size of an existing dir entry (in its parent dir).
-    fn update_entry(&mut self, dir_cluster: u32, name: &[u8; 11], cluster: u32, size: u32) -> Result<(), Error> {
+    fn update_entry(
+        &mut self,
+        dir_cluster: u32,
+        name: &[u8; 11],
+        cluster: u32,
+        size: u32,
+    ) -> Result<(), Error> {
         let (c, off, exists) = self.dir_slot(dir_cluster, name)?;
         if !exists {
             return Err(Error::NotFound);
@@ -780,7 +840,11 @@ impl<B: BlockDevice> Fat32<B> {
             Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
             None => ("", trimmed),
         };
-        let parent = if parent.is_empty() { "/".to_string() } else { format!("/{parent}") };
+        let parent = if parent.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{parent}")
+        };
         (parent, to_short_name(name))
     }
 
@@ -803,7 +867,12 @@ impl<B: BlockDevice> Fat32<B> {
             return Ok(e);
         }
         let dir = self.parent_cluster(&parent)?;
-        let entry = DirEntry { name, attr, first_cluster: 0, size: 0 };
+        let entry = DirEntry {
+            name,
+            attr,
+            first_cluster: 0,
+            size: 0,
+        };
         self.write_entry(dir, &name, &Self::entry_bytes(&name, attr, 0, 0))?;
         Ok(entry)
     }
@@ -858,10 +927,18 @@ impl<B: BlockDevice> Fat32<B> {
             return Ok(());
         }
         let c = self.alloc_cluster()?;
-        self.write_entry(parent_cluster, &name, &Self::entry_bytes(&name, ATTR_DIRECTORY, c, 0))?;
+        self.write_entry(
+            parent_cluster,
+            &name,
+            &Self::entry_bytes(&name, ATTR_DIRECTORY, c, 0),
+        )?;
         let dot = Self::entry_bytes(b".          ", ATTR_DIRECTORY, c, 0);
         // ".." points at the parent, but 0 when the parent is the root dir
-        let parent_ref = if parent_cluster == self.bpb.root_cluster { 0 } else { parent_cluster };
+        let parent_ref = if parent_cluster == self.bpb.root_cluster {
+            0
+        } else {
+            parent_cluster
+        };
         let dotdot = Self::entry_bytes(b"..         ", ATTR_DIRECTORY, parent_ref, 0);
         let ss = self.dev.sector_size() as usize;
         let spc = self.bpb.sectors_per_cluster as usize;
@@ -936,7 +1013,11 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat32<B> {
         } else {
             self.lookup(path)?.first_cluster
         };
-        Ok(self.read_dir(cluster)?.into_iter().map(Into::into).collect())
+        Ok(self
+            .read_dir(cluster)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
     fn read_file(&mut self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
         let e = self.lookup(path)?;
@@ -973,9 +1054,6 @@ pub fn to_short_name(name: &str) -> [u8; 11] {
     out[8..8 + ext.len()].copy_from_slice(ext);
     out
 }
-
-
-
 
 use alloc::vec;
 
@@ -1058,8 +1136,8 @@ fn boot_sector(l: &Layout, label: &[u8; 11]) -> [u8; SECTOR] {
 
 fn fs_info_sector(l: &Layout) -> [u8; SECTOR] {
     let mut b = [0u8; SECTOR];
-    let clusters = (l.total_sectors - RESERVED_SECTORS as u32 - NUM_FATS as u32 * l.fat_size)
-        / l.spc as u32;
+    let clusters =
+        (l.total_sectors - RESERVED_SECTORS as u32 - NUM_FATS as u32 * l.fat_size) / l.spc as u32;
     le32(&mut b, 0, 0x4161_5252);
     le32(&mut b, 484, 0x6141_7272);
     le32(&mut b, 488, clusters - 1); // free clusters (root dir uses one)
@@ -1069,7 +1147,11 @@ fn fs_info_sector(l: &Layout) -> [u8; SECTOR] {
 }
 
 /// Format `dev` (capacity in 512-byte sectors) as an empty FAT32 volume.
-pub fn mkfs<B: BlockDevice>(dev: &mut B, total_sectors: u32, label: &[u8; 11]) -> Result<(), Error> {
+pub fn mkfs<B: BlockDevice>(
+    dev: &mut B,
+    total_sectors: u32,
+    label: &[u8; 11],
+) -> Result<(), Error> {
     if dev.sector_size() != SECTOR as u32 {
         return Err(Error::UnsupportedSectorSize);
     }

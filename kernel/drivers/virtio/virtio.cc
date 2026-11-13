@@ -67,8 +67,8 @@ int virtio_queue_init(struct virtio_dev *d, unsigned idx, struct virtqueue *q,
  * avail_event (sizeof of the structs covers flags+idx, the trailing
  * event field is the +2). */
 int vq_alloc_rings(struct virtqueue *q, uint16_t size) {
-  q->desc = (volatile struct virtq_desc *)mm_alloc(size * sizeof(*q->desc),
-                                                    4096);
+  q->desc =
+      (volatile struct virtq_desc *)mm_alloc(size * sizeof(*q->desc), 4096);
   q->avail = (volatile struct virtq_avail *)mm_alloc(
       sizeof(*q->avail) + 2 * size + 2, 4096);
   q->used = (volatile struct virtq_used *)mm_alloc(

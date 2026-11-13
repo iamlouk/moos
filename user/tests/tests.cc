@@ -84,7 +84,7 @@ static int t_stat(int argc, const moosk::strref *argv) {
 
 static int t_mm(void) {
   char *p = (char *)moosk_mmap(NULL, 0x1000, MOOSK_PROT_READ | MOOSK_PROT_WRITE,
-                       MOOSK_MAP_ANON);
+                               MOOSK_MAP_ANON);
   if ((long)p <= 0) {
     moosk_puts("mm: mmap failed\n");
     return 1;
@@ -139,9 +139,12 @@ static int t_env(void);
 static int t_badptr(void) {
   char buf[64];
   struct moosk_stat st = {};
-  const char *low = (const char *)0x1000;   /* below the user window */
-  const char *high = (const char *)-4096;   /* above it (wraps) */
-  struct { const char *what; long rc; } bad[] = {
+  const char *low = (const char *)0x1000; /* below the user window */
+  const char *high = (const char *)-4096; /* above it (wraps) */
+  struct {
+    const char *what;
+    long rc;
+  } bad[] = {
       {"write-low", moosk_write(1, low, 4)},
       {"write-high", moosk_write(1, high, 4)},
       {"read", moosk_read(3, (char *)low, 4)},
@@ -160,7 +163,7 @@ static int t_badptr(void) {
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
       moosk_printf("badptr: %s: rc=%ld (want %d)\n", bad[i].what, bad[i].rc,
-                  MOOSK_EFAULT);
+                   MOOSK_EFAULT);
       return 1;
     }
   }
@@ -216,7 +219,8 @@ static int t_config(void) {
     moosk_printf("config: get failed: %ld\n", rc);
     return 1;
   }
-  moosk_printf("config: sched.tick_ms = %v\n", moosk::strarg{val, (unsigned)rc});
+  moosk_printf("config: sched.tick_ms = %v\n",
+               moosk::strarg{val, (unsigned)rc});
 
   /* out of range and unknown names must fail cleanly */
   if (moosk_config_set("sched.tick_ms", "0") != MOOSK_ERANGE ||
@@ -241,8 +245,10 @@ static bool env_list_has(const char *list, size_t len, moosk::strref key,
                          moosk::strref val) {
   size_t off = 0;
   while (off + 4 <= len) {
-    unsigned klen = (unsigned char)list[off] | ((unsigned char)list[off + 1] << 8);
-    unsigned vlen = (unsigned char)list[off + 2] | ((unsigned char)list[off + 3] << 8);
+    unsigned klen =
+        (unsigned char)list[off] | ((unsigned char)list[off + 1] << 8);
+    unsigned vlen =
+        (unsigned char)list[off + 2] | ((unsigned char)list[off + 3] << 8);
     off += 4;
     if (off + klen + vlen > len)
       return false;
@@ -273,8 +279,8 @@ static int t_env(void) {
   char list[512];
   rc = moosk_env_list(list, sizeof(list));
   /* entries are [u16 key_len][u16 val_len][key][val], no NULs anywhere */
-  if (rc <= 0 || !env_list_has(list, (size_t)rc, "MOOSK_TEST_ENV",
-                               "inherited-ok") ||
+  if (rc <= 0 ||
+      !env_list_has(list, (size_t)rc, "MOOSK_TEST_ENV", "inherited-ok") ||
       !env_list_has(list, (size_t)rc, "LOCAL", "42")) {
     moosk_printf("env: list failed rc=%ld\n", rc);
     return 1;

@@ -183,12 +183,30 @@ pub const VAL_TAG_EXTERNREF: u32 = 5;
 impl From<Val> for MoosWASMVal {
     fn from(v: Val) -> Self {
         match v {
-            Val::I32(x) => MoosWASMVal { tag: VAL_TAG_I32, payload: x as u32 as u64 },
-            Val::I64(x) => MoosWASMVal { tag: VAL_TAG_I64, payload: x as u64 },
-            Val::F32(b) => MoosWASMVal { tag: VAL_TAG_F32, payload: b as u64 },
-            Val::F64(b) => MoosWASMVal { tag: VAL_TAG_F64, payload: b },
-            Val::FuncRef(f) => MoosWASMVal { tag: VAL_TAG_FUNCREF, payload: f.unwrap_or(u32::MAX) as u64 },
-            Val::ExternRef(h) => MoosWASMVal { tag: VAL_TAG_EXTERNREF, payload: h },
+            Val::I32(x) => MoosWASMVal {
+                tag: VAL_TAG_I32,
+                payload: x as u32 as u64,
+            },
+            Val::I64(x) => MoosWASMVal {
+                tag: VAL_TAG_I64,
+                payload: x as u64,
+            },
+            Val::F32(b) => MoosWASMVal {
+                tag: VAL_TAG_F32,
+                payload: b as u64,
+            },
+            Val::F64(b) => MoosWASMVal {
+                tag: VAL_TAG_F64,
+                payload: b,
+            },
+            Val::FuncRef(f) => MoosWASMVal {
+                tag: VAL_TAG_FUNCREF,
+                payload: f.unwrap_or(u32::MAX) as u64,
+            },
+            Val::ExternRef(h) => MoosWASMVal {
+                tag: VAL_TAG_EXTERNREF,
+                payload: h,
+            },
         }
     }
 }
@@ -200,7 +218,11 @@ impl From<MoosWASMVal> for Val {
             VAL_TAG_I64 => Val::I64(v.payload as i64),
             VAL_TAG_F32 => Val::F32(v.payload as u32),
             VAL_TAG_F64 => Val::F64(v.payload),
-            VAL_TAG_FUNCREF => Val::FuncRef(if v.payload == u32::MAX as u64 { None } else { Some(v.payload as u32) }),
+            VAL_TAG_FUNCREF => Val::FuncRef(if v.payload == u32::MAX as u64 {
+                None
+            } else {
+                Some(v.payload as u32)
+            }),
             _ => Val::ExternRef(v.payload),
         }
     }
@@ -260,7 +282,9 @@ pub unsafe extern "C" fn moos_wasm_ctx_create(ops: *const MoosWASMOps) -> *mut M
     #[cfg(all(feature = "kernel", not(test)))]
     OPS_PTR.store(ops as *mut MoosWASMOps, Ordering::Relaxed);
     let mut store = Store::new();
-    store.set_wasi(Rc::new(RefCell::new(KernelWASI::new(&(*ops).wasi as *const _))));
+    store.set_wasi(Rc::new(RefCell::new(KernelWASI::new(
+        &(*ops).wasi as *const _,
+    ))));
     Box::into_raw(Box::new(MoosWASMCtx {
         store,
         last_error: RefCell::new(Vec::new()),
@@ -618,7 +642,12 @@ mod tests {
         }
     }
     extern "C" fn mock_dealloc(p: *mut c_void, size: usize, align: usize) {
-        unsafe { alloc::alloc::dealloc(p as *mut u8, alloc::alloc::Layout::from_size_align(size, align.max(16)).unwrap()) }
+        unsafe {
+            alloc::alloc::dealloc(
+                p as *mut u8,
+                alloc::alloc::Layout::from_size_align(size, align.max(16)).unwrap(),
+            )
+        }
     }
     extern "C" fn mock_code_alloc(_size: usize) -> *mut u8 {
         core::ptr::null_mut()
@@ -669,17 +698,43 @@ mod tests {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
             assert!(!ctx.is_null());
             let mut err = [0i8; 256];
-            let m = moos_wasm_module_load(ctx, ADD_WASM.as_ptr(), ADD_WASM.len(), err.as_mut_ptr(), err.len());
-            assert!(!m.is_null(), "load failed: {}", CStr::from_ptr(err.as_ptr()).to_str().unwrap());
+            let m = moos_wasm_module_load(
+                ctx,
+                ADD_WASM.as_ptr(),
+                ADD_WASM.len(),
+                err.as_mut_ptr(),
+                err.len(),
+            );
+            assert!(
+                !m.is_null(),
+                "load failed: {}",
+                CStr::from_ptr(err.as_ptr()).to_str().unwrap()
+            );
             let inst = moos_wasm_instantiate(ctx, m, err.as_mut_ptr(), err.len());
             assert!(!inst.is_null());
             let name = c"add".as_ptr();
             let args = [
-                MoosWASMVal { tag: VAL_TAG_I32, payload: 2 },
-                MoosWASMVal { tag: VAL_TAG_I32, payload: 3 },
+                MoosWASMVal {
+                    tag: VAL_TAG_I32,
+                    payload: 2,
+                },
+                MoosWASMVal {
+                    tag: VAL_TAG_I32,
+                    payload: 3,
+                },
             ];
             let mut rets = [MoosWASMVal { tag: 0, payload: 0 }; 4];
-            let rc = moos_wasm_invoke(ctx, inst, name, args.as_ptr(), args.len(), rets.as_mut_ptr(), rets.len(), err.as_mut_ptr(), err.len());
+            let rc = moos_wasm_invoke(
+                ctx,
+                inst,
+                name,
+                args.as_ptr(),
+                args.len(),
+                rets.as_mut_ptr(),
+                rets.len(),
+                err.as_mut_ptr(),
+                err.len(),
+            );
             assert_eq!(rc, 0);
             assert_eq!(rets[0].tag, VAL_TAG_I32);
             assert_eq!(rets[0].payload, 5);
@@ -696,9 +751,13 @@ mod tests {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
             let mut err = [0i8; 256];
             let bad = [0x00, 0x61, 0x73, 0x6d, 0x02];
-            let m = moos_wasm_module_load(ctx, bad.as_ptr(), bad.len(), err.as_mut_ptr(), err.len());
+            let m =
+                moos_wasm_module_load(ctx, bad.as_ptr(), bad.len(), err.as_mut_ptr(), err.len());
             assert!(m.is_null());
-            assert!(CStr::from_ptr(err.as_ptr()).to_str().unwrap().contains("decode"));
+            assert!(CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .unwrap()
+                .contains("decode"));
             let last = moos_wasm_ctx_last_error(ctx);
             assert!(!last.is_null());
             moos_wasm_ctx_destroy(ctx);
@@ -711,12 +770,31 @@ mod tests {
         unsafe {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
             let mut err = [0i8; 256];
-            let m = moos_wasm_module_load(ctx, ADD_WASM.as_ptr(), ADD_WASM.len(), err.as_mut_ptr(), err.len());
+            let m = moos_wasm_module_load(
+                ctx,
+                ADD_WASM.as_ptr(),
+                ADD_WASM.len(),
+                err.as_mut_ptr(),
+                err.len(),
+            );
             let inst = moos_wasm_instantiate(ctx, m, err.as_mut_ptr(), err.len());
             let mut rets = [MoosWASMVal { tag: 0, payload: 0 }; 1];
-            let rc = moos_wasm_invoke(ctx, inst, c"nope".as_ptr(), core::ptr::null(), 0, rets.as_mut_ptr(), 1, err.as_mut_ptr(), err.len());
+            let rc = moos_wasm_invoke(
+                ctx,
+                inst,
+                c"nope".as_ptr(),
+                core::ptr::null(),
+                0,
+                rets.as_mut_ptr(),
+                1,
+                err.as_mut_ptr(),
+                err.len(),
+            );
             assert_eq!(rc, -1);
-            assert!(CStr::from_ptr(err.as_ptr()).to_str().unwrap().contains("unknown export"));
+            assert!(CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .unwrap()
+                .contains("unknown export"));
             moos_wasm_instance_free(inst);
             moos_wasm_module_free(m);
             moos_wasm_ctx_destroy(ctx);

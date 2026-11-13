@@ -17,7 +17,6 @@ namespace moos::cfg {
 
 /* owned by sched.cc, tuned via the registry */
 
-
 static const struct rt_entry rt_table[] = {
     {"sched", "tick_ms", "scheduler tick interval (ms)", C_INT,
      &(::moos::sched_tick_ms), 1, 100, 0},
@@ -104,4 +103,4 @@ long rt_get(moosk::strref sec_dot_name, char *out, size_t cap) {
   return MOOSK_EINVAL;
 }
 
-}  // namespace moos::cfg
+} // namespace moos::cfg

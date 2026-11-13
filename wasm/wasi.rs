@@ -74,7 +74,10 @@ pub fn wasi_signature(op: WASIOp) -> (&'static [ValType], &'static [ValType]) {
         WASIOp::FdClose => (&[I32], &[I32]),
         WASIOp::FdSeek => (&[I32, I64, I32, I32], &[I32]),
         WASIOp::ClockTimeGet => (&[I32, I64, I32], &[I32]),
-        WASIOp::RandomGet | WASIOp::ArgsGet | WASIOp::ArgsSizesGet | WASIOp::EnvironGet
+        WASIOp::RandomGet
+        | WASIOp::ArgsGet
+        | WASIOp::ArgsSizesGet
+        | WASIOp::EnvironGet
         | WASIOp::EnvironSizesGet => (&[I32, I32], &[I32]),
         WASIOp::Enosys => (&[], &[I32]),
     }
@@ -240,13 +243,7 @@ fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u32) {
 }
 
 /// Push an errno result, mapping a failed nwritten store to EFAULT.
-fn push_io_errno(
-    inst: &Instance,
-    stack: &mut crate::interp::Stack,
-    outp: u32,
-    total: u32,
-    e: u32,
-) {
+fn push_io_errno(inst: &Instance, stack: &mut crate::interp::Stack, outp: u32, total: u32, e: u32) {
     use errno::{FAULT, SUCCESS};
     if e == SUCCESS && !wr_u32(inst, outp, total) {
         push_i32(stack, FAULT as i32);
@@ -267,12 +264,14 @@ fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<
 fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> bool {
     let mut off = bufp;
     for (i, s) in strs.iter().enumerate() {
-        if !wr_u32(inst, argv.wrapping_add((i as u32).wrapping_mul(PTR_SIZE)), off) {
+        if !wr_u32(
+            inst,
+            argv.wrapping_add((i as u32).wrapping_mul(PTR_SIZE)),
+            off,
+        ) {
             return false;
         }
-        if !mem_write(inst, off, s)
-            || !mem_write(inst, off.wrapping_add(s.len() as u32), &[0])
-        {
+        if !mem_write(inst, off, s) || !mem_write(inst, off.wrapping_add(s.len() as u32), &[0]) {
             return false;
         }
         off = off.wrapping_add(s.len() as u32 + 1);
@@ -578,7 +577,10 @@ mod tests {
     #[test]
     fn fd_write_reports_nwritten() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         // iovec (64, 3) at 0, "hi!" at 64
         setup_iovec(&inst, 0, 64, 3);
         assert!(mem_write(&inst, 64, b"hi!"));
@@ -597,7 +599,10 @@ mod tests {
     #[test]
     fn fd_write_eovec_oob_is_efault() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         // iovec itself past the end of memory
         let (res, r) = run(
             WASIOp::FdWrite,
@@ -613,7 +618,10 @@ mod tests {
     #[test]
     fn fd_read_reports_actual_bytes_read() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: b"abc".to_vec() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: b"abc".to_vec(),
+        };
         setup_iovec(&inst, 0, 64, 8); // ask for 8, only 3 available
         let (res, r) = run(
             WASIOp::FdRead,
@@ -630,7 +638,10 @@ mod tests {
     #[test]
     fn fd_read_bad_fd() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         setup_iovec(&inst, 0, 64, 8);
         let (res, r) = run(
             WASIOp::FdRead,
@@ -645,7 +656,10 @@ mod tests {
     #[test]
     fn simple_ops() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         let (res, _) = run(WASIOp::FdClose, &inst, &[i32v(99)], &mut be);
         assert_eq!(res, vec![i32v(0)]);
         let (res, _) = run(
@@ -682,7 +696,10 @@ mod tests {
     #[test]
     fn args_and_environ_tables() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         // args_sizes_get: 2 args, 4+1 + 3+1 = 9 bytes
         let (res, _) = run(WASIOp::ArgsSizesGet, &inst, &[i32v(48), i32v(52)], &mut be);
         assert_eq!(res, vec![i32v(0)]);
@@ -695,7 +712,12 @@ mod tests {
         assert_eq!(rd_u32(&inst, 60), Some(69));
         assert_eq!(mem_slice(&inst, 64, 9).unwrap(), b"prog\0--x\0");
         // environ_sizes_get: 1 var, 4 bytes
-        let (res, _) = run(WASIOp::EnvironSizesGet, &inst, &[i32v(48), i32v(52)], &mut be);
+        let (res, _) = run(
+            WASIOp::EnvironSizesGet,
+            &inst,
+            &[i32v(48), i32v(52)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(rd_u32(&inst, 48), Some(1));
         assert_eq!(rd_u32(&inst, 52), Some(4));
@@ -704,7 +726,10 @@ mod tests {
     #[test]
     fn proc_exit_unwinds() {
         let inst = mem_instance();
-        let mut be = Mock { written: Vec::new(), read_data: Vec::new() };
+        let mut be = Mock {
+            written: Vec::new(),
+            read_data: Vec::new(),
+        };
         let (_, r) = run(WASIOp::ProcExit, &inst, &[i32v(7)], &mut be);
         assert!(matches!(r, Err(Error::Exit(7))));
     }

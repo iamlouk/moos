@@ -38,7 +38,6 @@ pub const MAX_TABLE_ENTRIES: u64 = 1 << 24;
 #[cfg(feature = "kernel")]
 pub const MAX_TABLE_ENTRIES: u64 = 1 << 20;
 
-
 /// Runtime trap reasons (spec trap conditions + resource limits). The
 /// `Display` strings are the exact wast assertion texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +73,6 @@ impl Display for Trap {
         })
     }
 }
-
 
 /// One runtime value. Floats are raw bits so bit-ops never canonicalize.
 #[repr(C)]
@@ -141,7 +139,11 @@ impl Stack {
     pub fn new() -> Stack {
         // pre-allocate so the buffer pointer is always valid: JIT window
         // spills write slots even when the interp never pushed anything
-        let mut s = Stack { ptr: core::ptr::null_mut(), cap: 0, len: 0 };
+        let mut s = Stack {
+            ptr: core::ptr::null_mut(),
+            cap: 0,
+            len: 0,
+        };
         s.grow();
         s
     }
@@ -225,12 +227,20 @@ impl Stack {
 
     pub fn last(&self) -> Option<&Val> {
         let n = self.len;
-        if n == 0 { None } else { Some(&self.as_slice()[n - 1]) }
+        if n == 0 {
+            None
+        } else {
+            Some(&self.as_slice()[n - 1])
+        }
     }
 
     pub fn last_mut(&mut self) -> Option<&mut Val> {
         let n = self.len;
-        if n == 0 { None } else { Some(&mut self[n - 1]) }
+        if n == 0 {
+            None
+        } else {
+            Some(&mut self[n - 1])
+        }
     }
 
     pub fn extend(&mut self, iter: impl IntoIterator<Item = Val>) {
@@ -477,7 +487,6 @@ fn trunc_sat_i64(t: f64, signed: bool) -> i64 {
     }
 }
 
-
 pub struct Memory {
     pub data: Vec<u8>,
     pub max: Option<u64>,
@@ -534,7 +543,10 @@ pub enum HostFunc {
     /// spectest print_*: no effect on the protocol (the host tool prints to
     /// stderr, the kernel drops it)
     Print,
-    Link { inst: Rc<Instance>, func: u32 },
+    Link {
+        inst: Rc<Instance>,
+        func: u32,
+    },
     /// WASI preview1 host call (ops table in wasi.rs)
     WASI {
         op: crate::wasi::WASIOp,
@@ -555,7 +567,10 @@ pub enum FuncInst {
         /// JIT-compiled blocks (Some when the JIT backend compiled this func)
         jit: Option<Rc<dyn crate::jit::CompiledFunc>>,
     },
-    Host { typeidx: u32, host: HostFunc },
+    Host {
+        typeidx: u32,
+        host: HostFunc,
+    },
 }
 
 /// One global: fixed layout so JIT code can address it via `layout` offsets.
@@ -654,7 +669,8 @@ impl Store {
         if min > MAX_PAGES {
             return Err(Error::Host(alloc::format!(
                 "memory minimum {} pages exceeds the {} page limit",
-                min, MAX_PAGES
+                min,
+                MAX_PAGES
             )));
         }
         Ok(())
@@ -665,7 +681,8 @@ impl Store {
         if min > MAX_TABLE_ENTRIES {
             return Err(Error::Host(alloc::format!(
                 "table minimum {} entries exceeds the {} entry limit",
-                min, MAX_TABLE_ENTRIES
+                min,
+                MAX_TABLE_ENTRIES
             )));
         }
         Ok(())
@@ -697,7 +714,10 @@ impl Store {
                 }
                 ImportDesc::Global(gt) => {
                     let v = self.resolve_global_import(&imp.module, &imp.name, gt);
-                    globals.push(Global { val: v, mutable: gt.mutable });
+                    globals.push(Global {
+                        val: v,
+                        mutable: gt.mutable,
+                    });
                 }
                 ImportDesc::Mem(mt) => {
                     // spectest memory gets a 1-page host backing even when
@@ -713,7 +733,8 @@ impl Store {
                 ImportDesc::Table(_) => {
                     return Err(Error::Host(alloc::format!(
                         "table import \"{}\".\"{}\" is not supported",
-                        imp.module, imp.name
+                        imp.module,
+                        imp.name
                     )));
                 }
             }
@@ -738,7 +759,10 @@ impl Store {
         let tables: Vec<Table> = module.tables.iter().map(|t| Table::new(*t)).collect();
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;
-            globals.push(Global { val: v, mutable: g.ty.mutable });
+            globals.push(Global {
+                val: v,
+                mutable: g.ty.mutable,
+            });
         }
         let globals_ptr = globals.as_ptr() as *mut Global;
         let (mem0_ptr, mem0_len) = match mems.first() {
@@ -790,8 +814,8 @@ impl Store {
                     // e.idx is module-wide (imports first) — also covers
                     // re-exported imported funcs
                     let want = &m.types[typeidx as usize];
-                    let got =
-                        &src.module.types[crate::bytecode::func_typeidx(&src.module, e.idx) as usize];
+                    let got = &src.module.types
+                        [crate::bytecode::func_typeidx(&src.module, e.idx) as usize];
                     if want == got {
                         return Ok(HostFunc::Link {
                             inst: src.clone(),
@@ -815,7 +839,8 @@ impl Store {
             if t.params != p || t.results != r {
                 return Err(Error::Host(alloc::format!(
                     "incompatible import type for \"{}\".\"{}\"",
-                    module, name
+                    module,
+                    name
                 )));
             }
             return Ok(match self.wasi.clone() {
@@ -894,7 +919,9 @@ impl Store {
                     _ => unreachable!("validated data offset"),
                 };
                 let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mem = mems
+                    .first_mut()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 let end = off + seg.data.len() as u64;
                 if end > mem.data.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
@@ -973,10 +1000,16 @@ impl Store {
         let mut globals = inst.globals.borrow_mut();
         let g = &mut globals[e.idx as usize];
         if !g.mutable {
-            return Err(Error::Host(alloc::format!("global '{}' is immutable", name)));
+            return Err(Error::Host(alloc::format!(
+                "global '{}' is immutable",
+                name
+            )));
         }
         if g.val.ty() != v.ty() {
-            return Err(Error::Host(alloc::format!("global '{}' type mismatch", name)));
+            return Err(Error::Host(alloc::format!(
+                "global '{}' type mismatch",
+                name
+            )));
         }
         g.val = v;
         Ok(())
@@ -1028,7 +1061,6 @@ fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
     }
     Ok(stack.pop().unwrap())
 }
-
 
 /// One runtime control-frame entry (one per open block/loop/if): records the
 /// operand height at entry so a branch can truncate the stack correctly.
@@ -1183,7 +1215,9 @@ impl Vm {
                 self.cur = self.frames.last_mut().unwrap() as *mut Frame;
                 Ok(())
             }
-            CallTarget::Host(host, nparams, results) => self.call_host(inst, host, nparams, &results),
+            CallTarget::Host(host, nparams, results) => {
+                self.call_host(inst, host, nparams, &results)
+            }
         }
     }
 
@@ -1389,7 +1423,12 @@ impl Vm {
                     is_loop: true,
                 });
             }
-            Instr::If { arity, else_pc, end, params } => {
+            Instr::If {
+                arity,
+                else_pc,
+                end,
+                params,
+            } => {
                 let cond = self.pop_i32();
                 let height = self.stack.len() - params as usize;
                 let f = self.frames.last_mut().unwrap();
@@ -1613,7 +1652,12 @@ impl Vm {
                     *e = v;
                 }
             }
-            Instr::Load { ty, size, signed, offset } => {
+            Instr::Load {
+                ty,
+                size,
+                signed,
+                offset,
+            } => {
                 let addr = self.pop_i32() as u32 as u64;
                 let ea = addr + offset;
                 let end = ea + size as u64;
@@ -1680,7 +1724,9 @@ impl Vm {
                 }
                 let inst = &self.frames.last().unwrap().inst;
                 let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mem = mems
+                    .first_mut()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if end > mem.data.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1697,7 +1743,9 @@ impl Vm {
                 let delta = self.pop_i32() as u32;
                 let old = {
                     let mut mems = inst.mems.borrow_mut();
-                    let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                    let mem = mems
+                        .first_mut()
+                        .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                     mem.grow(delta)
                 };
                 if let Some(m) = inst.mems.borrow().first() {
@@ -1719,7 +1767,9 @@ impl Vm {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
                 let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mem = mems
+                    .first_mut()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1736,7 +1786,9 @@ impl Vm {
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
                 let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mem = mems
+                    .first_mut()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if src + n > mem.data.len() || dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1753,7 +1805,9 @@ impl Vm {
                     _ => unreachable!("validated fill value"),
                 };
                 let mut mems = inst.mems.borrow_mut();
-                let mem = mems.first_mut().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mem = mems
+                    .first_mut()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1773,7 +1827,6 @@ impl Vm {
         }
         Ok(())
     }
-
 
     // Hot numeric paths read/write stack slots directly: validated code
     // guarantees the operand types and a deep-enough stack, so the Option
@@ -1976,7 +2029,6 @@ impl Vm {
         let (a, b) = self.pop2_f64();
         self.push_i32(f(a, b) as i32);
     }
-
 
     fn exec_num(&mut self, op: NumOp) -> Result<(), Error> {
         use NumOp::*;
@@ -2392,4 +2444,3 @@ mod layout_tests {
         assert_eq!(layout::GLOBAL_VAL, 0);
     }
 }
-

@@ -6,6 +6,7 @@ let base
     : Schema
     = { toolchain =
           { linux = "../linux"
+          , clang_format = "/opt/homebrew/opt/llvm/bin/clang-format"
           , rust = { cargo = "cargo", rustc = "rustc", target = "" }
           }
       , build = { opt = "O2", debug = True }

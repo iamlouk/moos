@@ -16,8 +16,8 @@
  * the trapping sp; we run on the dedicated moos::panic stack by then. */
 extern "C" void trap_loop_panic(unsigned long trapping_sp) {
   moos::panic("trap loop: esr 0x%lx, elr 0x%lx, far 0x%lx, sp 0x%lx",
-        hal_sysreg_read(esr_el1), hal_sysreg_read(elr_el1),
-        hal_sysreg_read(far_el1), trapping_sp);
+              hal_sysreg_read(esr_el1), hal_sysreg_read(elr_el1),
+              hal_sysreg_read(far_el1), trapping_sp);
 }
 
 extern "C" void trap_sync_dispatch(struct trapframe *tf) {
@@ -34,8 +34,9 @@ extern "C" void trap_sync_dispatch(struct trapframe *tf) {
                          * arm64 ELR on SVC already holds the return
                          * address — do NOT skip an extra instruction
                          * (rv64 ecall semantics differ). */
-    long ret = moos::sys_call((long)tf->regs[8], (long)tf->regs[0], (long)tf->regs[1],
-                        (long)tf->regs[2], (long)tf->regs[3]);
+    long ret =
+        moos::sys_call((long)tf->regs[8], (long)tf->regs[0], (long)tf->regs[1],
+                       (long)tf->regs[2], (long)tf->regs[3]);
     tf->regs[0] = (unsigned long)ret;
     moos::bkl_trap_end(from_user);
     moos::sched_trap_end();

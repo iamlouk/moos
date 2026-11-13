@@ -11,18 +11,44 @@ pub enum Instr {
     // branches carry label DEPTHS (resolved against the runtime ctrl stack's
     // recorded heights); `end`/`else_pc` are resolved pcs
     Unreachable,
-    Block { arity: u32, end: u32, params: u32 },
-    Loop { arity: u32, res: u32 },
-    If { arity: u32, else_pc: u32, end: u32, params: u32 },
+    Block {
+        arity: u32,
+        end: u32,
+        params: u32,
+    },
+    Loop {
+        arity: u32,
+        res: u32,
+    },
+    If {
+        arity: u32,
+        else_pc: u32,
+        end: u32,
+        params: u32,
+    },
     /// unconditional jump used for the then-branch of `if` (no ctrl change)
-    Jmp { target: u32 },
+    Jmp {
+        target: u32,
+    },
     End,
-    Br { depth: u32 },
-    BrIf { depth: u32 },
-    BrTable { targets: Vec<u32>, default: u32 },
+    Br {
+        depth: u32,
+    },
+    BrIf {
+        depth: u32,
+    },
+    BrTable {
+        targets: Vec<u32>,
+        default: u32,
+    },
     Return,
-    Call { func: u32 },
-    CallIndirect { typeidx: u32, table: u32 },
+    Call {
+        func: u32,
+    },
+    CallIndirect {
+        typeidx: u32,
+        table: u32,
+    },
     // parametric (typed `select` needs no runtime distinction)
     Drop,
     Select,
@@ -35,18 +61,35 @@ pub enum Instr {
     // table
     TableGet(u32),
     TableSet(u32),
-    TableInit { elem: u32, table: u32 },
+    TableInit {
+        elem: u32,
+        table: u32,
+    },
     ElemDrop(u32),
-    TableCopy { dst: u32, src: u32 },
+    TableCopy {
+        dst: u32,
+        src: u32,
+    },
     TableGrow(u32),
     TableSize(u32),
     TableFill(u32),
     // memory — `align` is validated away, only `offset` matters at runtime
-    Load { ty: ValType, size: u8, signed: bool, offset: u64 },
-    Store { ty: ValType, size: u8, offset: u64 },
+    Load {
+        ty: ValType,
+        size: u8,
+        signed: bool,
+        offset: u64,
+    },
+    Store {
+        ty: ValType,
+        size: u8,
+        offset: u64,
+    },
     MemorySize,
     MemoryGrow,
-    MemoryInit { data: u32 },
+    MemoryInit {
+        data: u32,
+    },
     DataDrop(u32),
     MemoryCopy,
     MemoryFill,
@@ -232,7 +275,6 @@ num_ops! {
     I64TruncSatF64U,
 }
 
-
 /// A compiled function: parameter/result types, expanded locals, flat code.
 #[derive(Clone, Debug)]
 pub struct Func {
@@ -323,7 +365,11 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
             Op::Nop => {}
             Op::Block(bt) => {
                 let (params, results) = block_arity(m, *bt);
-                code.push(Instr::Block { arity: results, end: 0, params });
+                code.push(Instr::Block {
+                    arity: results,
+                    end: 0,
+                    params,
+                });
                 let idx = code.len() - 1;
                 ctrl.push(Ctrl {
                     is_loop: false,
@@ -335,7 +381,10 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
             }
             Op::Loop(bt) => {
                 let (params, results) = block_arity(m, *bt);
-                code.push(Instr::Loop { arity: params, res: results });
+                code.push(Instr::Loop {
+                    arity: params,
+                    res: results,
+                });
                 ctrl.push(Ctrl {
                     is_loop: true,
                     start: (code.len() - 1) as u32,
@@ -373,7 +422,8 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 let else_start = code.len() as u32;
                 patch(&mut code, c.start as usize, Slot::ElsePc, else_start);
                 // the ElsePc fixup is done; drop it so End doesn't re-patch
-                c.end_fixups.retain(|(i, s)| !(*i == c.start as usize && matches!(s, Slot::ElsePc)));
+                c.end_fixups
+                    .retain(|(i, s)| !(*i == c.start as usize && matches!(s, Slot::ElsePc)));
                 c.has_else = true;
             }
             Op::End => {
@@ -381,16 +431,21 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 if ctrl.len() > 1 {
                     let c = ctrl.pop().unwrap();
                     let end = code.len() as u32; // pc AFTER the End instr
-                    // Fall-through fixups (if/else) must land ON the End so
-                    // the runtime pops the frame; branch fixups (Block/If
-                    // end slots) land past it because branch() already
-                    // truncated the ctrl stack.
+                                                 // Fall-through fixups (if/else) must land ON the End so
+                                                 // the runtime pops the frame; branch fixups (Block/If
+                                                 // end slots) land past it because branch() already
+                                                 // truncated the ctrl stack.
                     let end_instr = end - 1;
                     for (i, slot) in &c.end_fixups {
                         let fallthrough =
                             matches!((&code[*i], slot), (Instr::Jmp { .. }, Slot::End))
                                 || matches!(slot, Slot::ElsePc);
-                        patch(&mut code, *i, *slot, if fallthrough { end_instr } else { end });
+                        patch(
+                            &mut code,
+                            *i,
+                            *slot,
+                            if fallthrough { end_instr } else { end },
+                        );
                     }
                 }
             }
@@ -427,7 +482,12 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
             Op::TableGrow(t) => code.push(Instr::TableGrow(*t)),
             Op::TableSize(t) => code.push(Instr::TableSize(*t)),
             Op::TableFill(t) => code.push(Instr::TableFill(*t)),
-            Op::Load { ty, size, signed, memarg } => code.push(Instr::Load {
+            Op::Load {
+                ty,
+                size,
+                signed,
+                memarg,
+            } => code.push(Instr::Load {
                 ty: *ty,
                 size: *size,
                 signed: *signed,
@@ -461,7 +521,6 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
     code.push(Instr::Return);
     Ok(code)
 }
-
 
 // Static stack layout analysis (shared by the JIT backends)
 
@@ -582,36 +641,30 @@ pub fn global_valtype(m: &Module, gidx: u32) -> ValType {
 fn numop_sig(op: NumOp) -> (u32, ValType) {
     use NumOp::*;
     match op {
-        I32Clz | I32Ctz | I32Popcnt | I32Extend8S | I32Extend16S | I32WrapI64
-        | I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
-        | I32TruncSatF32S | I32TruncSatF32U | I32TruncSatF64S | I32TruncSatF64U
-        | I32ReinterpretF32 | I32Eqz | I64Eqz => (1, ValType::I32),
-        I64Clz | I64Ctz | I64Popcnt | I64Extend8S | I64Extend16S | I64Extend32S
-        | I64ExtendI32S | I64ExtendI32U
-        | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
+        I32Clz | I32Ctz | I32Popcnt | I32Extend8S | I32Extend16S | I32WrapI64 | I32TruncF32S
+        | I32TruncF32U | I32TruncF64S | I32TruncF64U | I32TruncSatF32S | I32TruncSatF32U
+        | I32TruncSatF64S | I32TruncSatF64U | I32ReinterpretF32 | I32Eqz | I64Eqz => {
+            (1, ValType::I32)
+        }
+        I64Clz | I64Ctz | I64Popcnt | I64Extend8S | I64Extend16S | I64Extend32S | I64ExtendI32S
+        | I64ExtendI32U | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
         | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U
         | I64ReinterpretF64 => (1, ValType::I64),
         F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F32DemoteF64
         | F32ReinterpretI32 => (1, ValType::F32),
         F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32
         | F64ReinterpretI64 => (1, ValType::F64),
-        F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge | F64Eq | F64Ne | F64Lt | F64Gt
-        | F64Le | F64Ge | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS
-        | I64LeU | I64GeS | I64GeU => (2, ValType::I32),
-        F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt => {
-            (1, ValType::F32)
-        }
-        F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt => {
-            (1, ValType::F64)
-        }
+        F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge | F64Eq | F64Ne | F64Lt | F64Gt | F64Le
+        | F64Ge | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS
+        | I64GeU => (2, ValType::I32),
+        F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc | F32Nearest | F32Sqrt => (1, ValType::F32),
+        F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt => (1, ValType::F64),
         F32Add | F32Sub | F32Mul | F32Div | F32Min | F32Max | F32Copysign => (2, ValType::F32),
         F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign => (2, ValType::F64),
         // i32 binary ops
-        I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
-        | I32GeU | I32Add | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU
-        | I32And | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr => {
-            (2, ValType::I32)
-        }
+        I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS | I32GeU
+        | I32Add | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU | I32And | I32Or
+        | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr => (2, ValType::I32),
         // i64 binary ops
         _ => (2, ValType::I64),
     }
@@ -641,7 +694,11 @@ fn branch_layout(c: &CtrlFrame, ts: &[ValType], n: u32) -> Option<(u32, u32, Vec
         return None;
     }
     let mut tts = ts[..(c.height as usize).min(ts.len())].to_vec();
-    tts.extend(ts[ts.len().saturating_sub(c.arity as usize)..].iter().copied());
+    tts.extend(
+        ts[ts.len().saturating_sub(c.arity as usize)..]
+            .iter()
+            .copied(),
+    );
     while tts.len() < (c.height + c.arity) as usize {
         tts.push(ValType::I32);
     }
@@ -728,12 +785,20 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         let instr = &f.code[pc];
         // (pops, pushed type); Call/CallIndirect handled inline (need module)
         let (pops, push): (u32, Option<ValType>) = match instr {
-            Instr::Unreachable | Instr::Block { .. } | Instr::Loop { .. } | Instr::End
-            | Instr::Jmp { .. } | Instr::Br { .. } | Instr::Return => (0, None),
+            Instr::Unreachable
+            | Instr::Block { .. }
+            | Instr::Loop { .. }
+            | Instr::End
+            | Instr::Jmp { .. }
+            | Instr::Br { .. }
+            | Instr::Return => (0, None),
             Instr::If { .. } | Instr::BrIf { .. } | Instr::BrTable { .. } | Instr::Drop => {
                 (1, None)
             }
-            Instr::Select => (3, d.checked_sub(3).and_then(|i| ts.get(i as usize)).copied()),
+            Instr::Select => (
+                3,
+                d.checked_sub(3).and_then(|i| ts.get(i as usize)).copied(),
+            ),
             Instr::Call { .. } | Instr::CallIndirect { .. } => (0, None),
             Instr::LocalGet(i) => (0, Some(locals[*i as usize])),
             Instr::LocalSet(_) => (1, None),
@@ -746,8 +811,12 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             Instr::TableGet(t) => (1, Some(table_elem_valtype(m, *t))),
             Instr::RefFunc(_) => (0, Some(ValType::FuncRef)),
             Instr::TableSet(_) => (2, None),
-            Instr::TableInit { .. } | Instr::TableCopy { .. } | Instr::TableFill(_)
-            | Instr::MemoryInit { .. } | Instr::MemoryCopy | Instr::MemoryFill => (3, None),
+            Instr::TableInit { .. }
+            | Instr::TableCopy { .. }
+            | Instr::TableFill(_)
+            | Instr::MemoryInit { .. }
+            | Instr::MemoryCopy
+            | Instr::MemoryFill => (3, None),
             Instr::ElemDrop(_) | Instr::DataDrop(_) => (0, None),
             Instr::TableGrow(_) => (2, Some(ValType::I32)),
             Instr::TableSize(_) | Instr::MemorySize => (0, Some(ValType::I32)),
@@ -800,39 +869,35 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
         }
         // control-stack bookkeeping
         match instr {
-            Instr::Block { arity, end, params } => {
-                ctrl.push(CtrlFrame {
-                    height: d - *params,
-                    arity: *arity,
-                    end_arity: *arity,
-                    is_loop: false,
-                    end_pc: *end,
-                    start_pc: 0,
-                    params: *params,
-                })
-            }
-            Instr::Loop { arity, res } => {
-                ctrl.push(CtrlFrame {
-                    height: d - *arity,
-                    arity: *arity,
-                    end_arity: *res,
-                    is_loop: true,
-                    end_pc: 0,
-                    start_pc: pc as u32 + 1,
-                    params: *arity,
-                })
-            }
-            Instr::If { arity, end, params, .. } => {
-                ctrl.push(CtrlFrame {
-                    height: d - *params,
-                    arity: *arity,
-                    end_arity: *arity,
-                    is_loop: false,
-                    end_pc: *end,
-                    start_pc: 0,
-                    params: *params,
-                })
-            }
+            Instr::Block { arity, end, params } => ctrl.push(CtrlFrame {
+                height: d - *params,
+                arity: *arity,
+                end_arity: *arity,
+                is_loop: false,
+                end_pc: *end,
+                start_pc: 0,
+                params: *params,
+            }),
+            Instr::Loop { arity, res } => ctrl.push(CtrlFrame {
+                height: d - *arity,
+                arity: *arity,
+                end_arity: *res,
+                is_loop: true,
+                end_pc: 0,
+                start_pc: pc as u32 + 1,
+                params: *arity,
+            }),
+            Instr::If {
+                arity, end, params, ..
+            } => ctrl.push(CtrlFrame {
+                height: d - *params,
+                arity: *arity,
+                end_arity: *arity,
+                is_loop: false,
+                end_pc: *end,
+                start_pc: 0,
+                params: *params,
+            }),
             Instr::End => {
                 if ctrl.len() > 1 {
                     let c = ctrl.pop().unwrap();
@@ -869,7 +934,10 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
                     unreach = true;
                 }
             }
-            Instr::BrTable { targets: tg, default } => {
+            Instr::BrTable {
+                targets: tg,
+                default,
+            } => {
                 let mut infos = Vec::new();
                 for depth in tg.iter().copied().chain(core::iter::once(*default)) {
                     let c = &ctrl[ctrl.len() - 1 - depth as usize];
@@ -901,5 +969,12 @@ pub fn analyze(m: &Module, f: &Func) -> FuncLayout {
             _ => {}
         }
     }
-    FuncLayout { depth, types, starts, reachable, br, brt }
+    FuncLayout {
+        depth,
+        types,
+        starts,
+        reachable,
+        br,
+        brt,
+    }
 }

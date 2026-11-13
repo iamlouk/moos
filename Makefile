@@ -384,9 +384,40 @@ test-build: dhallx wasm fs fs-fixtures $(addprefix all-,$(TARGETS)) $(addprefix 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
 
-fmt:
-	find kernel lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
-		xargs $(LLVM_BINDIR)/clang-format -i
+# Every hand-written C/C++ file in the tree. deps/ is vendored and stays
+# untouched; build/ is generated.
+FMT_DIRS := kernel lib user utils/clang-tidy-mooskid
+# Rust crates that are ours (dhallx/dhall-lang is a submodule, wasm/wasi and
+# wasm/wasmspec are submodules too — cargo fmt only walks the crate's own
+# module tree, so they are safe).
+FMT_CRATES := dhallx wasm lib/fs
+
+fmt: fmt-cxx fmt-rust
+fmt-check: fmt-check-cxx fmt-check-rust
+
+fmt-cxx:
+	@test -x $(CLANG_FORMAT) || \
+		{ echo "fmt-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
+	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
+		xargs -0 $(CLANG_FORMAT) -i
+
+fmt-check-cxx:
+	@test -x $(CLANG_FORMAT) || \
+		{ echo "fmt-check-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
+	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
+		xargs -0 $(CLANG_FORMAT) --dry-run --Werror
+
+fmt-rust:
+	@for c in $(FMT_CRATES); do \
+		echo "  fmt $$c"; \
+		(cd $$c && $(CARGO) fmt) || exit 1; \
+	done
+
+fmt-check-rust:
+	@for c in $(FMT_CRATES); do \
+		echo "  fmt-check $$c"; \
+		(cd $$c && $(CARGO) fmt --check) || exit 1; \
+	done
 
 # TODO: The default clean target should, like the default all target, clean everything.
 clean:

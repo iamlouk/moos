@@ -293,7 +293,8 @@ void *calloc(size_t n, size_t m) {
   size_t tot = n * m;
   if (!tot)
     return NULL;
-  uint8_t *p = (uint8_t *)alloc_aligned_impl(tot, 1, __builtin_return_address(0));
+  uint8_t *p =
+      (uint8_t *)alloc_aligned_impl(tot, 1, __builtin_return_address(0));
   if (p)
     for (size_t i = 0; i < tot; i++)
       p[i] = 0;

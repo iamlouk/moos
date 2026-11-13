@@ -49,8 +49,8 @@ bool hasAnnotate(const FunctionDecl *FD, llvm::StringRef Want) {
 }
 
 bool requiresSchedLock(const FunctionDecl *FD, const LangOptions &LO) {
-  for (const auto *A
-       : FD->getCanonicalDecl()->specific_attrs<RequiresCapabilityAttr>())
+  for (const auto *A :
+       FD->getCanonicalDecl()->specific_attrs<RequiresCapabilityAttr>())
     for (const Expr *Arg : A->args()) {
       llvm::SmallString<64> Printed;
       llvm::raw_svector_ostream OS(Printed);
@@ -100,7 +100,7 @@ public:
   MoukNoBlockContextCheck(llvm::StringRef Name, ClangTidyContext *Context)
       : ClangTidyCheck(Name, Context),
         ListFile(Options.get("ListFile",
-                              "utils/clang-tidy-mooskid/no-block-lists.txt")) {
+                             "utils/clang-tidy-mooskid/no-block-lists.txt")) {
     loadLists();
   }
 

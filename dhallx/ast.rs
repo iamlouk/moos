@@ -14,8 +14,6 @@ use alloc::string::{String, ToString};
 use crate::lex::{Lexer, Tok};
 use crate::{Error, SLoc};
 
-
-
 // Variables and binders
 
 /// Binder definition, shared via `Rc` between the binding form and its `Var`
@@ -390,90 +388,230 @@ impl PartialEq for Expr {
             | (KindType, KindType)
             | (SortType, SortType)
             | (EmptyRecord, EmptyRecord) => true,
-            (Lambda { binder: ab, body: ay }, Lambda { binder: bb, body: by }) => {
-                ab == bb && ay == by
-            }
+            (
+                Lambda {
+                    binder: ab,
+                    body: ay,
+                },
+                Lambda {
+                    binder: bb,
+                    body: by,
+                },
+            ) => ab == bb && ay == by,
             (App { func: af, arg: aa }, App { func: bf, arg: ba }) => af == bf && aa == ba,
             (
-                Let { binder: ab, value: av, body: ay },
-                Let { binder: bb, value: bv, body: by },
+                Let {
+                    binder: ab,
+                    value: av,
+                    body: ay,
+                },
+                Let {
+                    binder: bb,
+                    value: bv,
+                    body: by,
+                },
             ) => ab == bb && av == bv && ay == by,
             (
-                If { condition: ac, then_branch: at, else_branch: ae },
-                If { condition: bc, then_branch: bt, else_branch: be },
+                If {
+                    condition: ac,
+                    then_branch: at,
+                    else_branch: ae,
+                },
+                If {
+                    condition: bc,
+                    then_branch: bt,
+                    else_branch: be,
+                },
             ) => ac == bc && at == bt && ae == be,
             (
-                Annot { expr: ae, type_annotation: at },
-                Annot { expr: be, type_annotation: bt },
+                Annot {
+                    expr: ae,
+                    type_annotation: at,
+                },
+                Annot {
+                    expr: be,
+                    type_annotation: bt,
+                },
             ) => ae == be && at == bt,
             (
-                Assert { expr: ae, type_annotation: at },
-                Assert { expr: be, type_annotation: bt },
+                Assert {
+                    expr: ae,
+                    type_annotation: at,
+                },
+                Assert {
+                    expr: be,
+                    type_annotation: bt,
+                },
             ) => ae == be && at == bt,
-            (AssertEquiv { left: al, right: ar }, AssertEquiv { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
-            (Forall { binder: ab, body: ay }, Forall { binder: bb, body: by }) => {
-                ab == bb && ay == by
-            }
-            (Combine { left: al, right: ar }, Combine { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
             (
-                Merge { handlers: ah, union: au, annot: aa },
-                Merge { handlers: bh, union: bu, annot: ba },
+                AssertEquiv {
+                    left: al,
+                    right: ar,
+                },
+                AssertEquiv {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
+            (
+                Forall {
+                    binder: ab,
+                    body: ay,
+                },
+                Forall {
+                    binder: bb,
+                    body: by,
+                },
+            ) => ab == bb && ay == by,
+            (
+                Combine {
+                    left: al,
+                    right: ar,
+                },
+                Combine {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
+            (
+                Merge {
+                    handlers: ah,
+                    union: au,
+                    annot: aa,
+                },
+                Merge {
+                    handlers: bh,
+                    union: bu,
+                    annot: ba,
+                },
             ) => ah == bh && au == bu && aa == ba,
-            (ToMap { record: ar, annot: aa }, ToMap { record: br, annot: ba }) => {
-                ar == br && aa == ba
-            }
+            (
+                ToMap {
+                    record: ar,
+                    annot: aa,
+                },
+                ToMap {
+                    record: br,
+                    annot: ba,
+                },
+            ) => ar == br && aa == ba,
             (Record(a), Record(b)) => a == b,
             (RecordType(a), RecordType(b)) => a == b,
             (
-                FieldAccess { record: ar, field: af },
-                FieldAccess { record: br, field: bf },
+                FieldAccess {
+                    record: ar,
+                    field: af,
+                },
+                FieldAccess {
+                    record: br,
+                    field: bf,
+                },
             ) => ar == br && af == bf,
             (
-                ProjectByLabels { record: ar, fields: af },
-                ProjectByLabels { record: br, fields: bf },
+                ProjectByLabels {
+                    record: ar,
+                    fields: af,
+                },
+                ProjectByLabels {
+                    record: br,
+                    fields: bf,
+                },
             ) => ar == br && af == bf,
             (
-                ProjectByType { record: ar, selector: asel },
-                ProjectByType { record: br, selector: bsel },
+                ProjectByType {
+                    record: ar,
+                    selector: asel,
+                },
+                ProjectByType {
+                    record: br,
+                    selector: bsel,
+                },
             ) => ar == br && asel == bsel,
             (
-                FieldModification { record: ar, path: ap, value: av },
-                FieldModification { record: br, path: bp, value: bv },
+                FieldModification {
+                    record: ar,
+                    path: ap,
+                    value: av,
+                },
+                FieldModification {
+                    record: br,
+                    path: bp,
+                    value: bv,
+                },
             ) => ar == br && ap == bp && av == bv,
             (ListLiteral(a), ListLiteral(b)) => a == b,
             (EmptyList(a), EmptyList(b)) => a == b,
             (ListType(a), ListType(b)) => a == b,
-            (ListAppend { list: al, element: ae }, ListAppend { list: bl, element: be }) => {
-                al == bl && ae == be
-            }
+            (
+                ListAppend {
+                    list: al,
+                    element: ae,
+                },
+                ListAppend {
+                    list: bl,
+                    element: be,
+                },
+            ) => al == bl && ae == be,
             (OptionalSome(a), OptionalSome(b)) => a == b,
             (OptionalNone(a), OptionalNone(b)) => a == b,
             (OptionalType(a), OptionalType(b)) => a == b,
             (
-                UnionLiteral { constructor: ac, value: av, union_type: au },
-                UnionLiteral { constructor: bc, value: bv, union_type: bu },
+                UnionLiteral {
+                    constructor: ac,
+                    value: av,
+                    union_type: au,
+                },
+                UnionLiteral {
+                    constructor: bc,
+                    value: bv,
+                    union_type: bu,
+                },
             ) => ac == bc && av == bv && au == bu,
             (UnionType(a), UnionType(b)) => a == b,
-            (CombineTypes { left: al, right: ar }, CombineTypes { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
-            (TypeEquiv { left: al, right: ar }, TypeEquiv { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
-            (Prefer { left: al, right: ar }, Prefer { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
+            (
+                CombineTypes {
+                    left: al,
+                    right: ar,
+                },
+                CombineTypes {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
+            (
+                TypeEquiv {
+                    left: al,
+                    right: ar,
+                },
+                TypeEquiv {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
+            (
+                Prefer {
+                    left: al,
+                    right: ar,
+                },
+                Prefer {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
             (TypeApp { tycon: at, arg: aa }, TypeApp { tycon: bt, arg: ba }) => {
                 at == bt && aa == ba
             }
             (Import(a), Import(b)) => a == b,
-            (ImportAlt { left: al, right: ar }, ImportAlt { left: bl, right: br }) => {
-                al == bl && ar == br
-            }
+            (
+                ImportAlt {
+                    left: al,
+                    right: ar,
+                },
+                ImportAlt {
+                    left: bl,
+                    right: br,
+                },
+            ) => al == bl && ar == br,
             (Not(a), Not(b)) => a == b,
             (InterpolatedText(a), InterpolatedText(b)) => a == b,
             _ => false,
@@ -626,10 +764,12 @@ fn strip_multiline_indent(parts: Vec<InterpolationPart>) -> Vec<InterpolationPar
     // lines do — their whitespace counts)
     let min_indent = lines
         .iter()
-        .filter(|l| l.iter().any(|p| match p {
-            Expr(_) => true,
-            Text(t) => !t.is_empty(),
-        }))
+        .filter(|l| {
+            l.iter().any(|p| match p {
+                Expr(_) => true,
+                Text(t) => !t.is_empty(),
+            })
+        })
         .map(indent_of)
         .min()
         .unwrap_or(0);
@@ -1933,7 +2073,10 @@ impl Parser {
                         other => {
                             return Err(Error::Parse(
                                 self.sloc(),
-                                format!("expected Text, Bytes or Location after `as`, found {:?}", other),
+                                format!(
+                                    "expected Text, Bytes or Location after `as`, found {:?}",
+                                    other
+                                ),
                             ))
                         }
                     };
@@ -2032,8 +2175,14 @@ impl Parser {
                 let tz = Rc::from(&raw[split..]);
                 Ok(Node::record(
                     alloc::vec![
-                        (Rc::from("time"), Node::new(Expr::TimeLit(time), sloc.clone())),
-                        (Rc::from("timeZone"), Node::new(Expr::TimeZoneLit(tz), sloc.clone())),
+                        (
+                            Rc::from("time"),
+                            Node::new(Expr::TimeLit(time), sloc.clone())
+                        ),
+                        (
+                            Rc::from("timeZone"),
+                            Node::new(Expr::TimeZoneLit(tz), sloc.clone())
+                        ),
                     ],
                     sloc,
                 ))
@@ -2209,9 +2358,9 @@ impl Parser {
                 self.parse_import(ImportKind::Missing, sloc)
             }
 
-            _ => Err(self.take_lex_error().unwrap_or_else(|| {
-                Error::Parse(sloc, format!("Unexpected token: {:?}", current))
-            })),
+            _ => Err(self
+                .take_lex_error()
+                .unwrap_or_else(|| Error::Parse(sloc, format!("Unexpected token: {:?}", current)))),
         }
     }
 
@@ -2508,8 +2657,7 @@ impl Parser {
                     Some(true) => {
                         return Err(Error::Parse(
                             sloc.clone(),
-                            "cannot mix punned and `:` (type) fields in a record"
-                                .to_string(),
+                            "cannot mix punned and `:` (type) fields in a record".to_string(),
                         ))
                     }
                     _ => is_type = Some(false),
@@ -2547,8 +2695,8 @@ impl Parser {
         let mut literal: Option<(Rc<str>, Box<Node>)> = None;
 
         self.consume(Tok::VBar); // leading delimiter
-        // Alternatives are parsed at parse_expr_concat level so the closing
-        // `>` is not consumed as a comparison operator.
+                                 // Alternatives are parsed at parse_expr_concat level so the closing
+                                 // `>` is not consumed as a comparison operator.
         while !matches!(self.current(), Some(Tok::Greater)) {
             let name = self.expect_label("union alternative name")?;
             if self.consume(Tok::Assign) {
@@ -3247,7 +3395,9 @@ mod tests {
         match &node.expr {
             Expr::FieldModification { path, record, .. } => {
                 assert_eq!(path.len(), 1);
-                assert!(matches!(&record.expr, Expr::FieldModification { path, .. } if path.len() == 2));
+                assert!(
+                    matches!(&record.expr, Expr::FieldModification { path, .. } if path.len() == 2)
+                );
             }
             _ => panic!("Expected chained FieldModification, got: {:?}", node.expr),
         }

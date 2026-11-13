@@ -247,7 +247,6 @@ impl Tok {
             _ => false,
         }
     }
-
 }
 
 /// File being lexed
@@ -742,7 +741,8 @@ impl File {
         let num_str = state.buf.as_str();
         // Signed literals (`+10`, `-7`) are Integers, never Naturals
         let signed = first_char == '+' || first_char == '-';
-        let is_integral = !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E');
+        let is_integral =
+            !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E');
 
         // Try to parse as Natural first (no sign, no decimal)
         if !signed && is_integral {
@@ -794,8 +794,8 @@ impl File {
             }
             if multiline && c == '\'' && self.peek_char() == Some('\'') {
                 self.read_char(); // consume second '\''
-                // `'''` escapes a literal `''`; `''${` escapes a literal `${`
-                // (otherwise `''` terminates the string)
+                                  // `'''` escapes a literal `''`; `''${` escapes a literal `${`
+                                  // (otherwise `''` terminates the string)
                 match self.peek_char() {
                     Some('\'') => {
                         self.read_char();
@@ -829,7 +829,11 @@ impl File {
                     .push_front((sloc.clone(), Tok::InterpolationStart));
                 if !state.buf.is_empty() {
                     let res = state.get_buf(); // Uses string pooling
-                    let tok = if multiline { Tok::StrLitMl(res) } else { Tok::StrLit(res) };
+                    let tok = if multiline {
+                        Tok::StrLitMl(res)
+                    } else {
+                        Tok::StrLit(res)
+                    };
                     state.tokqueue.push_front((sloc.clone(), tok));
                 }
                 // Return the first token (string chunk or InterpolationStart)
@@ -924,7 +928,11 @@ impl File {
         }
     }
 
-    fn next(&mut self, state: &mut State, builtin_modules: &HashSet<Rc<str>>) -> Result<(SLoc, Tok), Error> {
+    fn next(
+        &mut self,
+        state: &mut State,
+        builtin_modules: &HashSet<Rc<str>>,
+    ) -> Result<(SLoc, Tok), Error> {
         // If we're in the middle of a string, continue parsing it
         if state.in_string {
             let sloc = self.sloc.clone();
@@ -1098,12 +1106,8 @@ impl File {
                 // expression can start (after an expression-ending token,
                 // `/` is the divide operator)
                 Some(c)
-                    if (c.is_ascii_alphanumeric()
-                        || matches!(c, b'_' | b'-' | b'.' | b'"'))
-                        && !state
-                            .prev
-                            .as_ref()
-                            .is_some_and(tok_ends_expr) =>
+                    if (c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'"'))
+                        && !state.prev.as_ref().is_some_and(tok_ends_expr) =>
                 {
                     self.read_import_path(state, sloc, "/", false)
                 }
@@ -1254,7 +1258,9 @@ impl File {
             }
 
             // Letters and underscore - start of an identifier
-            c if c.is_alphabetic() || c == '_' => self.read_identifier(state, sloc, c, builtin_modules),
+            c if c.is_alphabetic() || c == '_' => {
+                self.read_identifier(state, sloc, c, builtin_modules)
+            }
 
             _ => Err(Error::Lex(sloc, format!("unexpected character: {:?}", c))),
         }
@@ -1264,11 +1270,7 @@ impl File {
     /// `env:VAR`, `http://…`/`https://…`, `sha256:<hex>`. Returns `None`
     /// (identifier stays a plain `Tok::Id`) when the following characters do
     /// not match the import syntax.
-    fn read_import_keyword(
-        &mut self,
-        state: &mut State,
-        sloc: SLoc,
-    ) -> Result<Option<Tok>, Error> {
+    fn read_import_keyword(&mut self, state: &mut State, sloc: SLoc) -> Result<Option<Tok>, Error> {
         /// Read a run of identifier chars into a fresh buffer
         fn read_name(lexer: &mut File, state: &mut State, pred: impl Fn(char) -> bool) -> Rc<str> {
             state.buf.clear();
@@ -1287,7 +1289,7 @@ impl File {
             "env" if self.peek_char() == Some(':') => {
                 let (save_pos, save_col) = (self.pos, self.sloc.col);
                 self.read_char(); // ':'
-                // whitespace between `env:` and the variable name is allowed
+                                  // whitespace between `env:` and the variable name is allowed
                 while matches!(self.peek_char(), Some(' ') | Some('\t')) {
                     self.read_char();
                 }
@@ -1466,7 +1468,10 @@ impl Lexer {
             if self.files.is_empty() {
                 return Ok((SLoc::unknown(), Tok::EndOfFile));
             }
-            self.files.last_mut().unwrap().next(&mut self.state, &self.builtin_modules)?
+            self.files
+                .last_mut()
+                .unwrap()
+                .next(&mut self.state, &self.builtin_modules)?
         };
 
         if !matches!(
@@ -2157,7 +2162,8 @@ mod test {
         let input = "#include <test.h>\n";
         let buf = input.as_bytes().to_vec();
         let mut lex = Lexer::new("test.dhall", buf);
-        lex.include_paths.push(dir.path().to_string_lossy().into_owned());
+        lex.include_paths
+            .push(dir.path().to_string_lossy().into_owned());
 
         let mut toks = Vec::new();
         loop {

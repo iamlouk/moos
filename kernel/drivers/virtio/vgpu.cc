@@ -126,15 +126,15 @@ static void hdr_init(struct virtio_gpu_ctrl_hdr *h, uint32_t type) {
 }
 
 /* one synchronous control command; resp must hold at least a ctrl_hdr */
-static int gpu_cmd(void *req, uint32_t req_len, void *resp,
-                   uint32_t resp_cap, uint32_t expect_resp) {
+static int gpu_cmd(void *req, uint32_t req_len, void *resp, uint32_t resp_cap,
+                   uint32_t expect_resp) {
   uint32_t resp_len = 0;
   if (virtio::vq_xfer(&q, req, req_len, resp, resp_cap, &resp_len))
     return -1;
   struct virtio_gpu_ctrl_hdr *rh = (struct virtio_gpu_ctrl_hdr *)resp;
   if (rh->type != expect_resp) {
-    pr_err("vgpu: cmd 0x%x -> resp 0x%x\n", ((struct virtio_gpu_ctrl_hdr *)req)->type,
-           rh->type);
+    pr_err("vgpu: cmd 0x%x -> resp 0x%x\n",
+           ((struct virtio_gpu_ctrl_hdr *)req)->type, rh->type);
     return -1;
   }
   return 0;
@@ -227,12 +227,12 @@ int vgpu_init(void) {
   c2d.width = w;
   c2d.height = h;
   struct virtio_gpu_ctrl_hdr resp;
-  if (gpu_cmd(&c2d, sizeof(c2d), &resp, sizeof(resp), VIRTIO_GPU_RESP_OK_NODATA))
+  if (gpu_cmd(&c2d, sizeof(c2d), &resp, sizeof(resp),
+              VIRTIO_GPU_RESP_OK_NODATA))
     return -1;
 
   /* attach backing: hdr + resource_id + nr_entries + entries in one buffer */
-  uint32_t ab_len =
-      sizeof(struct virtio_gpu_attach_backing) + sizeof(entry);
+  uint32_t ab_len = sizeof(struct virtio_gpu_attach_backing) + sizeof(entry);
   struct virtio_gpu_attach_backing *ab =
       (struct virtio_gpu_attach_backing *)mm_alloc(ab_len, 8);
   if (!ab)

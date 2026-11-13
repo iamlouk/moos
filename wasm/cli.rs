@@ -86,7 +86,6 @@ fn read_file(path: &std::path::Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(|e| Error::Host(format!("{}: {}", path.display(), e)))
 }
 
-
 /// WASI preview1 standard fds.
 const STDIN_FD: u32 = 0;
 const STDOUT_FD: u32 = 1;
@@ -240,10 +239,11 @@ fn handle_line(store: &mut Store, line: &str) -> String {
         }
         "register" if toks.len() >= 3 => {
             match decode_field(toks[1]).and_then(|name| {
-                store
-                    .register(core::str::from_utf8(&name).map_err(|_| {
-                        Error::Host("register name is not UTF-8".into())
-                    })?, toks[2])
+                store.register(
+                    core::str::from_utf8(&name)
+                        .map_err(|_| Error::Host("register name is not UTF-8".into()))?,
+                    toks[2],
+                )
             }) {
                 Ok(()) => "ok".to_string(),
                 Err(e) => serve_err(&e),
@@ -367,13 +367,9 @@ fn parse_val(tv: &str) -> Result<Val, Error> {
         .ok_or_else(|| Error::Host("bad value (want type:value)".into()))?;
     let bad = || Error::Host(format!("bad value '{}'", tv));
     match t {
-        "i32" => Ok(Val::I32(
-            v.parse::<u64>().map_err(|_| bad())? as u32 as i32,
-        )),
+        "i32" => Ok(Val::I32(v.parse::<u64>().map_err(|_| bad())? as u32 as i32)),
         "i64" => Ok(Val::I64(v.parse::<u64>().map_err(|_| bad())? as i64)),
-        "f32" => Ok(Val::F32(
-            v.parse::<u64>().map_err(|_| bad())? as u32,
-        )),
+        "f32" => Ok(Val::F32(v.parse::<u64>().map_err(|_| bad())? as u32)),
         "f64" => Ok(Val::F64(v.parse::<u64>().map_err(|_| bad())?)),
         "funcref" => Ok(if v == "null" {
             Val::FuncRef(None)
@@ -421,10 +417,18 @@ mod tests {
         let cases: [(&str, Val, &str); 9] = [
             ("i32:0", Val::I32(0), "i32:0"),
             ("i32:4294967295", Val::I32(-1), "i32:4294967295"),
-            ("i64:18446744073709551615", Val::I64(-1), "i64:18446744073709551615"),
+            (
+                "i64:18446744073709551615",
+                Val::I64(-1),
+                "i64:18446744073709551615",
+            ),
             ("f32:0", Val::F32(0), "f32:0"),
             ("f32:3223322624", Val::F32(0xC020_0000), "f32:3223322624"), // -2.5 bits
-            ("f64:4609434218613702656", Val::F64(0x3FF8_0000_0000_0000), "f64:4609434218613702656"), // 1.5
+            (
+                "f64:4609434218613702656",
+                Val::F64(0x3FF8_0000_0000_0000),
+                "f64:4609434218613702656",
+            ), // 1.5
             ("funcref:null", Val::FuncRef(None), "ref:null"),
             ("externref:0", Val::ExternRef(0), "extern:0"),
             ("externref:123", Val::ExternRef(123), "extern:123"),
@@ -442,12 +446,9 @@ mod tests {
     #[test]
     fn val_parse_rejects_garbage() {
         for bad in [
-            "i32:xyz",
-            "i32:-1", // wire format is unsigned decimal
+            "i32:xyz", "i32:-1",  // wire format is unsigned decimal
             "f64:1.5", // raw bits, not a float literal
-            "i128:1",
-            "i32",
-            "",
+            "i128:1", "i32", "",
         ] {
             assert!(parse_val(bad).is_err(), "accepted {:?}", bad);
         }
@@ -480,7 +481,14 @@ mod lit {
 
         let llvm_dir = std::env::var("MOOS_LLVM_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().join("llvm-project"));
+            .unwrap_or_else(|_| {
+                manifest
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("llvm-project")
+            });
         let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
         assert!(
             lit_py.exists(),

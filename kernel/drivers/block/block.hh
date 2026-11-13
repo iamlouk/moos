@@ -18,15 +18,17 @@ struct block_dev {
   moosk::strref name;
   uint32_t sector_size;
   uint64_t num_sectors;
-  int (*read_sectors)(struct block_dev *d, uint64_t lba, void *buf, uint32_t nsec);
-  int (*write_sectors)(struct block_dev *d, uint64_t lba, const void *buf, uint32_t nsec);
+  int (*read_sectors)(struct block_dev *d, uint64_t lba, void *buf,
+                      uint32_t nsec);
+  int (*write_sectors)(struct block_dev *d, uint64_t lba, const void *buf,
+                       uint32_t nsec);
   int (*flush)(struct block_dev *d);
   void *priv;
 };
 
-int block_register(struct block_dev *d);           /* 0 ok, -1 full/dup */
-struct block_dev *block_find(moosk::strref name);   /* NULL if absent */
-struct block_dev *block_first(void);                /* any registered dev */
+int block_register(struct block_dev *d);          /* 0 ok, -1 full/dup */
+struct block_dev *block_find(moosk::strref name); /* NULL if absent */
+struct block_dev *block_first(void);              /* any registered dev */
 
 } /* namespace hal */
 } /* namespace moos */

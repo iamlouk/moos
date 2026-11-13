@@ -23,9 +23,9 @@ namespace virtio_rng {
 
 #define VIRTIO_DEVID_RNG 4
 
-#define RNG_BUFS 8     /* posted buffers max */
-#define RNG_BUFSZ 512  /* bytes per buffer */
-#define RNG_POOL 4096  /* entropy pool ring capacity */
+#define RNG_BUFS 8    /* posted buffers max */
+#define RNG_BUFSZ 512 /* bytes per buffer */
+#define RNG_POOL 4096 /* entropy pool ring capacity */
 
 static struct virtio::virtio_dev dev;
 static struct virtio::virtqueue q;
@@ -35,13 +35,13 @@ static bool ready;
 static uint8_t bufs[RNG_BUFS][RNG_BUFSZ] __attribute__((aligned(8)));
 static volatile char poolbuf[RNG_POOL];
 static struct rxring pool;
-static struct waitq wq;        /* readers waiting for pool bytes */
+static struct waitq wq; /* readers waiting for pool bytes */
 /* pool/freestk/nfree are shared between the ISR and task context — and with
  * BKL-free guest host-calls (WASI random_get) multiple task contexts can
  * now run vrng_read concurrently. spinlock, never held across a wait. */
 static moosk::spinlock pool_lock;
 static uint8_t freestk[RNG_BUFS] MOOSK_GUARDED_BY(pool_lock); /* free ids */
-static unsigned nfree MOOSK_GUARDED_BY(pool_lock); /* free buffer count */
+static unsigned nfree MOOSK_GUARDED_BY(pool_lock);    /* free buffer count */
 static uint64_t total_in MOOSK_GUARDED_BY(pool_lock); /* lifetime entropy */
 
 static bool pool_has(void *ctx) {

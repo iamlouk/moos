@@ -7,7 +7,6 @@
 extern "C" {
 
 uintptr_t x86_boot_dtb(void);
-
 }
 
 #endif /* X86_FWCFG_H */

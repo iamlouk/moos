@@ -27,8 +27,8 @@ int console_init(const struct uart_ops *ops, uintptr_t base,
 
 /* boot/registration context, pre-scheduler: single-threaded, no locks
  * exist yet, so the waitq init below is legitimately unguarded */
-struct console *console_register(const struct uart_ops *ops, uintptr_t base)
- MOOSK_NO_TSA {
+struct console *console_register(const struct uart_ops *ops,
+                                 uintptr_t base) MOOSK_NO_TSA {
   if (nconsoles >= NCONSOLES || !ops)
     return NULL;
   struct console *c = &consoles[nconsoles++];
@@ -67,16 +67,14 @@ void con_putc(struct console *c, char ch) {
     panic("console: putc '%c' outside tx region (owner %v@%p, emitter "
           "%v@%p, current %v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d "
           "trap %d inirq %d, sp %p, lastsw %v->%v@%u#%u/%s)\n",
-          ch, owner ? owner->name->arg() : moosk::strarg{"none", 4}, (void *)owner,
+          ch, owner ? owner->name->arg() : moosk::strarg{"none", 4},
+          (void *)owner,
           emitter ? emitter->name->arg() : moosk::strarg{"none", 4},
-          (void *)emitter,
-          cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)cur,
-          this_cpu()->id,
-          (int)c->tx.busy, c->tx.depth, __builtin_return_address(0),
-          cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
-          (int)trap_in_irq(), (void *)&ch, sw_prev.arg(), sw_next.arg(),
-          this_cpu()->id,
-          sw_seq, sw_where);
+          (void *)emitter, cur ? cur->name->arg() : moosk::strarg{"none", 4},
+          (void *)cur, this_cpu()->id, (int)c->tx.busy, c->tx.depth,
+          __builtin_return_address(0), cur ? (int)cur->irq_depth : -1,
+          cur ? (int)cur->trap_depth : -1, (int)trap_in_irq(), (void *)&ch,
+          sw_prev.arg(), sw_next.arg(), this_cpu()->id, sw_seq, sw_where);
   }
   if (c->ops)
     c->ops->putc(c->base, ch);
@@ -160,8 +158,7 @@ SHELL_CMD("console", "per-channel console state (rx drops)",
             for (unsigned i = 0; i < nconsoles; i++) {
               struct console *c = &consoles[i];
               sh_printf(con, "console %u: %v rx drops %u\n", i,
-                        c->ops ? c->ops->name : "none",
-                        con_rx_drops(c));
+                        c->ops ? c->ops->name : "none", con_rx_drops(c));
             }
             return 0;
           });

@@ -226,7 +226,9 @@ mod tests {
     fn random_bits_match_std() {
         let mut s = 0x9E3779B97F4A7C15u64;
         for _ in 0..200_000 {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             check_f64(f64::from_bits(s));
             check_f32(f32::from_bits(s as u32));
         }

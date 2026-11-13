@@ -8,10 +8,11 @@ namespace moos {
 namespace hal {
 
 /* interrupt vectors (the handler table is keyed by these) */
-inline constexpr unsigned vec_timer = 0x20;   /* LAPIC timer (TSC-deadline) */
-inline constexpr unsigned vec_ext = 0x30;     /* + gsi: IOAPIC lines 0..23 */
-inline constexpr unsigned vec_syscall = 0x80; /* int $0x80 from user (IDT dpl 3) */
-inline constexpr unsigned vec_msi = 0x81;     /* MSI-X vectors for virtio-pci */
+inline constexpr unsigned vec_timer = 0x20; /* LAPIC timer (TSC-deadline) */
+inline constexpr unsigned vec_ext = 0x30;   /* + gsi: IOAPIC lines 0..23 */
+inline constexpr unsigned vec_syscall =
+    0x80;                                 /* int $0x80 from user (IDT dpl 3) */
+inline constexpr unsigned vec_msi = 0x81; /* MSI-X vectors for virtio-pci */
 /* ---- port I/O ---- */
 static inline uint8_t hal_in8(uint16_t port) {
   uint8_t v;
@@ -89,7 +90,6 @@ static inline void hal_fence_i(void) {
 static inline void hal_fence_io(void) {
   __asm__ volatile("mfence" ::: "memory");
 }
-
 
 } /* namespace hal */
 } /* namespace moos */

@@ -181,8 +181,7 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
  * page so the caller can free it (partial-mmap rollback) */
 int aspace_unmap(void *h, uintptr_t va, uintptr_t *pa_out) {
   struct arm64_as *as = (struct arm64_as *)h;
-  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE ||
-      (va & 0xfff))
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE || (va & 0xfff))
     return MOOSK_EINVAL;
   unsigned l2i = (va - UAREA_BASE) >> 21;
   uint64_t e = as->l2[l2i];
@@ -284,7 +283,7 @@ void aspace_destroy(void *h) {
 void user_ret(struct trapframe *tf); /* trap_entry.S */
 
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
-                       unsigned long a0, unsigned long a1) {
+                  unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->regs[31] = sp; /* saved-sp slot: RESTORE_REGS loads it into SP_EL0
                       * for an EL0 return (see trap_entry.S) */
@@ -306,8 +305,9 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
    * PTW memory attrs must match the tables' cacheability (WBWA normal,
    * attr1) — with IRGN0/ORGN0=NC the hardware walker reads DRAM directly
    * and misses freshly written, still-dirty table lines (hvf/Apple). */
-  hal_sysreg_write(tcr_el1, (5UL << 32) /* IPS=40-bit PA */ | (1UL << 23) | (1UL << 8) /* IRGN0 */
-                                | (1UL << 10)                      /* ORGN0 */
+  hal_sysreg_write(tcr_el1, (5UL << 32) /* IPS=40-bit PA */ | (1UL << 23) |
+                                (1UL << 8)    /* IRGN0 */
+                                | (1UL << 10) /* ORGN0 */
                                 | (3UL << 12) /* SH0: inner */
                                 | 16UL);
   __asm__ volatile("tlbi vmalle1");
@@ -317,7 +317,8 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   /* 1 GiB device block over low MMIO (gic, uart, virtio, ...) */
   l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   /* 1 GiB device block at 0x4000000000: PCIe ECAM (0x4010000000) */
-  l1pt[0x4000000000UL >> 30] = (0x4000000000UL) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
+  l1pt[0x4000000000UL >> 30] =
+      (0x4000000000UL) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   l1pt[ram_base >> 30] = (uintptr_t)l2pt | MMU_DESC_TABLE;
   for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
     l2pt[i] =
@@ -329,7 +330,8 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();
   /* M + C (data cache) + I (i-cache): exclusives need... debug */
-  hal_sysreg_write(sctlr_el1, hal_sysreg_read(sctlr_el1) | (1UL << 2) | (1UL << 12) | 1UL);
+  hal_sysreg_write(sctlr_el1,
+                   hal_sysreg_read(sctlr_el1) | (1UL << 2) | (1UL << 12) | 1UL);
   hal_fence_i();
   printk("moosk: mmu: stage-1, 1:1 enabled\n");
 }
@@ -539,8 +541,8 @@ static long psci_call(long fn, long a1, long a2, long a3) {
   __asm__ volatile("hvc #0"
                    : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
                    :
-                   : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
-                     "x12", "x13", "x14", "x15", "x16", "x17", "memory", "cc");
+                   : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
+                     "x13", "x14", "x15", "x16", "x17", "memory", "cc");
   if (x0 == -1) { /* NOT_SUPPORTED: retry over SMC */
     x0 = fn;
     x1 = a1;
@@ -549,8 +551,8 @@ static long psci_call(long fn, long a1, long a2, long a3) {
     __asm__ volatile("smc #0"
                      : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
                      :
-                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
-                       "x12", "x13", "x14", "x15", "x16", "x17", "memory", "cc");
+                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
+                       "x13", "x14", "x15", "x16", "x17", "memory", "cc");
   }
   return x0;
 }
@@ -575,9 +577,9 @@ void mach_smp_boot_secondaries(unsigned ncpus) {
   }
 }
 
-/* reschedule IPI: GIC SGI 1 (IRQ_RESCHED_SGI) to one hart. ICC_SGI1R_EL1 carries the
- * target list as a bitmask of Aff0 values (QEMU virt MPIDRs are flat
- * 0..N-1, so Aff1..3 are 0 and the mask bit is the MPIDR itself). */
+/* reschedule IPI: GIC SGI 1 (IRQ_RESCHED_SGI) to one hart. ICC_SGI1R_EL1
+ * carries the target list as a bitmask of Aff0 values (QEMU virt MPIDRs are
+ * flat 0..N-1, so Aff1..3 are 0 and the mask bit is the MPIDR itself). */
 void mach_ipi_resched(unsigned cpu) {
   uint64_t mpidr = smp_cpu_hart(cpu);
   /* ICC_SGI1R_EL1: [15:0] TargetList, [23:16] Aff1, [27:24] IntID,

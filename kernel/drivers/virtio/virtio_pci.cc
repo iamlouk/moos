@@ -4,7 +4,8 @@
  * This driver is only ever config-enabled on x86_64 (dhall drivers.*);
  * compiling it anywhere else is a config mistake. */
 #if !defined(__x86_64__)
-#error "virtio_pci is x86_64-only — disable drivers.virtio_pci in the dhall config"
+#error                                                                         \
+    "virtio_pci is x86_64-only — disable drivers.virtio_pci in the dhall config"
 #endif
 #include <stdint.h>
 
@@ -38,7 +39,7 @@ namespace virtio {
 #define PCI_VENDOR_VIRTIO 0x1AF4
 #define VIRTIO_PCI_DEV_BASE 0x1040 /* device id = base + virtio device id */
 #define X86_LAPIC_BASE 0xFEE00000
-#define MSI_VEC_LAST 0xF0         /* highest LAPIC vector handed out */
+#define MSI_VEC_LAST 0xF0 /* highest LAPIC vector handed out */
 #define VIRTIO_QUEUE_SIZE_MAX 1024
 
 #define PCI_CAP_VNDR 0x09
@@ -134,7 +135,7 @@ static int msix_setup(struct pci_state *st, uint16_t bdf) {
       pci_write16(bdf, ptr + 2, (uint16_t)((ctrl | 0x8000) & ~0x4000));
       /* entry 0: mask, set addr/data, unmask */
       uint32_t *entry = (uint32_t *)st->msix;
-      entry[3] = 0x1;        /* vector control: masked */
+      entry[3] = 0x1;            /* vector control: masked */
       entry[0] = X86_LAPIC_BASE; /* msg addr: local apic 0 */
       entry[1] = 0;
       entry[2] = st->msix_vec; /* msg data: vector */

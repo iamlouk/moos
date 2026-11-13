@@ -9,6 +9,10 @@ let ArchDts = (./dts-types.dhall).ArchDts
 
 in  { toolchain :
         { linux : Text
+        , -- clang-format is NOT part of the LLVM build tree we use for the
+          -- compiler (it is a separate Homebrew formula), so it gets its own
+          -- path instead of being derived from LLVM_BINDIR.
+          clang_format : Text
         , -- Rust toolchain for the wasm/ crate: cargo/rustc binaries plus the
           -- nostd target triple used when building the rlib for the kernel
           -- ("" = host default, used for the host CLI tool)

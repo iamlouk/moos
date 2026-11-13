@@ -134,8 +134,7 @@ int aspace_map(void *h, uintptr_t va, uintptr_t pa, unsigned prot) {
  * page so the caller can free it (partial-mmap rollback) */
 int aspace_unmap(void *h, uintptr_t va, uintptr_t *pa_out) {
   struct rv64_as *as = (struct rv64_as *)h;
-  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE ||
-      (va & 0xfff))
+  if (!as || va < UAREA_BASE || va >= UAREA_BASE + UAREA_SIZE || (va & 0xfff))
     return MOOSK_EINVAL;
   unsigned l1i = (va >> 21) & 0x1ff;
   unsigned l0i = (va >> 12) & 0x1ff;
@@ -211,7 +210,7 @@ void aspace_destroy(void *h) {
 void user_ret(struct trapframe *tf); /* trap_entry.S */
 
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
-                       unsigned long a0, unsigned long a1) {
+                  unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->regs[1] = sp;  /* x2 */
   tf->regs[9] = a0;  /* x10 = argc */
@@ -275,8 +274,8 @@ static unsigned plic_sctx(void) { return 2u * this_cpu()->hartid + 1u; }
 void irq_enable(uint32_t irq) {
   uintptr_t plic = plic_base;
   hal_write32(plic + (uintptr_t)irq * 4, 1); /* priority */
-  uintptr_t en = plic + 0x2000 + (uintptr_t)plic_sctx() * 0x80 +
-                 ((uintptr_t)irq / 32) * 4;
+  uintptr_t en =
+      plic + 0x2000 + (uintptr_t)plic_sctx() * 0x80 + ((uintptr_t)irq / 32) * 4;
   hal_write32(en, hal_read32(en) | (1u << (irq % 32)));
 }
 
@@ -337,8 +336,9 @@ static long sbi_ecall(long a0, long a1, long a2, long a6, long a7) {
                    : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r6), "+r"(r7)
                    :
                    : SBI_ECALL_CLOBBERS);
-  __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
-                   "r"(ss_save)
+  __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1"
+                   :
+                   : "r"(tp_save), "r"(ss_save)
                    : "memory");
   hal_irq_restore(ie);
   return r0;

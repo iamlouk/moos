@@ -422,8 +422,8 @@ static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
    * P9_CHUNK rdbuf must be bounded by rsize AND the requested count */
   uint32_t rsize = r32(0), n = r32(7);
   if ((uint64_t)11 + n > rsize || n > count) {
-    pr_err("9p: Rreaddir count %u out of bounds (rsize %u, req %u)\n", n,
-           rsize, count);
+    pr_err("9p: Rreaddir count %u out of bounds (rsize %u, req %u)\n", n, rsize,
+           count);
     return MOOSK_EIO;
   }
   *out = n;
@@ -457,8 +457,8 @@ struct p9file {
   uint32_t fid;
   uint64_t cookie; /* readdir position */
   uint32_t rdlen;  /* valid bytes in rdbuf (count first: counted_by refs it) */
-  uint8_t *rdbuf; /* readdir batch cache */
-  uint32_t rdpos;                         /* parse offset in rdbuf */
+  uint8_t *rdbuf;  /* readdir batch cache */
+  uint32_t rdpos;  /* parse offset in rdbuf */
 };
 
 static int p9_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
@@ -646,7 +646,8 @@ static int p9_mount(void) {
     pr_err("mount: no virtio-9p device\n");
     return MOOSK_ENODEV;
   }
-  if (hal::virtio::virtio_dev_init(&dev, &loc, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
+  if (hal::virtio::virtio_dev_init(
+          &dev, &loc, VIRTIO_F_VERSION_1 | VIRTIO_9P_F_MOUNT_TAG)) {
     pr_err("mount: device init failed\n");
     return MOOSK_ENODEV;
   }
@@ -688,7 +689,7 @@ static int p9_mount(void) {
       w32(P9_NOFID);
       wstr("guest");
       wstr(moosk::strref()); /* aname: whole export */
-      w32(P9_NOFID); /* n_uname */
+      w32(P9_NOFID);         /* n_uname */
       rc = p9_rpc(P9_TATTACH, 20);
     }
   }
@@ -707,7 +708,8 @@ SHELL_CMD("mount", "mount the virtio-9p share",
               sh_printf(con, "mount: already mounted as '%s'\n", mount_tag);
               return 0;
             }
-            return p9_mount() != 0 ? -1 : 0; /* positive errnos are failures too */
+            return p9_mount() != 0 ? -1
+                                   : 0; /* positive errnos are failures too */
           });
 
 void fs9p_auto_mount(const struct dtb_node *root) {

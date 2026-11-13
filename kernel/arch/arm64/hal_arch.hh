@@ -58,7 +58,6 @@ static inline void hal_fence_io(void) {
   __asm__ volatile("dsb sy" ::: "memory");
 }
 
-
 } /* namespace hal */
 } /* namespace moos */
 #endif /* HAL_ARCH_H */

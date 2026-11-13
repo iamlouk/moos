@@ -94,7 +94,6 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
 #else
 #error "moos: unsupported arch"
 #endif
-
 }
 
 /* ---- wrappers ---- */
@@ -161,8 +160,7 @@ static inline long moosk_now_ms(void) {
 /* runtime-tunable kernel config: get renders the current value into
  * val (returns its length, no NUL written), set parses/validates value
  * against the entry's type and range */
-static inline long moosk_config_get(moosk::strref name, char *val,
-                                    size_t cap) {
+static inline long moosk_config_get(moosk::strref name, char *val, size_t cap) {
   return moosk_syscall4(MOOSK_SYS_CONFIG_GET, (long)(uintptr_t)name.data(),
                         (long)name.size(), (long)(uintptr_t)val, (long)cap);
 }
@@ -188,8 +186,8 @@ static inline long moosk_env_set(moosk::strref key, moosk::strref value) {
 }
 
 static inline long moosk_env_list(char *buf, size_t cap) {
-  return moosk_syscall4(MOOSK_SYS_ENV_LIST, (long)(uintptr_t)buf, (long)cap,
-                        0, 0);
+  return moosk_syscall4(MOOSK_SYS_ENV_LIST, (long)(uintptr_t)buf, (long)cap, 0,
+                        0);
 }
 
 static inline void moosk_exit(long code) {

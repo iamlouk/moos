@@ -26,9 +26,9 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
   unsigned long v = tf->vector;
 
   if (v == moos::hal::vec_syscall) {
-    tf->gprs[0] = (unsigned long)moos::sys_call((long)tf->gprs[0], (long)tf->gprs[4],
-                                          (long)tf->gprs[5], (long)tf->gprs[3],
-                                          (long)tf->gprs[9]);
+    tf->gprs[0] = (unsigned long)moos::sys_call(
+        (long)tf->gprs[0], (long)tf->gprs[4], (long)tf->gprs[5],
+        (long)tf->gprs[3], (long)tf->gprs[9]);
     moos::sched_trap_end();
     return;
   }
@@ -41,7 +41,8 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
   }
 
   /* external vectors: IOAPIC gsis and virtio-pci MSI-X */
-  if ((v >= moos::hal::vec_ext && v < moos::hal::vec_ext + 24) || v >= moos::hal::vec_msi) {
+  if ((v >= moos::hal::vec_ext && v < moos::hal::vec_ext + 24) ||
+      v >= moos::hal::vec_msi) {
     moos::hal::irq_complete(0);
     moos::trap_irq_run(v);
     moos::sched_trap_end();
@@ -54,14 +55,16 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
 
   /* guard: a fault inside the trap handler itself would loop forever.
-   * The trapping sp may be unusable — run the moos::panic on the moos::panic stack. */
+   * The trapping sp may be unusable — run the moos::panic on the moos::panic
+   * stack. */
   if ((uintptr_t)tf->rip >= (uintptr_t)trap_all &&
       (uintptr_t)tf->rip < (uintptr_t)trap_all_end) {
     __asm__ volatile("mov %0, %%rsp"
                      :
                      : "r"((uintptr_t)panic_stack_top)
                      : "memory");
-    moos::panic("trap loop: vector 0x%lx, rip 0x%lx, cr2 0x%lx", v, tf->rip, cr2);
+    moos::panic("trap loop: vector 0x%lx, rip 0x%lx, cr2 0x%lx", v, tf->rip,
+                cr2);
   }
 
   if ((tf->cs & 3) == 3) { /* user fault kills the task */

@@ -25,7 +25,7 @@ extern bool moosk_debug;
 #define pr_dbg(fmt, ...)                                                       \
   do {                                                                         \
     if (moosk_debug)                                                           \
-      moos::printk("D: " fmt, ##__VA_ARGS__);                                        \
+      moos::printk("D: " fmt, ##__VA_ARGS__);                                  \
   } while (0)
 
 } /* namespace moos */

@@ -31,8 +31,8 @@ namespace virtio {
 struct virtio_dev {
   const struct virtio_trans *trans;
   uint32_t devid;
-  uintptr_t base; /* mmio reg base OR pci bdf */
-  void *priv;     /* transport-private state */
+  uintptr_t base;            /* mmio reg base OR pci bdf */
+  void *priv;                /* transport-private state */
   struct virtqueue *vq_list; /* queues on this dev (isr wakes them) */
 };
 
@@ -59,7 +59,7 @@ struct virtq_used {
 
 struct virtqueue {
   struct virtio_dev *dev;
-  struct waitq wq; /* per-queue completion waiters (vq_xfer) */
+  struct waitq wq;      /* per-queue completion waiters (vq_xfer) */
   sleep_lock xfer_lock; /* serializes vq_xfer per queue: guests run BKL-free
                          * now, so ring push + single-in-flight can no longer
                          * rely on the big kernel lock */
@@ -68,8 +68,8 @@ struct virtqueue {
   volatile struct virtq_used *used;
   uint16_t size;
   uint16_t last_used;
-  uint16_t idx;          /* queue index (notify payload) */
-  uintptr_t notify_addr; /* pci: per-queue notify register */
+  uint16_t idx;              /* queue index (notify payload) */
+  uintptr_t notify_addr;     /* pci: per-queue notify register */
   struct virtqueue *next_vq; /* dev's queue list (irq wake) */
 };
 

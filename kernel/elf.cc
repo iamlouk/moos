@@ -239,9 +239,9 @@ static int map_stack(void *as, struct lpage_cache *c, uintptr_t top,
  * derives argv from sp, so the array must stay adjacent to the argc slot;
  * sp stays 16-aligned (realignment is safe because arr is derived from
  * the FINAL sp, not from an intermediate cursor). */
-#define ARGV_MAX 32      /* strva[] capacity below */
+#define ARGV_MAX 32          /* strva[] capacity below */
 #define USTACK_RESERVE 0x400 /* stack headroom below the argv area */
-#define ARGV_ENTRY 16    /* sizeof(moosk::strref) on LP64 */
+#define ARGV_ENTRY 16        /* sizeof(moosk::strref) on LP64 */
 
 static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
                       const moosk::strref *argv, uintptr_t *sp_out,
@@ -335,8 +335,8 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
   if (total > LPAGE_MAX) {
-    pr_err("elf: '%v': %zu user pages > LPAGE_MAX (%d)\n", absref.arg(),
-           total, LPAGE_MAX);
+    pr_err("elf: '%v': %zu user pages > LPAGE_MAX (%d)\n", absref.arg(), total,
+           LPAGE_MAX);
     rc = MOOSK_E2BIG;
     goto fail;
   }

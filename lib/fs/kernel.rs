@@ -177,7 +177,11 @@ fn set_last_error(m: &MoosFSMount, err: *mut u8, cap: usize, msg: &str) -> usize
 /// call; only UTF-8 validity is checked here.
 fn str_in<'a>(p: *const u8, len: usize) -> Result<&'a str, i32> {
     if p.is_null() {
-        return if len == 0 { Ok("") } else { Err(MOOS_FS_EINVAL) };
+        return if len == 0 {
+            Ok("")
+        } else {
+            Err(MOOS_FS_EINVAL)
+        };
     }
     let bytes = unsafe { core::slice::from_raw_parts(p, len) };
     core::str::from_utf8(bytes).map_err(|_| MOOS_FS_EINVAL)
@@ -591,9 +595,9 @@ mod imp {
 mod tests {
     use super::*;
     use crate::block::MemDisk;
-    use alloc::string::String;
     use crate::fat32::mkfs;
     use alloc::rc::Rc;
+    use alloc::string::String;
 
     extern "C" fn m_sector_size() -> u32 {
         512
@@ -724,14 +728,21 @@ mod tests {
             assert!(!m.is_null(), "mount failed: {}", s(err.as_ptr(), errlen));
 
             let path = b"/HELLO.TXT";
-            assert_eq!(moos_fs_create(m, path.as_ptr(), path.len(), 0x20), MOOS_FS_OK);
+            assert_eq!(
+                moos_fs_create(m, path.as_ptr(), path.len(), 0x20),
+                MOOS_FS_OK
+            );
             let data = b"hello kernel fs";
             let n = moos_fs_write(m, path.as_ptr(), path.len(), 0, data.as_ptr(), data.len());
             assert_eq!(n, data.len() as i64);
             assert_eq!(moos_fs_flush(m), MOOS_FS_OK);
 
             let mut name = [0u8; 64];
-            let mut info = MoosFSEntryInfo { attr: 0, first_cluster: 0, size: 0 };
+            let mut info = MoosFSEntryInfo {
+                attr: 0,
+                first_cluster: 0,
+                size: 0,
+            };
             let nlen = moos_fs_lookup(
                 m,
                 path.as_ptr(),
@@ -752,7 +763,11 @@ mod tests {
             // readdir of root lists HELLO.TXT
             let root = b"/";
             let mut name2 = [0u8; 64];
-            let mut info2 = MoosFSEntryInfo { attr: 0, first_cluster: 0, size: 0 };
+            let mut info2 = MoosFSEntryInfo {
+                attr: 0,
+                first_cluster: 0,
+                size: 0,
+            };
             let rc = moos_fs_read_dir(
                 m,
                 root.as_ptr(),
@@ -831,13 +846,27 @@ mod tests {
     fn c_api_zero_len_and_null_safety() {
         let ops = disk_ops();
         unsafe {
-            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0, core::ptr::null_mut());
+            let m = moos_fs_mount(
+                &ops as *const _,
+                core::ptr::null_mut(),
+                0,
+                core::ptr::null_mut(),
+            );
             assert!(!m.is_null());
             let path = b"/HELLO.TXT";
-            assert_eq!(moos_fs_create(m, path.as_ptr(), path.len(), 0x20), MOOS_FS_OK);
+            assert_eq!(
+                moos_fs_create(m, path.as_ptr(), path.len(), 0x20),
+                MOOS_FS_OK
+            );
             // len 0 with null buf is fine (no from_raw_parts on null)
-            assert_eq!(moos_fs_read(m, path.as_ptr(), path.len(), 0, core::ptr::null_mut(), 0), 0);
-            assert_eq!(moos_fs_write(m, path.as_ptr(), path.len(), 0, core::ptr::null(), 0), 0);
+            assert_eq!(
+                moos_fs_read(m, path.as_ptr(), path.len(), 0, core::ptr::null_mut(), 0),
+                0
+            );
+            assert_eq!(
+                moos_fs_write(m, path.as_ptr(), path.len(), 0, core::ptr::null(), 0),
+                0
+            );
             // null mount handle -> empty last error, not a panic
             let mut len = 1234usize;
             let p = moos_fs_mount_last_error(core::ptr::null(), &mut len);

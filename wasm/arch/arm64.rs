@@ -10,25 +10,107 @@ use crate::Error;
 /// arm64 registers (named, no raw numbers).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reg {
-    X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17,
-    X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30, SP, ZR,
-    D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15,
+    X0,
+    X1,
+    X2,
+    X3,
+    X4,
+    X5,
+    X6,
+    X7,
+    X8,
+    X9,
+    X10,
+    X11,
+    X12,
+    X13,
+    X14,
+    X15,
+    X16,
+    X17,
+    X19,
+    X20,
+    X21,
+    X22,
+    X23,
+    X24,
+    X25,
+    X26,
+    X27,
+    X28,
+    X29,
+    X30,
+    SP,
+    ZR,
+    D0,
+    D1,
+    D2,
+    D3,
+    D4,
+    D5,
+    D6,
+    D7,
+    D8,
+    D9,
+    D10,
+    D11,
+    D12,
+    D13,
+    D14,
+    D15,
 }
 
 impl Reg {
     fn x(self) -> u32 {
         match self {
-            Reg::X0 => 0, Reg::X1 => 1, Reg::X2 => 2, Reg::X3 => 3, Reg::X4 => 4,
-            Reg::X5 => 5, Reg::X6 => 6, Reg::X7 => 7, Reg::X8 => 8, Reg::X9 => 9,
-            Reg::X10 => 10, Reg::X11 => 11, Reg::X12 => 12, Reg::X13 => 13, Reg::X14 => 14,
-            Reg::X15 => 15, Reg::X16 => 16, Reg::X17 => 17, Reg::X19 => 19, Reg::X20 => 20,
-            Reg::X21 => 21, Reg::X22 => 22, Reg::X23 => 23, Reg::X24 => 24, Reg::X25 => 25,
-            Reg::X26 => 26, Reg::X27 => 27, Reg::X28 => 28, Reg::X29 => 29, Reg::X30 => 30,
-            Reg::SP => 31, Reg::ZR => 31,
-            Reg::D0 => 0, Reg::D1 => 1, Reg::D2 => 2, Reg::D3 => 3, Reg::D4 => 4,
-            Reg::D5 => 5, Reg::D6 => 6, Reg::D7 => 7, Reg::D8 => 8, Reg::D9 => 9,
-            Reg::D10 => 10, Reg::D11 => 11, Reg::D12 => 12, Reg::D13 => 13,
-            Reg::D14 => 14, Reg::D15 => 15,
+            Reg::X0 => 0,
+            Reg::X1 => 1,
+            Reg::X2 => 2,
+            Reg::X3 => 3,
+            Reg::X4 => 4,
+            Reg::X5 => 5,
+            Reg::X6 => 6,
+            Reg::X7 => 7,
+            Reg::X8 => 8,
+            Reg::X9 => 9,
+            Reg::X10 => 10,
+            Reg::X11 => 11,
+            Reg::X12 => 12,
+            Reg::X13 => 13,
+            Reg::X14 => 14,
+            Reg::X15 => 15,
+            Reg::X16 => 16,
+            Reg::X17 => 17,
+            Reg::X19 => 19,
+            Reg::X20 => 20,
+            Reg::X21 => 21,
+            Reg::X22 => 22,
+            Reg::X23 => 23,
+            Reg::X24 => 24,
+            Reg::X25 => 25,
+            Reg::X26 => 26,
+            Reg::X27 => 27,
+            Reg::X28 => 28,
+            Reg::X29 => 29,
+            Reg::X30 => 30,
+            Reg::SP => 31,
+            Reg::ZR => 31,
+            Reg::D0 => 0,
+            Reg::D1 => 1,
+            Reg::D2 => 2,
+            Reg::D3 => 3,
+            Reg::D4 => 4,
+            Reg::D5 => 5,
+            Reg::D6 => 6,
+            Reg::D7 => 7,
+            Reg::D8 => 8,
+            Reg::D9 => 9,
+            Reg::D10 => 10,
+            Reg::D11 => 11,
+            Reg::D12 => 12,
+            Reg::D13 => 13,
+            Reg::D14 => 14,
+            Reg::D15 => 15,
         }
     }
     fn w(self) -> u32 {
@@ -42,10 +124,20 @@ impl Reg {
 impl Cond {
     fn bits(self) -> u32 {
         match self {
-            Cond::Eq => 0, Cond::Ne => 1, Cond::Hs => 2, Cond::Lo => 3,
-            Cond::Mi => 4, Cond::Pl => 5, Cond::Vs => 6, Cond::Vc => 7,
-            Cond::Hi => 8, Cond::Ls => 9, Cond::Ge => 0xA, Cond::Lt => 0xB,
-            Cond::Gt => 0xC, Cond::Le => 0xD,
+            Cond::Eq => 0,
+            Cond::Ne => 1,
+            Cond::Hs => 2,
+            Cond::Lo => 3,
+            Cond::Mi => 4,
+            Cond::Pl => 5,
+            Cond::Vs => 6,
+            Cond::Vc => 7,
+            Cond::Hi => 8,
+            Cond::Ls => 9,
+            Cond::Ge => 0xA,
+            Cond::Lt => 0xB,
+            Cond::Gt => 0xC,
+            Cond::Le => 0xD,
         }
     }
 }
@@ -157,11 +249,17 @@ impl Arm64JIT {
         } | sf;
         match op {
             AluOp::Add | AluOp::Sub => {
-                let base = if matches!(op, AluOp::Add) { 0x1100_0000 } else { 0x5100_0000 } | sf;
+                let base = if matches!(op, AluOp::Add) {
+                    0x1100_0000
+                } else {
+                    0x5100_0000
+                } | sf;
                 if v <= 0xFFF {
                     self.word(base | ((v as u32) << 10) | (rn.x() << 5) | rd.x());
                 } else if v & 0xFFF == 0 && (v >> 12) <= 0xFFF {
-                    self.word(base | (1 << 22) | (((v >> 12) as u32) << 10) | (rn.x() << 5) | rd.x());
+                    self.word(
+                        base | (1 << 22) | (((v >> 12) as u32) << 10) | (rn.x() << 5) | rd.x(),
+                    );
                 } else {
                     self.mov_imm(Reg::X15, v);
                     self.word(rbase | (Reg::X15.x() << 16) | (rn.x() << 5) | rd.x());
@@ -233,7 +331,11 @@ impl Arm64JIT {
     }
 
     fn lsr_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
-        let (base, imms) = if w { (0x5300_0000, 31) } else { (0xD340_0000, 63) }; // UBFM: N must equal sf
+        let (base, imms) = if w {
+            (0x5300_0000, 31)
+        } else {
+            (0xD340_0000, 63)
+        }; // UBFM: N must equal sf
         self.word(base | (imm << 16) | (imms << 10) | (rn.x() << 5) | rd.x());
     }
 
@@ -300,25 +402,51 @@ impl Arm64JIT {
         let base = if d { base_d } else { base_s };
         self.word(base | (rm.d() << 16) | (rn.d() << 5) | rd.d());
     }
-    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_2800, 0x1E60_2800, rd, rn, rm, d) }
-    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_3800, 0x1E60_3800, rd, rn, rm, d) }
-    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_0800, 0x1E60_0800, rd, rn, rm, d) }
-    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_1800, 0x1E60_1800, rd, rn, rm, d) }
-    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_5800, 0x1E60_5800, rd, rn, rm, d) }
-    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(0x1E20_4800, 0x1E60_4800, rd, rn, rm, d) }
+    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_2800, 0x1E60_2800, rd, rn, rm, d)
+    }
+    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_3800, 0x1E60_3800, rd, rn, rm, d)
+    }
+    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_0800, 0x1E60_0800, rd, rn, rm, d)
+    }
+    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_1800, 0x1E60_1800, rd, rn, rm, d)
+    }
+    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_5800, 0x1E60_5800, rd, rn, rm, d)
+    }
+    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(0x1E20_4800, 0x1E60_4800, rd, rn, rm, d)
+    }
 
     /// two-FP-reg op: fop Sd/Dd, Sn/Dn
     fn fp2(&mut self, base_s: u32, base_d: u32, rd: Reg, rn: Reg, d: bool) {
         let base = if d { base_d } else { base_s };
         self.word(base | (rn.d() << 5) | rd.d());
     }
-    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E21_C000, 0x1E61_C000, rd, rn, d) }
-    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E20_C000, 0x1E60_C000, rd, rn, d) }
-    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E21_4000, 0x1E61_4000, rd, rn, d) }
-    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E24_4000, 0x1E64_4000, rd, rn, d) }
-    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E24_C000, 0x1E64_C000, rd, rn, d) }
-    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E25_4000, 0x1E65_4000, rd, rn, d) }
-    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(0x1E25_C000, 0x1E65_C000, rd, rn, d) }
+    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E21_C000, 0x1E61_C000, rd, rn, d)
+    }
+    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E20_C000, 0x1E60_C000, rd, rn, d)
+    }
+    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E21_4000, 0x1E61_4000, rd, rn, d)
+    }
+    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E24_4000, 0x1E64_4000, rd, rn, d)
+    }
+    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E24_C000, 0x1E64_C000, rd, rn, d)
+    }
+    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E25_4000, 0x1E65_4000, rd, rn, d)
+    }
+    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(0x1E25_C000, 0x1E65_C000, rd, rn, d)
+    }
 
     /// fcmp Sn/Dn, Sm/Dm (sets NZCV; unordered (NaN) => N=0 Z=0 C=1 V=1)
     fn fcmp(&mut self, rn: Reg, rm: Reg, d: bool) {
@@ -392,26 +520,61 @@ impl Arm64JIT {
             0x7900_0000 | 0x7940_0000 | 0x7980_0000 | 0x79C0_0000 => 2,
             _ => 1,
         };
-        assert!(off.is_multiple_of(scale) && off / scale < 4096, "ldst offset out of range");
+        assert!(
+            off.is_multiple_of(scale) && off / scale < 4096,
+            "ldst offset out of range"
+        );
         self.word(base | ((off / scale) << 10) | (rn.x() << 5) | rt.x());
     }
 
-    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xF940_0000, rt, rn, off) }
-    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xF900_0000, rt, rn, off) }
-    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xB940_0000, rt, rn, off) }
-    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xB900_0000, rt, rn, off) }
-    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x3940_0000, rt, rn, off) }
-    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x3900_0000, rt, rn, off) }
-    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x7940_0000, rt, rn, off) }
-    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x7900_0000, rt, rn, off) }
-    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x39C0_0000, rt, rn, off) }
-    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x3980_0000, rt, rn, off) }
-    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x79C0_0000, rt, rn, off) }
-    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0x7980_0000, rt, rn, off) }
-    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xB980_0000, rt, rn, off) }
-    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xFD40_0000, rt, rn, off) }
-    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xFD00_0000, rt, rn, off) }
-    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldst(0xBD00_0000, rt, rn, off) }
+    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xF940_0000, rt, rn, off)
+    }
+    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xF900_0000, rt, rn, off)
+    }
+    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xB940_0000, rt, rn, off)
+    }
+    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xB900_0000, rt, rn, off)
+    }
+    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x3940_0000, rt, rn, off)
+    }
+    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x3900_0000, rt, rn, off)
+    }
+    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x7940_0000, rt, rn, off)
+    }
+    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x7900_0000, rt, rn, off)
+    }
+    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x39C0_0000, rt, rn, off)
+    }
+    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x3980_0000, rt, rn, off)
+    }
+    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x79C0_0000, rt, rn, off)
+    }
+    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0x7980_0000, rt, rn, off)
+    }
+    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xB980_0000, rt, rn, off)
+    }
+    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xFD40_0000, rt, rn, off)
+    }
+    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xFD00_0000, rt, rn, off)
+    }
+    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldst(0xBD00_0000, rt, rn, off)
+    }
 
     fn stp_pre(&mut self, rt1: Reg, rt2: Reg, rn: Reg, off: i32, fp: bool) {
         let base = if fp { 0x6D80_0000u32 } else { 0xA980_0000 };
@@ -435,7 +598,11 @@ impl Arm64JIT {
 
     /// branchless canonical-NaN fixup (fcmp sets V iff NaN, fcsel picks canon)
     fn canonicalize_nan(&mut self, r: Reg, d: bool) {
-        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
+        let bits = if d {
+            F64_CANONICAL_NAN
+        } else {
+            F32_CANONICAL_NAN as u64
+        };
         self.fcmp(r, r, d);
         self.mov_imm(Reg::X14, bits);
         self.fmov_xf(Reg::D0, Reg::X14, true, d);
@@ -470,10 +637,27 @@ impl JITBackend for Arm64JIT {
         [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5][i]
     }
     fn win_x(i: usize) -> Reg {
-        [Reg::X20, Reg::X21, Reg::X22, Reg::X23, Reg::X24, Reg::X25, Reg::X26][i]
+        [
+            Reg::X20,
+            Reg::X21,
+            Reg::X22,
+            Reg::X23,
+            Reg::X24,
+            Reg::X25,
+            Reg::X26,
+        ][i]
     }
     fn win_d(i: usize) -> Reg {
-        [Reg::D8, Reg::D9, Reg::D10, Reg::D11, Reg::D12, Reg::D13, Reg::D14, Reg::D15][i]
+        [
+            Reg::D8,
+            Reg::D9,
+            Reg::D10,
+            Reg::D11,
+            Reg::D12,
+            Reg::D13,
+            Reg::D14,
+            Reg::D15,
+        ][i]
     }
     fn int_win_idx(r: Reg) -> usize {
         (r.x() - 20) as usize
@@ -509,53 +693,97 @@ impl JITBackend for Arm64JIT {
             self.movk_w(rd, v, 16);
         }
     }
-    fn add(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::add(self, rd, rn, rm, w) }
-    fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::sub(self, rd, rn, rm, w) }
-    fn and(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::and(self, rd, rn, rm, w) }
-    fn orr(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::orr(self, rd, rn, rm, w) }
-    fn eor(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::eor(self, rd, rn, rm, w) }
-    fn mul(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::mul(self, rd, rn, rm, w) }
+    fn add(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::add(self, rd, rn, rm, w)
+    }
+    fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::sub(self, rd, rn, rm, w)
+    }
+    fn and(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::and(self, rd, rn, rm, w)
+    }
+    fn orr(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::orr(self, rd, rn, rm, w)
+    }
+    fn eor(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::eor(self, rd, rn, rm, w)
+    }
+    fn mul(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::mul(self, rd, rn, rm, w)
+    }
     fn add_shifted(&mut self, rd: Reg, rn: Reg, rm: Reg, amount: u32, w: bool) {
         Arm64JIT::add_shifted(self, rd, rn, rm, amount, w)
     }
-    fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) { Arm64JIT::add_imm(self, rd, rn, imm, w) }
+    fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
+        Arm64JIT::add_imm(self, rd, rn, imm, w)
+    }
     fn alu_imm(&mut self, op: AluOp, rd: Reg, rn: Reg, imm: u64, w: bool) {
         Arm64JIT::alu_imm(self, op, rd, rn, imm, w)
     }
-    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) { Arm64JIT::cmp_imm(self, rn, imm, w) }
+    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) {
+        Arm64JIT::cmp_imm(self, rn, imm, w)
+    }
     fn shift_imm(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, amount: u32, w: bool) {
         Arm64JIT::shift_imm(self, kind, rd, rn, amount, w)
     }
-    fn neg(&mut self, rd: Reg, rm: Reg, w: bool) { self.sub(rd, Reg::ZR, rm, w) }
+    fn neg(&mut self, rd: Reg, rm: Reg, w: bool) {
+        self.sub(rd, Reg::ZR, rm, w)
+    }
     fn shift_var(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         Arm64JIT::shift_var(self, kind, rd, rn, rm, w)
     }
-    fn lsr_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) { Arm64JIT::lsr_imm(self, rd, rn, imm, w) }
-    fn sxtb(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::sxtb(self, rd, rn, w) }
-    fn sxth(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::sxth(self, rd, rn, w) }
-    fn sxtw(&mut self, rd: Reg, rn: Reg) { Arm64JIT::sxtw(self, rd, rn) }
-    fn clz(&mut self, rd: Reg, rn: Reg, w: bool) { Arm64JIT::clz(self, rd, rn, w) }
+    fn lsr_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
+        Arm64JIT::lsr_imm(self, rd, rn, imm, w)
+    }
+    fn sxtb(&mut self, rd: Reg, rn: Reg, w: bool) {
+        Arm64JIT::sxtb(self, rd, rn, w)
+    }
+    fn sxth(&mut self, rd: Reg, rn: Reg, w: bool) {
+        Arm64JIT::sxth(self, rd, rn, w)
+    }
+    fn sxtw(&mut self, rd: Reg, rn: Reg) {
+        Arm64JIT::sxtw(self, rd, rn)
+    }
+    fn clz(&mut self, rd: Reg, rn: Reg, w: bool) {
+        Arm64JIT::clz(self, rd, rn, w)
+    }
     fn ctz(&mut self, rd: Reg, rn: Reg, w: bool) {
         // ctz(x) = clz(rbit(x)); rbit is base ARMv8.0 (the CSSC ctz
         // encoding is ARMv8.1), so this stays native
         self.rbit(rd, rn, w);
         self.clz(rd, rn, w);
     }
-    fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::sdiv(self, rd, rn, rm, w) }
-    fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { Arm64JIT::udiv(self, rd, rn, rm, w) }
+    fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::sdiv(self, rd, rn, rm, w)
+    }
+    fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::udiv(self, rd, rn, rm, w)
+    }
     fn msub(&mut self, rd: Reg, rn: Reg, rm: Reg, ra: Reg, w: bool) {
         Arm64JIT::msub(self, rd, rn, rm, ra, w)
     }
-    fn cmp(&mut self, rn: Reg, rm: Reg, w: bool) { Arm64JIT::cmp(self, rn, rm, w) }
-    fn cset(&mut self, rd: Reg, cc: Cond, w: bool) { Arm64JIT::cset(self, rd, cc, w) }
+    fn cmp(&mut self, rn: Reg, rm: Reg, w: bool) {
+        Arm64JIT::cmp(self, rn, rm, w)
+    }
+    fn cset(&mut self, rd: Reg, cc: Cond, w: bool) {
+        Arm64JIT::cset(self, rd, cc, w)
+    }
     fn csel(&mut self, rd: Reg, rn: Reg, rm: Reg, cc: Cond, w: bool) {
         Arm64JIT::csel(self, rd, rn, rm, cc, w)
     }
 
-    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fadd(self, rd, rn, rm, d) }
-    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fsub(self, rd, rn, rm, d) }
-    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fmul(self, rd, rn, rm, d) }
-    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { Arm64JIT::fdiv(self, rd, rn, rm, d) }
+    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fadd(self, rd, rn, rm, d)
+    }
+    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fsub(self, rd, rn, rm, d)
+    }
+    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fmul(self, rd, rn, rm, d)
+    }
+    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        Arm64JIT::fdiv(self, rd, rn, rm, d)
+    }
     fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
         Arm64JIT::fmin(self, rd, rn, rm, d);
         self.canonicalize_nan(rd, d);
@@ -564,13 +792,27 @@ impl JITBackend for Arm64JIT {
         Arm64JIT::fmax(self, rd, rn, rm, d);
         self.canonicalize_nan(rd, d);
     }
-    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fsqrt(self, rd, rn, d) }
-    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fabs(self, rd, rn, d) }
-    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::fneg(self, rd, rn, d) }
-    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::frintn(self, rd, rn, d) }
-    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::frintp(self, rd, rn, d) }
-    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::frintm(self, rd, rn, d) }
-    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) { Arm64JIT::frintz(self, rd, rn, d) }
+    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::fsqrt(self, rd, rn, d)
+    }
+    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::fabs(self, rd, rn, d)
+    }
+    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::fneg(self, rd, rn, d)
+    }
+    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::frintn(self, rd, rn, d)
+    }
+    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::frintp(self, rd, rn, d)
+    }
+    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::frintm(self, rd, rn, d)
+    }
+    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) {
+        Arm64JIT::frintz(self, rd, rn, d)
+    }
     fn fcsel(&mut self, rd: Reg, rn: Reg, rm: Reg, cc: Cond, d: bool) {
         Arm64JIT::fcsel(self, rd, rn, rm, cc, d)
     }
@@ -580,8 +822,12 @@ impl JITBackend for Arm64JIT {
     fn scvtf(&mut self, rd: Reg, rn: Reg, src_x: bool, dst_d: bool, unsigned: bool) {
         Arm64JIT::scvtf(self, rd, rn, src_x, dst_d, unsigned)
     }
-    fn fcvt_pd(&mut self, rd: Reg, rn: Reg, promote: bool) { Arm64JIT::fcvt_pd(self, rd, rn, promote) }
-    fn fmov_dd(&mut self, rd: Reg, rn: Reg) { Arm64JIT::fmov_dd(self, rd, rn) }
+    fn fcvt_pd(&mut self, rd: Reg, rn: Reg, promote: bool) {
+        Arm64JIT::fcvt_pd(self, rd, rn, promote)
+    }
+    fn fmov_dd(&mut self, rd: Reg, rn: Reg) {
+        Arm64JIT::fmov_dd(self, rd, rn)
+    }
     fn fmov_xf(&mut self, rd: Reg, rn: Reg, to_fp: bool, d: bool) {
         Arm64JIT::fmov_xf(self, rd, rn, to_fp, d)
     }
@@ -593,22 +839,54 @@ impl JITBackend for Arm64JIT {
         self.fcmp(ra, rb, d);
         self.b_cond_fix(fcond(rel))
     }
-    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldr_x(self, rt, rn, off) }
-    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::str_x(self, rt, rn, off) }
-    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldr_w(self, rt, rn, off) }
-    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::str_w(self, rt, rn, off) }
-    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrb(self, rt, rn, off) }
-    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::strb(self, rt, rn, off) }
-    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrh(self, rt, rn, off) }
-    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::strh(self, rt, rn, off) }
-    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrsb_w(self, rt, rn, off) }
-    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrsb_x(self, rt, rn, off) }
-    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrsh_w(self, rt, rn, off) }
-    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrsh_x(self, rt, rn, off) }
-    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldrsw(self, rt, rn, off) }
-    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::ldr_d(self, rt, rn, off) }
-    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::str_d(self, rt, rn, off) }
-    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) { Arm64JIT::str_s(self, rt, rn, off) }
+    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldr_x(self, rt, rn, off)
+    }
+    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::str_x(self, rt, rn, off)
+    }
+    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldr_w(self, rt, rn, off)
+    }
+    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::str_w(self, rt, rn, off)
+    }
+    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrb(self, rt, rn, off)
+    }
+    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::strb(self, rt, rn, off)
+    }
+    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrh(self, rt, rn, off)
+    }
+    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::strh(self, rt, rn, off)
+    }
+    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrsb_w(self, rt, rn, off)
+    }
+    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrsb_x(self, rt, rn, off)
+    }
+    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrsh_w(self, rt, rn, off)
+    }
+    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrsh_x(self, rt, rn, off)
+    }
+    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldrsw(self, rt, rn, off)
+    }
+    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::ldr_d(self, rt, rn, off)
+    }
+    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::str_d(self, rt, rn, off)
+    }
+    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) {
+        Arm64JIT::str_s(self, rt, rn, off)
+    }
 
     /// emit b.cond with imm19=0, return the word index for later patching
     fn b_cond_fix(&mut self, cc: Cond) -> usize {
@@ -711,8 +989,16 @@ mod compile_tests {
         };
         let wasm = "/tmp/arm_dump.wasm";
         let out = std::process::Command::new("/opt/homebrew/bin/wat2wasm")
-            .arg(&wat).arg("-o").arg(wasm).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            .arg(&wat)
+            .arg("-o")
+            .arg(wasm)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let bytes = std::fs::read(wasm).unwrap();
         let m = crate::binary::decode(&bytes).unwrap();
         crate::validate::validate(&m).unwrap();
@@ -724,7 +1010,9 @@ mod compile_tests {
         let mut code = Vec::new();
         unsafe {
             for i in 0..1024 {
-                code.extend_from_slice(&std::ptr::read_unaligned(entry.add(i * 4) as *const u32).to_le_bytes());
+                code.extend_from_slice(
+                    &std::ptr::read_unaligned(entry.add(i * 4) as *const u32).to_le_bytes(),
+                );
             }
         }
         std::fs::write("/tmp/arm64_func.bin", &code).unwrap();

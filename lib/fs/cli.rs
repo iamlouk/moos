@@ -34,10 +34,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Mount a disk image file at a mountpoint (macFUSE) until unmounted
-    Mount {
-        img: PathBuf,
-        mnt: PathBuf,
-    },
+    Mount { img: PathBuf, mnt: PathBuf },
     // Hidden fixture-generation helpers (used by the root Makefile to build
     // tests/fat32/fixtures/*.img as test deps; not part of the user surface).
     #[command(hide = true)]
@@ -54,14 +51,9 @@ enum Cmd {
         text: String,
     },
     #[command(hide = true)]
-    Mkdir {
-        img: PathBuf,
-        path: String,
-    },
+    Mkdir { img: PathBuf, path: String },
     #[command(hide = true)]
-    MkfsExt2 {
-        img: PathBuf,
-    },
+    MkfsExt2 { img: PathBuf },
     #[command(hide = true)]
     Ls {
         img: PathBuf,
@@ -69,15 +61,9 @@ enum Cmd {
         path: String,
     },
     #[command(hide = true)]
-    Cat {
-        img: PathBuf,
-        path: String,
-    },
+    Cat { img: PathBuf, path: String },
     #[command(hide = true)]
-    Rm {
-        img: PathBuf,
-        path: String,
-    },
+    Rm { img: PathBuf, path: String },
 }
 
 /// .img-file-backed BlockDevice mock (512-byte sectors).
@@ -90,7 +76,11 @@ const SECTOR: u64 = 512;
 
 impl ImgFile {
     fn open(path: &Path) -> Result<ImgFile, Error> {
-        let file = OpenOptions::new().read(true).write(true).open(path).map_err(|_| Error::Io)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|_| Error::Io)?;
         let sectors = file.metadata().map_err(|_| Error::Io)?.len() / SECTOR;
         Ok(ImgFile { file, sectors })
     }
@@ -105,12 +95,16 @@ impl BlockDevice for ImgFile {
     }
     fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         let off = lba.checked_mul(SECTOR).ok_or(Error::Io)?;
-        self.file.seek(SeekFrom::Start(off)).map_err(|_| Error::Io)?;
+        self.file
+            .seek(SeekFrom::Start(off))
+            .map_err(|_| Error::Io)?;
         self.file.read_exact(buf).map_err(|_| Error::Io)
     }
     fn write_sectors(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         let off = lba.checked_mul(SECTOR).ok_or(Error::Io)?;
-        self.file.seek(SeekFrom::Start(off)).map_err(|_| Error::Io)?;
+        self.file
+            .seek(SeekFrom::Start(off))
+            .map_err(|_| Error::Io)?;
         self.file.write_all(buf).map_err(|_| Error::Io)
     }
     fn flush(&mut self) -> Result<(), Error> {
@@ -172,7 +166,11 @@ impl FuseFs {
 
     fn attr_for(&mut self, path: &str, ino: u64) -> Option<FileAttr> {
         let e = self.fs.lookup(path).ok()?;
-        let kind = if e.is_dir() { FileType::Directory } else { FileType::RegularFile };
+        let kind = if e.is_dir() {
+            FileType::Directory
+        } else {
+            FileType::RegularFile
+        };
         let now = SystemTime::now();
         Some(FileAttr {
             ino,
@@ -286,8 +284,13 @@ impl Filesystem for FuseFs {
         match self.fs.read_dir(&path) {
             Ok(entries) => {
                 for (i, e) in entries.iter().enumerate().skip(offset as usize) {
-                    let kind = if e.is_dir() { FileType::Directory } else { FileType::RegularFile };
-                    let child_path = Self::join(&path, OsStr::new(&e.name)).unwrap_or(e.name.clone());
+                    let kind = if e.is_dir() {
+                        FileType::Directory
+                    } else {
+                        FileType::RegularFile
+                    };
+                    let child_path =
+                        Self::join(&path, OsStr::new(&e.name)).unwrap_or(e.name.clone());
                     let child_ino = self.ino_of(&child_path);
                     if reply.add(child_ino, (i + 1) as i64, kind, &e.name) {
                         break;
@@ -350,13 +353,9 @@ impl Filesystem for FuseFs {
             Ok(_) => {
                 let ino = self.ino_of(&path);
                 match self.attr_for(&path, ino) {
-                    Some(attr) => reply.created(
-                        &std::time::Duration::from_secs(60),
-                        &attr,
-                        0,
-                        0,
-                        0,
-                    ),
+                    Some(attr) => {
+                        reply.created(&std::time::Duration::from_secs(60), &attr, 0, 0, 0)
+                    }
                     None => reply.error(libc::EIO),
                 }
             }
@@ -391,7 +390,14 @@ impl Filesystem for FuseFs {
         }
     }
 
-    fn flush(&mut self, _req: &Request, _ino: u64, _fh: u64, _lock_owner: u64, reply: fuser::ReplyEmpty) {
+    fn flush(
+        &mut self,
+        _req: &Request,
+        _ino: u64,
+        _fh: u64,
+        _lock_owner: u64,
+        reply: fuser::ReplyEmpty,
+    ) {
         let _ = self.fs.flush();
         reply.ok();
     }
@@ -429,49 +435,69 @@ fn run(cli: &Cli) -> Result<(), String> {
                 .truncate(true)
                 .open(img)
                 .map_err(|e| e.to_string())?;
-            file.set_len(*size_mib as u64 * 1024 * 1024).map_err(|e| e.to_string())?;
-            let mut dev = ImgFile { file, sectors: *size_mib as u64 * 2048 };
-            mkfs(&mut dev, sectors_for_mib(*size_mib), b"MOOSK   FS ").map_err(|e| format!("{e}"))?;
+            file.set_len(*size_mib as u64 * 1024 * 1024)
+                .map_err(|e| e.to_string())?;
+            let mut dev = ImgFile {
+                file,
+                sectors: *size_mib as u64 * 2048,
+            };
+            mkfs(&mut dev, sectors_for_mib(*size_mib), b"MOOSK   FS ")
+                .map_err(|e| format!("{e}"))?;
             Ok(())
         }
         Cmd::Write { img, path, text } => {
-            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
+                .map_err(|e| format!("{e}"))?;
             fs.create(path, 0x20).map_err(|e| format!("{e}"))?;
             fs.unlink(path).ok(); // truncate semantics
             fs.create(path, 0x20).map_err(|e| format!("{e}"))?;
-            fs.write_at(path, 0, text.as_bytes()).map_err(|e| format!("{e}"))?;
+            fs.write_at(path, 0, text.as_bytes())
+                .map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
         Cmd::Mkdir { img, path } => {
-            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
+                .map_err(|e| format!("{e}"))?;
             fs.mkdir(path).map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
         Cmd::Ls { img, path } => {
-            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
+                .map_err(|e| format!("{e}"))?;
             for e in fs.read_dir(path).map_err(|e| format!("{e}"))? {
-                println!("{} {} {}", if e.is_dir() { 'd' } else { '-' }, e.size, e.name);
+                println!(
+                    "{} {} {}",
+                    if e.is_dir() { 'd' } else { '-' },
+                    e.size,
+                    e.name
+                );
             }
             Ok(())
         }
         Cmd::Cat { img, path } => {
-            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
+                .map_err(|e| format!("{e}"))?;
             // stream in chunks: entry.size is an on-disk u64 and may be garbage
             const CHUNK: usize = 64 * 1024;
             let mut off = 0u64;
             let mut buf = vec![0u8; CHUNK];
             loop {
-                let n = fs.read_file(path, off, &mut buf).map_err(|e| format!("{e}"))?;
+                let n = fs
+                    .read_file(path, off, &mut buf)
+                    .map_err(|e| format!("{e}"))?;
                 if n == 0 {
                     break;
                 }
-                std::io::stdout().write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                std::io::stdout()
+                    .write_all(&buf[..n])
+                    .map_err(|e| e.to_string())?;
                 off += n as u64;
             }
             Ok(())
         }
         Cmd::Rm { img, path } => {
-            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?).map_err(|e| format!("{e}"))?;
+            let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
+                .map_err(|e| format!("{e}"))?;
             fs.unlink(path).map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
@@ -484,7 +510,10 @@ fn run(cli: &Cli) -> Result<(), String> {
                 .open(img)
                 .map_err(|e| e.to_string())?;
             file.set_len(4 * 1024 * 1024).map_err(|e| e.to_string())?;
-            let mut dev = ImgFile { file, sectors: 4 * 2048 };
+            let mut dev = ImgFile {
+                file,
+                sectors: 4 * 2048,
+            };
             ext2::mkfs(&mut dev).map_err(|e| format!("{e}"))
         }
     }
@@ -506,7 +535,16 @@ mod lit {
 
         let llvm_dir = std::env::var("MOOS_LLVM_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().parent().unwrap().join("llvm-project"));
+            .unwrap_or_else(|_| {
+                manifest
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("llvm-project")
+            });
         let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
         assert!(
             lit_py.exists(),

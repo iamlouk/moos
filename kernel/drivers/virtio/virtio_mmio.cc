@@ -160,8 +160,8 @@ static void dump_cb(const struct dtb_node *n, void *arg) {
   uint32_t ver = hal_read32(base + VMM_VERSION);
   uint32_t devid =
       magic == VIRTIO_MMIO_MAGIC ? hal_read32(base + VMM_DEVID) : 0;
-  sh_printf(con, "virtio: 0x%lx magic %08x version %u devid %u\n", base, magic, ver,
-            devid);
+  sh_printf(con, "virtio: 0x%lx magic %08x version %u devid %u\n", base, magic,
+            ver, devid);
 }
 
 void virtio_mmio_dump(struct console *con) {

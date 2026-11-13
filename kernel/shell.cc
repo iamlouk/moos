@@ -12,7 +12,9 @@
 #include "util.hh"
 namespace moos {
 
-static void con_emit(void *oarg, char c) { con_putc((struct console *)oarg, c); }
+static void con_emit(void *oarg, char c) {
+  con_putc((struct console *)oarg, c);
+}
 
 static void con_vprintf(struct console *con, const char *fmt, va_list ap) {
   moosk::guard<sleep_lock> g(&con->tx);

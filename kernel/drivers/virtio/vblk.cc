@@ -62,7 +62,8 @@ static int vblk_req(uint32_t type, uint64_t sector, void *data, uint32_t len) {
   if (len) { /* FLUSH has no data descriptor; QEMU rejects zero-sized ones */
     q.desc[1].addr = (uintptr_t)data;
     q.desc[1].len = len;
-    q.desc[1].flags = (type == VIRTIO_BLK_T_IN ? VQ_DESC_F_WRITE : 0) | VQ_DESC_F_NEXT;
+    q.desc[1].flags =
+        (type == VIRTIO_BLK_T_IN ? VQ_DESC_F_WRITE : 0) | VQ_DESC_F_NEXT;
     q.desc[1].next = 2;
     status_idx = 2;
   }
@@ -90,12 +91,14 @@ static int vblk_req(uint32_t type, uint64_t sector, void *data, uint32_t len) {
   return status == 0 ? 0 : -1;
 }
 
-static int bdev_read(struct block_dev *d, uint64_t lba, void *buf, uint32_t nsec) {
+static int bdev_read(struct block_dev *d, uint64_t lba, void *buf,
+                     uint32_t nsec) {
   (void)d;
   return vblk_req(VIRTIO_BLK_T_IN, lba, buf, nsec * VBLK_SECTOR);
 }
 
-static int bdev_write(struct block_dev *d, uint64_t lba, const void *buf, uint32_t nsec) {
+static int bdev_write(struct block_dev *d, uint64_t lba, const void *buf,
+                      uint32_t nsec) {
   (void)d;
   return vblk_req(VIRTIO_BLK_T_OUT, lba, (void *)buf, nsec * VBLK_SECTOR);
 }

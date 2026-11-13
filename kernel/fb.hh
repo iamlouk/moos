@@ -11,7 +11,7 @@ struct fb {
   uint32_t width, height, stride;
 };
 
-int fb_init(void);          /* probe backends, 0 = one is up */
+int fb_init(void); /* probe backends, 0 = one is up */
 bool fb_available(void);
 int fb_get(struct fb *out); /* 0 on success */
 int fb_flush(void);         /* push frame to host display */

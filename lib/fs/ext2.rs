@@ -190,7 +190,14 @@ impl Inode {
     }
 
     fn zeroed() -> Inode {
-        Inode { mode: 0, size: 0, links: 0, blocks: 0, flags: 0, block: [0; N_BLOCKS] }
+        Inode {
+            mode: 0,
+            size: 0,
+            links: 0,
+            blocks: 0,
+            flags: 0,
+            block: [0; N_BLOCKS],
+        }
     }
 }
 
@@ -256,7 +263,10 @@ impl<B: BlockDevice> Ext2<B> {
         }
         let lba = byte_off / ss;
         let nsec = buf.len() as u64 / ss;
-        if lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
+        if lba
+            .checked_add(nsec)
+            .is_none_or(|e| e > self.dev.num_sectors())
+        {
             return Err(Error::Io);
         }
         self.dev.read_sectors(lba, buf)
@@ -276,7 +286,10 @@ impl<B: BlockDevice> Ext2<B> {
         }
         let lba = byte_off / ss;
         let nsec = buf.len() as u64 / ss;
-        if lba.checked_add(nsec).is_none_or(|e| e > self.dev.num_sectors()) {
+        if lba
+            .checked_add(nsec)
+            .is_none_or(|e| e > self.dev.num_sectors())
+        {
             return Err(Error::Io);
         }
         self.dev.write_sectors(lba, buf)
@@ -622,7 +635,12 @@ impl<B: BlockDevice> Ext2<B> {
     }
 
     /// Read up to `buf.len()` bytes of inode `ino` at `offset`; returns count.
-    pub fn read_inode_data(&mut self, ino: u32, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn read_inode_data(
+        &mut self,
+        ino: u32,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
         let inode = self.read_inode(ino)?;
         if inode.is_dir() {
             return Err(Error::IsADirectory);
@@ -681,11 +699,9 @@ impl<B: BlockDevice> Ext2<B> {
                 }
                 let dino = le_u32(&b, off);
                 let name_len = b[off + 6] as usize;
-                if dino != 0
-                    && name_len > 0
-                    && off + DIR_ENTRY_FIXED + name_len <= off + rec_len
-                {
-                    let name = String::from_utf8_lossy(&b[off + 8..off + 8 + name_len]).into_owned();
+                if dino != 0 && name_len > 0 && off + DIR_ENTRY_FIXED + name_len <= off + rec_len {
+                    let name =
+                        String::from_utf8_lossy(&b[off + 8..off + 8 + name_len]).into_owned();
                     if name != "." && name != ".." {
                         out.push(RawDirEntry {
                             ino: dino,
@@ -759,13 +775,27 @@ impl<B: BlockDevice> Ext2<B> {
                     // reuse a free entry, keep the remainder as a free tail
                     put_dir_entry(&mut b, off, ino, need as u16, ftype, name);
                     if rec_len > need {
-                        put_dir_entry(&mut b, off + need, 0, (rec_len - need) as u16, FT_UNKNOWN, "");
+                        put_dir_entry(
+                            &mut b,
+                            off + need,
+                            0,
+                            (rec_len - need) as u16,
+                            FT_UNKNOWN,
+                            "",
+                        );
                     }
                     true
                 } else if rec_len >= actual + need {
                     // split: shrink this entry to its actual size, insert after
                     put_u16(&mut b, off + 4, actual as u16);
-                    put_dir_entry(&mut b, off + actual, ino, (rec_len - actual) as u16, ftype, name);
+                    put_dir_entry(
+                        &mut b,
+                        off + actual,
+                        ino,
+                        (rec_len - actual) as u16,
+                        ftype,
+                        name,
+                    );
                     true
                 } else {
                     false
@@ -840,7 +870,11 @@ impl<B: BlockDevice> Ext2<B> {
         let is_dir = attr & ATTR_DIRECTORY != 0;
         let ino = self.alloc_inode(is_dir)?;
         let inode = Inode {
-            mode: if is_dir { MODE_DIR | 0o755 } else { MODE_REG | 0o644 },
+            mode: if is_dir {
+                MODE_DIR | 0o755
+            } else {
+                MODE_REG | 0o644
+            },
             size: 0,
             links: if is_dir { 2 } else { 1 },
             blocks: 0,
@@ -1076,9 +1110,9 @@ fn mkfs_image() -> Vec<u8> {
     put16(gdt, 12, (BLOCKS - USED_BLOCKS) as u16);
     put16(gdt, 14, (INODES - 10) as u16);
     put16(gdt, 16, 1); // used_dirs
-    // Bitmaps are relative to s_first_data_block=1: bit i = block/inode i+1.
-    // Start all-set (that marks the padding bits past the fs size), then clear
-    // the free blocks (10..=4095) / inodes (11..=32).
+                       // Bitmaps are relative to s_first_data_block=1: bit i = block/inode i+1.
+                       // Start all-set (that marks the padding bits past the fs size), then clear
+                       // the free blocks (10..=4095) / inodes (11..=32).
     let bb = BLOCK_BITMAP_BLK as usize * BS;
     img[bb..bb + BS].fill(0xFF);
     for blk in USED_BLOCKS..BLOCKS {
@@ -1098,7 +1132,7 @@ fn mkfs_image() -> Vec<u8> {
     put16(ino, 26, 2); // i_links_count
     put32(ino, 28, 2); // i_blocks (1 KiB = 2 * 512 B)
     put32(ino, 40, ROOT_DATA_BLOCK); // i_block[0]
-    // root dir block: ".", "..", free tail
+                                     // root dir block: ".", "..", free tail
     let dir = &mut img[ROOT_DATA_BLOCK as usize * BS..(ROOT_DATA_BLOCK as usize + 1) * BS];
     put32(dir, 0, ROOT_INO);
     put16(dir, 4, 12);
@@ -1179,13 +1213,15 @@ mod tests {
         let content = b"hello ext2 read path";
         let data_blk = 20u32;
         let ino = 11u32;
-        let ino_off = INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
+        let ino_off =
+            INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
         put16(&mut img, ino_off, MODE_REG | 0o644);
         put32(&mut img, ino_off + 4, content.len() as u32);
         put16(&mut img, ino_off + 26, 1);
         put32(&mut img, ino_off + 28, 2);
         put32(&mut img, ino_off + 40, data_blk);
-        img[data_blk as usize * BS..data_blk as usize * BS + content.len()].copy_from_slice(content);
+        img[data_blk as usize * BS..data_blk as usize * BS + content.len()]
+            .copy_from_slice(content);
         // root dir: shrink the free tail, insert "hello.txt" before it
         let dir = ROOT_DATA_BLOCK as usize * BS;
         let need = (DIR_ENTRY_FIXED + "hello.txt".len() + 3) & !3;
@@ -1233,7 +1269,8 @@ mod tests {
         let first_data = 40u32;
         let ppb = (BS / 4) as u32;
         let total = NDIR_BLOCKS as u32 + 3; // 12 direct + 3 via indirect
-        let ino_off = INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
+        let ino_off =
+            INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
         put16(&mut img, ino_off, MODE_REG | 0o644);
         put32(&mut img, ino_off + 4, (total as usize * BS) as u32);
         put16(&mut img, ino_off + 26, 1);
@@ -1243,7 +1280,11 @@ mod tests {
         }
         put32(&mut img, ino_off + 40 + IND_SINGLE * 4, ind_blk);
         for i in 0..3u32 {
-            put32(&mut img, ind_blk as usize * BS + i as usize * 4, first_data + NDIR_BLOCKS as u32 + i);
+            put32(
+                &mut img,
+                ind_blk as usize * BS + i as usize * 4,
+                first_data + NDIR_BLOCKS as u32 + i,
+            );
         }
         // fill the first bytes of every data block with its logical index
         for l in 0..total {
@@ -1336,7 +1377,12 @@ mod tests {
             let n = fs.read_file("/huge.bin", off as u64, &mut buf).unwrap();
             assert_eq!(n, 4096.min(total - off));
             for (i, b) in buf[..n].iter().enumerate() {
-                assert_eq!(*b, ((off + i) as u32 % 253) as u8, "mismatch at {}", off + i);
+                assert_eq!(
+                    *b,
+                    ((off + i) as u32 % 253) as u8,
+                    "mismatch at {}",
+                    off + i
+                );
             }
         }
     }
@@ -1351,7 +1397,11 @@ mod tests {
         let mut buf = alloc::vec![0u8; 16];
         let n = fs.read_file("/dir/b.txt", 0, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"nested");
-        assert!(fs.read_dir("/dir").unwrap().iter().any(|e| e.name == "b.txt"));
+        assert!(fs
+            .read_dir("/dir")
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "b.txt"));
         let d = fs.lookup("/dir").unwrap();
         assert!(d.is_dir());
         // rm of non-empty dir fails, then works after unlink
@@ -1375,7 +1425,11 @@ mod tests {
         let mut buf = alloc::vec![0u8; 64];
         let n = m.read_file("/via-trait.txt", 0, &mut buf).unwrap();
         assert_eq!(&buf[..n], data);
-        assert!(m.read_dir("/").unwrap().iter().any(|e| e.name == "sub" && e.is_dir()));
+        assert!(m
+            .read_dir("/")
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "sub" && e.is_dir()));
         m.unlink("/via-trait.txt").unwrap();
         assert_eq!(m.lookup("/via-trait.txt"), Err(Error::NotFound));
         m.flush().unwrap();
@@ -1403,7 +1457,8 @@ mod tests {
     fn extents_inode_unsupported() {
         let mut img = mkfs_image();
         let ino = 11u32;
-        let ino_off = INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
+        let ino_off =
+            INODE_TABLE_BLOCK as usize * BS + ((ino - 1) as usize % INODES as usize) * 128;
         put32(&mut img, ino_off + 32, EXTENTS_FL); // i_flags
         let mut d = disk();
         for (i, chunk) in img.chunks(512).enumerate() {
@@ -1468,7 +1523,10 @@ mod tests {
         let mut fs = mounted();
         fs.create("/a.txt", 0).unwrap();
         fs.write_at("/a.txt", 0, b"x").unwrap();
-        assert_eq!(fs.write_at("/a.txt", u64::MAX - 1, &[0u8; 4]), Err(Error::NoSpace));
+        assert_eq!(
+            fs.write_at("/a.txt", u64::MAX - 1, &[0u8; 4]),
+            Err(Error::NoSpace)
+        );
         let mut buf = [0u8; 8];
         // plain huge read offset past EOF returns 0
         assert_eq!(fs.read_file("/a.txt", 100, &mut buf).unwrap(), 0);
@@ -1480,6 +1538,9 @@ mod tests {
         put32(&mut img, ino_off + 4, u32::MAX);
         put32(&mut img, ino_off + 108, u32::MAX); // i_dir_acl = size high
         let mut fs = mount_img(&img).unwrap();
-        assert_eq!(fs.read_inode_data(11, u64::MAX - 1, &mut buf), Err(Error::NoSpace));
+        assert_eq!(
+            fs.read_inode_data(11, u64::MAX - 1, &mut buf),
+            Err(Error::NoSpace)
+        );
     }
 }

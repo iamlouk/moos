@@ -51,8 +51,7 @@ struct vfs_ops {
   long (*write)(struct vfs_file *f, const void *buf, size_t len, uint64_t off);
   /* iterate: returns the name length written to name (<= cap), 0 = end,
    * < 0 = error; *cookie in/out */
-  long (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name,
-                  size_t cap);
+  long (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
   int (*fstat)(struct vfs_file *f, struct vfs_stat *st);
   int (*close)(struct vfs_file *f);
 };
@@ -70,8 +69,8 @@ int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out)
     MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
 int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
-int vfs_stat(moosk::strref path, struct vfs_stat *st) MOOSK_NONNULL(2)
-    MOOSK_MAY_BLOCK;
+int vfs_stat(moosk::strref path, struct vfs_stat *st)
+    MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
 
 /* handle wrappers (dispatch through the file's ops) */
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
@@ -80,8 +79,8 @@ long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
     MOOSK_NONNULL(1, 3) MOOSK_MAY_BLOCK;
-int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) MOOSK_NONNULL(1, 2)
-    MOOSK_MAY_BLOCK;
+int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
 /* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'

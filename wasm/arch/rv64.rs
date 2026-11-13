@@ -63,7 +63,10 @@ pub struct Rv64JIT {
 
 impl Rv64JIT {
     pub fn new() -> Result<Rv64JIT, Error> {
-        Ok(Rv64JIT { buf: Vec::new(), cmp: None })
+        Ok(Rv64JIT {
+            buf: Vec::new(),
+            cmp: None,
+        })
     }
 
     fn word(&mut self, w: u32) {
@@ -83,8 +86,12 @@ impl Rv64JIT {
         assert!((-2048..2048).contains(&imm), "s-type imm out of range");
         let imm = imm as u32;
         self.word(
-            ((imm >> 5) << 25) | (rs2.x() << 20) | (rs1.x() << 15) | (f3 << 12)
-                | ((imm & 0x1F) << 7) | op,
+            ((imm >> 5) << 25)
+                | (rs2.x() << 20)
+                | (rs1.x() << 15)
+                | (f3 << 12)
+                | ((imm & 0x1F) << 7)
+                | op,
         );
     }
 
@@ -96,7 +103,9 @@ impl Rv64JIT {
     }
 
     fn fp3(&mut self, f7: u32, rs2: Reg, rs1: Reg, f3: u32, rd: Reg) {
-        self.word((f7 << 25) | (rs2.x() << 20) | (rs1.x() << 15) | (f3 << 12) | (rd.x() << 7) | FP_OP);
+        self.word(
+            (f7 << 25) | (rs2.x() << 20) | (rs1.x() << 15) | (f3 << 12) | (rd.x() << 7) | FP_OP,
+        );
     }
 
     fn fp2(&mut self, f7: u32, rs1: Reg, f3: u32, rd: Reg) {
@@ -160,8 +169,8 @@ impl Rv64JIT {
                 self.r_type(0, a, ZR, 2, rd, OP); // slt rd, x0, a
                 self.i_type(-1, rd, 4, rd, OP_IMM);
             }
-            Cond::Vs => self.i_type(0, ZR, 0, rd, OP_IMM),  // never
-            Cond::Vc => self.i_type(1, ZR, 0, rd, OP_IMM),  // always
+            Cond::Vs => self.i_type(0, ZR, 0, rd, OP_IMM), // never
+            Cond::Vc => self.i_type(1, ZR, 0, rd, OP_IMM), // always
         }
     }
 
@@ -226,7 +235,10 @@ impl JITBackend for Rv64JIT {
     const FP_SCRATCH_B: Reg = Reg::F(30); // ft10
 
     fn fresh(&self) -> Self {
-        Rv64JIT { buf: Vec::new(), cmp: None }
+        Rv64JIT {
+            buf: Vec::new(),
+            cmp: None,
+        }
     }
     fn arg(i: usize) -> Reg {
         Reg::X((10 + i) as u8) // a0-a5
@@ -235,7 +247,11 @@ impl JITBackend for Rv64JIT {
         Reg::X((18 + i) as u8) // s2-s9
     }
     fn win_d(i: usize) -> Reg {
-        Reg::F(match i { 0 => 8, 1 => 9, _ => (16 + i) as u8 }) // fs0,fs1,fs2-fs9
+        Reg::F(match i {
+            0 => 8,
+            1 => 9,
+            _ => (16 + i) as u8,
+        }) // fs0,fs1,fs2-fs9
     }
     fn int_win_idx(r: Reg) -> usize {
         (r.x() - 18) as usize
@@ -285,12 +301,24 @@ impl JITBackend for Rv64JIT {
             self.i_type((s << 20) >> 20, rd, 0, rd, OP_IMM);
         }
     }
-    fn add(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { self.alu(0, 0, rd, rn, rm, w) }
-    fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { self.alu(0x20, 0, rd, rn, rm, w) }
-    fn and(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) { self.alu(0, 7, rd, rn, rm, false) } // no andw; 64-bit on sign-extended is exact
-    fn orr(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) { self.alu(0, 6, rd, rn, rm, false) } // no orw
-    fn eor(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) { self.alu(0, 4, rd, rn, rm, false) } // no xorw
-    fn mul(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { self.alu(1, 0, rd, rn, rm, w) }
+    fn add(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        self.alu(0, 0, rd, rn, rm, w)
+    }
+    fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        self.alu(0x20, 0, rd, rn, rm, w)
+    }
+    fn and(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) {
+        self.alu(0, 7, rd, rn, rm, false)
+    } // no andw; 64-bit on sign-extended is exact
+    fn orr(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) {
+        self.alu(0, 6, rd, rn, rm, false)
+    } // no orw
+    fn eor(&mut self, rd: Reg, rn: Reg, rm: Reg, _w: bool) {
+        self.alu(0, 4, rd, rn, rm, false)
+    } // no xorw
+    fn mul(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        self.alu(1, 0, rd, rn, rm, w)
+    }
     fn add_shifted(&mut self, rd: Reg, rn: Reg, rm: Reg, amount: u32, w: bool) {
         assert!(amount < 64);
         self.i_type(amount as i32, rm, 1, T, OP_IMM); // slli t, rm, amount
@@ -304,7 +332,13 @@ impl JITBackend for Rv64JIT {
         match op {
             AluOp::Add => {
                 if fits {
-                    self.i_type(imm as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                    self.i_type(
+                        imm as i64 as i32,
+                        rn,
+                        0,
+                        rd,
+                        if w { OP_IMM32 } else { OP_IMM },
+                    );
                 } else {
                     // T2: mov_imm uses T as its own scratch, so rd==T would alias
                     self.mov_imm(T2, imm);
@@ -314,7 +348,13 @@ impl JITBackend for Rv64JIT {
             AluOp::Sub => {
                 let n = imm.wrapping_neg();
                 if (-2048..2048).contains(&(n as i64)) {
-                    self.i_type(n as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                    self.i_type(
+                        n as i64 as i32,
+                        rn,
+                        0,
+                        rd,
+                        if w { OP_IMM32 } else { OP_IMM },
+                    );
                 } else {
                     self.mov_imm(T2, n);
                     self.alu(0x20, 0, rd, rn, T2, w);
@@ -356,7 +396,13 @@ impl JITBackend for Rv64JIT {
             ShiftKind::Asr => (0x20, 5),
             ShiftKind::Ror => (0x30, 5), // Zbb rori/roriw
         };
-        self.i_type(((f7 << 5) | sh) as i32, rn, f3, rd, if w { OP_IMM32 } else { OP_IMM });
+        self.i_type(
+            ((f7 << 5) | sh) as i32,
+            rn,
+            f3,
+            rd,
+            if w { OP_IMM32 } else { OP_IMM },
+        );
     }
     fn neg(&mut self, rd: Reg, rm: Reg, w: bool) {
         self.r_type(0x20, rm, ZR, 0, rd, if w { OP32 } else { OP }); // sub rd, x0, rm
@@ -389,8 +435,12 @@ impl JITBackend for Rv64JIT {
     fn ctz(&mut self, rd: Reg, rn: Reg, w: bool) {
         self.word(0x6010_1013 | (rn.x() << 15) | (rd.x() << 7) | if w { OP_IMM32 } else { OP_IMM });
     }
-    fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { self.alu(1, 4, rd, rn, rm, w) }
-    fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) { self.alu(1, 5, rd, rn, rm, w) }
+    fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        self.alu(1, 4, rd, rn, rm, w)
+    }
+    fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
+        self.alu(1, 5, rd, rn, rm, w)
+    }
     fn msub(&mut self, rd: Reg, rn: Reg, rm: Reg, ra: Reg, w: bool) {
         // rd = ra - rn*rm = rem(ra, rn)
         let _ = rm;
@@ -411,19 +461,45 @@ impl JITBackend for Rv64JIT {
         self.r_type(0, T, rd, 6, rd, OP); // or rd, rd, t
     }
 
-    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 1 } else { 0 }, rm, rn, 0, rd) }
-    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 5 } else { 4 }, rm, rn, 0, rd) }
-    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 9 } else { 8 }, rm, rn, 0, rd) }
-    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fp3(if d { 0xD } else { 0xC }, rm, rn, 0, rd) }
-    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fminmax(rd, rn, rm, 0, d) }
-    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) { self.fminmax(rd, rn, rm, 1, d) }
-    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp2(if d { 0x2D } else { 0x2C }, rn, 0, rd) }
-    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 0, rd) } // fsgnj
-    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) { self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 1, rd) } // fsgnjn
-    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) { self.frint(rd, rn, 0, d) } // RNE
-    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) { self.frint(rd, rn, 3, d) } // RUP
-    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) { self.frint(rd, rn, 2, d) } // RDN
-    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) { self.frint(rd, rn, 1, d) } // RTZ
+    fn fadd(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(if d { 1 } else { 0 }, rm, rn, 0, rd)
+    }
+    fn fsub(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(if d { 5 } else { 4 }, rm, rn, 0, rd)
+    }
+    fn fmul(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(if d { 9 } else { 8 }, rm, rn, 0, rd)
+    }
+    fn fdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fp3(if d { 0xD } else { 0xC }, rm, rn, 0, rd)
+    }
+    fn fmin(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fminmax(rd, rn, rm, 0, d)
+    }
+    fn fmax(&mut self, rd: Reg, rn: Reg, rm: Reg, d: bool) {
+        self.fminmax(rd, rn, rm, 1, d)
+    }
+    fn fsqrt(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp2(if d { 0x2D } else { 0x2C }, rn, 0, rd)
+    }
+    fn fabs(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 0, rd)
+    } // fsgnj
+    fn fneg(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.fp3(if d { 0x11 } else { 0x10 }, rn, rn, 1, rd)
+    } // fsgnjn
+    fn frintn(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.frint(rd, rn, 0, d)
+    } // RNE
+    fn frintp(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.frint(rd, rn, 3, d)
+    } // RUP
+    fn frintm(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.frint(rd, rn, 2, d)
+    } // RDN
+    fn frintz(&mut self, rd: Reg, rn: Reg, d: bool) {
+        self.frint(rd, rn, 1, d)
+    } // RTZ
     fn fcsel(&mut self, rd: Reg, rn: Reg, rm: Reg, cc: Cond, d: bool) {
         // int cmp recorded; select float bits branchlessly
         self.cond_to(cc, T2);
@@ -467,7 +543,13 @@ impl JITBackend for Rv64JIT {
     }
     fn fcvt_pd(&mut self, rd: Reg, rn: Reg, promote: bool) {
         // promote = fcvt.d.s (f7 0x21, rs2 0); demote = fcvt.s.d (f7 0x20, rs2 1)
-        self.fp3(if promote { 0x21 } else { 0x20 }, Reg::X(if promote { 0 } else { 1 }), rn, 0, rd);
+        self.fp3(
+            if promote { 0x21 } else { 0x20 },
+            Reg::X(if promote { 0 } else { 1 }),
+            rn,
+            0,
+            rd,
+        );
     }
     fn fmov_dd(&mut self, rd: Reg, rn: Reg) {
         self.fp3(0x11, rn, rn, 0, rd); // fmv.d = fsgnj.d with rs2 == rs1
@@ -484,15 +566,15 @@ impl JITBackend for Rv64JIT {
     fn fcmp_rel(&mut self, rd: Reg, ra: Reg, rb: Reg, rel: FRel, d: bool) {
         let f7 = if d { 0x51 } else { 0x50 };
         match rel {
-            FRel::Eq => self.fp3(f7, rb, ra, 2, rd),  // feq
+            FRel::Eq => self.fp3(f7, rb, ra, 2, rd), // feq
             FRel::Ne => {
                 self.fp3(f7, rb, ra, 2, rd);
                 self.i_type(-1, rd, 4, rd, OP_IMM); // xori rd, rd, -1
             }
-            FRel::Lt => self.fp3(f7, rb, ra, 1, rd),  // flt
-            FRel::Gt => self.fp3(f7, ra, rb, 1, rd),  // flt rb, ra
-            FRel::Le => self.fp3(f7, rb, ra, 0, rd),  // fle
-            FRel::Ge => self.fp3(f7, ra, rb, 0, rd),  // fle rb, ra
+            FRel::Lt => self.fp3(f7, rb, ra, 1, rd), // flt
+            FRel::Gt => self.fp3(f7, ra, rb, 1, rd), // flt rb, ra
+            FRel::Le => self.fp3(f7, rb, ra, 0, rd), // fle
+            FRel::Ge => self.fp3(f7, ra, rb, 0, rd), // fle rb, ra
             FRel::Nan => unreachable!("use b_fcmp_fix"),
         }
     }
@@ -500,33 +582,85 @@ impl JITBackend for Rv64JIT {
         let f7 = if d { 0x51 } else { 0x50 };
         // compute rel into T, branch if nonzero (or zero for Nan)
         match rel {
-            FRel::Eq => { self.fp3(f7, rb, ra, 2, T); self.b_fix_at(ZR, T, 1) } // bne t, x0
-            FRel::Ne => { self.fp3(f7, rb, ra, 2, T); self.b_fix_at(ZR, T, 0) } // beq t, x0
-            FRel::Lt => { self.fp3(f7, rb, ra, 1, T); self.b_fix_at(ZR, T, 1) }
-            FRel::Gt => { self.fp3(f7, ra, rb, 1, T); self.b_fix_at(ZR, T, 1) }
-            FRel::Le => { self.fp3(f7, rb, ra, 0, T); self.b_fix_at(ZR, T, 1) }
-            FRel::Ge => { self.fp3(f7, ra, rb, 0, T); self.b_fix_at(ZR, T, 1) }
-            FRel::Nan => { self.fp3(f7, ra, ra, 2, T); self.b_fix_at(ZR, T, 0) } // beq t, x0 (t=0 iff NaN)
+            FRel::Eq => {
+                self.fp3(f7, rb, ra, 2, T);
+                self.b_fix_at(ZR, T, 1)
+            } // bne t, x0
+            FRel::Ne => {
+                self.fp3(f7, rb, ra, 2, T);
+                self.b_fix_at(ZR, T, 0)
+            } // beq t, x0
+            FRel::Lt => {
+                self.fp3(f7, rb, ra, 1, T);
+                self.b_fix_at(ZR, T, 1)
+            }
+            FRel::Gt => {
+                self.fp3(f7, ra, rb, 1, T);
+                self.b_fix_at(ZR, T, 1)
+            }
+            FRel::Le => {
+                self.fp3(f7, rb, ra, 0, T);
+                self.b_fix_at(ZR, T, 1)
+            }
+            FRel::Ge => {
+                self.fp3(f7, ra, rb, 0, T);
+                self.b_fix_at(ZR, T, 1)
+            }
+            FRel::Nan => {
+                self.fp3(f7, ra, ra, 2, T);
+                self.b_fix_at(ZR, T, 0)
+            } // beq t, x0 (t=0 iff NaN)
         }
     }
 
-
-    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 3, rt, LOAD) }
-    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 3, STORE) }
-    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 2, rt, LOAD) }
-    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 2, STORE) }
-    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 0, rt, LOAD) }
-    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 0, STORE) }
-    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 1, rt, LOAD) }
-    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 1, STORE) }
-    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldrb(rt, rn, off) }
-    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldrb(rt, rn, off) }
-    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldrh(rt, rn, off) }
-    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldrh(rt, rn, off) }
-    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) { self.ldr_w(rt, rn, off) }
-    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) { self.i_type(off as i32, rn, 3, rt, FP_LOAD) }
-    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 3, FP_STORE) }
-    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) { self.s_type(off as i32, rt, rn, 2, FP_STORE) }
+    fn ldr_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.i_type(off as i32, rn, 3, rt, LOAD)
+    }
+    fn str_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 3, STORE)
+    }
+    fn ldr_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.i_type(off as i32, rn, 2, rt, LOAD)
+    }
+    fn str_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 2, STORE)
+    }
+    fn ldrb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.i_type(off as i32, rn, 0, rt, LOAD)
+    }
+    fn strb(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 0, STORE)
+    }
+    fn ldrh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.i_type(off as i32, rn, 1, rt, LOAD)
+    }
+    fn strh(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 1, STORE)
+    }
+    fn ldrsb_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldrb(rt, rn, off)
+    }
+    fn ldrsb_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldrb(rt, rn, off)
+    }
+    fn ldrsh_w(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldrh(rt, rn, off)
+    }
+    fn ldrsh_x(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldrh(rt, rn, off)
+    }
+    fn ldrsw(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.ldr_w(rt, rn, off)
+    }
+    fn ldr_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.i_type(off as i32, rn, 3, rt, FP_LOAD)
+    }
+    fn str_d(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 3, FP_STORE)
+    }
+    fn str_s(&mut self, rt: Reg, rn: Reg, off: u32) {
+        self.s_type(off as i32, rt, rn, 2, FP_STORE)
+    }
 
     fn b_fix(&mut self) -> usize {
         self.jal_fix() // jal x0
@@ -542,7 +676,10 @@ impl JITBackend for Rv64JIT {
         let off = (target as i64 - at as i64) * 4;
         let w = u32::from_le_bytes(self.buf[at * 4..at * 4 + 4].try_into().unwrap());
         let nw = if w & 0x7F == JAL {
-            assert!(off.abs() < (1 << 20) && off % 4 == 0, "jal target out of range");
+            assert!(
+                off.abs() < (1 << 20) && off % 4 == 0,
+                "jal target out of range"
+            );
             let imm = off as u32;
             let enc = (((imm >> 20) & 1) << 31)
                 | (((imm >> 1) & 0x3FF) << 21)
@@ -551,7 +688,10 @@ impl JITBackend for Rv64JIT {
             (w & 0xFFF) | enc
         } else {
             // conditional branch: ±4 KiB (asserted; targets are within one function)
-            assert!(off.abs() < 4096 && off % 2 == 0, "cond branch out of ±4KiB range");
+            assert!(
+                off.abs() < 4096 && off % 2 == 0,
+                "cond branch out of ±4KiB range"
+            );
             let imm = off as u32;
             let enc = (((imm >> 12) & 1) << 31)
                 | (((imm >> 5) & 0x3F) << 25)
@@ -572,28 +712,46 @@ impl JITBackend for Rv64JIT {
         let frame: i32 = if save_fp { 208 } else { 112 };
         self.i_type(-frame, SP, 0, SP, OP_IMM); // addi sp, sp, -frame
         self.s_type(0, RA, SP, 3, STORE); // sd ra, 0(sp)
-        for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27].iter().enumerate() {
+        for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+            .iter()
+            .enumerate()
+        {
             self.s_type(8 + i as i32 * 8, Reg::X(*r), SP, 3, STORE);
         }
         if save_fp {
-            for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27].iter().enumerate() {
+            for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+                .iter()
+                .enumerate()
+            {
                 self.s_type(104 + i as i32 * 8, Reg::F(*r), SP, 3, FP_STORE);
             }
         }
         self.mov(Self::VM, Self::arg(0)); // mv s0, a0
         self.i_type(L::VM_CUR as i32, Self::VM, 3, Self::FRAME_BASE, LOAD);
-        self.i_type(L::FRAME_BASE as i32, Self::FRAME_BASE, 3, Self::FRAME_BASE, LOAD);
+        self.i_type(
+            L::FRAME_BASE as i32,
+            Self::FRAME_BASE,
+            3,
+            Self::FRAME_BASE,
+            LOAD,
+        );
     }
 
     fn epilogue(&mut self, save_fp: bool) {
         let frame: i32 = if save_fp { 208 } else { 112 };
         // same slot mapping as the prologue saves
         if save_fp {
-            for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27].iter().enumerate() {
+            for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+                .iter()
+                .enumerate()
+            {
                 self.i_type(104 + i as i32 * 8, SP, 3, Reg::F(*r), FP_LOAD);
             }
         }
-        for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27].iter().enumerate() {
+        for (i, r) in [8u8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+            .iter()
+            .enumerate()
+        {
             self.i_type(8 + i as i32 * 8, SP, 3, Reg::X(*r), LOAD);
         }
         self.i_type(0, SP, 3, RA, LOAD); // ld ra, 0(sp)
@@ -617,7 +775,11 @@ impl Rv64JIT {
         let mvr = if d { 0x79 } else { 0x78 }; // fmv.d.x / fmv.w.x
         self.fp2(mvx, rd, 0, SC);
         self.r_type(0, T, SC, 7, SC, OP); // sc = fmin bits iff no NaN input
-        let bits = if d { F64_CANONICAL_NAN } else { F32_CANONICAL_NAN as u64 };
+        let bits = if d {
+            F64_CANONICAL_NAN
+        } else {
+            F32_CANONICAL_NAN as u64
+        };
         self.mov_imm(T2, bits);
         self.i_type(-1, T, 4, T, OP_IMM); // t = ~mask (all ones iff NaN input)
         self.r_type(0, T, T2, 7, T2, OP); // t2 = canon bits iff NaN input
@@ -629,8 +791,16 @@ impl Rv64JIT {
     fn frint(&mut self, rd: Reg, rn: Reg, mode: u32, d: bool) {
         let f7 = if d { 0x51 } else { 0x50 };
         let mvr = if d { 0x79 } else { 0x78 }; // fmv.d.x / fmv.w.x
-        let hi = if d { 0x43E0_0000_0000_0000u64 } else { 0x5F80_0000 }; // 2^63 / 2^31
-        let lo = if d { 0xC3E0_0000_0000_0000u64 } else { 0xDF80_0000 }; // -2^63 / -2^31
+        let hi = if d {
+            0x43E0_0000_0000_0000u64
+        } else {
+            0x5F80_0000
+        }; // 2^63 / 2^31
+        let lo = if d {
+            0xC3E0_0000_0000_0000u64
+        } else {
+            0xDF80_0000
+        }; // -2^63 / -2^31
         self.mov_imm(T, hi);
         self.fp2(mvr, T, 0, FSA);
         self.fp3(f7, FSA, rn, 1, T2); // flt t2, rn, hi
@@ -654,30 +824,42 @@ impl Rv64JIT {
         let f7 = if src_d { 0x51 } else { 0x50 };
         let mvx = if src_d { 0x71 } else { 0x70 }; // fmv.x.d / fmv.x.w
         let mvr = if src_d { 0x79 } else { 0x78 }; // fmv.d.x / fmv.w.x
-        // fa = (rn == rn) ? rn : 0
+                                                   // fa = (rn == rn) ? rn : 0
         self.fp3(f7, rn, rn, 2, T2); // feq t2, rn, rn
         self.r_type(0x20, T2, ZR, 0, T2, OP); // mask = -t2
         self.fp2(mvx, rn, 0, T);
         self.r_type(0, T2, T, 7, T, OP); // t &= mask
         self.fp2(mvr, T, 0, FSA); // fa = nan ? 0 : rn
-        // hi edge: x >= 2^w -> MAX
+                                  // hi edge: x >= 2^w -> MAX
         let w = if dst_x { 64u32 } else { 32 };
         let hi = if src_d {
-            match w { 64 => 0x43E0_0000_0000_0000u64, _ => 0x41E0_0000_0000_0000 }
+            match w {
+                64 => 0x43E0_0000_0000_0000u64,
+                _ => 0x41E0_0000_0000_0000,
+            }
         } else {
-            match w { 64 => 0x5F80_0000u64, _ => 0x4F00_0000 }
+            match w {
+                64 => 0x5F80_0000u64,
+                _ => 0x4F00_0000,
+            }
         };
         self.mov_imm(T, hi);
         self.fp2(mvr, T, 0, FSB);
         self.fp3(f7, FSA, FSB, 0, T2); // fle t2, FSB, FSA = hi <= fa
         let hi_fix = self.b_fix_at(ZR, T2, 1); // bne t2, x0, max_path
-        // low clamp: fa = fmax(fa, lo); unsigned lo = 0
+                                               // low clamp: fa = fmax(fa, lo); unsigned lo = 0
         let lo = if unsigned {
             0u64
         } else if src_d {
-            match w { 64 => 0xC3E0_0000_0000_0000u64, _ => 0xC1E0_0000_0000_0000 }
+            match w {
+                64 => 0xC3E0_0000_0000_0000u64,
+                _ => 0xC1E0_0000_0000_0000,
+            }
         } else {
-            match w { 64 => 0xDF80_0000u64, _ => 0xCF00_0000 }
+            match w {
+                64 => 0xDF80_0000u64,
+                _ => 0xCF00_0000,
+            }
         };
         self.mov_imm(T, lo);
         self.fp2(mvr, T, 0, FSB);
@@ -693,7 +875,11 @@ impl Rv64JIT {
         let max_at = self.pc();
         self.patch_fix(hi_fix, max_at);
         let max_v = if unsigned {
-            if dst_x { u64::MAX } else { u32::MAX as u64 }
+            if dst_x {
+                u64::MAX
+            } else {
+                u32::MAX as u64
+            }
         } else if dst_x {
             -1i64 as u64 // i64::MAX
         } else {
@@ -827,8 +1013,16 @@ mod compile_tests {
         };
         let wasm = "/tmp/rv_dump.wasm";
         let out = std::process::Command::new("/opt/homebrew/bin/wat2wasm")
-            .arg(&wat).arg("-o").arg(wasm).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            .arg(&wat)
+            .arg("-o")
+            .arg(wasm)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let bytes = std::fs::read(wasm).unwrap();
         let m = crate::binary::decode(&bytes).unwrap();
         crate::validate::validate(&m).unwrap();
@@ -840,7 +1034,9 @@ mod compile_tests {
         let mut code = Vec::new();
         unsafe {
             for i in 0..1024 {
-                code.extend_from_slice(&std::ptr::read_unaligned(entry.add(i * 4) as *const u32).to_le_bytes());
+                code.extend_from_slice(
+                    &std::ptr::read_unaligned(entry.add(i * 4) as *const u32).to_le_bytes(),
+                );
             }
         }
         std::fs::write("/tmp/rv64_func.bin", &code).unwrap();

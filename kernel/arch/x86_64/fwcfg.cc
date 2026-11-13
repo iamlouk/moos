@@ -27,9 +27,11 @@ struct fwc_file {
 
 static uint8_t dtb_buf[65536] __attribute__((aligned(16)));
 
-static void fwc_select(uint16_t sel)  { moos::hal::hal_out16(FWCFG_PORT_SEL, sel); }
+static void fwc_select(uint16_t sel) {
+  moos::hal::hal_out16(FWCFG_PORT_SEL, sel);
+}
 
-static uint8_t fwc_read8(void)  { return moos::hal::hal_in8(FWCFG_PORT_DATA); }
+static uint8_t fwc_read8(void) { return moos::hal::hal_in8(FWCFG_PORT_DATA); }
 
 /* the four reads MUST be sequential (evaluation order of the operands
  * in one expression is unspecified — a | chain swaps the bytes) */

@@ -32,6 +32,4 @@ void *operator new[](size_t n, std::align_val_t a) {
 void operator delete(void *p, std::align_val_t) noexcept { free(p); }
 void operator delete[](void *p, std::align_val_t) noexcept { free(p); }
 void operator delete(void *p, size_t, std::align_val_t) noexcept { free(p); }
-void operator delete[](void *p, size_t, std::align_val_t) noexcept {
-  free(p);
-}
+void operator delete[](void *p, size_t, std::align_val_t) noexcept { free(p); }

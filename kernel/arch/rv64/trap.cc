@@ -15,8 +15,8 @@ extern "C" void trap_handlers_end(void);
 /* called from trap_entry's loop guard (trap_entry.S) when a fault's
  * epc is inside the trap-entry code itself — the handler is faulting */
 extern "C" void trap_loop_panic(void) {
-  moos::panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx", hal_csr_read(scause),
-        hal_csr_read(sepc), hal_csr_read(stval));
+  moos::panic("trap loop: scause 0x%lx, epc 0x%lx, tval 0x%lx",
+              hal_csr_read(scause), hal_csr_read(sepc), hal_csr_read(stval));
 }
 
 extern "C" void trap_dispatch(struct trapframe *tf) {
@@ -57,9 +57,9 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     if (cause == 8 || cause == 9) { /* ecall from U/S: moosk syscall */
       tf->sepc += 4;
       /* regs[n] = x(n+1): a0..a3 = regs[9..12], a7 = regs[16] */
-      long ret =
-          moos::sys_call((long)tf->regs[16], (long)tf->regs[9], (long)tf->regs[10],
-                   (long)tf->regs[11], (long)tf->regs[12]);
+      long ret = moos::sys_call((long)tf->regs[16], (long)tf->regs[9],
+                                (long)tf->regs[10], (long)tf->regs[11],
+                                (long)tf->regs[12]);
       tf->regs[9] = (unsigned long)ret;
       moos::bkl_trap_end(from_user);
       moos::sched_trap_end();

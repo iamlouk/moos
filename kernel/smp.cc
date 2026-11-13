@@ -68,13 +68,13 @@ void smp_secondary_main(unsigned cpu) {
    * ANOTHER cpu's per_cpu (current/idle/kstack_top) and every per-task
    * decision silently acts on the wrong task. */
   if (this_cpu()->id != cpu)
-    panic("smp: cpu %u started with per-cpu id %u (per-cpu reg not set)\n",
-          cpu, this_cpu()->id);
+    panic("smp: cpu %u started with per-cpu id %u (per-cpu reg not set)\n", cpu,
+          this_cpu()->id);
   smp_cpu_set_online(cpu);
-  hal::init(); /* stvec/sie are per-hart */
-  hal::irqs_enable(); /* sstatus.SIE + SIE bits are PER-HART: without this
-                       * the secondary never takes ticks/IPIs, stays dead,
-                       * and any task it picked never runs again */
+  hal::init();            /* stvec/sie are per-hart */
+  hal::irqs_enable();     /* sstatus.SIE + SIE bits are PER-HART: without this
+                           * the secondary never takes ticks/IPIs, stays dead,
+                           * and any task it picked never runs again */
   sched_secondary_init(); /* per-cpu idle task */
   pr_info("moosk: cpu %u online\n", cpu);
   sched_run(); /* never returns */

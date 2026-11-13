@@ -12,9 +12,9 @@ pub mod bytecode;
 pub mod interp;
 // also compiled under `test` so host unit tests can exercise KernelWASI with
 // mock ops (the allocator/panic handler inside stay kernel-build-only)
+pub mod jit;
 #[cfg(any(feature = "kernel", test))]
 pub mod kernel;
-pub mod jit;
 pub mod math;
 pub mod validate;
 pub mod wasi;

@@ -249,7 +249,6 @@ fn declared_refs(m: &Module) -> BTreeSet<u32> {
     declared
 }
 
-
 struct ConstEval<'a> {
     m: &'a Module,
     n_imported_globals: u32,
@@ -259,7 +258,12 @@ struct ConstEval<'a> {
 
 impl<'a> ConstEval<'a> {
     fn new(m: &'a Module, n_ig: u32, cur_global: usize, declared: &'a BTreeSet<u32>) -> Self {
-        ConstEval { m, n_imported_globals: n_ig, cur_global, declared }
+        ConstEval {
+            m,
+            n_imported_globals: n_ig,
+            cur_global,
+            declared,
+        }
     }
 
     fn eval(&mut self, ce: &ConstExpr) -> Result<ValType, Error> {
@@ -305,7 +309,9 @@ impl<'a> ConstEval<'a> {
             }
         }
         if stack.len() != 1 {
-            return Err(Error::Validate("const expr must produce exactly one value".into()));
+            return Err(Error::Validate(
+                "const expr must produce exactly one value".into(),
+            ));
         }
         Ok(stack[0])
     }
@@ -344,7 +350,6 @@ fn bin(stack: &mut Vec<ValType>, t: ValType) -> Result<(), Error> {
         _ => Err(Error::Validate("const op type mismatch".into())),
     }
 }
-
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VType {
@@ -468,11 +473,15 @@ fn validate_func(m: &Module, code: &Code, ftype: &FuncType, ctx: &FuncCtx) -> Re
         return Err(Error::Validate("missing end".into()));
     }
     if v.stack.len() != ftype.results.len() {
-        return Err(Error::Validate("result arity mismatch at end of function".into()));
+        return Err(Error::Validate(
+            "result arity mismatch at end of function".into(),
+        ));
     }
     for (i, t) in ftype.results.iter().enumerate() {
         if !v.stack[i].matches(*t) {
-            return Err(Error::Validate("result type mismatch at end of function".into()));
+            return Err(Error::Validate(
+                "result type mismatch at end of function".into(),
+            ));
         }
     }
     Ok(())
@@ -540,12 +549,22 @@ impl<'a> FuncValidator<'a> {
         for t in &params {
             self.push(*t);
         }
-        self.ctrl.push(Ctrl { op, params, results, height, unreachable: false, else_seen: false });
+        self.ctrl.push(Ctrl {
+            op,
+            params,
+            results,
+            height,
+            unreachable: false,
+            else_seen: false,
+        });
         Ok(())
     }
 
     fn pop_ctrl(&mut self) -> Result<Ctrl, Error> {
-        let last = self.ctrl.last().ok_or_else(|| self.err("control stack underflow"))?;
+        let last = self
+            .ctrl
+            .last()
+            .ok_or_else(|| self.err("control stack underflow"))?;
         let results = last.results.clone();
         let height = last.height;
         // validate results against the frame still on the ctrl stack
@@ -850,7 +869,9 @@ impl<'a> FuncValidator<'a> {
                 self.pop_expect(ValType::I32)?;
                 self.pop_expect(ValType::I32)?;
             }
-            Load { ty, size, memarg, .. } => {
+            Load {
+                ty, size, memarg, ..
+            } => {
                 self.need_mem()?;
                 let natural = match size {
                     1 => 0,
@@ -976,10 +997,8 @@ impl<'a> FuncValidator<'a> {
             I64Eqz => (&[I64], Some(I32)),
             I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS
             | I64GeU => (&[I64, I64], Some(I32)),
-            I64Add | I64Sub | I64Mul | I64DivS | I64DivU | I64RemS | I64RemU
-            | I64And | I64Or | I64Xor | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr => {
-                (&[I64, I64], Some(I64))
-            }
+            I64Add | I64Sub | I64Mul | I64DivS | I64DivU | I64RemS | I64RemU | I64And | I64Or
+            | I64Xor | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr => (&[I64, I64], Some(I64)),
             I64Clz | I64Ctz | I64Popcnt | I64Extend8S | I64Extend16S | I64Extend32S => {
                 (&[I64], Some(I64))
             }

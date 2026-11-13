@@ -26,9 +26,7 @@ struct block_dev *block_find(moosk::strref name) {
   return nullptr;
 }
 
-struct block_dev *block_first(void) {
-  return ndevs ? devs[0] : nullptr;
-}
+struct block_dev *block_first(void) { return ndevs ? devs[0] : nullptr; }
 
 SHELL_CMD("block", "list registered block devices",
           [](struct console *con, int, const moosk::strref *) {

@@ -41,7 +41,8 @@ static void shell_task(struct moos::task *t) {
   if (!bootargs.empty()) {
     moos::printk("moosk: bootargs: %v\n", bootargs.arg());
     struct moos::console *con = moos::console_boot();
-    moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
+    moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs
+                                     off */
     for (unsigned i = 0; i < bootargs.size(); i++)
       moos::con_rx_push(con, bootargs[i]);
     moos::con_rx_push(con, '\n');
@@ -67,11 +68,13 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::earlycon_init(dtb);
   moos::earlycon_puts("Hello from MOOS!\n"); /* pre-uart boot console */
   moos::platform_init(dtb);
-  moos::console_init(moos::platform_uart_ops, moos::platform_uart_base, moos::platform_uart_clock);
+  moos::console_init(moos::platform_uart_ops, moos::platform_uart_base,
+                     moos::platform_uart_clock);
 
   /* free pages over RAM above the image (dtb stays reserved), then 1:1 MMU */
   if (dtb_addr)
-    moos::mm_add_reserved(dtb_addr, moos::dtb_blob_size((const void *)dtb_addr));
+    moos::mm_add_reserved(dtb_addr,
+                          moos::dtb_blob_size((const void *)dtb_addr));
   moos::mm_page_init(moos::platform_ram_base, moos::platform_ram_size);
   moos::hal::mmu_init(moos::platform_ram_base, moos::platform_ram_size);
 
@@ -93,11 +96,10 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
     pr_warn("dtb: invalid, using built-in platform map\n");
   moos::printk("moosk: model: %v\n", moos::platform_model.arg());
   moos::printk("moosk: cpus: %u, ram: %u MiB\n", moos::platform_ncpus,
-         (uint32_t)(moos::platform_ram_size >> 20));
+               (uint32_t)(moos::platform_ram_size >> 20));
   moos::printk("moosk: timebase: %u Hz\n", moos::hal::timer_freq());
-  moos::printk("moosk: uart: %v @ 0x%lx (irq %u)\n",
-               moos::console_name().arg(),
-         moos::platform_uart_base, moos::platform_uart_irq);
+  moos::printk("moosk: uart: %v @ 0x%lx (irq %u)\n", moos::console_name().arg(),
+               moos::platform_uart_base, moos::platform_uart_irq);
   moos::printk("moosk: virtio devices: %u\n", moos::platform_nvirtio);
   moos::printk("moosk: mem: %lu free pages\n", moos::mm_free_pages());
 
@@ -136,5 +138,5 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
 #endif
 
   moos::smp_boot_secondaries(); /* rv64: SBI HSM hart_start for harts 1..n-1 */
-  moos::sched_run(); /* never returns */
+  moos::sched_run();            /* never returns */
 }

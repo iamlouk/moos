@@ -1,1 +1,8 @@
 BasedOnStyle: LLVM
+
+# Include order in this tree is deliberate, not alphabetical: generated
+# fragments depend on a header being included before them (config.hh must
+# include moosk.hh before the generated config.def, which uses
+# moosk::strref), and the two `moosk/moosk.hh` spellings resolve differently
+# depending on -I order. Sorting them silently breaks the build.
+SortIncludes: false

@@ -15,25 +15,31 @@ typedef unsigned long long u64;
 typedef unsigned char u8;
 
 /* ---- host imports ---- */
-__attribute__((import_module("moos"), import_name("fb_map")))
-extern i32 moos_fb_map(void);
-__attribute__((import_module("moos"), import_name("fb_dims")))
-extern i64 moos_fb_dims(void);
-__attribute__((import_module("moos"), import_name("fb_flush")))
-extern i32 moos_fb_flush(void);
+__attribute__((import_module("moos"), import_name("fb_map"))) extern i32
+moos_fb_map(void);
+__attribute__((import_module("moos"), import_name("fb_dims"))) extern i64
+moos_fb_dims(void);
+__attribute__((import_module("moos"), import_name("fb_flush"))) extern i32
+moos_fb_flush(void);
 
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_write")))
-extern i32 wasi_fd_write(i32 fd, i32 iovs, i32 iovs_len, i32 nwritten);
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_read")))
-extern i32 wasi_fd_read(i32 fd, i32 iovs, i32 iovs_len, i32 nread);
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get")))
-extern i32 wasi_clock_time_get(i32 clock_id, i64 precision, i32 time_ptr);
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("args_sizes_get")))
-extern i32 wasi_args_sizes_get(i32 argc_ptr, i32 buf_size_ptr);
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("args_get")))
-extern i32 wasi_args_get(i32 argv_ptr, i32 argv_buf);
-__attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")))
-extern void wasi_proc_exit(i32 code) __attribute__((noreturn));
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("fd_write"))) extern i32
+wasi_fd_write(i32 fd, i32 iovs, i32 iovs_len, i32 nwritten);
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("fd_read"))) extern i32
+wasi_fd_read(i32 fd, i32 iovs, i32 iovs_len, i32 nread);
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("clock_time_get"))) extern i32
+wasi_clock_time_get(i32 clock_id, i64 precision, i32 time_ptr);
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("args_sizes_get"))) extern i32
+wasi_args_sizes_get(i32 argc_ptr, i32 buf_size_ptr);
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("args_get"))) extern i32
+wasi_args_get(i32 argv_ptr, i32 argv_buf);
+__attribute__((import_module("wasi_snapshot_preview1"),
+               import_name("proc_exit"))) extern void
+wasi_proc_exit(i32 code) __attribute__((noreturn));
 
 /* clang may emit calls to these even with -nostdlib (zero-init etc.) */
 void *memset(void *dst, int c, unsigned long n) {
@@ -88,7 +94,7 @@ static struct pt food;
 static int score;
 
 static u32 fb_w, fb_h;
-static u8 *fb; /* linear-memory offset of the framebuffer */
+static u8 *fb;     /* linear-memory offset of the framebuffer */
 static int gw, gh; /* grid size in cells */
 
 static u32 rng_state;
@@ -106,7 +112,8 @@ static int step_food_idx;
 static int step_mode;
 
 static void place_food(void) {
-  if (step_mode && step_food_idx < (int)(sizeof(step_food) / sizeof(*step_food))) {
+  if (step_mode &&
+      step_food_idx < (int)(sizeof(step_food) / sizeof(*step_food))) {
     food = step_food[step_food_idx++];
     return;
   }
@@ -179,7 +186,9 @@ static int key_read(void) {
   u8 c = 0;
   iov[0] = (i32)(unsigned long)&c;
   iov[1] = 1;
-  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) != 0 || n != 1)
+  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) !=
+          0 ||
+      n != 1)
     return -1;
   return c;
 }

@@ -49,7 +49,9 @@ int32_t k_write_sectors(uint64_t lba, const uint8_t *buf, uint32_t nsec) {
 }
 int32_t k_flush(void) { return g_dev->flush(g_dev); }
 
-void *k_alloc(size_t size, size_t align) { return moosk_alloc_aligned(size, align); }
+void *k_alloc(size_t size, size_t align) {
+  return moosk_alloc_aligned(size, align);
+}
 void k_dealloc(void *p, size_t, size_t) { free(p); }
 
 const MoosFSMountOps k_fs_ops = {
@@ -225,13 +227,15 @@ SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
             hal::block_dev *dev =
                 argc > 2 ? hal::block_find(argv[2]) : hal::block_first();
             if (!dev) {
-              sh_printf(con, "mountfs: no block device%s\n", argc > 2 ? "" : " (pass one)");
+              sh_printf(con, "mountfs: no block device%s\n",
+                        argc > 2 ? "" : " (pass one)");
               return -1;
             }
             g_dev = dev; /* the ops table reads g_dev during moos_fs_mount */
             char err[256];
             size_t errlen = 0;
-            MoosFSMount *m = moos_fs_mount(&k_fs_ops, (uint8_t *)err, sizeof(err), &errlen);
+            MoosFSMount *m =
+                moos_fs_mount(&k_fs_ops, (uint8_t *)err, sizeof(err), &errlen);
             if (!m) {
               g_dev = nullptr;
               sh_printf(con, "mountfs: %v: %v\n", dev->name.arg(),
@@ -248,7 +252,8 @@ SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
             size_t vlen = 0;
             const uint8_t *ver = moos_fs_version(&vlen);
             sh_printf(con, "mountfs: %v (%v) at %v\n", dev->name.arg(),
-                      moosk::strarg{(const char *)ver, (unsigned)vlen}, argv[1].arg());
+                      moosk::strarg{(const char *)ver, (unsigned)vlen},
+                      argv[1].arg());
             return 0;
           });
 

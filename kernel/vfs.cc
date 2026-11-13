@@ -24,8 +24,8 @@ int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
     return MOOSK_ENOMEM;
   if (path.empty() || path[0] != '/')
     return MOOSK_EINVAL; /* validate BEFORE claiming the slot: a failed
-                           * mount must not leave an empty entry that
-                           * find_mount matches against every path */
+                          * mount must not leave an empty entry that
+                          * find_mount matches against every path */
   struct mount *m = &mounts[nmounts++];
   m->path = path;
   m->ops = ops;
@@ -100,8 +100,7 @@ long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off) {
   return f->ops->write(f, buf, len, off);
 }
 
-long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
-                 size_t cap) {
+long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap) {
   return f->ops->readdir(f, cookie, name, cap);
 }
 
@@ -118,8 +117,7 @@ int vfs_close(struct vfs_file *f) {
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
  * at the root stays at the root), duplicate slashes collapsed. out is
  * rebuilt from scratch and grows as needed, so there is no length cap. */
-long vfs_path_join(moosk::string &out, moosk::strref base,
-                   moosk::strref name) {
+long vfs_path_join(moosk::string &out, moosk::strref base, moosk::strref name) {
   if (name.empty())
     return MOOSK_EINVAL;
 

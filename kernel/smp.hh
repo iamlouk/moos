@@ -21,7 +21,7 @@ struct per_cpu {
   void *kstack_top;     /* offset 8: its kernel stack top (asm-visible) */
   struct task *idle;    /* this cpu's idle task (never on the ready list) */
   unsigned id;          /* this cpu's 0-based index */
-  unsigned hartid;      /* physical hart id (SBI/PLI C; == id on other arches) */
+  unsigned hartid; /* physical hart id (SBI/PLI C; == id on other arches) */
 };
 
 /* asm-visible (start.S/percpu.S): C linkage so the symbol is `cpus` */

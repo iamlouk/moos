@@ -9,10 +9,9 @@ use alloc::vec::Vec;
 
 use crate::binary::{Module, ValType};
 use crate::bytecode::{analyze, Func, FuncLayout, Instr, Kind, NumOp};
-use crate::interp::{Instance, Store, Trap, Val, Vm};
 use crate::interp::layout as L;
+use crate::interp::{Instance, Store, Trap, Val, Vm};
 use crate::Error;
-
 
 /// One compiled function: machine code with one entry block per pc.
 pub trait CompiledFunc {
@@ -24,17 +23,39 @@ pub trait CompiledFunc {
 /// Arch-neutral condition (semantic; each backend maps it to its flags).
 #[derive(Clone, Copy)]
 pub enum Cond {
-    Eq, Ne, Hs, Lo, Mi, Pl, Vs, Vc, Hi, Ls, Ge, Lt, Gt, Le,
+    Eq,
+    Ne,
+    Hs,
+    Lo,
+    Mi,
+    Pl,
+    Vs,
+    Vc,
+    Hi,
+    Ls,
+    Ge,
+    Lt,
+    Gt,
+    Le,
 }
 
 impl Cond {
     pub(crate) fn inv(self) -> Cond {
         match self {
-            Cond::Eq => Cond::Ne, Cond::Ne => Cond::Eq, Cond::Hs => Cond::Lo,
-            Cond::Lo => Cond::Hs, Cond::Mi => Cond::Pl, Cond::Pl => Cond::Mi,
-            Cond::Vs => Cond::Vc, Cond::Vc => Cond::Vs, Cond::Hi => Cond::Ls,
-            Cond::Ls => Cond::Hi, Cond::Ge => Cond::Lt, Cond::Lt => Cond::Ge,
-            Cond::Gt => Cond::Le, Cond::Le => Cond::Gt,
+            Cond::Eq => Cond::Ne,
+            Cond::Ne => Cond::Eq,
+            Cond::Hs => Cond::Lo,
+            Cond::Lo => Cond::Hs,
+            Cond::Mi => Cond::Pl,
+            Cond::Pl => Cond::Mi,
+            Cond::Vs => Cond::Vc,
+            Cond::Vc => Cond::Vs,
+            Cond::Hi => Cond::Ls,
+            Cond::Ls => Cond::Hi,
+            Cond::Ge => Cond::Lt,
+            Cond::Lt => Cond::Ge,
+            Cond::Gt => Cond::Le,
+            Cond::Le => Cond::Gt,
         }
     }
 }
@@ -42,18 +63,31 @@ impl Cond {
 /// Float relation with wasm semantics (NaN handled per op).
 #[derive(Clone, Copy)]
 pub enum FRel {
-    Eq, Ne, Lt, Gt, Le, Ge, Nan,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Nan,
 }
 
 #[derive(Clone, Copy)]
 pub enum ShiftKind {
-    Lsl, Asr, Lsr, Ror,
+    Lsl,
+    Asr,
+    Lsr,
+    Ror,
 }
 
 /// Integer ALU op for the fused const-immediate variants.
 #[derive(Clone, Copy)]
 pub enum AluOp {
-    Add, Sub, And, Or, Xor,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
 }
 
 /// Per-arch emitter: register file + instruction encodings. The shared driver
@@ -145,7 +179,15 @@ pub trait JITBackend {
     fn frintz(&mut self, rd: Self::Reg, rn: Self::Reg, d: bool);
     fn fcsel(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, cc: Cond, d: bool);
     /// float->int convert (caller range/NaN-checks first when sat=false)
-    fn fcvtfi(&mut self, rd: Self::Reg, rn: Self::Reg, src_d: bool, dst_x: bool, unsigned: bool, sat: bool);
+    fn fcvtfi(
+        &mut self,
+        rd: Self::Reg,
+        rn: Self::Reg,
+        src_d: bool,
+        dst_x: bool,
+        unsigned: bool,
+        sat: bool,
+    );
     /// int->float convert
     fn scvtf(&mut self, rd: Self::Reg, rn: Self::Reg, src_x: bool, dst_d: bool, unsigned: bool);
     /// f32<->f64 width convert
@@ -216,7 +258,11 @@ fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, FRel) {
     let (hi_f, lo_f, lo_le): (f64, f64, bool) = match (dst_x, unsigned) {
         (false, false) => (
             (1u32 << 31) as f64,
-            if src_d { -((1u32 << 31) as f64) - 1.0 } else { -((1u32 << 31) as f64) },
+            if src_d {
+                -((1u32 << 31) as f64) - 1.0
+            } else {
+                -((1u32 << 31) as f64)
+            },
             src_d,
         ),
         (false, true) => ((1u64 << 32) as f64, -1.0, true),
@@ -227,7 +273,11 @@ fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, FRel) {
     if src_d {
         (hi_f.to_bits(), lo_f.to_bits(), lo_rel)
     } else {
-        ((hi_f as f32).to_bits() as u64, (lo_f as f32).to_bits() as u64, lo_rel)
+        (
+            (hi_f as f32).to_bits() as u64,
+            (lo_f as f32).to_bits() as u64,
+            lo_rel,
+        )
     }
 }
 
@@ -295,13 +345,21 @@ struct Cx<'a, B: JITBackend> {
 /// byte offset of slot `c`'s payload from FRAME_PTR, if directly encodable.
 fn payload_off(c: u32) -> Option<u32> {
     let o = ((c as u64) << VAL_SIZE_SHIFT) + L::VAL_PAYLOAD_OFF as u64;
-    if o <= LDST_IMM_MAX as u64 { Some(o as u32) } else { None }
+    if o <= LDST_IMM_MAX as u64 {
+        Some(o as u32)
+    } else {
+        None
+    }
 }
 
 /// byte offset of slot `c`'s tag from FRAME_PTR, if directly encodable.
 fn tag_off(c: u32) -> Option<u32> {
     let o = (c as u64) << VAL_SIZE_SHIFT;
-    if o <= LDST_IMM_MAX as u64 { Some(o as u32) } else { None }
+    if o <= LDST_IMM_MAX as u64 {
+        Some(o as u32)
+    } else {
+        None
+    }
 }
 
 impl<'a, B: JITBackend> Cx<'a, B> {
@@ -322,7 +380,13 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     fn refresh_frame_ptr(&mut self) {
         let be = &mut self.be;
         be.ldr_x(B::SCRATCH_A, B::VM, (L::VM_STACK + L::STACK_PTR) as u32);
-        be.add_shifted(B::FRAME_PTR, B::SCRATCH_A, B::FRAME_BASE, VAL_SIZE_SHIFT, false);
+        be.add_shifted(
+            B::FRAME_PTR,
+            B::SCRATCH_A,
+            B::FRAME_BASE,
+            VAL_SIZE_SHIFT,
+            false,
+        );
     }
 
     /// address of stack slot `c` (c = local index, or nlocals + operand
@@ -460,7 +524,11 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         let d0 = self.depth;
         let n = d0.min(WINDOW as u32);
         for i in 0..n {
-            let d = if d0 >= WINDOW as u32 { d0 - WINDOW as u32 + i } else { i };
+            let d = if d0 >= WINDOW as u32 {
+                d0 - WINDOW as u32 + i
+            } else {
+                i
+            };
             let ty = self.lay.types[pc][d as usize];
             let c = self.nlocals + d;
             match Kind::of(ty) {
@@ -513,7 +581,11 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// kind if all are busy
     fn alloc(&mut self, kind: Kind) -> Loc<B::Reg> {
         let fp = kind == Kind::Float;
-        let win: &mut [i32; WINDOW] = if fp { &mut self.fp_win } else { &mut self.int_win };
+        let win: &mut [i32; WINDOW] = if fp {
+            &mut self.fp_win
+        } else {
+            &mut self.int_win
+        };
         let j = match win.iter().position(|x| *x == -1) {
             Some(j) => j,
             None => {
@@ -549,7 +621,11 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// per-push len==cap check. O(log), cold (deep stacks).
     fn emit_block_grow(&mut self, start: usize, end: usize) {
         let n = self.lay.depth.len();
-        let mut maxd = self.lay.depth[start..end].iter().copied().max().unwrap_or(0);
+        let mut maxd = self.lay.depth[start..end]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
         if end < n {
             maxd = maxd.max(self.lay.depth[end]);
         }
@@ -604,7 +680,10 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// pop the top; Mem if it was spilled (stack deeper than the window)
     fn pop(&mut self) -> (Loc<B::Reg>, ValType) {
         let d = self.depth - 1;
-        let ty = self.lay.types[self.pc].get(d as usize).copied().unwrap_or(ValType::I32);
+        let ty = self.lay.types[self.pc]
+            .get(d as usize)
+            .copied()
+            .unwrap_or(ValType::I32);
         let loc = self.win_loc(d).unwrap_or(Loc::Mem(d));
         for i in 0..WINDOW {
             if self.int_win[i] == d as i32 {
@@ -625,7 +704,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Loc::X(r) | Loc::D(r) => r,
             Loc::Mem(d) => {
                 self.slot_addr(self.nlocals + d);
-                self.be.ldr_x(scratch, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+                self.be
+                    .ldr_x(scratch, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
                 scratch
             }
         }
@@ -638,7 +718,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Loc::D(r) => r,
             Loc::Mem(d) => {
                 self.slot_addr(self.nlocals + d);
-                self.be.ldr_d(scratch, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
+                self.be
+                    .ldr_d(scratch, B::SCRATCH_A, L::VAL_PAYLOAD_OFF as u32);
                 scratch
             }
             Loc::X(r) => {
@@ -660,7 +741,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     fn store_pc(&mut self, pc: usize) {
         self.be.ldr_x(B::SCRATCH_A, B::VM, L::VM_CUR as u32);
         self.be.mov_imm(B::INT_STAGE, pc as u64);
-        self.be.str_x(B::INT_STAGE, B::SCRATCH_A, L::FRAME_PC as u32);
+        self.be
+            .str_x(B::INT_STAGE, B::SCRATCH_A, L::FRAME_PC as u32);
     }
 
     /// set RET0 = trap ordinal+1; the following conditional branch to the
@@ -679,8 +761,9 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         self.flush_len();
         self.be.mov(B::arg(0), B::VM);
         self.be.mov_imm_w(B::arg(1), pc as u32);
-        self.be
-            .call_helper(haddr!(jh_exec_slow as unsafe extern "C" fn(*mut Vm, u32) -> u64));
+        self.be.call_helper(haddr!(
+            jh_exec_slow as unsafe extern "C" fn(*mut Vm, u32) -> u64
+        ));
         self.trap_check();
         self.pc = pc + 1;
         self.refresh_frame_ptr(); // exec_slow may have grown the stack
@@ -726,16 +809,21 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// instance into SCRATCH_A, mem base into INT_STAGE, mem len into SCRATCH_C
     fn mem_ptrs(&mut self) {
         self.be.ldr_x(B::SCRATCH_A, B::VM, L::VM_CUR as u32);
-        self.be.ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::FRAME_INST as u32);
-        self.be.ldr_x(B::INT_STAGE, B::SCRATCH_A, L::INST_MEM_PTR as u32);
-        self.be.ldr_x(B::SCRATCH_C, B::SCRATCH_A, L::INST_MEM_LEN as u32);
+        self.be
+            .ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::FRAME_INST as u32);
+        self.be
+            .ldr_x(B::INT_STAGE, B::SCRATCH_A, L::INST_MEM_PTR as u32);
+        self.be
+            .ldr_x(B::SCRATCH_C, B::SCRATCH_A, L::INST_MEM_LEN as u32);
     }
 
     /// globals base pointer into SCRATCH_B
     fn globals_ptr(&mut self) {
         self.be.ldr_x(B::SCRATCH_A, B::VM, L::VM_CUR as u32);
-        self.be.ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::FRAME_INST as u32);
-        self.be.ldr_x(B::SCRATCH_B, B::SCRATCH_A, L::INST_GLOBALS as u32);
+        self.be
+            .ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::FRAME_INST as u32);
+        self.be
+            .ldr_x(B::SCRATCH_B, B::SCRATCH_A, L::INST_GLOBALS as u32);
     }
 
     fn compile_op(&mut self, pc: usize, instr: &Instr) {
@@ -771,7 +859,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Instr::GlobalGet(i) => {
                 let ty = crate::bytecode::global_valtype(self.m, *i);
                 self.globals_ptr();
-                let off = (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+                let off =
+                    (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
                 match Kind::of(ty) {
                     Kind::Float => {
                         self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
@@ -786,7 +875,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Instr::GlobalSet(i) => {
                 let (loc, _) = self.pop();
                 self.globals_ptr();
-                let off = (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+                let off =
+                    (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
                 match loc {
                     Loc::X(r) => self.be.str_x(r, B::SCRATCH_B, off),
                     Loc::D(r) => self.be.str_d(r, B::SCRATCH_B, off),
@@ -815,7 +905,12 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 self.pop();
             }
             Instr::Select => {
-                let ty = self.depth.checked_sub(3).and_then(|i| self.lay.types[pc].get(i as usize)).copied().unwrap_or(ValType::I32);
+                let ty = self
+                    .depth
+                    .checked_sub(3)
+                    .and_then(|i| self.lay.types[pc].get(i as usize))
+                    .copied()
+                    .unwrap_or(ValType::I32);
                 if Kind::of(ty) == Kind::Float {
                     let (c, _) = self.pop();
                     let (b, _) = self.pop();
@@ -827,7 +922,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                     let rb = self.loc_to_d(b, B::FP_SCRATCH_A);
                     let ra = self.loc_to_d(a, B::FP_SCRATCH_B);
                     self.be.cmp(B::MEM_ADDR, B::ZR, true);
-                    self.be.fcsel(B::FP_STAGE, ra, rb, Cond::Ne, ty == ValType::F64); // c != 0 -> a
+                    self.be
+                        .fcsel(B::FP_STAGE, ra, rb, Cond::Ne, ty == ValType::F64); // c != 0 -> a
                     self.push_val(Loc::D(B::FP_STAGE), ty);
                     return;
                 }
@@ -847,13 +943,17 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 }
                 self.push_val(Loc::X(B::INT_STAGE), ty);
             }
-            Instr::Load { ty, size, signed, offset } => {
-                self.compile_load(*ty, *size, *signed, *offset)
-            }
+            Instr::Load {
+                ty,
+                size,
+                signed,
+                offset,
+            } => self.compile_load(*ty, *size, *signed, *offset),
             Instr::Store { ty, size, offset } => self.compile_store(*ty, *size, *offset),
             Instr::MemorySize => {
                 self.mem_ptrs();
-                self.be.lsr_imm(B::INT_STAGE, B::SCRATCH_C, WASM_PAGE_SHIFT, false); // pages = len/64KiB
+                self.be
+                    .lsr_imm(B::INT_STAGE, B::SCRATCH_C, WASM_PAGE_SHIFT, false); // pages = len/64KiB
                 self.push_val(Loc::X(B::INT_STAGE), ValType::I32);
             }
             Instr::Num(op) => self.compile_num(pc, *op),
@@ -903,7 +1003,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         let (aloc, _) = self.pop();
         let a = self.loc_to_reg(aloc, B::MEM_ADDR);
         self.be.mov_w(B::MEM_ADDR, a); // zero-extend i32 address
-        // value: keep D regs as-is; int values (incl. memory-resident) into SCRATCH_D
+                                       // value: keep D regs as-is; int values (incl. memory-resident) into SCRATCH_D
         let v = match vloc {
             Loc::D(r) => r,
             other => {
@@ -933,9 +1033,21 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// Native FP ops + conversions; false for int ops (int path continues)
     fn compile_fp(&mut self, op: NumOp) -> bool {
         use NumOp::*;
-        if matches!(op, F32Eq | F32Ne | F32Lt | F32Gt | F32Le | F32Ge
-            | F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge)
-        {
+        if matches!(
+            op,
+            F32Eq
+                | F32Ne
+                | F32Lt
+                | F32Gt
+                | F32Le
+                | F32Ge
+                | F64Eq
+                | F64Ne
+                | F64Lt
+                | F64Gt
+                | F64Le
+                | F64Ge
+        ) {
             let d = matches!(op, F64Eq | F64Ne | F64Lt | F64Gt | F64Le | F64Ge);
             let rel = match op {
                 F32Eq | F64Eq => FRel::Eq,
@@ -958,7 +1070,10 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             // fabs/fneg are bit ops; frint* = wasm rounding (p=ceil,m=floor,z=trunc,n=nearest)
             F32Abs | F64Abs | F32Neg | F64Neg | F32Ceil | F64Ceil | F32Floor | F64Floor
             | F32Trunc | F64Trunc | F32Nearest | F64Nearest | F32Sqrt | F64Sqrt => {
-                let d = matches!(op, F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt);
+                let d = matches!(
+                    op,
+                    F64Abs | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest | F64Sqrt
+                );
                 let (a, _) = self.pop();
                 let ra = self.loc_to_d(a, B::FP_SCRATCH_A);
                 match op {
@@ -975,9 +1090,12 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 true
             }
             // float binary
-            F32Add | F64Add | F32Sub | F64Sub | F32Mul | F64Mul | F32Div | F64Div
-            | F32Min | F64Min | F32Max | F64Max | F32Copysign | F64Copysign => {
-                let d = matches!(op, F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign);
+            F32Add | F64Add | F32Sub | F64Sub | F32Mul | F64Mul | F32Div | F64Div | F32Min
+            | F64Min | F32Max | F64Max | F32Copysign | F64Copysign => {
+                let d = matches!(
+                    op,
+                    F64Add | F64Sub | F64Mul | F64Div | F64Min | F64Max | F64Copysign
+                );
                 let (b, _) = self.pop();
                 let (a, _) = self.pop();
                 let rb = self.loc_to_d(b, B::FP_SCRATCH_A);
@@ -1005,24 +1123,45 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 true
             }
             // int -> float (exact IEEE convert, never traps, never NaN)
-            F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U
-            | F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U => {
-                let dst_d = matches!(op, F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U);
-                let src_x = matches!(op, F32ConvertI64S | F32ConvertI64U | F64ConvertI64S | F64ConvertI64U);
-                let unsigned = matches!(op, F32ConvertI32U | F32ConvertI64U | F64ConvertI32U | F64ConvertI64U);
+            F32ConvertI32S | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F64ConvertI32S
+            | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U => {
+                let dst_d = matches!(
+                    op,
+                    F64ConvertI32S | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U
+                );
+                let src_x = matches!(
+                    op,
+                    F32ConvertI64S | F32ConvertI64U | F64ConvertI64S | F64ConvertI64U
+                );
+                let unsigned = matches!(
+                    op,
+                    F32ConvertI32U | F32ConvertI64U | F64ConvertI32U | F64ConvertI64U
+                );
                 let (a, _) = self.pop();
                 let ra = self.loc_to_reg(a, B::INT_STAGE);
                 self.be.scvtf(B::FP_STAGE, ra, src_x, dst_d, unsigned);
-                self.push_val(Loc::D(B::FP_STAGE), if dst_d { ValType::F64 } else { ValType::F32 });
+                self.push_val(
+                    Loc::D(B::FP_STAGE),
+                    if dst_d { ValType::F64 } else { ValType::F32 },
+                );
                 true
             }
             // trapping float->int: NaN->invalid conversion, out of [lo,hi)->overflow;
             // the convert only sees in-range values
-            I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U
-            | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U => {
-                let src_d = matches!(op, I32TruncF64S | I32TruncF64U | I64TruncF64S | I64TruncF64U);
-                let dst_x = matches!(op, I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U);
-                let unsigned = matches!(op, I32TruncF32U | I32TruncF64U | I64TruncF32U | I64TruncF64U);
+            I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U | I64TruncF32S
+            | I64TruncF32U | I64TruncF64S | I64TruncF64U => {
+                let src_d = matches!(
+                    op,
+                    I32TruncF64S | I32TruncF64U | I64TruncF64S | I64TruncF64U
+                );
+                let dst_x = matches!(
+                    op,
+                    I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U
+                );
+                let unsigned = matches!(
+                    op,
+                    I32TruncF32U | I32TruncF64U | I64TruncF32U | I64TruncF64U
+                );
                 let (a, _) = self.pop();
                 let ra = self.loc_to_d(a, B::FP_SCRATCH_A);
                 self.inline_trap(Trap::InvalidConversionToInteger);
@@ -1040,21 +1179,38 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 // out of range low (NaN already trapped above)
                 let fx = self.be.b_fcmp_fix(ra, B::FP_SCRATCH_B, lo_rel, src_d);
                 self.trap_fixups.push(fx);
-                self.be.fcvtfi(B::INT_STAGE, ra, src_d, dst_x, unsigned, false);
-                self.push_val(Loc::X(B::INT_STAGE), if dst_x { ValType::I64 } else { ValType::I32 });
+                self.be
+                    .fcvtfi(B::INT_STAGE, ra, src_d, dst_x, unsigned, false);
+                self.push_val(
+                    Loc::X(B::INT_STAGE),
+                    if dst_x { ValType::I64 } else { ValType::I32 },
+                );
                 true
             }
             // trunc_sat: FRINTZ (toward zero) then saturating convert (NaN->0)
             I32TruncSatF32S | I32TruncSatF32U | I32TruncSatF64S | I32TruncSatF64U
             | I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U => {
-                let src_d = matches!(op, I32TruncSatF64S | I32TruncSatF64U | I64TruncSatF64S | I64TruncSatF64U);
-                let dst_x = matches!(op, I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U);
-                let unsigned = matches!(op, I32TruncSatF32U | I32TruncSatF64U | I64TruncSatF32U | I64TruncSatF64U);
+                let src_d = matches!(
+                    op,
+                    I32TruncSatF64S | I32TruncSatF64U | I64TruncSatF64S | I64TruncSatF64U
+                );
+                let dst_x = matches!(
+                    op,
+                    I64TruncSatF32S | I64TruncSatF32U | I64TruncSatF64S | I64TruncSatF64U
+                );
+                let unsigned = matches!(
+                    op,
+                    I32TruncSatF32U | I32TruncSatF64U | I64TruncSatF32U | I64TruncSatF64U
+                );
                 let (a, _) = self.pop();
                 let ra = self.loc_to_d(a, B::FP_SCRATCH_A);
                 self.be.frintz(ra, ra, src_d);
-                self.be.fcvtfi(B::INT_STAGE, ra, src_d, dst_x, unsigned, true);
-                self.push_val(Loc::X(B::INT_STAGE), if dst_x { ValType::I64 } else { ValType::I32 });
+                self.be
+                    .fcvtfi(B::INT_STAGE, ra, src_d, dst_x, unsigned, true);
+                self.push_val(
+                    Loc::X(B::INT_STAGE),
+                    if dst_x { ValType::I64 } else { ValType::I32 },
+                );
                 true
             }
             // reinterpret: bit moves between int and FP regs
@@ -1063,7 +1219,10 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 let (a, _) = self.pop();
                 let ra = self.loc_to_d(a, B::FP_SCRATCH_A);
                 self.be.fmov_xf(B::INT_STAGE, ra, false, d);
-                self.push_val(Loc::X(B::INT_STAGE), if d { ValType::I64 } else { ValType::I32 });
+                self.push_val(
+                    Loc::X(B::INT_STAGE),
+                    if d { ValType::I64 } else { ValType::I32 },
+                );
                 true
             }
             F32ReinterpretI32 | F64ReinterpretI64 => {
@@ -1071,7 +1230,10 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 let (a, _) = self.pop();
                 let ra = self.loc_to_reg(a, B::INT_STAGE);
                 self.be.fmov_xf(B::FP_STAGE, ra, true, d);
-                self.push_val(Loc::D(B::FP_STAGE), if d { ValType::F64 } else { ValType::F32 });
+                self.push_val(
+                    Loc::D(B::FP_STAGE),
+                    if d { ValType::F64 } else { ValType::F32 },
+                );
                 true
             }
             // f32 <-> f64 width conversion
@@ -1098,24 +1260,116 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         if self.compile_fp(op) {
             return;
         }
-        let w = matches!(op, I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
-            | I32LeS | I32LeU | I32GeS | I32GeU | I32Clz | I32Ctz | I32Popcnt | I32Add
-            | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU | I32And | I32Or
-            | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr | I32Extend8S
-            | I32Extend16S | I32WrapI64 | I32TruncF32S | I32TruncF32U | I32TruncF64S
-            | I32TruncF64U | I32ReinterpretF32 | I32TruncSatF32S | I32TruncSatF32U
-            | I32TruncSatF64S | I32TruncSatF64U);
+        let w = matches!(
+            op,
+            I32Eqz
+                | I32Eq
+                | I32Ne
+                | I32LtS
+                | I32LtU
+                | I32GtS
+                | I32GtU
+                | I32LeS
+                | I32LeU
+                | I32GeS
+                | I32GeU
+                | I32Clz
+                | I32Ctz
+                | I32Popcnt
+                | I32Add
+                | I32Sub
+                | I32Mul
+                | I32DivS
+                | I32DivU
+                | I32RemS
+                | I32RemU
+                | I32And
+                | I32Or
+                | I32Xor
+                | I32Shl
+                | I32ShrS
+                | I32ShrU
+                | I32Rotl
+                | I32Rotr
+                | I32Extend8S
+                | I32Extend16S
+                | I32WrapI64
+                | I32TruncF32S
+                | I32TruncF32U
+                | I32TruncF64S
+                | I32TruncF64U
+                | I32ReinterpretF32
+                | I32TruncSatF32S
+                | I32TruncSatF32U
+                | I32TruncSatF64S
+                | I32TruncSatF64U
+        );
         let native = matches!(
             op,
-            I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU
-            | I32GeS | I32GeU | I64Eqz | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU
-            | I64LeS | I64LeU | I64GeS | I64GeU | I32Clz | I64Clz | I32Ctz | I64Ctz
-            | I32Add | I32Sub | I32Mul | I32DivS | I32DivU | I32RemS | I32RemU | I32And
-            | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU | I32Rotl | I32Rotr | I64Add
-            | I64Sub | I64Mul | I64DivS | I64DivU | I64RemS | I64RemU | I64And | I64Or
-            | I64Xor | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr | I32Extend8S
-            | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S | I64ExtendI32S
-            | I64ExtendI32U | I32WrapI64
+            I32Eqz
+                | I32Eq
+                | I32Ne
+                | I32LtS
+                | I32LtU
+                | I32GtS
+                | I32GtU
+                | I32LeS
+                | I32LeU
+                | I32GeS
+                | I32GeU
+                | I64Eqz
+                | I64Eq
+                | I64Ne
+                | I64LtS
+                | I64LtU
+                | I64GtS
+                | I64GtU
+                | I64LeS
+                | I64LeU
+                | I64GeS
+                | I64GeU
+                | I32Clz
+                | I64Clz
+                | I32Ctz
+                | I64Ctz
+                | I32Add
+                | I32Sub
+                | I32Mul
+                | I32DivS
+                | I32DivU
+                | I32RemS
+                | I32RemU
+                | I32And
+                | I32Or
+                | I32Xor
+                | I32Shl
+                | I32ShrS
+                | I32ShrU
+                | I32Rotl
+                | I32Rotr
+                | I64Add
+                | I64Sub
+                | I64Mul
+                | I64DivS
+                | I64DivU
+                | I64RemS
+                | I64RemU
+                | I64And
+                | I64Or
+                | I64Xor
+                | I64Shl
+                | I64ShrS
+                | I64ShrU
+                | I64Rotl
+                | I64Rotr
+                | I32Extend8S
+                | I32Extend16S
+                | I64Extend8S
+                | I64Extend16S
+                | I64Extend32S
+                | I64ExtendI32S
+                | I64ExtendI32U
+                | I32WrapI64
         );
         if !native {
             self.exec_slow(pc);
@@ -1187,13 +1441,21 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                     // INT_MIN / -1 -> overflow trap
                     self.be.mov_imm(
                         B::SCRATCH_B,
-                        if w { (-1i32) as u32 as u64 } else { -1i64 as u64 },
+                        if w {
+                            (-1i32) as u32 as u64
+                        } else {
+                            -1i64 as u64
+                        },
                     );
                     self.be.cmp(rb, B::SCRATCH_B, w);
                     let skip = self.be.b_cond_fix(Cond::Ne); // divisor != -1 -> skip
                     self.be.mov_imm(
                         B::SCRATCH_D,
-                        if w { i32::MIN as u32 as u64 } else { i64::MIN as u64 },
+                        if w {
+                            i32::MIN as u32 as u64
+                        } else {
+                            i64::MIN as u64
+                        },
                     );
                     self.be.cmp(ra, B::SCRATCH_D, w);
                     self.inline_trap(Trap::IntegerOverflow);
@@ -1292,16 +1554,66 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// push. Returns false when `op` has no immediate variant of this width.
     fn compile_num_imm(&mut self, pc: usize, op: NumOp, imm: u64, w: bool) -> bool {
         use NumOp::*;
-        let op_w = matches!(op, I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
-            | I32LeS | I32LeU | I32GeS | I32GeU | I32Add | I32Sub | I32And | I32Or
-            | I32Xor | I32Shl | I32ShrS | I32ShrU);
+        let op_w = matches!(
+            op,
+            I32Eqz
+                | I32Eq
+                | I32Ne
+                | I32LtS
+                | I32LtU
+                | I32GtS
+                | I32GtU
+                | I32LeS
+                | I32LeU
+                | I32GeS
+                | I32GeU
+                | I32Add
+                | I32Sub
+                | I32And
+                | I32Or
+                | I32Xor
+                | I32Shl
+                | I32ShrS
+                | I32ShrU
+        );
         let fusable = matches!(
             op,
-            I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
-            | I32GeU | I64Eq | I64Ne | I64LtS | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU
-            | I64GeS | I64GeU | I32Add | I32Sub | I32And | I32Or | I32Xor | I64Add
-            | I64Sub | I64And | I64Or | I64Xor | I32Shl | I32ShrS | I32ShrU | I64Shl
-            | I64ShrS | I64ShrU
+            I32Eq
+                | I32Ne
+                | I32LtS
+                | I32LtU
+                | I32GtS
+                | I32GtU
+                | I32LeS
+                | I32LeU
+                | I32GeS
+                | I32GeU
+                | I64Eq
+                | I64Ne
+                | I64LtS
+                | I64LtU
+                | I64GtS
+                | I64GtU
+                | I64LeS
+                | I64LeU
+                | I64GeS
+                | I64GeU
+                | I32Add
+                | I32Sub
+                | I32And
+                | I32Or
+                | I32Xor
+                | I64Add
+                | I64Sub
+                | I64And
+                | I64Or
+                | I64Xor
+                | I32Shl
+                | I32ShrS
+                | I32ShrU
+                | I64Shl
+                | I64ShrS
+                | I64ShrU
         );
         if !fusable || op_w != w {
             return false;
@@ -1311,9 +1623,29 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         // pushed: pop only `a` (the value below the const)
         let (a, _) = self.pop();
         let ra = self.loc_to_reg(a, B::INT_STAGE);
-        let cmp_op = matches!(op, I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU
-            | I32LeS | I32LeU | I32GeS | I32GeU | I64Eq | I64Ne | I64LtS | I64LtU
-            | I64GtS | I64GtU | I64LeS | I64LeU | I64GeS | I64GeU);
+        let cmp_op = matches!(
+            op,
+            I32Eq
+                | I32Ne
+                | I32LtS
+                | I32LtU
+                | I32GtS
+                | I32GtU
+                | I32LeS
+                | I32LeU
+                | I32GeS
+                | I32GeU
+                | I64Eq
+                | I64Ne
+                | I64LtS
+                | I64LtU
+                | I64GtS
+                | I64GtU
+                | I64LeS
+                | I64LeU
+                | I64GeS
+                | I64GeU
+        );
         if cmp_op {
             let cc = match op {
                 I32Eq | I64Eq => Cond::Eq,
@@ -1397,7 +1729,11 @@ impl CompiledFunc for CompiledCode {
 }
 
 /// Compile one function with backend `be` (a fresh emitter is used per call).
-pub fn compile_func<B: JITBackend>(be: &B, m: &Module, f: &Func) -> Result<Box<dyn CompiledFunc>, Error> {
+pub fn compile_func<B: JITBackend>(
+    be: &B,
+    m: &Module,
+    f: &Func,
+) -> Result<Box<dyn CompiledFunc>, Error> {
     let lay = analyze(m, f);
     // int-only functions never hold a float in the fp window at a block
     // boundary, so the prologue/epilogue can skip saving those regs
@@ -1500,7 +1836,8 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
     if !cx.lay.reachable[start] {
         // dead code after br/return: trap block
         cx.be.mov(B::arg(0), B::VM);
-        cx.be.call_helper(haddr!(jh_unreachable as unsafe extern "C" fn(*mut Vm)));
+        cx.be
+            .call_helper(haddr!(jh_unreachable as unsafe extern "C" fn(*mut Vm)));
         let fx = cx.be.b_fix();
         cx.end_fixups.push(fx);
     } else {
@@ -1555,7 +1892,8 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
     }
     cx.be.mov(B::arg(1), B::RET0);
     cx.be.mov(B::arg(0), B::VM);
-    cx.be.call_helper(haddr!(jh_trap as unsafe extern "C" fn(*mut Vm, u64)));
+    cx.be
+        .call_helper(haddr!(jh_trap as unsafe extern "C" fn(*mut Vm, u64)));
     // epilogue
     let epi_at = cx.be.pc();
     for fx in &cx.end_fixups {
@@ -1570,7 +1908,8 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
     match instr {
         Instr::Unreachable => {
             cx.be.mov(B::arg(0), B::VM);
-            cx.be.call_helper(haddr!(jh_unreachable as unsafe extern "C" fn(*mut Vm)));
+            cx.be
+                .call_helper(haddr!(jh_unreachable as unsafe extern "C" fn(*mut Vm)));
         }
         // Block/Loop/If/End/Jmp are native: ctrl is never read on the JIT path
         Instr::Block { .. } | Instr::Loop { .. } => {
@@ -1596,7 +1935,7 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                 cx.be.mov_w(B::MEM_ADDR, rc);
             }
             let els = cx.be.cb_fix(B::MEM_ADDR, false, true); // cond==0 -> else
-            // then (cond!=0): native branch to pc+1
+                                                              // then (cond!=0): native branch to pc+1
             cx.native_br_window(pc + 1);
             let f1 = cx.be.b_fix();
             cx.br_fixups.push((f1, (pc + 1) as u32));
@@ -1645,9 +1984,9 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                     cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false); // abs height
                     cx.be.mov_imm_w(B::arg(2), bi.arity);
                     cx.be.mov(B::arg(0), B::VM);
-                    cx.be.call_helper(
-                        haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
-                    );
+                    cx.be.call_helper(haddr!(
+                        jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)
+                    ));
                     cx.refresh_frame_ptr(); // move_top may have grown the stack
                     cx.reload(bi.target as usize);
                     let fx = cx.be.b_fix();
@@ -1657,7 +1996,8 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                 // func-level label = return
                 cx.flush_len();
                 cx.be.mov(B::arg(0), B::VM);
-                cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
+                cx.be
+                    .call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
             }
         }
         Instr::BrIf { .. } => {
@@ -1682,9 +2022,9 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                     cx.be.add(B::arg(1), B::FRAME_BASE, B::arg(1), false);
                     cx.be.mov_imm_w(B::arg(2), bi.arity);
                     cx.be.mov(B::arg(0), B::VM);
-                    cx.be.call_helper(
-                        haddr!(jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)),
-                    );
+                    cx.be.call_helper(haddr!(
+                        jh_br_stack as unsafe extern "C" fn(*mut Vm, u64, u32)
+                    ));
                     cx.refresh_frame_ptr();
                     cx.reload(bi.target as usize);
                 }
@@ -1707,7 +2047,8 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
                 let saved_depth = cx.depth;
                 cx.flush_len();
                 cx.be.mov(B::arg(0), B::VM);
-                cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
+                cx.be
+                    .call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
                 let taken_end = cx.be.b_fix();
                 cx.end_fixups.push(taken_end);
                 let fall_at = cx.be.pc();
@@ -1735,23 +2076,24 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
             cx.be.mov(B::arg(0), B::VM);
             cx.be.mov_imm(B::arg(1), ptr as u64);
             cx.be.mov_imm_w(B::arg(2), n);
-            cx.be.call_helper(
-                haddr!(jh_br_table_static as unsafe extern "C" fn(*mut Vm, *const BrTableEntry, u32)),
-            );
+            cx.be.call_helper(haddr!(
+                jh_br_table_static as unsafe extern "C" fn(*mut Vm, *const BrTableEntry, u32)
+            ));
         }
         Instr::Return => {
             cx.flush_len();
             cx.be.mov(B::arg(0), B::VM);
-            cx.be.call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
+            cx.be
+                .call_helper(haddr!(jh_ret as unsafe extern "C" fn(*mut Vm)));
         }
         Instr::Call { func } => {
             cx.flush_len();
             cx.be.mov(B::arg(0), B::VM);
             cx.be.mov_imm_w(B::arg(1), pc as u32);
             cx.be.mov_imm_w(B::arg(2), *func);
-            cx.be.call_helper(
-                haddr!(jh_call as unsafe extern "C" fn(*mut Vm, u32, u32) -> u64),
-            );
+            cx.be.call_helper(haddr!(
+                jh_call as unsafe extern "C" fn(*mut Vm, u32, u32) -> u64
+            ));
             cx.trap_check();
         }
         Instr::CallIndirect { typeidx, table } => {
@@ -1760,9 +2102,9 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
             cx.be.mov_imm_w(B::arg(1), pc as u32);
             cx.be.mov_imm_w(B::arg(2), *typeidx);
             cx.be.mov_imm_w(B::arg(3), *table);
-            cx.be.call_helper(
-                haddr!(jh_call_indirect as unsafe extern "C" fn(*mut Vm, u32, u32, u32) -> u64),
-            );
+            cx.be.call_helper(haddr!(
+                jh_call_indirect as unsafe extern "C" fn(*mut Vm, u32, u32, u32) -> u64
+            ));
             cx.trap_check();
         }
         _ => unreachable!("not a control instr"),
@@ -1773,14 +2115,22 @@ fn compile_control<B: JITBackend>(cx: &mut Cx<B>, pc: usize, instr: &Instr) {
 
 /// Run `inst.funcs[func]` under the JIT: same frame protocol as the
 /// interpreter, but each instruction executes as a machine-code block.
-pub fn run(_store: &Store, inst: &Rc<Instance>, func: u32, args: &[Val]) -> Result<Vec<Val>, Error> {
+pub fn run(
+    _store: &Store,
+    inst: &Rc<Instance>,
+    func: u32,
+    args: &[Val],
+) -> Result<Vec<Val>, Error> {
     let mut vm = Vm::new();
     vm.stack_mut().extend_from_slice(args);
     vm.push_call(inst.clone(), func)?;
     loop {
         // the current block leaves the next pc in frame.pc
         let (pc, jit) = {
-            let f = vm.frames_mut().last_mut().ok_or(Error::Host("jit: no frame".into()))?;
+            let f = vm
+                .frames_mut()
+                .last_mut()
+                .ok_or(Error::Host("jit: no frame".into()))?;
             let pc = f.pc;
             let jit = match &f.inst.funcs[f.funcidx as usize] {
                 crate::interp::FuncInst::WASM { jit: Some(j), .. } => j.clone(),
@@ -1960,7 +2310,10 @@ pub unsafe extern "C" fn jh_unreachable(vm: *mut Vm) {
 pub unsafe extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
     let vm = unsafe { &mut *vm };
     let r = (|| -> Result<(), Error> {
-        let f = vm.frames_mut().last().ok_or(Error::Host("no frame".into()))?;
+        let f = vm
+            .frames_mut()
+            .last()
+            .ok_or(Error::Host("no frame".into()))?;
         let inst = f.inst.clone();
         let instr = f.code.code[pc as usize].clone();
         vm.exec_pub(&inst, instr)
@@ -1971,7 +2324,6 @@ pub unsafe extern "C" fn jh_exec_slow(vm: *mut Vm, pc: u32) -> u64 {
         Err(_) => 1,
     }
 }
-
 
 const TRAP_ORDINALS: &[Trap] = &[
     Trap::Unreachable,
@@ -2056,7 +2408,9 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
     #[cfg(not(any(feature = "std", feature = "kernel")))]
     {
         let _ = size;
-        Err(Error::Host("alloc_code needs the std host or a kernel embedder".into()))
+        Err(Error::Host(
+            "alloc_code needs the std host or a kernel embedder".into(),
+        ))
     }
 }
 

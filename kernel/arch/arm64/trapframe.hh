@@ -25,8 +25,6 @@ extern "C" {
 void trap_vectors(void);
 void trap_sync_dispatch(struct trapframe *tf);
 void trap_irq_dispatch(struct trapframe *tf);
-
-
 }
 
 #endif /* ARM64_TRAPFRAME_H */

@@ -60,8 +60,7 @@ static int is_reserved(uintptr_t p) {
 
 /* boot-time free-list build, pre-scheduler: single-threaded, page_lock
  * not needed yet */
-void mm_page_init(uintptr_t ram_base, size_t ram_size)
- MOOSK_NO_TSA {
+void mm_page_init(uintptr_t ram_base, size_t ram_size) MOOSK_NO_TSA {
   uintptr_t start = ((uintptr_t)__stack_top + PAGE - 1) & ~(PAGE - 1);
   uintptr_t end = ram_base + ram_size;
   struct pg *tail = NULL; /* keep the list in ascending address order */
@@ -161,10 +160,11 @@ void mm_free(void *p) {
 
 SHELL_CMD("mem", "memory stats",
           [](struct console *con, int, const moosk::strref *) {
-            struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
+            struct moosk_arena *a =
+                moosk_arena_provider_impl(); /* touch: arena exists */
             if (a)
-              sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
-                        (unsigned long)a->base);
+              sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n",
+                        (unsigned long)a->size >> 10, (unsigned long)a->base);
             else
               sh_printf(con, "moosk: arena none\n");
             unsigned long free_pages = mm_free_pages();

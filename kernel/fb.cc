@@ -125,8 +125,8 @@ static int cmd_fb_locked(struct console *con, int argc,
     return 0;
   }
   if (argc < 2) {
-    sh_printf(con, "moosk: fb %ux%u stride %u base 0x%lx\n", cur.width, cur.height,
-              cur.stride, (unsigned long)cur.base);
+    sh_printf(con, "moosk: fb %ux%u stride %u base 0x%lx\n", cur.width,
+              cur.height, cur.stride, (unsigned long)cur.base);
     return 0;
   }
   if (argv[1] == "clear" && argc >= 3) {
@@ -140,7 +140,8 @@ static int cmd_fb_locked(struct console *con, int argc,
   }
   if (argv[1] == "pixel" && argc >= 5) {
     uint32_t x, y, c;
-    if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) || hex_parse(argv[4], &c))
+    if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) ||
+        hex_parse(argv[4], &c))
       return 1;
     if (x < cur.width && y < cur.height)
       *(uint32_t *)(cur.base + y * cur.stride + x * 4) = c;
@@ -148,8 +149,9 @@ static int cmd_fb_locked(struct console *con, int argc,
   }
   if (argv[1] == "rect" && argc >= 7) {
     uint32_t x, y, w, h, c;
-    if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) || u32_parse(argv[4], &w) ||
-        u32_parse(argv[5], &h) || hex_parse(argv[6], &c))
+    if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) ||
+        u32_parse(argv[4], &w) || u32_parse(argv[5], &h) ||
+        hex_parse(argv[6], &c))
       return 1;
     fb_fill_rect(x, y, w, h, c);
     return 0;
@@ -160,7 +162,7 @@ static int cmd_fb_locked(struct console *con, int argc,
     return rc;
   }
   sh_printf(con, "usage: fb [clear <argb> | pixel <x> <y> <argb> | "
-                  "rect <x> <y> <w> <h> <argb> | flush]\n");
+                 "rect <x> <y> <w> <h> <argb> | flush]\n");
   return 1;
 }
 SHELL_CMD("fb", "framebuffer: info/clear/pixel/rect/flush",

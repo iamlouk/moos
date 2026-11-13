@@ -394,7 +394,7 @@ void aspace_destroy(void *h) {
 }
 
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
-                       unsigned long a0, unsigned long a1) {
+                  unsigned long a0, unsigned long a1) {
   memset(tf, 0, sizeof(*tf));
   tf->rip = entry;
   tf->cs = SEL_UCODE;

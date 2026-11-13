@@ -36,6 +36,7 @@ in  λ(cfg : Schema) →
       in  ''
           # generated from a configs/*.dhall file by `dhall text` — do not edit
           LLVM_BINDIR := $(LLVM_PREFIX)/bin
+          CLANG_FORMAT ?= ${t.clang_format}
 
           CC      := $(LLVM_BINDIR)/clang
           CXX     := $(LLVM_BINDIR)/clang

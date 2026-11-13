@@ -21,10 +21,11 @@ void arch_earlycon_puts(moosk::strref s) {
     __asm__ volatile("ecall"
                      : "+r"(a0), "+r"(a6), "+r"(a7)
                      :
-                     : "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1",
-                       "t2", "t3", "t4", "t5", "t6");
-    __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1" : : "r"(tp_save),
-                     "r"(ss_save)
+                     : "memory", "a1", "a2", "a3", "a4", "a5", "t0", "t1", "t2",
+                       "t3", "t4", "t5", "t6");
+    __asm__ volatile("mv tp, %0\n\tcsrw sscratch, %1"
+                     :
+                     : "r"(tp_save), "r"(ss_save)
                      : "memory");
     hal::hal_irq_restore(ie);
   }

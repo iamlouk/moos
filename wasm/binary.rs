@@ -7,7 +7,6 @@ use core::fmt;
 
 use crate::Error;
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValType {
     I32,
@@ -225,12 +224,23 @@ impl Module {
             self.exports.len(), self.elems.len(), self.codes.len(), self.datas.len());
         for (i, t) in self.types.iter().enumerate() {
             let p: Vec<alloc::string::String> = t.params.iter().map(|v| format!("{}", v)).collect();
-            let r: Vec<alloc::string::String> = t.results.iter().map(|v| format!("{}", v)).collect();
-            s.push_str(&format!("  type[{}] ({}) -> ({})\n", i, p.join(" "), r.join(" ")));
+            let r: Vec<alloc::string::String> =
+                t.results.iter().map(|v| format!("{}", v)).collect();
+            s.push_str(&format!(
+                "  type[{}] ({}) -> ({})\n",
+                i,
+                p.join(" "),
+                r.join(" ")
+            ));
         }
         let (nf, _, _, _) = self.import_counts();
         for (i, f) in self.funcs.iter().enumerate() {
-            s.push_str(&format!("  func[{}] type {} ({} ops)\n", nf as usize + i, f, self.codes[i].body.len()));
+            s.push_str(&format!(
+                "  func[{}] type {} ({} ops)\n",
+                nf as usize + i,
+                f,
+                self.codes[i].body.len()
+            ));
             for (n, op) in self.codes[i].body.iter().enumerate() {
                 s.push_str(&format!("    op[{}] {:?}\n", n, op));
             }
@@ -263,7 +273,6 @@ impl Module {
     }
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockType {
     Empty,
@@ -293,7 +302,10 @@ pub enum Op {
     BrTable(Vec<u32>, u32),
     Return,
     Call(u32),
-    CallIndirect { typeidx: u32, tableidx: u32 },
+    CallIndirect {
+        typeidx: u32,
+        tableidx: u32,
+    },
     // parametric
     Drop,
     /// typed select: the vec must have exactly one type (checked by the
@@ -308,19 +320,36 @@ pub enum Op {
     // table
     TableGet(u32),
     TableSet(u32),
-    TableInit { elemidx: u32, tableidx: u32 },
+    TableInit {
+        elemidx: u32,
+        tableidx: u32,
+    },
     ElemDrop(u32),
-    TableCopy { dst: u32, src: u32 },
+    TableCopy {
+        dst: u32,
+        src: u32,
+    },
     TableGrow(u32),
     TableSize(u32),
     TableFill(u32),
     // memory — `size` is the access size in bytes, `signed` whether a
     // narrowing integer load sign-extends
-    Load { ty: ValType, size: u8, signed: bool, memarg: MemArg },
-    Store { ty: ValType, size: u8, memarg: MemArg },
+    Load {
+        ty: ValType,
+        size: u8,
+        signed: bool,
+        memarg: MemArg,
+    },
+    Store {
+        ty: ValType,
+        size: u8,
+        memarg: MemArg,
+    },
     MemorySize,
     MemoryGrow,
-    MemoryInit { dataidx: u32 },
+    MemoryInit {
+        dataidx: u32,
+    },
     DataDrop(u32),
     MemoryCopy,
     MemoryFill,
@@ -482,7 +511,6 @@ pub enum Op {
     I64TruncSatF64U,
 }
 
-
 pub struct Cursor<'a> {
     pub bytes: &'a [u8],
     pub pos: usize,
@@ -617,7 +645,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-
 const SEC_CUSTOM: u8 = 0;
 const SEC_TYPE: u8 = 1;
 const SEC_IMPORT: u8 = 2;
@@ -696,7 +723,9 @@ pub fn decode(bytes: &[u8]) -> Result<Module, Error> {
             SEC_MEM => {
                 let n = s.u32()?;
                 for _ in 0..n {
-                    m.mems.push(MemType { limits: decode_limits(&mut s)? });
+                    m.mems.push(MemType {
+                        limits: decode_limits(&mut s)?,
+                    });
                 }
             }
             SEC_GLOBAL => {
@@ -791,7 +820,9 @@ fn decode_imports(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                 elem: decode_reftype(c)?,
                 limits: decode_limits(c)?,
             }),
-            2 => ImportDesc::Mem(MemType { limits: decode_limits(c)? }),
+            2 => ImportDesc::Mem(MemType {
+                limits: decode_limits(c)?,
+            }),
             3 => ImportDesc::Global(decode_globaltype(c)?),
             _ => return Err(c.err("bad import kind")),
         };
@@ -830,7 +861,10 @@ fn decode_globaltype(c: &mut Cursor) -> Result<GlobalType, Error> {
     if mut_byte > 1 {
         return Err(c.err("bad global mutability"));
     }
-    Ok(GlobalType { val, mutable: mut_byte == 1 })
+    Ok(GlobalType {
+        val,
+        mutable: mut_byte == 1,
+    })
 }
 
 fn decode_tables(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
@@ -989,7 +1023,13 @@ fn decode_elems(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             }
             _ => unreachable!(),
         };
-        m.elems.push(ElemSegment { flags, tableidx, offset, kind, init });
+        m.elems.push(ElemSegment {
+            flags,
+            tableidx,
+            offset,
+            kind,
+            init,
+        });
     }
     Ok(())
 }
@@ -1003,19 +1043,34 @@ fn decode_datas(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
                 let offset = Some(decode_const_expr(c)?);
                 let len = c.u32()? as usize;
                 let data = c.bytes(len)?.to_vec();
-                m.datas.push(DataSegment { flags, memidx: 0, offset, data });
+                m.datas.push(DataSegment {
+                    flags,
+                    memidx: 0,
+                    offset,
+                    data,
+                });
             }
             1 => {
                 let len = c.u32()? as usize;
                 let data = c.bytes(len)?.to_vec();
-                m.datas.push(DataSegment { flags, memidx: 0, offset: None, data });
+                m.datas.push(DataSegment {
+                    flags,
+                    memidx: 0,
+                    offset: None,
+                    data,
+                });
             }
             2 => {
                 let memidx = c.u32()?;
                 let offset = Some(decode_const_expr(c)?);
                 let len = c.u32()? as usize;
                 let data = c.bytes(len)?.to_vec();
-                m.datas.push(DataSegment { flags, memidx, offset, data });
+                m.datas.push(DataSegment {
+                    flags,
+                    memidx,
+                    offset,
+                    data,
+                });
             }
             _ => return Err(c.err("bad data segment flags")),
         }
@@ -1039,7 +1094,6 @@ fn decode_code(entry: &[u8]) -> Result<Code, Error> {
     }
     Ok(Code { locals, body })
 }
-
 
 fn memarg(c: &mut Cursor) -> Result<MemArg, Error> {
     let align = c.u32()?;
@@ -1071,7 +1125,10 @@ fn decode_op(c: &mut Cursor) -> Result<Op, Error> {
         }
         0x0F => Return,
         0x10 => Call(c.u32()?),
-        0x11 => CallIndirect { typeidx: c.u32()?, tableidx: c.u32()? },
+        0x11 => CallIndirect {
+            typeidx: c.u32()?,
+            tableidx: c.u32()?,
+        },
         0x1A => Drop,
         0x1B => Select(Vec::new()),
         0x1C => {
@@ -1090,29 +1147,135 @@ fn decode_op(c: &mut Cursor) -> Result<Op, Error> {
         0x24 => GlobalSet(c.u32()?),
         0x25 => TableGet(c.u32()?),
         0x26 => TableSet(c.u32()?),
-        0x28 => Load { ty: ValType::I32, size: 4, signed: false, memarg: memarg(c)? },
-        0x29 => Load { ty: ValType::I64, size: 8, signed: false, memarg: memarg(c)? },
-        0x2A => Load { ty: ValType::F32, size: 4, signed: false, memarg: memarg(c)? },
-        0x2B => Load { ty: ValType::F64, size: 8, signed: false, memarg: memarg(c)? },
-        0x2C => Load { ty: ValType::I32, size: 1, signed: true, memarg: memarg(c)? },
-        0x2D => Load { ty: ValType::I32, size: 1, signed: false, memarg: memarg(c)? },
-        0x2E => Load { ty: ValType::I32, size: 2, signed: true, memarg: memarg(c)? },
-        0x2F => Load { ty: ValType::I32, size: 2, signed: false, memarg: memarg(c)? },
-        0x30 => Load { ty: ValType::I64, size: 1, signed: true, memarg: memarg(c)? },
-        0x31 => Load { ty: ValType::I64, size: 1, signed: false, memarg: memarg(c)? },
-        0x32 => Load { ty: ValType::I64, size: 2, signed: true, memarg: memarg(c)? },
-        0x33 => Load { ty: ValType::I64, size: 2, signed: false, memarg: memarg(c)? },
-        0x34 => Load { ty: ValType::I64, size: 4, signed: true, memarg: memarg(c)? },
-        0x35 => Load { ty: ValType::I64, size: 4, signed: false, memarg: memarg(c)? },
-        0x36 => Store { ty: ValType::I32, size: 4, memarg: memarg(c)? },
-        0x37 => Store { ty: ValType::I64, size: 8, memarg: memarg(c)? },
-        0x38 => Store { ty: ValType::F32, size: 4, memarg: memarg(c)? },
-        0x39 => Store { ty: ValType::F64, size: 8, memarg: memarg(c)? },
-        0x3A => Store { ty: ValType::I32, size: 1, memarg: memarg(c)? },
-        0x3B => Store { ty: ValType::I32, size: 2, memarg: memarg(c)? },
-        0x3C => Store { ty: ValType::I64, size: 1, memarg: memarg(c)? },
-        0x3D => Store { ty: ValType::I64, size: 2, memarg: memarg(c)? },
-        0x3E => Store { ty: ValType::I64, size: 4, memarg: memarg(c)? },
+        0x28 => Load {
+            ty: ValType::I32,
+            size: 4,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x29 => Load {
+            ty: ValType::I64,
+            size: 8,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x2A => Load {
+            ty: ValType::F32,
+            size: 4,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x2B => Load {
+            ty: ValType::F64,
+            size: 8,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x2C => Load {
+            ty: ValType::I32,
+            size: 1,
+            signed: true,
+            memarg: memarg(c)?,
+        },
+        0x2D => Load {
+            ty: ValType::I32,
+            size: 1,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x2E => Load {
+            ty: ValType::I32,
+            size: 2,
+            signed: true,
+            memarg: memarg(c)?,
+        },
+        0x2F => Load {
+            ty: ValType::I32,
+            size: 2,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x30 => Load {
+            ty: ValType::I64,
+            size: 1,
+            signed: true,
+            memarg: memarg(c)?,
+        },
+        0x31 => Load {
+            ty: ValType::I64,
+            size: 1,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x32 => Load {
+            ty: ValType::I64,
+            size: 2,
+            signed: true,
+            memarg: memarg(c)?,
+        },
+        0x33 => Load {
+            ty: ValType::I64,
+            size: 2,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x34 => Load {
+            ty: ValType::I64,
+            size: 4,
+            signed: true,
+            memarg: memarg(c)?,
+        },
+        0x35 => Load {
+            ty: ValType::I64,
+            size: 4,
+            signed: false,
+            memarg: memarg(c)?,
+        },
+        0x36 => Store {
+            ty: ValType::I32,
+            size: 4,
+            memarg: memarg(c)?,
+        },
+        0x37 => Store {
+            ty: ValType::I64,
+            size: 8,
+            memarg: memarg(c)?,
+        },
+        0x38 => Store {
+            ty: ValType::F32,
+            size: 4,
+            memarg: memarg(c)?,
+        },
+        0x39 => Store {
+            ty: ValType::F64,
+            size: 8,
+            memarg: memarg(c)?,
+        },
+        0x3A => Store {
+            ty: ValType::I32,
+            size: 1,
+            memarg: memarg(c)?,
+        },
+        0x3B => Store {
+            ty: ValType::I32,
+            size: 2,
+            memarg: memarg(c)?,
+        },
+        0x3C => Store {
+            ty: ValType::I64,
+            size: 1,
+            memarg: memarg(c)?,
+        },
+        0x3D => Store {
+            ty: ValType::I64,
+            size: 2,
+            memarg: memarg(c)?,
+        },
+        0x3E => Store {
+            ty: ValType::I64,
+            size: 4,
+            memarg: memarg(c)?,
+        },
         0x3F => {
             let zero = c.byte()?;
             if zero != 0 {
@@ -1339,7 +1502,10 @@ fn decode_fc(c: &mut Cursor) -> Result<Op, Error> {
 fn decode_blocktype(c: &mut Cursor) -> Result<BlockType, Error> {
     // peek without consuming: a value type / 0x40 is a single byte,
     // anything else is a multi-value type index (SLEB33)
-    let b = *c.bytes.get(c.pos).ok_or_else(|| c.err("unexpected end of input"))?;
+    let b = *c
+        .bytes
+        .get(c.pos)
+        .ok_or_else(|| c.err("unexpected end of input"))?;
     match b {
         0x40 => {
             c.pos += 1;

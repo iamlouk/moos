@@ -67,7 +67,8 @@ static unsigned sched_lock_depths[SMP_MAX_CPUS];
 struct MOOSK_SCOPED_LOCKABLE sched_guard {
   moosk::guard<moosk::spinlock> g;
   unsigned slot;
-  sched_guard() MOOSK_ACQUIRE(&sched_lock) : g(&sched_lock), slot(this_cpu()->id) {
+  sched_guard() MOOSK_ACQUIRE(&sched_lock)
+      : g(&sched_lock), slot(this_cpu()->id) {
     /* tripwires (permanent; see the panic() note in printk.cc — these
      * CAN fire from inside the lock, so they must not deadlock):
      *  - per-cpu sanity: a corrupt this_cpu() means a trap ran with a
@@ -76,8 +77,7 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
      *  - depth 0: the lock is NOT reentrant; a nested section on the
      *    same hart deadlocks silently (e.g. a waitq pred that blocks) */
     if (slot >= SMP_MAX_CPUS || cpus[slot].id != slot)
-      panic("sched: corrupt per-cpu (slot %u, poisoned sscratch/tp?)\n",
-            slot);
+      panic("sched: corrupt per-cpu (slot %u, poisoned sscratch/tp?)\n", slot);
     if (hal::hal_irqs_enabled())
       panic("sched: sched_lock taken with irqs enabled\n");
     if (sched_lock_depths[slot])
@@ -288,8 +288,8 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
    * never be picked (a zeroed fn made harts jump to 0) */
   if (!t->fn || !t->stack || t->name->empty()) {
     pr_err("sched: corrupt task %p: name=%v fn=%p stack=%p state=%d sp=%p\n",
-           (void *)t, t->name->arg(), (void *)t->fn.invoke,
-           (void *)t->stack, (int)t->state, t->sp);
+           (void *)t, t->name->arg(), (void *)t->fn.invoke, (void *)t->stack,
+           (int)t->state, t->sp);
     panic("sched: corrupt task picked");
   }
   t->state = T_RUNNING;
@@ -312,7 +312,8 @@ static struct task *task_new(moosk::strref name) {
   struct task *t = new task();
   if (!t)
     return NULL;
-  t->stack = (uint8_t *)moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
+  t->stack =
+      (uint8_t *)moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
   if (!t->stack) {
     delete t;
     return NULL;
@@ -588,9 +589,9 @@ static void user_trampoline(struct task *t) {
   __builtin_unreachable();
 }
 
-struct task *task_create_user(moosk::strref name, void *aspace,
-                              uintptr_t entry, uintptr_t usp, int argc,
-                              uintptr_t argv_va, bool wait) {
+struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
+                              uintptr_t usp, int argc, uintptr_t argv_va,
+                              bool wait) {
   /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd */
   struct task *t = task_new(name);
   if (!t)
@@ -604,7 +605,7 @@ struct task *task_create_user(moosk::strref name, void *aspace,
     t->hold = wait; /* reaper holds it for sched_wait_task */
     t->aspace = aspace;
     t->con = sched_con(); /* inherit the spawning shell's console */
-    task_env_inherit(t); /* inherit the spawning task's env config */
+    task_env_inherit(t);  /* inherit the spawning task's env config */
     t->fn = user_trampoline;
     t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
     hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,
@@ -684,7 +685,7 @@ static void sched_snapshot(struct sched_snap *s) {
  * A stalled cpu leaves the OTHER cpus idle, so their idle tasks print
  * it. (The previous version was not a watchdog at all: it fired every
  * 2s of wall clock whether or not anything was stuck.) */
-#define STALL_TICKS 500 /* 5s at sched_tick_ms */
+#define STALL_TICKS 500   /* 5s at sched_tick_ms */
 static bool dump_pending; /* dump ready to print */
 #endif
 
@@ -713,9 +714,9 @@ static void sched_dump_state(void) {
   for (unsigned i = 0; i < s.ncpus; i++)
     DUMP("sched-dump: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
   for (unsigned i = 0; i < s.ntasks; i++)
-    DUMP("sched-dump: task %v: %s wq %p saved %d bkl %d\n", s.tasks[i].name->arg(),
-         state_name((enum tstate)s.tasks[i].state), s.tasks[i].wq,
-         s.tasks[i].saved, s.tasks[i].bkl);
+    DUMP("sched-dump: task %v: %s wq %p saved %d bkl %d\n",
+         s.tasks[i].name->arg(), state_name((enum tstate)s.tasks[i].state),
+         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
   buf[sizeof(buf) - 1] = 0;
   pr_err("%s", buf);
@@ -1209,7 +1210,8 @@ void sched_set_ctx(void *ctx) {
 /* cwd this task was spawned with: fs_init seeds a fresh context */
 moosk::strref sched_init_cwd(void) {
   struct task *cur = this_cpu()->current;
-  return (cur && !cur->init_cwd.empty()) ? cur->init_cwd.ref() : moosk::strref("/", 1);
+  return (cur && !cur->init_cwd.empty()) ? cur->init_cwd.ref()
+                                         : moosk::strref("/", 1);
 }
 
 struct console *sched_con(void) {
@@ -1242,7 +1244,8 @@ static const char *state_name(enum tstate s) {
 
 SHELL_CMD("ps", "list tasks",
           [](struct console *con, int, const moosk::strref *) {
-            /* snapshot first: another hart's tick can free tasks while we print */
+            /* snapshot first: another hart's tick can free tasks while we print
+             */
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ntasks; i++)
@@ -1256,7 +1259,8 @@ SHELL_CMD("sched", "dump scheduler state",
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ncpus; i++)
-              sh_printf(con, "sched: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
+              sh_printf(con, "sched: cpu %u: current %v\n", i,
+                        snap_arg(s.cur[i]));
             for (unsigned i = 0; i < s.ntasks; i++)
               sh_printf(con, "sched: task %v: %s wq %p saved %d bkl %d\n",
                         s.tasks[i].name->arg(),
@@ -1278,8 +1282,10 @@ SHELL_CMD("bkl", "per-cpu big-kernel-lock wait heuristics",
             sh_printf(con, "bkl: cpus %u\n", n);
             for (unsigned i = 0; i < n && i < SMP_MAX_CPUS; i++) {
               struct bkl_stat *st = &bkl_stats[i];
-              sh_printf(con, "bkl: cpu %u: acquires %llu spins %llu max-spin %llu\n", i,
-                        (unsigned long long)st->acquires, (unsigned long long)st->spins,
+              sh_printf(con,
+                        "bkl: cpu %u: acquires %llu spins %llu max-spin %llu\n",
+                        i, (unsigned long long)st->acquires,
+                        (unsigned long long)st->spins,
                         (unsigned long long)st->max_spins);
             }
             return 0;

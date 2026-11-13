@@ -36,7 +36,9 @@ namespace {
 
 /* ---- engine ops table (MoosWASMOps) ---- */
 
-void *k_alloc(size_t size, size_t align) { return moosk_alloc_aligned(size, align); }
+void *k_alloc(size_t size, size_t align) {
+  return moosk_alloc_aligned(size, align);
+}
 void k_dealloc(void *p, size_t, size_t) { free(p); }
 
 /* JIT code memory (W^X): contiguous pages, written RW, flipped R|X on
@@ -78,7 +80,7 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len) {
   struct console *c = sched_con();
   if (!c || fd > 2)
     return 8; /* EBADF */
-  { /* whole buffer: a print region, see console.hh */
+  {           /* whole buffer: a print region, see console.hh */
     moosk::guard<sleep_lock> g(&c->tx);
     for (size_t i = 0; i < len; i++)
       con_putc(c, (char)buf[i]);
@@ -104,7 +106,9 @@ int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len) {
 }
 
 uint32_t k_wasi_close(uint32_t) { return 0; }
-uint32_t k_wasi_seek(uint32_t, int64_t, uint8_t, uint64_t *) { return 52; } /* NOSYS */
+uint32_t k_wasi_seek(uint32_t, int64_t, uint8_t, uint64_t *) {
+  return 52;
+} /* NOSYS */
 uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * 1000000ull; }
 
 void k_wasi_random(uint8_t *buf, size_t len) {
@@ -133,8 +137,8 @@ void k_wasi_random(uint8_t *buf, size_t len) {
 #define WASM_MAX_ARGS 9
 #define WASM_MAX_ARG_LEN 128
 static moos::sleep_lock g_wasm_args_lock("run-wasm args");
-static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN]
-    MOOSK_GUARDED_BY(g_wasm_args_lock);
+static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN] MOOSK_GUARDED_BY(
+    g_wasm_args_lock);
 /* the guest ABI is (ptr, len), so the stored args are not NUL-terminated */
 static uint32_t g_wasm_arglen[WASM_MAX_ARGS] MOOSK_GUARDED_BY(g_wasm_args_lock);
 static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
@@ -227,7 +231,6 @@ const MoosWASMOps k_wasm_ops = {
 
 /* ---- the command ---- */
 
-
 } // namespace
 SHELL_CMD("run-wasm", "run a wasm module in kernel space",
           [](struct console *con, int argc, const moosk::strref *argv) {
@@ -251,11 +254,13 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
               sh_printf(con, "usage: run-wasm <path.wasm> [--jit] [args...]\n");
               return 1;
             }
-            /* one in-flight invocation at a time (the guest runs BKL-free, so the
-             * BKL no longer serializes this): held until the invoke has returned */
+            /* one in-flight invocation at a time (the guest runs BKL-free, so
+             * the BKL no longer serializes this): held until the invoke has
+             * returned */
             moosk::guard<sleep_lock> g(&g_wasm_args_lock);
-            /* argv[0] for the guest = the module path; further positional args are
-             * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
+            /* argv[0] for the guest = the module path; further positional args
+             * are passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20")
+             */
             g_wasm_nargs = 0;
             for (int i = 1; i < argc && g_wasm_nargs < WASM_MAX_ARGS; i++) {
               if (argv[i] == "--jit") {
@@ -263,7 +268,8 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
                 continue;
               }
               if (argv[i].size() >= WASM_MAX_ARG_LEN) {
-                sh_printf(con, "run-wasm: argument too long '%v'\n", argv[i].arg());
+                sh_printf(con, "run-wasm: argument too long '%v'\n",
+                          argv[i].arg());
                 goto out;
               }
               memcpy(g_wasm_args[g_wasm_nargs], argv[i].data(), argv[i].size());
@@ -320,11 +326,11 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
               sh_printf(con, "run-wasm: malformed: %s\n", err);
               goto out;
             }
-            /* GUEST CODE from here (instantiate may run the module start function,
-             * invoke runs _start): the BKL is released for the whole guest run so
-             * the other harts can make progress. The host-call surface reachable
-             * from the guest uses its own locks (console tx sleep_lock, buddy/mm
-             * locks), never bare BKL assumptions. */
+            /* GUEST CODE from here (instantiate may run the module start
+             * function, invoke runs _start): the BKL is released for the whole
+             * guest run so the other harts can make progress. The host-call
+             * surface reachable from the guest uses its own locks (console tx
+             * sleep_lock, buddy/mm locks), never bare BKL assumptions. */
             bkl_guest_begin();
             in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
             if (in) {

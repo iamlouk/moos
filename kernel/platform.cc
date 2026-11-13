@@ -26,7 +26,8 @@ namespace moos {
 #if MOOSK_CFG_DRIVERS_UART_NS16550A
 const struct uart_ops *platform_uart_ops = &hal::ns16550a::ns16550a_uart_ops;
 #elif MOOSK_CFG_DRIVERS_UART_NS16550A_PIO
-const struct uart_ops *platform_uart_ops = &hal::ns16550a_pio::ns16550a_pio_uart_ops;
+const struct uart_ops *platform_uart_ops =
+    &hal::ns16550a_pio::ns16550a_pio_uart_ops;
 #elif MOOSK_CFG_DRIVERS_UART_PL011
 const struct uart_ops *platform_uart_ops = &hal::pl011::pl011_uart_ops;
 #else
@@ -88,7 +89,8 @@ static void probe_mem(const struct dtb_node *root) {
     const struct dtb_prop *reg = moos::dtb_get_prop(c, "reg");
     if (reg) {
       moos::platform_ram_base = (uintptr_t)moos::dtb_prop_u64(reg, 0);
-      moos::platform_ram_size = moos::dtb_prop_u64(reg, 1); /* cells 2,3 = size */
+      moos::platform_ram_size =
+          moos::dtb_prop_u64(reg, 1); /* cells 2,3 = size */
     }
     return;
   }
@@ -122,7 +124,6 @@ void platform_init(const struct dtb_node *root) {
 #endif
 
   probe_uart(root);
-
 }
 
 static int do_poweroff(struct console *con, const char *msg) {

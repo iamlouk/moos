@@ -10,9 +10,9 @@ use std::rc::Rc;
 use clap::Parser;
 
 use dhallrs::ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, Parser as DhallParser};
-use dhallrs::register_superset_builtins;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
+use dhallrs::register_superset_builtins;
 use dhallrs::{Context, Error, SLoc};
 
 /// A Dhall language implementation: parse, typecheck, normalize, output.
@@ -118,7 +118,10 @@ fn main() -> ExitCode {
                         for b in &bytes {
                             let _ = write!(hex, "{:02x}", b);
                         }
-                        Ok(Rc::new(Node::new(Expr::Bytes(Rc::from(hex.as_str())), sloc)))
+                        Ok(Rc::new(Node::new(
+                            Expr::Bytes(Rc::from(hex.as_str())),
+                            sloc,
+                        )))
                     }
                     Some(ImportMode::Location) => Err(Error::Import(
                         sloc,
@@ -128,7 +131,9 @@ fn main() -> ExitCode {
                         let src = String::from_utf8(bytes).map_err(|e| {
                             Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
                         })?;
-                        Ok(Rc::new(DhallParser::parse_with_label_ctx(&full, &src, ctx)?))
+                        Ok(Rc::new(DhallParser::parse_with_label_ctx(
+                            &full, &src, ctx,
+                        )?))
                     }
                 }
             }
@@ -235,7 +240,14 @@ mod lit {
 
         let llvm_dir = std::env::var("DHALL_LLVM_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().join("llvm-project"));
+            .unwrap_or_else(|_| {
+                manifest
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("llvm-project")
+            });
         let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
         assert!(
             lit_py.exists(),

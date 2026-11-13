@@ -17,7 +17,8 @@ inline constexpr unsigned sched_tick_ms = 1000 / sched_tick_hz;
 
 /* drivers (fine-grained link switches) */
 inline constexpr bool drivers_uart_ns16550a = MOOSK_CFG_DRIVERS_UART_NS16550A;
-inline constexpr bool drivers_uart_ns16550a_pio = MOOSK_CFG_DRIVERS_UART_NS16550A_PIO;
+inline constexpr bool drivers_uart_ns16550a_pio =
+    MOOSK_CFG_DRIVERS_UART_NS16550A_PIO;
 inline constexpr bool drivers_uart_pl011 = MOOSK_CFG_DRIVERS_UART_PL011;
 inline constexpr bool drivers_virtio = MOOSK_CFG_DRIVERS_VIRTIO;
 inline constexpr bool drivers_virtio_mmio = MOOSK_CFG_DRIVERS_VIRTIO_MMIO;
@@ -49,4 +50,4 @@ int rt_set(moosk::strref sec_dot_name, moosk::strref value);
 /* renders the current value into out; returns its length or -MOOSK_E* */
 long rt_get(moosk::strref sec_dot_name, char *out, size_t cap);
 
-}  // namespace moos::cfg
+} // namespace moos::cfg

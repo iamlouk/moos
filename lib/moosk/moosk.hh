@@ -287,8 +287,7 @@ template <typename T> struct view {
   /// from a string literal: the length is the array bound, so this is the
   /// one place a NUL is not needed (and never scanned for)
   template <size_t N>
-  constexpr view(const char (&arr)[N]) noexcept
-      : pointer(arr), length(N - 1) {}
+  constexpr view(const char (&arr)[N]) noexcept : pointer(arr), length(N - 1) {}
 
   template <typename U>
   constexpr view(const buf<U> &b) noexcept

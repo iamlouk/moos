@@ -32,7 +32,7 @@ struct uart_ops {
 struct console {
   const struct uart_ops *ops;
   uintptr_t base;
-  struct waitq rx_wq;  /* blocked con_getc() readers */
+  struct waitq rx_wq;   /* blocked con_getc() readers */
   struct sleep_lock tx; /* tx region: sleeping lock, see sched.hh */
   /* depth of "emitting WITHOUT the tx region" (printk from IRQ context
    * only: an ISR cannot sleep). con_putc accepts a byte outside a tx
@@ -54,8 +54,8 @@ moosk::strref console_name(void);
  * nb/pending variants never block. */
 void con_putc(struct console *c, char ch) MOOSK_MAY_BLOCK;
 void con_puts(struct console *c, moosk::strref s) MOOSK_MAY_BLOCK;
-int con_getc(struct console *c) MOOSK_MAY_BLOCK;    /* blocking (task ctx) */
-int con_getc_nb(struct console *c) MOOSK_NO_BLOCK;  /* ring pop, -1 if empty */
+int con_getc(struct console *c) MOOSK_MAY_BLOCK;   /* blocking (task ctx) */
+int con_getc_nb(struct console *c) MOOSK_NO_BLOCK; /* ring pop, -1 if empty */
 bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
 /* input bytes this channel had to drop (0 = nothing was ever lost) */
 unsigned con_rx_drops(struct console *c) MOOSK_NO_BLOCK;

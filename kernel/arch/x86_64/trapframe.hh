@@ -15,13 +15,13 @@ struct trapframe {
    * [4]=rdi [5]=rsi [6]=rbp [7]=r8 ... [14]=r15 (push order in
    * trap_entry.S), offsets 512..632 */
   unsigned long gprs[15];
-  unsigned long rip;      /* copy, offset 632 */
-  unsigned long cs;       /* copy, offset 640 */
-  unsigned long rflags;   /* copy, offset 648 */
-  unsigned long rsp;      /* copy (interrupted rsp), offset 656 */
-  unsigned long ss;       /* copy (0 for kernel-origin), offset 664 */
-  unsigned long vector;   /* offset 672 */
-  unsigned long errcode;  /* copy, offset 680 */
+  unsigned long rip;     /* copy, offset 632 */
+  unsigned long cs;      /* copy, offset 640 */
+  unsigned long rflags;  /* copy, offset 648 */
+  unsigned long rsp;     /* copy (interrupted rsp), offset 656 */
+  unsigned long ss;      /* copy (0 for kernel-origin), offset 664 */
+  unsigned long vector;  /* offset 672 */
+  unsigned long errcode; /* copy, offset 680 */
 };
 
 static_assert(sizeof(struct trapframe) == TRAPFRAME_SIZE,
@@ -29,7 +29,6 @@ static_assert(sizeof(struct trapframe) == TRAPFRAME_SIZE,
 
 extern "C" {
 void trap_entry(void);
-
 }
 
 #endif /* X86_TRAPFRAME_H */

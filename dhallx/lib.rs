@@ -285,7 +285,9 @@ impl Context {
 
     /// The type signature of the builtin `name`, built and cached on first use.
     pub fn builtin_type_sig(&self, name: &str) -> Option<Rc<ast::Node>> {
-        self.builtins.lookup(name).map(|id| self.builtins.type_sig(id))
+        self.builtins
+            .lookup(name)
+            .map(|id| self.builtins.type_sig(id))
     }
 
     /// Arity of the builtin `name` (leading foralls of its signature).
@@ -501,8 +503,10 @@ impl BuiltinRegistry {
     /// Resolve a free variable name to its meaning as an expression (primitive
     /// names become their AST constants, builtins `Expr::Builtin`).
     pub fn resolve_free_name(&self, name: &str) -> Option<Expr> {
-        crate::primitive::resolve(name)
-            .or_else(|| self.is_builtin_name(name).then(|| Expr::Builtin(Rc::from(name))))
+        crate::primitive::resolve(name).or_else(|| {
+            self.is_builtin_name(name)
+                .then(|| Expr::Builtin(Rc::from(name)))
+        })
     }
 
     /// The builtin's definition
@@ -650,10 +654,16 @@ fn list_lit(elems: Vec<Node>) -> Rc<Node> {
     ))
 }
 fn some_lit(v: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(Expr::OptionalSome(Box::new(v.as_ref().clone())), u()))
+    Rc::new(Node::new(
+        Expr::OptionalSome(Box::new(v.as_ref().clone())),
+        u(),
+    ))
 }
 fn none_lit(ty: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(Expr::OptionalNone(Box::new(ty.as_ref().clone())), u()))
+    Rc::new(Node::new(
+        Expr::OptionalNone(Box::new(ty.as_ref().clone())),
+        u(),
+    ))
 }
 
 fn as_natural(n: &Node) -> Option<u64> {
@@ -817,17 +827,23 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
             )
         }),
         "Optional/fold" => forall("a", ty(), |a| {
-            arr(opt(a.clone()), forall("optional", ty(), |o| {
-                arr(arr(a.clone(), o.clone()), arr(o.clone(), o))
-            }))
+            arr(
+                opt(a.clone()),
+                forall("optional", ty(), |o| {
+                    arr(arr(a.clone(), o.clone()), arr(o.clone(), o))
+                }),
+            )
         }),
-        "Natural/fold" => arr(nat(), forall("natural", ty(), |n| {
-            let n_succ = n.clone();
-            let n_zero = n.clone();
-            forall("succ", arr(n_succ.clone(), n_succ), move |_| {
-                forall("zero", n_zero.clone(), move |_z| n_zero)
-            })
-        })),
+        "Natural/fold" => arr(
+            nat(),
+            forall("natural", ty(), |n| {
+                let n_succ = n.clone();
+                let n_zero = n.clone();
+                forall("succ", arr(n_succ.clone(), n_succ), move |_| {
+                    forall("zero", n_zero.clone(), move |_z| n_zero)
+                })
+            }),
+        ),
         "Natural/build" => arr(
             forall("natural", ty(), |n| {
                 let n_succ = n.clone();
@@ -862,9 +878,11 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
                 forall("list", ty(), |l| {
                     let l_nil = l.clone();
                     let l_res = l.clone();
-                    forall("cons", arr(a.clone(), arr(l.clone(), l_nil.clone())), move |_| {
-                        forall("nil", l_nil, move |_nil| l_res)
-                    })
+                    forall(
+                        "cons",
+                        arr(a.clone(), arr(l.clone(), l_nil.clone())),
+                        move |_| forall("nil", l_nil, move |_nil| l_res),
+                    )
                 }),
                 list(a),
             )
@@ -875,17 +893,22 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
         "List/indexed" => forall("a", ty(), |a| arr(list(a.clone()), list(indexed(a)))),
         "List/reverse" => forall("a", ty(), |a| arr(list(a.clone()), list(a))),
         "List/map" => forall("a", ty(), |a| {
-            forall("b", ty(), |b| arr(arr(a.clone(), b.clone()), arr(list(a), list(b))))
+            forall("b", ty(), |b| {
+                arr(arr(a.clone(), b.clone()), arr(list(a), list(b)))
+            })
         }),
-        "List/fold" => // forall a. List a -> forall c. (a -> c -> c) -> c -> c
-        forall("a", ty(), |a| {
-            arr(
-                list(a.clone()),
-                forall("list", ty(), |l| {
-                    arr(arr(a.clone(), arr(l.clone(), l.clone())), arr(l.clone(), l))
-                }),
-            )
-        }),
+        "List/fold" =>
+        // forall a. List a -> forall c. (a -> c -> c) -> c -> c
+        {
+            forall("a", ty(), |a| {
+                arr(
+                    list(a.clone()),
+                    forall("list", ty(), |l| {
+                        arr(arr(a.clone(), arr(l.clone(), l.clone())), arr(l.clone(), l))
+                    }),
+                )
+            })
+        }
         "Natural/toHex" => arr(nat(), text_t()),
         "Natural/fromHex" => arr(text_t(), opt(nat())),
         "fix" => forall("a", ty(), |a| arr(arr(a.clone(), a.clone()), a)),
@@ -898,9 +921,7 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
 /// custom names) — the caller maps it to a stuck application.
 fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
     match name {
-        "None" => {
-            Ok(none_lit(args[0].clone()))
-        },
+        "None" => Ok(none_lit(args[0].clone())),
         // `Optional/build A g` expands to `g (Optional A) (λ(x : A) → Some x) (None A)`.
         "Optional/build" => {
             let a = &args[0];
@@ -909,17 +930,15 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let none = app(builtin("None"), a.clone());
             let term = app(app(app(g.clone(), opt(a.clone())), some), none);
             Ok(Rc::new(crate::eval::normalize(ctx, &term)))
-        },
+        }
         // `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
-        "Optional/fold" => {
-            match &args[1].expr {
-                Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(ctx, &args[3], v))),
-                Expr::OptionalNone(_) => Ok(args[4].clone()),
-                _ => Err(crate::Error::EvaluationError(
-                    u(),
-                    "Optional/fold: expected Some or None".to_string(),
-                )),
-            }
+        "Optional/fold" => match &args[1].expr {
+            Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(ctx, &args[3], v))),
+            Expr::OptionalNone(_) => Ok(args[4].clone()),
+            _ => Err(crate::Error::EvaluationError(
+                u(),
+                "Optional/fold: expected Some or None".to_string(),
+            )),
         },
         // `Natural/fold n T succ zero`: iterate `succ` n times starting from `zero`. Stays stuck when `succ` is not a lambda (e.g. a free variable).
         "Natural/fold" => {
@@ -930,34 +949,27 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 acc = apply_or_build(ctx, succ, &acc);
             }
             Ok(Rc::new(acc))
-        },
+        }
         // `Natural/build g` expands to `g Natural (λ(x : Natural) → x + 1) 0`, built syntactically so it also fires when `g` is stuck.
         "Natural/build" => {
             let g = &args[0];
             let succ = lambda("x", nat(), |x| {
                 Rc::new(Node::new(
-                    Expr::Add(Box::new(x.as_ref().clone()), Box::new(nat_lit(1).as_ref().clone())),
+                    Expr::Add(
+                        Box::new(x.as_ref().clone()),
+                        Box::new(nat_lit(1).as_ref().clone()),
+                    ),
                     u(),
                 ))
             });
             let term = app(app(app(g.clone(), nat()), succ), nat_lit(0));
             Ok(Rc::new(crate::eval::normalize(ctx, &term)))
-        },
-        "Natural/isZero" => {
-            Ok(bool_lit(arg_natural(args, 0)? == 0))
-        },
-        "Natural/even" => {
-            Ok(bool_lit(arg_natural(args, 0)? % 2 == 0))
-        },
-        "Natural/odd" => {
-            Ok(bool_lit(arg_natural(args, 0)? % 2 == 1))
-        },
-        "Natural/toInteger" => {
-            Ok(int_lit(arg_natural(args, 0)? as i64))
-        },
-        "Natural/show" => {
-            Ok(text_lit(format!("{}", arg_natural(args, 0)?)))
-        },
+        }
+        "Natural/isZero" => Ok(bool_lit(arg_natural(args, 0)? == 0)),
+        "Natural/even" => Ok(bool_lit(arg_natural(args, 0)? % 2 == 0)),
+        "Natural/odd" => Ok(bool_lit(arg_natural(args, 0)? % 2 == 1)),
+        "Natural/toInteger" => Ok(int_lit(arg_natural(args, 0)? as i64)),
+        "Natural/show" => Ok(text_lit(format!("{}", arg_natural(args, 0)?))),
         // `Natural/subtract x y` = `max(0, y - x)` — the first argument is the subtrahend, the second the minuend
         "Natural/subtract" => {
             // symbolic: `subtract x x` -> 0, `subtract x 0` -> 0
@@ -970,7 +982,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             }
             let y = arg_natural(args, 1)?;
             Ok(nat_lit(y.saturating_sub(x)))
-        },
+        }
         "Integer/show" => {
             let i = arg_integer(args, 0)?;
             // Dhall shows non-negative integers with an explicit '+'
@@ -979,19 +991,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             } else {
                 format!("{}", i)
             }))
-        },
-        "Integer/toDouble" => {
-            Ok(dbl_lit(arg_integer(args, 0)? as f64))
-        },
-        "Integer/clamp" => {
-            Ok(nat_lit(arg_integer(args, 0)?.max(0) as u64))
-        },
-        "Integer/negate" => {
-            Ok(int_lit(-arg_integer(args, 0)?))
-        },
-        "Double/show" => {
-            Ok(text_lit(show_double(arg_double(args, 0)?)))
-        },
+        }
+        "Integer/toDouble" => Ok(dbl_lit(arg_integer(args, 0)? as f64)),
+        "Integer/clamp" => Ok(nat_lit(arg_integer(args, 0)?.max(0) as u64)),
+        "Integer/negate" => Ok(int_lit(-arg_integer(args, 0)?)),
+        "Double/show" => Ok(text_lit(show_double(arg_double(args, 0)?))),
         "Time/show" => {
             match &args[0].expr {
                 // the literal's raw text is already the `HH:MM:SS[.frac]` form
@@ -1001,15 +1005,13 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     "Time/show: expected a Time literal".to_string(),
                 )),
             }
-        },
-        "Text/show" => {
-            match &args[0].expr {
-                Expr::Text(s) => Ok(text_lit(show_text(s))),
-                _ => Err(crate::Error::EvaluationError(
-                    u(),
-                    "Text/show: expected a Text literal".to_string(),
-                )),
-            }
+        }
+        "Text/show" => match &args[0].expr {
+            Expr::Text(s) => Ok(text_lit(show_text(s))),
+            _ => Err(crate::Error::EvaluationError(
+                u(),
+                "Text/show: expected a Text literal".to_string(),
+            )),
         },
         // `Text/replace needle replacement haystack`: replace all non-overlapping occurrences; an abstract replacement builds an interpolated text.
         "Text/replace" => {
@@ -1024,8 +1026,8 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 }
             }
             if needle.is_empty() {
-        // empty needle: an abstract haystack is returned unchanged; with a
-        // literal haystack the replacement goes between every char
+                // empty needle: an abstract haystack is returned unchanged; with a
+                // literal haystack the replacement goes between every char
                 return match as_text(&args[2]) {
                     Some(haystack) => {
                         let mut parts: Vec<crate::ast::InterpolationPart> = Vec::new();
@@ -1063,7 +1065,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 }
             }
             Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
-        },
+        }
         // `showConstructor e` for a union literal / `Some` / `None`: the constructor name as text
         "showConstructor" => {
             let name = match &args[0].expr {
@@ -1078,7 +1080,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 }
             };
             Ok(text_lit(name.to_string()))
-        },
+        }
         // `List/build A g` expands to `g (List A) (λ(x : A) → λ(xs : List A) → [x] # xs) ([] : List A)`.
         "List/build" => {
             let a = &args[0];
@@ -1095,31 +1097,32 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     ))
                 })
             });
-            let nil = Rc::new(Node::new(Expr::EmptyList(Box::new(list(a.clone()).as_ref().clone())), u()));
+            let nil = Rc::new(Node::new(
+                Expr::EmptyList(Box::new(list(a.clone()).as_ref().clone())),
+                u(),
+            ));
             let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
             Ok(Rc::new(crate::eval::normalize(ctx, &term)))
-        },
-        "List/length" => {
-            Ok(nat_lit(arg_list(args, 1)?.len() as u64))
-        },
+        }
+        "List/length" => Ok(nat_lit(arg_list(args, 1)?.len() as u64)),
         "List/head" => {
             let l = arg_list(args, 1)?;
             match l.first() {
                 Some(e) => Ok(some_lit(Rc::new(e.clone()))),
                 None => Ok(none_lit(args[0].clone())),
             }
-        },
+        }
         "List/last" => {
             let l = arg_list(args, 1)?;
             match l.last() {
                 Some(e) => Ok(some_lit(Rc::new(e.clone()))),
                 None => Ok(none_lit(args[0].clone())),
             }
-        },
+        }
         "List/indexed" => {
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
-        // empty result keeps its type: `[] : List { index : Natural, value : a }`
+                // empty result keeps its type: `[] : List { index : Natural, value : a }`
                 return Ok(Rc::new(Node::new(
                     Expr::EmptyList(Box::new(list(indexed(args[0].clone())).as_ref().clone())),
                     u(),
@@ -1139,7 +1142,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 })
                 .collect();
             Ok(list_lit(out))
-        },
+        }
         "List/reverse" => {
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
@@ -1150,7 +1153,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             }
             let out: Vec<Node> = elems.iter().rev().cloned().collect();
             Ok(list_lit(out))
-        },
+        }
         "List/map" => {
             let f = &args[2];
             let elems = arg_list(args, 3)?;
@@ -1159,7 +1162,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 out.push(apply_or_build(ctx, f, &e));
             }
             Ok(list_lit(out))
-        },
+        }
         "List/fold" => {
             let f = &args[3];
             let mut acc = args[4].as_ref().clone();
@@ -1167,10 +1170,8 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 acc = apply_or_build(ctx, &apply_or_build(ctx, f, &e), &acc);
             }
             Ok(Rc::new(acc))
-        },
-        "Natural/toHex" => {
-            Ok(text_lit(format!("{:x}", arg_natural(args, 0)?)))
-        },
+        }
+        "Natural/toHex" => Ok(text_lit(format!("{:x}", arg_natural(args, 0)?))),
         "Natural/fromHex" => {
             let s = arg_text(args, 0)?;
             let digits = s
@@ -1185,9 +1186,12 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 Ok(n) => Ok(some_lit(nat_lit(n))),
                 Err(_) => Ok(none_lit(nat())), // overflow
             }
-        },
-        _ => Err(Error::EvaluationError(u(), format!("no eval semantics for builtin `{}`", name))),
         }
+        _ => Err(Error::EvaluationError(
+            u(),
+            format!("no eval semantics for builtin `{}`", name),
+        )),
+    }
 }
 
 /// Register the superset builtins in `ctx` (startup, before use).
@@ -1353,9 +1357,14 @@ impl Ctx<'_> {
             None => match self.ctx.env_var(var) {
                 Some(v) => {
                     let label = format!("env:{}", var);
-                    ast::Parser::parse_with_label(&label, &v).map(Rc::new).map_err(|e| {
-                        Error::Import(sloc.clone(), format!("env:{} does not parse: {}", var, e))
-                    })
+                    ast::Parser::parse_with_label(&label, &v)
+                        .map(Rc::new)
+                        .map_err(|e| {
+                            Error::Import(
+                                sloc.clone(),
+                                format!("env:{} does not parse: {}", var, e),
+                            )
+                        })
                 }
                 None => Err(Error::Import(
                     sloc,
@@ -1395,7 +1404,6 @@ mod tests {
     use super::*;
     use crate::ast::Parser;
     use crate::typecheck::typecheck;
-
 
     #[test]
     fn test_registry_lookup() {
@@ -1537,8 +1545,6 @@ mod tests {
         );
     }
 
-
-
     /// In-memory store backing the test context (what a nostd embedder does):
     /// files for local imports plus a map for `env:` lookups. Kept in
     /// `ctx.embedder` so the callbacks below are plain non-capturing fns.
@@ -1583,7 +1589,9 @@ mod tests {
             env: HashMap::new(),
         };
         store.files.insert("./a.dhall".to_string(), "1 + 1");
-        store.files.insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
+        store
+            .files
+            .insert("./b.dhall".to_string(), "./a.dhall + 10"); // transitive
         store.files.insert("./c.dhall".to_string(), "./c.dhall"); // cycle
         store.files.insert("./bad.dhall".to_string(), "1 +"); // parse error
         store.env.insert("ANSWER".to_string(), "42");
@@ -1653,7 +1661,6 @@ mod tests {
         // ignores the mode, but the node must still parse and resolve
         assert!(resolve_imports(&ctx, &node).is_ok());
     }
-
 }
 
 #[cfg(feature = "std")]
@@ -1734,9 +1741,7 @@ pub mod output {
             Expr::EmptyList(_) => Ok(OutValue::List(Vec::new())),
             // union literal: `< A = v >` -> {"A": v}, bare `< A >` -> "A"
             Expr::UnionLiteral {
-                constructor,
-                value,
-                ..
+                constructor, value, ..
             } => match value {
                 Some(v) => Ok(OutValue::Record(vec![(
                     constructor.to_string(),
@@ -1830,9 +1835,10 @@ pub mod output {
             Expr::Or(..) => "||",
             Expr::Not(_) => "!",
             Expr::Equal(..) | Expr::NotEqual(..) => "equality",
-            Expr::Less(..) | Expr::LessOrEqual(..) | Expr::Greater(..) | Expr::GreaterOrEqual(..) => {
-                "comparison"
-            }
+            Expr::Less(..)
+            | Expr::LessOrEqual(..)
+            | Expr::Greater(..)
+            | Expr::GreaterOrEqual(..) => "comparison",
             Expr::Add(..) => "+",
             Expr::Subtract(..) => "-",
             Expr::Multiply(..) => "*",
@@ -1966,5 +1972,4 @@ pub mod output {
             assert_eq!(yaml, "a: 1\nb: null\n");
         }
     }
-
 }

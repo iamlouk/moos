@@ -90,7 +90,8 @@ const struct dtb_node *dtb_parse(const void *fdt) {
   uint32_t off_strings = rd32(&h->off_strings);
   uint32_t size_strings = rd32(&h->size_strings);
   uint32_t off_mem_rsv = rd32(&h->off_mem_rsv);
-  if (totalsize < sizeof(struct fdt_header) || off_struct < sizeof(struct fdt_header) ||
+  if (totalsize < sizeof(struct fdt_header) ||
+      off_struct < sizeof(struct fdt_header) ||
       size_struct > totalsize - off_struct || off_strings >= totalsize ||
       size_strings > totalsize - off_strings || off_mem_rsv > totalsize)
     return NULL;
@@ -122,7 +123,8 @@ const struct dtb_node *dtb_parse(const void *fdt) {
       p += adv;
       if (depth >= MAX_DEPTH)
         return NULL;
-      struct dtb_node *n = node_new(moosk::strref(name, (unsigned)(nul - name)));
+      struct dtb_node *n =
+          node_new(moosk::strref(name, (unsigned)(nul - name)));
       if (!n)
         return NULL;
       if (depth == 0)

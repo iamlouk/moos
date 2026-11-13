@@ -14,8 +14,8 @@ use alloc::format;
 use alloc::vec;
 
 use crate::ast::{Expr, Node, Var, VarDef};
-use crate::Context;
 use crate::eval::{judgmental_eq, normalize, subst};
+use crate::Context;
 use crate::{Error, SLoc};
 
 /// Universe ranks for `cmax`: `Type` < `Kind` < `Sort`
@@ -85,8 +85,14 @@ impl<'a> TypeChecker<'a> {
                     .skip(10) // past `YYYY-MM-DD`
                     .any(|(_, c)| c == '+' || c == '-');
                 let mut fields: Vec<(Rc<str>, Box<Node>)> = vec![
-                    (Rc::from("date"), Box::new(Node::new(Expr::DateType, sloc.clone()))),
-                    (Rc::from("time"), Box::new(Node::new(Expr::TimeType, sloc.clone()))),
+                    (
+                        Rc::from("date"),
+                        Box::new(Node::new(Expr::DateType, sloc.clone())),
+                    ),
+                    (
+                        Rc::from("time"),
+                        Box::new(Node::new(Expr::TimeType, sloc.clone())),
+                    ),
                 ];
                 if has_tz {
                     fields.push((
@@ -157,7 +163,11 @@ impl<'a> TypeChecker<'a> {
                         Expr::UnionType(_) | Expr::OptionalType(_) => Ok(t(Expr::TextType, &sloc)),
                         other => Err(Error::TypeError(
                             arg.sloc.clone(),
-                            format!("{} expects a union or Optional, found {}", SHOW_CONSTRUCTOR, func_ty_expr(other)),
+                            format!(
+                                "{} expects a union or Optional, found {}",
+                                SHOW_CONSTRUCTOR,
+                                func_ty_expr(other)
+                            ),
                         )),
                     };
                 }
@@ -176,7 +186,10 @@ impl<'a> TypeChecker<'a> {
                                 format!("type mismatch: expected {}, found {}", dom, arg_ty),
                             ));
                         }
-                        let result = crate::eval::relink(&normalize(self.ctx, &subst(body, &binder.name, arg)));
+                        let result = crate::eval::relink(&normalize(
+                            self.ctx,
+                            &subst(body, &binder.name, arg),
+                        ));
                         Ok(Rc::new(result))
                     }
                     other => Err(Error::TypeError(
@@ -304,13 +317,16 @@ impl<'a> TypeChecker<'a> {
                     match out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()) {
                         // Duplicate key (e.g. from dotted fields): combine the types
                         Some(entry) => {
-                            let combined = normalize(self.ctx, &Node::new(
-                                Expr::Combine {
-                                    left: entry.1.clone(),
-                                    right: Box::new(vt),
-                                },
-                                sloc.clone(),
-                            ));
+                            let combined = normalize(
+                                self.ctx,
+                                &Node::new(
+                                    Expr::Combine {
+                                        left: entry.1.clone(),
+                                        right: Box::new(vt),
+                                    },
+                                    sloc.clone(),
+                                ),
+                            );
                             *entry.1 = combined;
                         }
                         None => out.push((name.clone(), Box::new(vt))),
@@ -359,7 +375,10 @@ impl<'a> TypeChecker<'a> {
                         ))
                     }
                 };
-                match (&value, variants.iter().find(|(k, _)| k == constructor).cloned()) {
+                match (
+                    &value,
+                    variants.iter().find(|(k, _)| k == constructor).cloned(),
+                ) {
                     // Payload declared in the union type: check against it
                     (Some(v), Some((_, Some(payload)))) => {
                         let vt = self.infer(v)?;
@@ -379,7 +398,10 @@ impl<'a> TypeChecker<'a> {
                     (Some(v), Some((name, None))) => {
                         let vt = self.infer(v)?;
                         let mut out = variants;
-                        let entry = out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()).unwrap();
+                        let entry = out
+                            .iter_mut()
+                            .find(|(k, _)| k.as_ref() == name.as_ref())
+                            .unwrap();
                         entry.1 = Some(Box::new((*vt).clone()));
                         Ok(t(Expr::UnionType(out), &sloc))
                     }
@@ -418,9 +440,8 @@ impl<'a> TypeChecker<'a> {
                         // after the alternative, as in the standard
                         Some((_, Some(payload))) => {
                             let mut binder = VarDef::new(field.clone(), sloc.clone());
-                            Rc::get_mut(&mut binder)
-                                .unwrap()
-                                .declared_type = Some(Rc::new(payload.as_ref().clone()));
+                            Rc::get_mut(&mut binder).unwrap().declared_type =
+                                Some(Rc::new(payload.as_ref().clone()));
                             Ok(t(
                                 Expr::Forall {
                                     binder,
@@ -485,16 +506,17 @@ impl<'a> TypeChecker<'a> {
                     Expr::RecordType(_) => Ok(Rc::new(s)),
                     other => Err(Error::TypeError(
                         sloc,
-                        format!(
-                            "projection by non-record-type {}",
-                            func_ty_expr(other)
-                        ),
+                        format!("projection by non-record-type {}", func_ty_expr(other)),
                     )),
                 }
             }
 
             // --- with ---
-            Expr::FieldModification { record, path, value } => {
+            Expr::FieldModification {
+                record,
+                path,
+                value,
+            } => {
                 let record_ty = self.infer(record)?;
                 let record_ty = normalize(self.ctx, &record_ty);
                 let value_ty = self.infer(value)?;
@@ -556,9 +578,7 @@ impl<'a> TypeChecker<'a> {
             | Expr::LessOrEqual(a, b)
             | Expr::Greater(a, b)
             | Expr::GreaterOrEqual(a, b) => self.both_natural(a, b, &Expr::BoolType),
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                self.both(a, b, &Expr::BoolType, &Expr::BoolType)
-            }
+            Expr::And(a, b) | Expr::Or(a, b) => self.both(a, b, &Expr::BoolType, &Expr::BoolType),
             Expr::Not(a) => {
                 let ty = self.infer(a)?;
                 expect(self.ctx, &ty, &Expr::BoolType, a)?;
@@ -618,12 +638,14 @@ impl<'a> TypeChecker<'a> {
                 // Term-level: combine the inferred record types
                 let lt = self.infer(left)?;
                 let rt = self.infer(right)?;
-                let combined = combine_record_types(&normalize(self.ctx, &lt), &normalize(self.ctx, &rt)).ok_or_else(|| {
-                    Error::TypeError(
-                        sloc.clone(),
-                        format!("combine of non-record types: {} ∧ {}", lt, rt),
-                    )
-                })?;
+                let combined =
+                    combine_record_types(&normalize(self.ctx, &lt), &normalize(self.ctx, &rt))
+                        .ok_or_else(|| {
+                            Error::TypeError(
+                                sloc.clone(),
+                                format!("combine of non-record types: {} ∧ {}", lt, rt),
+                            )
+                        })?;
                 Ok(t(Expr::RecordType(combined), &sloc))
             }
             Expr::Prefer { left, right } => {
@@ -955,7 +977,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn builtin_type(&self, name: &str, sloc: &SLoc) -> Result<Rc<Node>, Error> {
-        let sig = self.ctx.builtin_type_sig(name)
+        let sig = self
+            .ctx
+            .builtin_type_sig(name)
             .ok_or_else(|| Error::TypeError(sloc.clone(), format!("unknown builtin: {}", name)))?;
         Ok(Rc::new(normalize(self.ctx, &sig)))
     }
@@ -994,24 +1018,26 @@ impl<'a> TypeChecker<'a> {
         let s = normalize(self.ctx, sub);
         let p = normalize(self.ctx, sup);
         match (&s.expr, &p.expr) {
-            (Expr::UnionType(sv), Expr::UnionType(pv)) => sv.iter().all(|(k, sp)| {
-                match pv.iter().find(|(k2, _)| k2 == k) {
-                    Some((_, pp)) => match (sp, pp) {
-                        (Some(a), Some(b)) => judgmental_eq(self.ctx, a, b),
-                        (None, None) => true,
-                        _ => false,
-                    },
-                    None => false,
-                }
-            }),
+            (Expr::UnionType(sv), Expr::UnionType(pv)) => {
+                sv.iter()
+                    .all(|(k, sp)| match pv.iter().find(|(k2, _)| k2 == k) {
+                        Some((_, pp)) => match (sp, pp) {
+                            (Some(a), Some(b)) => judgmental_eq(self.ctx, a, b),
+                            (None, None) => true,
+                            _ => false,
+                        },
+                        None => false,
+                    })
+            }
             // record width + depth subtyping: left fields must all be present
             // on the right with subtypes
-            (Expr::RecordType(sf), Expr::RecordType(pf)) => sf.iter().all(|(k, sv)| {
-                match pf.iter().find(|(k2, _)| k2 == k) {
-                    Some((_, pv)) => self.is_subtype(sv, pv),
-                    None => false,
-                }
-            }),
+            (Expr::RecordType(sf), Expr::RecordType(pf)) => {
+                sf.iter()
+                    .all(|(k, sv)| match pf.iter().find(|(k2, _)| k2 == k) {
+                        Some((_, pv)) => self.is_subtype(sv, pv),
+                        None => false,
+                    })
+            }
             _ => judgmental_eq(self.ctx, sub, sup),
         }
     }
@@ -1072,9 +1098,7 @@ impl<'a> TypeChecker<'a> {
             PathComponent::DescendOptional => {
                 let elem = match &record_ty.expr {
                     Expr::OptionalType(arg) => arg.as_ref().clone(),
-                    Expr::App { func, arg }
-                        if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_OPTIONAL) =>
-                    {
+                    Expr::App { func, arg } if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_OPTIONAL) => {
                         arg.as_ref().clone()
                     }
                     other => {
@@ -1098,7 +1122,10 @@ impl<'a> TypeChecker<'a> {
     fn list_of(&self, elem: &Node, sloc: &SLoc) -> Rc<Node> {
         t(
             Expr::App {
-                func: Box::new(Node::new(Expr::Builtin(Rc::from(BUILTIN_LIST)), SLoc::unknown())),
+                func: Box::new(Node::new(
+                    Expr::Builtin(Rc::from(BUILTIN_LIST)),
+                    SLoc::unknown(),
+                )),
                 arg: Box::new(elem.clone()),
             },
             sloc,
@@ -1178,17 +1205,23 @@ fn record_type_fields(n: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
 
 /// Combine two record types recursively (used by `∧` and `⩓` on types)
 fn combine_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
-    crate::eval::merge_fields(record_type_fields(a)?, record_type_fields(b)?, &mut |av, bv| {
-        combine_record_types(av, bv)
-            .map(|m| Box::new(Node::new(Expr::RecordType(m), SLoc::unknown())))
-    })
+    crate::eval::merge_fields(
+        record_type_fields(a)?,
+        record_type_fields(b)?,
+        &mut |av, bv| {
+            combine_record_types(av, bv)
+                .map(|m| Box::new(Node::new(Expr::RecordType(m), SLoc::unknown())))
+        },
+    )
 }
 
 /// Right-biased shallow merge of two record types (`//`)
 fn prefer_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
-    crate::eval::merge_fields(record_type_fields(a)?, record_type_fields(b)?, &mut |_, bv| {
-        Some(Box::new(bv.clone()))
-    })
+    crate::eval::merge_fields(
+        record_type_fields(a)?,
+        record_type_fields(b)?,
+        &mut |_, bv| Some(Box::new(bv.clone())),
+    )
 }
 
 /// Display helper for error messages on raw expressions
