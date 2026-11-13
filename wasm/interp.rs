@@ -208,6 +208,21 @@ impl Stack {
         self.len = height + arity;
     }
 
+    /// Read slot `i` directly (validated code stays in bounds; the hot
+    /// local.get path skips the slice bounds check).
+    #[inline(always)]
+    pub fn slot(&self, i: usize) -> Val {
+        debug_assert!(i < self.len);
+        unsafe { *self.ptr.add(i) }
+    }
+
+    /// Write slot `i` directly (validated code stays in bounds).
+    #[inline(always)]
+    pub fn set_slot(&mut self, i: usize, v: Val) {
+        debug_assert!(i < self.len);
+        unsafe { *self.ptr.add(i) = v };
+    }
+
     pub fn last(&self) -> Option<&Val> {
         let n = self.len;
         if n == 0 { None } else { Some(&self.as_slice()[n - 1]) }
@@ -1118,7 +1133,7 @@ impl Vm {
     pub(crate) fn exec_pub(&mut self, _inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
         // exec_instr reads the instance from the frame, so the hot loop needs
         // no Rc clone per instruction
-        self.exec_instr(instr)
+        self.exec_instr(&instr)
     }
 }
 
@@ -1243,15 +1258,75 @@ impl Vm {
 
     fn run(&mut self) -> Result<Vec<Val>, Error> {
         while let Some(f) = self.frames.last() {
-            let (pc, len) = (f.pc, f.code.code.len());
-            if pc >= len {
+            let (pc, code) = (f.pc, f.code.clone());
+            if pc >= code.code.len() {
                 self.ret();
                 continue;
             }
-            self.frames.last_mut().unwrap().pc = pc + 1;
-            // one Instr copy per dispatch; inst/code are read from the frame
-            let instr = self.frames.last().unwrap().code.code[pc].clone();
-            self.exec_instr(instr)?;
+            // Dispatch on a reference (the Rc<Func> clone above is one
+            // refcount bump — no Instr/Vec copy per instruction). The
+            // hottest arms are handled inline here to skip the exec_instr
+            // call and its second dispatch; everything else goes through
+            // exec_instr.
+            let instr = &code.code[pc];
+            match instr {
+                Instr::LocalGet(i) => {
+                    let i = *i as usize;
+                    let f = self.frames.last_mut().unwrap();
+                    f.pc = pc + 1;
+                    let v = self.stack.slot(f.base + i);
+                    self.push_val(v);
+                }
+                Instr::LocalSet(i) => {
+                    let i = *i as usize;
+                    let v = self.pop_val();
+                    let f = self.frames.last_mut().unwrap();
+                    f.pc = pc + 1;
+                    let base = f.base;
+                    self.stack.set_slot(base + i, v);
+                }
+                Instr::LocalTee(i) => {
+                    let i = *i as usize;
+                    let f = self.frames.last_mut().unwrap();
+                    f.pc = pc + 1;
+                    let v = self.stack.slot(self.stack.len() - 1);
+                    self.stack.set_slot(f.base + i, v);
+                }
+                Instr::I32Const(v) => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.push_i32(*v);
+                }
+                Instr::I64Const(v) => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.push_i64(*v);
+                }
+                Instr::F32Const(b) => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.push_f32(*b);
+                }
+                Instr::F64Const(b) => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.push_f64(*b);
+                }
+                Instr::Drop => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.pop_val();
+                }
+                Instr::BrIf { depth } => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    if self.pop_i32() != 0 {
+                        self.branch(*depth);
+                    }
+                }
+                Instr::Num(op) => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.exec_num(*op)?;
+                }
+                _ => {
+                    self.frames.last_mut().unwrap().pc = pc + 1;
+                    self.exec_instr(instr)?;
+                }
+            }
         }
         Ok(self.stack.take())
     }
@@ -1262,8 +1337,17 @@ impl Vm {
         self.frames.last().expect("frame").inst.clone()
     }
 
-    fn exec_instr(&mut self, instr: Instr) -> Result<(), Error> {
-        match instr {
+    fn exec_instr(&mut self, instr: &Instr) -> Result<(), Error> {
+        // only br_table owns heap data; handle it by reference up front so the
+        // main match can bind all other (Copy-payload) variants by value
+        if let Instr::BrTable { targets, default } = instr {
+            let i = self.pop_i32() as u32 as usize;
+            let d = targets.get(i).copied().unwrap_or(*default);
+            self.branch(d);
+            return Ok(());
+        }
+        match *instr {
+            Instr::BrTable { .. } => unreachable!("handled above"),
             Instr::Unreachable => return Err(Error::Trap(Trap::Unreachable)),
             Instr::Block { arity, end, params } => {
                 let height = self.stack.len() - params as usize;
@@ -1318,10 +1402,6 @@ impl Vm {
                     self.branch(depth);
                 }
             }
-            Instr::BrTable { targets, default } => {
-                let i = self.pop_i32() as u32 as usize;
-                self.branch(targets.get(i).copied().unwrap_or(default));
-            }
             Instr::Return => self.ret(),
             Instr::Call { func } => {
                 let inst = self.cur_inst();
@@ -1364,18 +1444,19 @@ impl Vm {
             }
             Instr::LocalGet(i) => {
                 let base = self.frames.last().unwrap().base;
-                let v = self.stack[base + i as usize];
-                self.stack.push(v);
+                let v = self.stack.slot(base + i as usize);
+                self.push_val(v);
             }
             Instr::LocalSet(i) => {
-                let v = self.stack.pop().unwrap();
+                let v = self.pop_val();
                 let base = self.frames.last().unwrap().base;
-                self.stack[base + i as usize] = v;
+                self.stack.set_slot(base + i as usize, v);
             }
             Instr::LocalTee(i) => {
-                let v = *self.stack.last().unwrap();
+                let s = &mut self.stack;
+                let v = s.slot(s.len - 1);
                 let base = self.frames.last().unwrap().base;
-                self.stack[base + i as usize] = v;
+                s.set_slot(base + i as usize, v);
             }
             Instr::GlobalGet(i) => {
                 let v = self.cur_inst().globals.borrow()[i as usize].val;
@@ -1676,139 +1757,205 @@ impl Vm {
     }
 
 
-    #[inline]
+    // Hot numeric paths read/write stack slots directly: validated code
+    // guarantees the operand types and a deep-enough stack, so the Option
+    // and bounds machinery of Stack::pop/push is skipped per operand.
+    #[inline(always)]
+    fn pop_val(&mut self) -> Val {
+        let s = &mut self.stack;
+        debug_assert!(s.len > 0);
+        s.len -= 1;
+        unsafe { *s.ptr.add(s.len) }
+    }
+
+    #[inline(always)]
+    fn push_val(&mut self, v: Val) {
+        let s = &mut self.stack;
+        if s.len == s.cap {
+            s.grow();
+        }
+        unsafe { *s.ptr.add(s.len) = v };
+        s.len += 1;
+    }
+
+    #[inline(always)]
     fn pop_i32(&mut self) -> i32 {
-        match self.stack.pop() {
-            Some(Val::I32(v)) => v,
+        match self.pop_val() {
+            Val::I32(v) => v,
             _ => unreachable!("i32 expected on stack"),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_i32(&mut self, v: i32) {
-        self.stack.push(Val::I32(v));
+        self.push_val(Val::I32(v));
     }
 
-    #[inline]
+    #[inline(always)]
     fn pop_i64(&mut self) -> i64 {
-        match self.stack.pop() {
-            Some(Val::I64(v)) => v,
+        match self.pop_val() {
+            Val::I64(v) => v,
             _ => unreachable!("i64 expected on stack"),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_i64(&mut self, v: i64) {
-        self.stack.push(Val::I64(v));
+        self.push_val(Val::I64(v));
     }
 
-    #[inline]
+    #[inline(always)]
     fn pop_f32(&mut self) -> f32 {
-        match self.stack.pop() {
-            Some(Val::F32(b)) => f32::from_bits(b),
+        match self.pop_val() {
+            Val::F32(b) => f32::from_bits(b),
             _ => unreachable!("f32 expected on stack"),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_f32(&mut self, b: u32) {
-        self.stack.push(Val::F32(b));
+        self.push_val(Val::F32(b));
     }
 
-    #[inline]
+    #[inline(always)]
     fn pop_f64(&mut self) -> f64 {
-        match self.stack.pop() {
-            Some(Val::F64(b)) => f64::from_bits(b),
+        match self.pop_val() {
+            Val::F64(b) => f64::from_bits(b),
             _ => unreachable!("f64 expected on stack"),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_f64(&mut self, b: u64) {
-        self.stack.push(Val::F64(b));
+        self.push_val(Val::F64(b));
     }
 
-    #[inline]
+    /// Pop the top two i32 slots in one step (one len update instead of two).
+    #[inline(always)]
+    fn pop2_i32(&mut self) -> (i32, i32) {
+        let s = &mut self.stack;
+        debug_assert!(s.len >= 2);
+        let n = s.len - 2;
+        let (a, b) = match unsafe { (*s.ptr.add(n), *s.ptr.add(n + 1)) } {
+            (Val::I32(a), Val::I32(b)) => (a, b),
+            _ => unreachable!("i32 operands expected on stack"),
+        };
+        s.len = n;
+        (a, b)
+    }
+
+    #[inline(always)]
+    fn pop2_i64(&mut self) -> (i64, i64) {
+        let s = &mut self.stack;
+        debug_assert!(s.len >= 2);
+        let n = s.len - 2;
+        let (a, b) = match unsafe { (*s.ptr.add(n), *s.ptr.add(n + 1)) } {
+            (Val::I64(a), Val::I64(b)) => (a, b),
+            _ => unreachable!("i64 operands expected on stack"),
+        };
+        s.len = n;
+        (a, b)
+    }
+
+    #[inline(always)]
+    fn pop2_f32(&mut self) -> (f32, f32) {
+        let s = &mut self.stack;
+        debug_assert!(s.len >= 2);
+        let n = s.len - 2;
+        let (a, b) = match unsafe { (*s.ptr.add(n), *s.ptr.add(n + 1)) } {
+            (Val::F32(a), Val::F32(b)) => (f32::from_bits(a), f32::from_bits(b)),
+            _ => unreachable!("f32 operands expected on stack"),
+        };
+        s.len = n;
+        (a, b)
+    }
+
+    #[inline(always)]
+    fn pop2_f64(&mut self) -> (f64, f64) {
+        let s = &mut self.stack;
+        debug_assert!(s.len >= 2);
+        let n = s.len - 2;
+        let (a, b) = match unsafe { (*s.ptr.add(n), *s.ptr.add(n + 1)) } {
+            (Val::F64(a), Val::F64(b)) => (f64::from_bits(a), f64::from_bits(b)),
+            _ => unreachable!("f64 operands expected on stack"),
+        };
+        s.len = n;
+        (a, b)
+    }
+
+    #[inline(always)]
     fn un_i32(&mut self, f: impl FnOnce(i32) -> i32) {
         let a = self.pop_i32();
         self.push_i32(f(a));
     }
 
-    #[inline]
+    #[inline(always)]
     fn bin_i32(&mut self, f: impl FnOnce(i32, i32) -> i32) {
-        let b = self.pop_i32();
-        let a = self.pop_i32();
+        let (a, b) = self.pop2_i32();
         self.push_i32(f(a, b));
     }
 
-    #[inline]
+    #[inline(always)]
     fn rel_i32(&mut self, f: impl FnOnce(i32, i32) -> bool) {
-        let b = self.pop_i32();
-        let a = self.pop_i32();
+        let (a, b) = self.pop2_i32();
         self.push_i32(f(a, b) as i32);
     }
 
-    #[inline]
+    #[inline(always)]
     fn un_i64(&mut self, f: impl FnOnce(i64) -> i64) {
         let a = self.pop_i64();
         self.push_i64(f(a));
     }
 
-    #[inline]
+    #[inline(always)]
     fn bin_i64(&mut self, f: impl FnOnce(i64, i64) -> i64) {
-        let b = self.pop_i64();
-        let a = self.pop_i64();
+        let (a, b) = self.pop2_i64();
         self.push_i64(f(a, b));
     }
 
-    #[inline]
+    #[inline(always)]
     fn rel_i64(&mut self, f: impl FnOnce(i64, i64) -> bool) {
-        let b = self.pop_i64();
-        let a = self.pop_i64();
+        let (a, b) = self.pop2_i64();
         self.push_i32(f(a, b) as i32);
     }
 
-    #[inline]
+    #[inline(always)]
     fn un_f32(&mut self, f: impl FnOnce(f32) -> f32) {
         let a = self.pop_f32();
         let r = f(a);
         self.push_f32(nan_f32(&[a.to_bits()], r));
     }
 
-    #[inline]
+    #[inline(always)]
     fn bin_f32(&mut self, f: impl FnOnce(f32, f32) -> f32) {
-        let b = self.pop_f32();
-        let a = self.pop_f32();
+        let (a, b) = self.pop2_f32();
         let r = f(a, b);
         self.push_f32(nan_f32(&[a.to_bits(), b.to_bits()], r));
     }
 
-    #[inline]
+    #[inline(always)]
     fn rel_f32(&mut self, f: impl FnOnce(f32, f32) -> bool) {
-        let b = self.pop_f32();
-        let a = self.pop_f32();
+        let (a, b) = self.pop2_f32();
         self.push_i32(f(a, b) as i32);
     }
 
-    #[inline]
+    #[inline(always)]
     fn un_f64(&mut self, f: impl FnOnce(f64) -> f64) {
         let a = self.pop_f64();
         let r = f(a);
         self.push_f64(nan_f64(&[a.to_bits()], r));
     }
 
-    #[inline]
+    #[inline(always)]
     fn bin_f64(&mut self, f: impl FnOnce(f64, f64) -> f64) {
-        let b = self.pop_f64();
-        let a = self.pop_f64();
+        let (a, b) = self.pop2_f64();
         let r = f(a, b);
         self.push_f64(nan_f64(&[a.to_bits(), b.to_bits()], r));
     }
 
-    #[inline]
+    #[inline(always)]
     fn rel_f64(&mut self, f: impl FnOnce(f64, f64) -> bool) {
-        let b = self.pop_f64();
-        let a = self.pop_f64();
+        let (a, b) = self.pop2_f64();
         self.push_i32(f(a, b) as i32);
     }
 
