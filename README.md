@@ -212,7 +212,7 @@ Features still to be planned out in more detail and implemented:
   As little void pointers as possible, forward-declarations are fine.
   - File suffixes `.cc` and `.hh` (use C++ everywhere, only exception: syscall interface related definitions).
   - NO RTTI, NO EXCEPTIONS, NO C++ STDLIB, NO VIRTUAL FUNCTIONS, NO INHERITANCE, NO `class`/`private`/`public`, NO TEMPLATES (outside the moosk stdlib)!
-    I want very C like C++, the only features to use:
+    C++ is used for exactly these features:
     - namespaces: Everything is below `moos`, below that: `wasm` (for everything WASM related),
       `hal` (for everything hardware specific, including the stuff currently starting with `mach_`).
       No namespaces deeper than that. Core functionality like task management etc. can just
@@ -227,6 +227,11 @@ Features still to be planned out in more detail and implemented:
     - References and `auto` (use `auto` only for the base type: const, the reference ampersand, and the pointer star should always be used).
     - Lambdas: To be used instead of static functions only for use in ops. tables.
     - Non-virtual member (possibly static) functions of structs.
+- NO NUL-TERMINATED STRINGS. Every string that crosses an API boundary is a `moosk::strref`
+  (ptr + len) or a `moosk::string` — not even paths, dtb names, `puts()`-style output functions,
+  or the Rust FFI use `char *` plus a terminator. The only places a NUL is scanned for are the
+  `strref`/`string` constructors that build from a string literal or from a foreign
+  NUL-terminated buffer (the dtb blob, the boot argv). Everything else passes a length.
 - Testing via LLVM's `lit` and `FileCheck`, with test specific user-space binaries etc.
   Most tests should always run on every target architecture.
   For something like the WASM interpreter or JIT, linking the same code into a user-space test binary is the recommended approach.
