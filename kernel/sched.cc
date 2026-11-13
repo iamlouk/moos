@@ -360,60 +360,83 @@ static void idle_new(struct per_cpu *pc, struct task *t)
   pc->idle = t;
 }
 
-/* env-like key/value config: fixed table in struct task, inherited from
- * the spawning (current) task. */
-static moosk::strref env_key(const struct task_env *e) {
-  return moosk::strref(e->key, e->key_len);
-}
-static moosk::strref env_val(const struct task_env *e) {
-  return moosk::strref(e->val, e->val_len);
+/* env-like key/value config: growable table in struct task, inherited
+ * from the spawning (current) task. The env_list syscall encodes the
+ * lengths as u16, so that is the real (wire format) limit on a key or
+ * value — not an arbitrary buffer cap. */
+#define TASK_ENV_LEN_MAX 0xffffu
+#define TASK_ENV_MIN_CAP 4 /* first table size; doubles from there */
+
+/* make room for one more entry; false = out of memory. The table grows
+ * on demand (no entry cap), so ENOSPC can only mean "cannot allocate".
+ * Grown through a fresh buf so a failed allocation is detectable: the
+ * allocator returns NULL instead of throwing. */
+static bool env_reserve(struct task *t) {
+  if (t->env.size() < t->env.cap())
+    return true;
+  unsigned ncap = t->env.cap() ? t->env.cap() * 2 : TASK_ENV_MIN_CAP;
+  moosk::buf<struct task_env> grown(ncap);
+  if (!grown.data())
+    return false;
+  for (unsigned i = 0; i < t->env.size(); i++)
+    grown.push(moosk::move(t->env[i]));
+  t->env = moosk::move(grown);
+  return true;
 }
 
 int task_env_set(struct task *t, moosk::strref key, moosk::strref val) {
-  if (key.size() >= TASK_ENV_KEY_MAX)
+  if (key.size() > TASK_ENV_LEN_MAX ||
+      (val.data() && val.size() > TASK_ENV_LEN_MAX))
     return MOOSK_ENAMETOOLONG;
-  if (val.data() && val.size() >= TASK_ENV_VAL_MAX)
-    return MOOSK_ENAMETOOLONG;
-  for (unsigned i = 0; i < t->env_n; i++)
-    if (env_key(&t->env[i]) == key) {
-      if (!val.data()) { /* remove: shift the tail down */
-        memmove(&t->env[i], &t->env[i + 1],
-                (t->env_n - i - 1) * sizeof(t->env[0]));
-        t->env_n--;
-        return 0;
-      }
-      memcpy(t->env[i].val, val.data(), val.size());
-      t->env[i].val_len = (uint16_t)val.size();
+  for (unsigned i = 0; i < t->env.size(); i++) {
+    if (t->env[i].key.ref() != key)
+      continue;
+    if (!val.data()) { /* remove: shift the tail down, release the slot */
+      for (unsigned j = i; j + 1 < t->env.size(); j++)
+        t->env[j] = moosk::move(t->env[j + 1]);
+      t->env[t->env.size() - 1] = task_env{}; /* release the strings */
+      t->env.pop();
+      if (t->env.empty()) /* an empty table holds no memory */
+        t->env = moosk::buf<struct task_env>();
       return 0;
     }
+    t->env[i].val = val;
+    return 0;
+  }
   if (!val.data())
     return MOOSK_ENOENT;
-  if (t->env_n >= TASK_ENV_MAX)
+  if (!env_reserve(t))
     return MOOSK_ENOSPC;
-  struct task_env *e = &t->env[t->env_n];
-  memcpy(e->key, key.data(), key.size());
-  e->key_len = (uint16_t)key.size();
-  memcpy(e->val, val.data(), val.size());
-  e->val_len = (uint16_t)val.size();
-  t->env_n++;
+  struct task_env e;
+  e.key = key;
+  e.val = val;
+  t->env.push(moosk::move(e));
   return 0;
 }
 
 moosk::strref task_env_get(struct task *t, moosk::strref key) {
-  for (unsigned i = 0; i < t->env_n; i++)
-    if (env_key(&t->env[i]) == key)
-      return env_val(&t->env[i]);
+  for (unsigned i = 0; i < t->env.size(); i++)
+    if (t->env[i].key.ref() == key)
+      return t->env[i].val.ref();
   return moosk::strref();
 }
 
 /* copy the current (parent) task's env into a fresh task; no parent (idle
- * at sched_init) = empty env. Call with sched_lock held. */
+ * at sched_init) = empty env. Copies strings, i.e. ALLOCATES, so it must
+ * run outside sched_lock (see task_new). Safe without the lock: the
+ * parent is this cpu's running task and only it mutates its own env.
+ * No OOM channel here (unlike task_env_set): a failed copy is fatal, like
+ * the init_cwd copy on the same path. */
 static void task_env_inherit(struct task *t) {
   struct task *cur = this_cpu()->current;
   if (!cur)
     return;
-  memcpy(t->env, cur->env, cur->env_n * sizeof(t->env[0]));
-  t->env_n = cur->env_n;
+  for (unsigned i = 0; i < cur->env.size(); i++) {
+    struct task_env e;
+    e.key = cur->env[i].key.ref();
+    e.val = cur->env[i].val.ref();
+    t->env.push(moosk::move(e));
+  }
 }
 
 /* poke the other online cpus so they re-check the ready list */
@@ -428,11 +451,11 @@ int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
   if (!t)
     return MOOSK_ENOMEM;
+  task_env_inherit(t); /* copies strings: allocates, so outside the lock */
   hal::hal_irq_disable();
   {
     sched_guard g;
     task_link_locked(t);
-    task_env_inherit(t);
     task_start(t, fn);
   }
   hal::hal_irq_enable();
@@ -592,11 +615,13 @@ static void user_trampoline(struct task *t) {
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
                               bool wait) {
-  /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd */
+  /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd,
+   * inherited env */
   struct task *t = task_new(name);
   if (!t)
     return NULL;
   t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
+  task_env_inherit(t);      /* inherit the spawning task's env config */
 
   hal::hal_irq_disable();
   {
@@ -605,7 +630,6 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
     t->hold = wait; /* reaper holds it for sched_wait_task */
     t->aspace = aspace;
     t->con = sched_con(); /* inherit the spawning shell's console */
-    task_env_inherit(t);  /* inherit the spawning task's env config */
     t->fn = user_trampoline;
     t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
     hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,

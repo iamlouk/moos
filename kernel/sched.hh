@@ -68,18 +68,18 @@ enum tstate {
 };
 
 /* Per-task env-like key/value config namespace (the moosk equivalent of
- * environment variables). Fixed capacity, no heap: inherited from the
- * parent task on spawn, mutated via the env syscalls / shell. */
-enum { TASK_ENV_MAX = 8, TASK_ENV_KEY_MAX = 32, TASK_ENV_VAL_MAX = 96 };
+ * environment variables): inherited from the parent task on spawn,
+ * mutated via the env syscalls / shell. Owning strings in a growable
+ * table, so neither the key/value length nor the entry count is capped. */
 struct task_env {
-  char key[TASK_ENV_KEY_MAX];
-  char val[TASK_ENV_VAL_MAX];
-  uint16_t key_len, val_len; /* the buffers are not NUL-terminated */
+  moosk::string key;
+  moosk::string val;
 };
 
 /* A task: kernel task (fn) or user task (aspace + userframe). Allocated
- * with `new` (the owning string members need their ctor/dtor); the ctor
- * zeroes the POD tail. */
+ * with `new` (the owning members need their ctor/dtor). Every field is
+ * explicitly initialized: the tail used to be zeroed with a single
+ * memset, which is invalid now that it holds moosk::string/buf objects. */
 struct task {
   /* Shared, immutable: the task owns one reference and every snapshot
    * (switch log, ps/sched introspection) takes another, so a snapshot
@@ -87,42 +87,41 @@ struct task {
   moosk::refcnt<moosk::string> name;
   moosk::string init_cwd;            /* cwd inherited by spawned user tasks */
   moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
-  void *sp; /* saved stack pointer, arch switch frame */
-  uint64_t wake_tick;
-  uint32_t trap_depth; /* traps pending in THIS task's context */
-  uint32_t irq_depth;  /* irq handlers on THIS task's stack (see trap_in_irq) */
-  uint32_t run_ticks;  /* ticks run without yielding (stall watchdog) */
-  struct console *con; /* interactive console (shell tasks) */
-  void *aspace;        /* user page tables; NULL = kernel map */
-  void *userframe;     /* first-entry trapframe (user tasks) */
-  void *ctx;           /* per-task private data (syscall fs ctx) */
-  uint8_t *stack;      /* heap block of STACK_SIZE */
-  enum tstate state MOOSK_GUARDED_BY(sched_lock);
-  struct waitq exit_wq; /* parent blocked in sched_wait_task */
-  int exit_code MOOSK_GUARDED_BY(sched_lock);
-  bool hold; /* reaper keeps the struct until it is waited on */
-  bool exited MOOSK_GUARDED_BY(sched_lock); /* ran task_die; exit_wq kicked */
-  bool bkl_held; /* big kernel lock (SMP stopgap): task runs kernel code */
-  bool is_idle;  /* per-cpu idle: never on the shared ready list */
+  void *sp = nullptr; /* saved stack pointer, arch switch frame */
+  uint64_t wake_tick = 0;
+  uint32_t trap_depth = 0; /* traps pending in THIS task's context */
+  uint32_t irq_depth = 0;  /* irq handlers on THIS task's stack (trap_in_irq) */
+  uint32_t run_ticks = 0;  /* ticks run without yielding (stall watchdog) */
+  struct console *con = nullptr; /* interactive console (shell tasks) */
+  void *aspace = nullptr;        /* user page tables; NULL = kernel map */
+  void *userframe = nullptr;     /* first-entry trapframe (user tasks) */
+  void *ctx = nullptr;           /* per-task private data (syscall fs ctx) */
+  uint8_t *stack = nullptr;      /* heap block of STACK_SIZE */
+  enum tstate state MOOSK_GUARDED_BY(sched_lock) = T_READY;
+  struct waitq exit_wq = {}; /* parent blocked in sched_wait_task */
+  int exit_code MOOSK_GUARDED_BY(sched_lock) = 0;
+  bool hold = false; /* reaper keeps the struct until it is waited on */
+  bool exited MOOSK_GUARDED_BY(sched_lock) = false; /* task_die ran */
+  bool bkl_held = false; /* big kernel lock (SMP stopgap): runs kernel code */
+  bool is_idle = false;  /* per-cpu idle: never on the shared ready list */
   /* saved == the context in ->sp is a complete, resumable snapshot. A
    * task that is RUNNING right now has a stale ->sp (its current context
    * is not saved until its next task_switch), so it must not be picked
    * by another cpu: ready-list membership + !saved = pickable-later. Set
    * false whenever a task becomes enqueueable, true by task_switch right
    * after it stores ->sp. */
-  bool saved MOOSK_GUARDED_BY(sched_lock);
-  struct waitq *wq MOOSK_GUARDED_BY(sched_lock);     /* set while T_WAIT */
-  struct task *next MOOSK_GUARDED_BY(sched_lock);    /* ready/wq/dead links */
-  struct task *allnext MOOSK_GUARDED_BY(sched_lock); /* all-tasks list link */
-  struct task_env env[TASK_ENV_MAX]; /* inherited key/value config */
-  unsigned env_n;
-
-  task() noexcept { memset(&fn, 0, sizeof(*this) - offsetof(struct task, fn)); }
+  bool saved MOOSK_GUARDED_BY(sched_lock) = false;
+  struct waitq *wq MOOSK_GUARDED_BY(sched_lock) = nullptr;  /* while T_WAIT */
+  struct task *next MOOSK_GUARDED_BY(sched_lock) = nullptr; /* list links */
+  struct task *allnext MOOSK_GUARDED_BY(sched_lock) = nullptr;
+  moosk::buf<struct task_env> env; /* inherited key/value config */
 };
 
 /* env-like per-task key/value config (sched.cc). A null val (default
- * strref) removes the key. Returns 0, -MOOSK_ENOENT (get of unknown key),
- * -MOOSK_ENAMETOOLONG, -MOOSK_ENOSPC (table full). */
+ * strref) removes the key. Returns 0, -MOOSK_ENOENT (get of an unknown
+ * key, or remove of one), -MOOSK_ENAMETOOLONG (key/value longer than the
+ * env_list wire format can encode), -MOOSK_ENOSPC (no memory to grow the
+ * table — there is no entry cap). */
 int task_env_set(struct task *t, moosk::strref key, moosk::strref val);
 moosk::strref task_env_get(struct task *t, moosk::strref key);
 

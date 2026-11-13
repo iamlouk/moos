@@ -80,18 +80,19 @@ SHELL_CMD("config", "list or set kernel tunables",
             return 0;
           });
 
-/* env [KEY[=VAL]]: list/set the current task's env-like config (inherited
- * by spawned tasks) */
-SHELL_CMD("env", "list/set this task's env config (inherited on spawn)",
+/* env [-u KEY | KEY[=VAL]]: list/set/unset the current task's env-like
+ * config (inherited by spawned tasks) */
+SHELL_CMD("env", "list/set/unset this task's env config (inherited on spawn)",
           [](struct console *con, int argc, const moosk::strref *argv) -> int {
             struct task *t = sched_current();
             if (argc == 1) {
-              for (unsigned i = 0; i < t->env_n; i++)
-                sh_printf(con, "%v=%v\n",
-                          moosk::strarg{t->env[i].key, t->env[i].key_len},
-                          moosk::strarg{t->env[i].val, t->env[i].val_len});
+              for (unsigned i = 0; i < t->env.size(); i++)
+                sh_printf(con, "%v=%v\n", t->env[i].key.arg(),
+                          t->env[i].val.arg());
               return 0;
             }
+            if (argc == 3 && argv[1] == "-u")
+              return task_env_set(t, argv[2], moosk::strref());
             unsigned eq = argv[1].find('=');
             if (eq < argv[1].size())
               return task_env_set(t, argv[1].slice(0, eq),

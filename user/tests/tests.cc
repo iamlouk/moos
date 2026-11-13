@@ -239,6 +239,13 @@ static int t_config(void) {
   return 0;
 }
 
+/* longer than the old fixed 32/96 byte env buffers */
+static constexpr moosk::strref env_long_key =
+    "MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP";
+static constexpr moosk::strref env_long_val =
+    "012345678901234567890123456789012345678901234567890123456789"
+    "012345678901234567890123456789012345678901234567890123456789";
+
 /* walk the [u16 key_len][u16 val_len][key][val] entries moosk_env_list
  * writes and report whether key maps to val */
 static bool env_list_has(const char *list, size_t len, moosk::strref key,
@@ -263,7 +270,7 @@ static bool env_list_has(const char *list, size_t len, moosk::strref key,
 /* env: per-task key/value config. MOOSK_TEST_ENV must have been set in
  * the shell before spawning us (inheritance check); LOCAL is set here. */
 static int t_env(void) {
-  char val[96] = {};
+  char val[256] = {};
   long rc = moosk_env_get("MOOSK_TEST_ENV", val, sizeof(val));
   if (rc < 0 || moosk::strref(val, (unsigned)rc) != "inherited-ok") {
     moosk_printf("env: inherit failed rc=%ld\n", rc);
@@ -276,12 +283,22 @@ static int t_env(void) {
     moosk_puts("env: set/get failed\n");
     return 1;
   }
-  char list[512];
+  /* no key/value length cap: both are far past the old 32/96 byte
+   * buffers, so this only fits because they are owning strings */
+  if (moosk_env_set(env_long_key, env_long_val) ||
+      moosk_env_get(env_long_key, val, sizeof(val)) !=
+          (long)env_long_val.size() ||
+      moosk::strref(val, env_long_val.size()) != env_long_val) {
+    moosk_puts("env: long key/value failed\n");
+    return 1;
+  }
+  char list[1024];
   rc = moosk_env_list(list, sizeof(list));
   /* entries are [u16 key_len][u16 val_len][key][val], no NULs anywhere */
   if (rc <= 0 ||
       !env_list_has(list, (size_t)rc, "MOOSK_TEST_ENV", "inherited-ok") ||
-      !env_list_has(list, (size_t)rc, "LOCAL", "42")) {
+      !env_list_has(list, (size_t)rc, "LOCAL", "42") ||
+      !env_list_has(list, (size_t)rc, env_long_key, env_long_val)) {
     moosk_printf("env: list failed rc=%ld\n", rc);
     return 1;
   }

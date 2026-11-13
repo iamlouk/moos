@@ -172,8 +172,8 @@ static inline long moosk_config_set(moosk::strref name, moosk::strref value) {
 }
 
 /* per-task env-like key/value config (inherited from the parent task on
- * spawn). env_list writes NUL-separated "key=value" entries, terminated
- * by an extra NUL, into buf; returns the total byte count or a -MOOSK_E*. */
+ * spawn). env_list writes [u16 key_len][u16 val_len][key][val] entries
+ * into buf; returns the total byte count or a -MOOSK_E*. */
 static inline long moosk_env_get(moosk::strref key, char *val, size_t cap) {
   return moosk_syscall4(MOOSK_SYS_ENV_GET, (long)(uintptr_t)key.data(),
                         (long)key.size(), (long)(uintptr_t)val, (long)cap);

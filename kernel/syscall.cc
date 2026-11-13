@@ -451,17 +451,17 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     struct task *t = sched_current();
     char *out = (char *)a0;
     size_t left = (size_t)a1, used = 0;
-    for (unsigned i = 0; i < t->env_n; i++) {
-      size_t k = t->env[i].key_len, v = t->env[i].val_len;
-      size_t n = 4 + k + v;
+    for (unsigned i = 0; i < t->env.size(); i++) {
+      moosk::strref k = t->env[i].key.ref(), v = t->env[i].val.ref();
+      size_t n = 4 + k.size() + v.size();
       if (n > left)
         return MOOSK_ERANGE;
-      out[used] = (char)(k & 0xff);
-      out[used + 1] = (char)(k >> 8);
-      out[used + 2] = (char)(v & 0xff);
-      out[used + 3] = (char)(v >> 8);
-      memcpy(out + used + 4, t->env[i].key, k);
-      memcpy(out + used + 4 + k, t->env[i].val, v);
+      out[used] = (char)(k.size() & 0xff);
+      out[used + 1] = (char)(k.size() >> 8);
+      out[used + 2] = (char)(v.size() & 0xff);
+      out[used + 3] = (char)(v.size() >> 8);
+      memcpy(out + used + 4, k.data(), k.size());
+      memcpy(out + used + 4 + k.size(), v.data(), v.size());
       used += n;
       left -= n;
     }
