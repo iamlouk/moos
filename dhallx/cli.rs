@@ -189,6 +189,14 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
     }
 
     let value = ctx.normalize(&node);
+    // Surface the first genuine builtin-eval error poisoned during
+    // normalization (normalize itself cannot fail)
+    if let Some(msg) = ctx.take_eval_error() {
+        return Err(dhallrs::Error::EvaluationError(
+            dhallrs::SLoc::new(path, 0, 0),
+            msg,
+        ));
+    }
     if cli.normalize {
         return Ok(format!("{}\n", value));
     }

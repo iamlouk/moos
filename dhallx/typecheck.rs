@@ -75,6 +75,12 @@ impl<'a> TypeChecker<'a> {
             Expr::Bool(_) => Ok(t(Expr::BoolType, &sloc)),
             Expr::Text(_) => Ok(t(Expr::TextType, &sloc)),
             Expr::Bytes(_) => Ok(t(Expr::BytesType, &sloc)),
+            // Parser never produces Map values (only `Map/*` builtins during
+            // normalization); if one reaches the typechecker it is internal
+            Expr::Map(_) => Err(Error::TypeError(
+                sloc.clone(),
+                "internal: Map value reached the typechecker".to_string(),
+            )),
             Expr::TimeLit(_) => Ok(t(Expr::TimeType, &sloc)),
             Expr::DateLit(_) => Ok(t(Expr::DateType, &sloc)),
             Expr::TimeZoneLit(_) => Ok(t(Expr::TimeZoneType, &sloc)),

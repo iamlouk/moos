@@ -71,11 +71,17 @@ fn subst_inserts(node: &Node, name: &str) -> bool {
         match &node.expr {
             Expr::Var(v) => v.name.as_ref() == name && v.index == 0,
             Expr::Lambda { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
                     || (binder.name.as_ref() != name && go(body, name))
             }
             Expr::Forall { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
                     || (binder.name.as_ref() != name && go(body, name))
             }
             Expr::Let {
@@ -83,7 +89,10 @@ fn subst_inserts(node: &Node, name: &str) -> bool {
                 value,
                 body,
             } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
+                binder
+                    .declared_type
+                    .as_ref()
+                    .is_some_and(|t| go(t, name))
                     || go(value, name)
                     || (binder.name.as_ref() != name && go(body, name))
             }
@@ -108,6 +117,7 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
+        | Expr::Map(_)
         | Expr::TimeLit(_)
         | Expr::DateLit(_)
         | Expr::TimeZoneLit(_)
@@ -287,10 +297,7 @@ fn free_names(node: &Node) -> Vec<Rc<str>> {
     fn go(node: &Node, binders: &mut Vec<Rc<str>>, out: &mut Vec<Rc<str>>) {
         match &node.expr {
             Expr::Var(v) => {
-                let same = binders
-                    .iter()
-                    .filter(|b| b.as_ref() == v.name.as_ref())
-                    .count();
+                let same = binders.iter().filter(|b| b.as_ref() == v.name.as_ref()).count();
                 if v.index >= same && !out.iter().any(|n| n.as_ref() == v.name.as_ref()) {
                     out.push(v.name.clone());
                 }
@@ -773,10 +780,9 @@ fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
         Expr::Builtin(name) if &**name == "List" => {
             Node::new(Expr::ListType(Box::new(normalize(ctx, arg))), sloc.clone())
         }
-        Expr::Builtin(name) if &**name == "Optional" => Node::new(
-            Expr::OptionalType(Box::new(normalize(ctx, arg))),
-            sloc.clone(),
-        ),
+        Expr::Builtin(name) if &**name == "Optional" => {
+            Node::new(Expr::OptionalType(Box::new(normalize(ctx, arg))), sloc.clone())
+        }
         Expr::Lambda { binder, body } => {
             let reduced = subst(body, &binder.name, arg);
             normalize(ctx, &reduced)
@@ -820,11 +826,11 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 let arity = ctx.builtin_arity(name).unwrap_or(0);
                 if raw_args.len() == arity {
                     // Fully applied builtin with eval semantics: reduce it
-                    let args: Vec<Rc<Node>> = raw_args
-                        .iter()
-                        .map(|a| Rc::new(normalize(ctx, a)))
-                        .collect();
-                    if let Some(res) = ctx.try_eval_builtin(name, &args) {
+                    let args: Vec<Rc<Node>> =
+                        raw_args.iter().map(|a| Rc::new(normalize(ctx, a))).collect();
+                    // Err is recorded in ctx.eval_error (normalize cannot
+                    // fail); the CLI surfaces it after normalization
+                    if let Ok(Some(res)) = ctx.try_eval_builtin(name, &args) {
                         return normalize(ctx, &res);
                     }
                 } else if &**name == "fix" && raw_args.len() > arity {
@@ -859,11 +865,9 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             for (i, a) in raw_args.iter().enumerate() {
                 if let Some((name, arity)) = &spine {
                     if i + 1 == *arity {
-                        let args: Vec<Rc<Node>> = raw_args[..=i]
-                            .iter()
-                            .map(|x| Rc::new(normalize(ctx, x)))
-                            .collect();
-                        if let Some(res) = ctx.try_eval_builtin(name, &args) {
+                        let args: Vec<Rc<Node>> =
+                            raw_args[..=i].iter().map(|x| Rc::new(normalize(ctx, x))).collect();
+                        if let Ok(Some(res)) = ctx.try_eval_builtin(name, &args) {
                             f = normalize(ctx, &res);
                             spine = None;
                             continue;
@@ -898,16 +902,15 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             // operand is a record literal (standard rules)
             match &r.expr {
                 // `t.{ ys… }.x` skips the inner projection: `t.{ x }`
-                Expr::ProjectByLabels { record: inner, .. } => normalize(
-                    ctx,
-                    &Node::new(
+                Expr::ProjectByLabels { record: inner, .. } => {
+                    normalize(ctx, &Node::new(
                         Expr::ProjectByLabels {
                             record: inner.clone(),
                             fields: vec![field.clone()],
                         },
                         sloc,
-                    ),
-                ),
+                    ))
+                }
                 Expr::Combine { left, right } | Expr::Prefer { left, right } => {
                     let op = |l: Node, rr: Node| -> Expr {
                         if matches!(&r.expr, Expr::Combine { .. }) {
@@ -978,16 +981,13 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                     } else {
                         left.as_ref()
                     };
-                    normalize(
-                        ctx,
-                        &Node::new(
-                            Expr::FieldAccess {
-                                record: Box::new(inner.clone()),
-                                field: field.clone(),
-                            },
-                            sloc,
-                        ),
-                    )
+                    normalize(ctx, &Node::new(
+                        Expr::FieldAccess {
+                            record: Box::new(inner.clone()),
+                            field: field.clone(),
+                        },
+                        sloc,
+                    ))
                 }
                 Expr::Record(fields) | Expr::RecordType(fields) => {
                     match fields.iter().find(|(k, _)| k.as_ref() == field.as_ref()) {
@@ -1036,7 +1036,8 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 Expr::DateTimeLit(raw) => {
                     let parts = datetime_record(raw, &sloc).unwrap();
                     let all_names: Vec<&Rc<str>> = parts.iter().map(|(k, _)| k).collect();
-                    if fields.len() == parts.len() && fields.iter().all(|f| all_names.contains(&f))
+                    if fields.len() == parts.len()
+                        && fields.iter().all(|f| all_names.contains(&f))
                     {
                         return Node::new(Expr::DateTimeLit(raw.clone()), sloc);
                     }
@@ -1064,16 +1065,15 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                     }
                 }
                 // skip an inner projection: `t.{ ys… }.{ xs… }` ⇥ `t.{ xs… }`
-                Expr::ProjectByLabels { record: inner, .. } => normalize(
-                    ctx,
-                    &Node::new(
+                Expr::ProjectByLabels { record: inner, .. } => {
+                    normalize(ctx, &Node::new(
                         Expr::ProjectByLabels {
                             record: inner.clone(),
                             fields: fields.clone(),
                         },
                         sloc,
-                    ),
-                ),
+                    ))
+                }
                 // distribute over a right-biased merge whose right operand is
                 // a record literal: `l ⫽ { rs… }` projected by xs…
                 Expr::Prefer { left, right } if record_fields(&right.expr).is_some() => {
@@ -1097,16 +1097,13 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                         },
                         sloc.clone(),
                     );
-                    normalize(
-                        ctx,
-                        &Node::new(
-                            Expr::Prefer {
-                                left: Box::new(proj_l),
-                                right: Box::new(proj_r),
-                            },
-                            sloc,
-                        ),
-                    )
+                    normalize(ctx, &Node::new(
+                        Expr::Prefer {
+                            left: Box::new(proj_l),
+                            right: Box::new(proj_r),
+                        },
+                        sloc,
+                    ))
                 }
                 _ => {
                     let mut sorted = fields.clone();
@@ -1139,16 +1136,13 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             match &s.expr {
                 Expr::RecordType(fields) => {
                     let names: Vec<Rc<str>> = fields.iter().map(|(k, _)| k.clone()).collect();
-                    normalize(
-                        ctx,
-                        &Node::new(
-                            Expr::ProjectByLabels {
-                                record: Box::new(r),
-                                fields: names,
-                            },
-                            sloc,
-                        ),
-                    )
+                    normalize(ctx, &Node::new(
+                        Expr::ProjectByLabels {
+                            record: Box::new(r),
+                            fields: names,
+                        },
+                        sloc,
+                    ))
                 }
                 _ => Node::new(
                     Expr::ProjectByType {
@@ -1180,7 +1174,10 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                             .map(|(k, v)| {
                                 Box::new(Node::new(
                                     Expr::Record(vec![
-                                        (Rc::from("mapKey"), Box::new(Node::text(k, sloc.clone()))),
+                                        (
+                                            Rc::from("mapKey"),
+                                            Box::new(Node::text(k, sloc.clone())),
+                                        ),
                                         (Rc::from("mapValue"), v),
                                     ]),
                                     sloc.clone(),
@@ -1233,9 +1230,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             for p in parts {
                 match p {
                     InterpolationPart::Text(s) if s.is_empty() => {}
-                    InterpolationPart::Text(s) => {
-                        push_part(&mut out, InterpolationPart::Text(s.clone()))
-                    }
+                    InterpolationPart::Text(s) => push_part(&mut out, InterpolationPart::Text(s.clone())),
                     InterpolationPart::Expr(e) => match normalize(ctx, e).expr {
                         // a chunk that normalizes to a text literal merges
                         Expr::Text(s) => push_part(&mut out, InterpolationPart::Text(s)),
@@ -1277,8 +1272,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 Expr::Bool(false) => return normalize(ctx, else_branch),
                 _ => {}
             }
-            let (t, e) = if contains_fix_app(ctx, then_branch) || contains_fix_app(ctx, else_branch)
-            {
+            let (t, e) = if contains_fix_app(ctx, then_branch) || contains_fix_app(ctx, else_branch) {
                 (then_branch.as_ref().clone(), else_branch.as_ref().clone())
             } else {
                 (normalize(ctx, then_branch), normalize(ctx, else_branch))
@@ -1307,11 +1301,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
 
         // `with` on a record literal: replace/add the field, recursing into
         // nested paths; `?` descends into an `Optional`; else stuck
-        Expr::FieldModification {
-            record,
-            path,
-            value,
-        } => {
+        Expr::FieldModification { record, path, value } => {
             use crate::ast::PathComponent;
             let r = normalize(ctx, record);
             let v = normalize(ctx, value);
@@ -1373,9 +1363,10 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             }
             // type-level combine on record types
             if matches!(&l.expr, Expr::RecordType(_)) || matches!(&r.expr, Expr::RecordType(_)) {
-                if let Some(fields) =
-                    combine_type_fields(ctx, &l, &r, |a, b| Expr::Combine { left: a, right: b })
-                {
+                if let Some(fields) = combine_type_fields(ctx, &l, &r, |a, b| Expr::Combine {
+                    left: a,
+                    right: b,
+                }) {
                     return normalize(ctx, &Node::new(Expr::RecordType(fields), sloc));
                 }
             }
@@ -1396,8 +1387,10 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         Expr::CombineTypes { left, right } => {
             let l = normalize(ctx, left);
             let r = normalize(ctx, right);
-            match combine_type_fields(ctx, &l, &r, |a, b| Expr::CombineTypes { left: a, right: b })
-            {
+            match combine_type_fields(ctx, &l, &r, |a, b| Expr::CombineTypes {
+                left: a,
+                right: b,
+            }) {
                 Some(fields) => normalize(ctx, &Node::new(Expr::RecordType(fields), sloc)),
                 None => Node::new(
                     Expr::CombineTypes {
@@ -1471,9 +1464,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                     _ => None,
                 };
                 if let (Some(lf), Some(rf)) = (lf, rf) {
-                    if let Some(fields) =
-                        merge_fields(lf, rf, &mut |_, rv| Some(Box::new(rv.clone())))
-                    {
+                    if let Some(fields) = merge_fields(lf, rf, &mut |_, rv| Some(Box::new(rv.clone()))) {
                         let mut fields = fields;
                         fields.sort_by(|a, b| a.0.cmp(&b.0));
                         return Node::new(Expr::RecordType(fields), sloc);
@@ -1522,24 +1513,11 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             let mut out: Vec<Node> = Vec::with_capacity(pieces.len());
             for p in pieces {
                 match (out.last(), &p.expr) {
-                    (
-                        Some(Node {
-                            expr: Expr::Text(x),
-                            ..
-                        }),
-                        Expr::Text(y),
-                    ) => {
+                    (Some(Node { expr: Expr::Text(x), .. }), Expr::Text(y)) => {
                         let merged = format!("{x}{y}");
-                        *out.last_mut().unwrap() =
-                            Node::new(Expr::Text(Rc::from(merged.as_str())), sloc.clone());
+                        *out.last_mut().unwrap() = Node::new(Expr::Text(Rc::from(merged.as_str())), sloc.clone());
                     }
-                    (
-                        Some(Node {
-                            expr: Expr::Text(x),
-                            ..
-                        }),
-                        _,
-                    ) if x.is_empty() => {
+                    (Some(Node { expr: Expr::Text(x), .. }), _) if x.is_empty() => {
                         out.pop();
                         out.push(p);
                     }
@@ -1549,9 +1527,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             }
             // Mixed text/non-text pieces become an interpolated string
             // (`"hai" ++ x` ⇥ `"hai${x}"`); pure concatenation stays `++`
-            let has_text = out
-                .iter()
-                .any(|n| matches!(&n.expr, Expr::Text(s) if !s.is_empty()));
+            let has_text = out.iter().any(|n| matches!(&n.expr, Expr::Text(s) if !s.is_empty()));
             let has_expr = out.iter().any(|n| !matches!(&n.expr, Expr::Text(_)));
             if has_text && has_expr && out.len() > 1 {
                 let parts: Vec<InterpolationPart> = out
@@ -1569,10 +1545,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 None => return Node::new(Expr::Text(Rc::from("")), sloc),
             };
             for p in &out[1..] {
-                acc = Node::new(
-                    Expr::TextConcat(Box::new(acc), Box::new(p.clone())),
-                    sloc.clone(),
-                );
+                acc = Node::new(Expr::TextConcat(Box::new(acc), Box::new(p.clone())), sloc.clone());
             }
             acc
         }
@@ -1651,7 +1624,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             }
         }
         Expr::Divide(a, b) => nat_binop(
-            ctx,
+                ctx,
             a,
             b,
             sloc,
@@ -1659,7 +1632,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             Expr::Divide,
         ),
         Expr::Modulo(a, b) => nat_binop(
-            ctx,
+                ctx,
             a,
             b,
             sloc,
@@ -1674,9 +1647,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             let b = normalize(ctx, b);
             match (&a.expr, &b.expr) {
                 (Expr::Bool(x), Expr::Bool(y)) => Node::new(Expr::Bool(*x && *y), sloc),
-                (Expr::Bool(false), _) | (_, Expr::Bool(false)) => {
-                    Node::new(Expr::Bool(false), sloc)
-                }
+                (Expr::Bool(false), _) | (_, Expr::Bool(false)) => Node::new(Expr::Bool(false), sloc),
                 (Expr::Bool(true), _) if could_be_bool(&b) => b,
                 (_, Expr::Bool(true)) if could_be_bool(&a) => a,
                 _ if a.expr == b.expr => a,
@@ -1874,14 +1845,8 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Box<Node>)>> 
     let date = Rc::from(&raw[..10]);
     let time = Rc::from(&raw[11..time_end]);
     let mut fields: Vec<(Rc<str>, Box<Node>)> = vec![
-        (
-            Rc::from("date"),
-            Box::new(Node::new(Expr::DateLit(date), sloc.clone())),
-        ),
-        (
-            Rc::from("time"),
-            Box::new(Node::new(Expr::TimeLit(time), sloc.clone())),
-        ),
+        (Rc::from("date"), Box::new(Node::new(Expr::DateLit(date), sloc.clone()))),
+        (Rc::from("time"), Box::new(Node::new(Expr::TimeLit(time), sloc.clone()))),
     ];
     if has_tz {
         let tz = Rc::from(&raw[time_end..]);
@@ -1923,16 +1888,13 @@ fn normalize_sorted_fields(
         out = merge_fields(core::mem::take(&mut out), vec![(k, v)], &mut |l, r| {
             Some(match combine_records(l, r) {
                 Some(m) => Box::new(Node::new(Expr::Record(m), r.sloc.clone())),
-                None => Box::new(normalize(
-                    ctx,
-                    &Node::new(
-                        Expr::Combine {
-                            left: Box::new(l.clone()),
-                            right: Box::new(r.clone()),
-                        },
-                        r.sloc.clone(),
-                    ),
-                )),
+                None => Box::new(normalize(ctx, &Node::new(
+                    Expr::Combine {
+                        left: Box::new(l.clone()),
+                        right: Box::new(r.clone()),
+                    },
+                    r.sloc.clone(),
+                ))),
             })
         })
         .unwrap_or_default();
@@ -1978,13 +1940,10 @@ fn combine_type_fields(
         return Some(lf);
     }
     merge_fields(lf, rf, &mut |lv, rv| {
-        Some(Box::new(normalize(
-            ctx,
-            &Node::new(
-                op(Box::new(lv.clone()), Box::new(rv.clone())),
-                lv.sloc.clone(),
-            ),
-        )))
+        Some(Box::new(normalize(ctx, &Node::new(
+            op(Box::new(lv.clone()), Box::new(rv.clone())),
+            lv.sloc.clone(),
+        ))))
     })
 }
 
@@ -2001,7 +1960,8 @@ fn combine_records(l: &Node, r: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
     let r_fields = record_fields(&r.expr)?;
     merge_fields(l_fields, r_fields, &mut |lv, rv| {
         // Overlapping: both must be records, merged recursively
-        combine_records(lv, rv).map(|m| Box::new(Node::new(Expr::Record(m), rv.sloc.clone())))
+        combine_records(lv, rv)
+            .map(|m| Box::new(Node::new(Expr::Record(m), rv.sloc.clone())))
     })
 }
 
@@ -2013,8 +1973,13 @@ fn merge_values(ctx: &Context, handlers: &Node, union: &Node) -> Option<Node> {
     let hfields = record_fields(&handlers.expr)?;
     let (name, payload): (Rc<str>, Option<&Node>) = match &union.expr {
         Expr::UnionLiteral {
-            constructor, value, ..
-        } => (constructor.clone(), value.as_ref().map(|v| v.as_ref())),
+            constructor,
+            value,
+            ..
+        } => (
+            constructor.clone(),
+            value.as_ref().map(|v| v.as_ref()),
+        ),
         Expr::OptionalSome(v) => (Rc::from("Some"), Some(v)),
         Expr::OptionalNone(_) => (Rc::from("None"), None),
         _ => return None,
@@ -2024,10 +1989,11 @@ fn merge_values(ctx: &Context, handlers: &Node, union: &Node) -> Option<Node> {
         Some(v) => match &handler.expr {
             Expr::Lambda { binder, body } => Some(normalize(ctx, &subst(body, &binder.name, v))),
             // Non-lambda handler: apply it syntactically (may stay stuck)
-            _ => Some(normalize(
-                ctx,
-                &Node::app(handler.as_ref().clone(), v.clone(), v.sloc.clone()),
-            )),
+            _ => Some(normalize(ctx, &Node::app(
+                handler.as_ref().clone(),
+                v.clone(),
+                v.sloc.clone(),
+            ))),
         },
         None => Some(handler.as_ref().clone()),
     }
@@ -2035,11 +2001,9 @@ fn merge_values(ctx: &Context, handlers: &Node, union: &Node) -> Option<Node> {
 
 /// Right-biased shallow merge of two record literals (`//`)
 fn prefer_records(l: &Node, r: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
-    merge_fields(
-        record_fields(&l.expr)?,
-        record_fields(&r.expr)?,
-        &mut |_, rv| Some(Box::new(rv.clone())),
-    )
+    merge_fields(record_fields(&l.expr)?, record_fields(&r.expr)?, &mut |_, rv| {
+        Some(Box::new(rv.clone()))
+    })
 }
 
 /// Apply `record with path = value` to a record literal's field list
@@ -2064,10 +2028,7 @@ fn with_insert(
         PathComponent::Label(l) => l.clone(),
         PathComponent::DescendOptional => return,
     };
-    match fields
-        .iter_mut()
-        .find(|(k, _)| k.as_ref() == label.as_ref())
-    {
+    match fields.iter_mut().find(|(k, _)| k.as_ref() == label.as_ref()) {
         Some(entry) if rest.is_empty() => *entry.1 = value,
         Some(entry) => {
             let inner = Node::new(
@@ -2129,6 +2090,7 @@ pub(crate) fn map_children<F: FnMut(&Node) -> Node>(expr: &Expr, f: &mut F) -> E
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
+        | Expr::Map(_)
         | Expr::TimeLit(_)
         | Expr::DateLit(_)
         | Expr::TimeZoneLit(_)
@@ -2407,7 +2369,7 @@ mod tests {
         assert_eq!(norm_str("!False"), "True");
         assert_eq!(norm_str("5 - 3"), "2");
         assert_eq!(norm_str("3 - 5"), "0"); // saturating
-                                            // boolean identities
+        // boolean identities
         assert_eq!(norm_str("\\x : Bool -> True && x"), "\\x : Bool -> x");
         assert_eq!(norm_str("\\x : Bool -> False || x"), "\\x : Bool -> x");
         assert_eq!(norm_str("\\x : Bool -> x && x"), "\\x : Bool -> x");
@@ -2436,9 +2398,7 @@ mod tests {
         );
         // merge with a non-lambda handler applies it syntactically
         assert_eq!(
-            norm_str(
-                "\\f : Natural -> Natural -> \\x : Natural -> merge { a = f } (<a : Natural>.a x)"
-            ),
+            norm_str("\\f : Natural -> Natural -> \\x : Natural -> merge { a = f } (<a : Natural>.a x)"),
             "\\f : Natural -> forall _ : Natural -> \\x : Natural -> f x"
         );
     }
@@ -2452,7 +2412,10 @@ mod tests {
         // `"${x}"` is just `x` (single-chunk interpolation collapses)
         assert_eq!(norm_str("\\x : Text -> \"${x}\""), "\\x : Text -> x");
         // nested interpolation splices and collapses the same way
-        assert_eq!(norm_str("\\x : Text -> \"${\"${x}\"}\""), "\\x : Text -> x");
+        assert_eq!(
+            norm_str("\\x : Text -> \"${\"${x}\"}\""),
+            "\\x : Text -> x"
+        );
         // Natural/fold and Natural/build
         assert_eq!(
             norm_str("Natural/fold 3 Natural (\\x : Natural -> x + 1) 0"),
@@ -2491,10 +2454,7 @@ mod tests {
         // Natural/subtract x y = max(0, y - x)
         assert_eq!(norm_str("Natural/subtract 3 10"), "7");
         assert_eq!(norm_str("Natural/subtract 3 2"), "0");
-        assert_eq!(
-            norm_str("\\x : Natural -> Natural/subtract 0 x"),
-            "\\x : Natural -> x"
-        );
+        assert_eq!(norm_str("\\x : Natural -> Natural/subtract 0 x"), "\\x : Natural -> x");
     }
 
     #[test]
@@ -2540,8 +2500,7 @@ mod tests {
 
         assert!(!judgmental_eq(&ctx, &parse("Natural"), &parse("Integer")));
         // Types that normalize to the same thing
-        assert!(judgmental_eq(
-            &ctx,
+        assert!(judgmental_eq(&ctx, 
             &parse("(\\(a : Type) -> List a) Natural"),
             &parse("List Natural")
         ));

@@ -332,6 +332,10 @@ pub enum Expr {
     InterpolatedText(Vec<InterpolationPart>),
     /// `0x"..."` bytes literal; raw hex content, case preserved
     Bytes(Rc<str>),
+    /// A `Map k v` value (core extension type): a persistent ref-counted tree.
+    /// Never produced by the parser, only by the `Map/*` builtins during
+    /// normalization.
+    Map(Rc<crate::map::PMap>),
 }
 
 /// Doubles compare by binary encoding (the standard's equivalence rule):
@@ -369,6 +373,7 @@ impl PartialEq for Expr {
             (Bool(a), Bool(b)) => a == b,
             (Text(a), Text(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
+            (Map(a), Map(b)) => a == b,
             (TimeLit(a), TimeLit(b)) => a == b,
             (DateLit(a), DateLit(b)) => a == b,
             (TimeZoneLit(a), TimeZoneLit(b)) => a == b,
@@ -846,6 +851,7 @@ fn postfix_operand_needs_parens(expr: &Expr) -> bool {
             | Expr::Bool(_)
             | Expr::Text(_)
             | Expr::Bytes(_)
+            | Expr::Map(_)
             | Expr::TimeLit(_)
             | Expr::DateLit(_)
             | Expr::TimeZoneLit(_)
@@ -915,6 +921,20 @@ impl Display for Expr {
             }
             Expr::Bool(b) => write!(f, "{}", if *b { "True" } else { "False" }),
             Expr::Bytes(h) => write!(f, "0x\"{}\"", h),
+            Expr::Map(m) => {
+                write!(f, "<map " )?;
+                for (i, (k, v)) in m.iter().iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    match k {
+                        crate::map::MapKey::Text(t) => write!(f, "\"{}\"", t)?,
+                        crate::map::MapKey::Natural(n) => write!(f, "{}", n)?,
+                    }
+                    write!(f, " = {}", v)?;
+                }
+                write!(f, ">")
+            }
             Expr::Text(s) => write!(f, "\"{}\"", s),
             Expr::TimeLit(t) => write!(f, "{}", t),
             Expr::DateLit(d) => write!(f, "{}", d),
