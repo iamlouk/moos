@@ -8,8 +8,9 @@ The script file has one entry per line: '<wait-for> <monitor-cmd>'. When
 <wait-for> appears in the guest output, <monitor-cmd> is sent to the
 monitor (e.g. 'screendump %t.ppm', 'sendkey up', 'quit'). Entries are
 processed in order; several may share a marker. Guest stdin lines are
-paced like run-qemu.py, output streams to stdout for FileCheck. QEMU ends
-on 'bye'/'poweroff' from stdin, a 'quit' monitor cmd, or the budget.
+paced like run-qemu.py (held until the shell banner), output streams to
+stdout for FileCheck. QEMU ends on 'bye'/'poweroff' from stdin, a 'quit'
+monitor cmd, or the budget.
 """
 import os
 import socket
@@ -29,7 +30,6 @@ _spec.loader.exec_module(qemu_util)
 
 BUDGET_S = 90.0
 INPUT_DELAY_S = 0.5
-INPUT_GAP_S = 0.2
 MARKER_POLL_S = 0.25
 CMD_GAP_S = 0.4
 
@@ -96,14 +96,11 @@ def main(argv):
         dead.set()
 
     def feeder():
-        try:
-            time.sleep(INPUT_DELAY_S)
-            for line in lines:
-                p.stdin.write(line)
-                p.stdin.flush()
-                time.sleep(INPUT_GAP_S)
-        except (BrokenPipeError, ValueError, OSError):
-            pass
+        # Same input pacing as run-qemu.py: qemu-util's paced_stdin holds
+        # all input until the "moosk: shell" banner showed up (or
+        # BOOT_GRACE_S elapsed), then feeds the lines paced.
+        qemu_util.paced_stdin(lines, INPUT_DELAY_S, out_buf, out_lock,
+                              qemu_util.BOOT_MARKER)(p.stdin)
 
     def monitor():
         s = None

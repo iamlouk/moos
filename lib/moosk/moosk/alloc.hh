@@ -17,7 +17,8 @@
 #define MOOSK_DEBUG 0
 #endif
 
-// FIXME: Move this into the moosk::alloc namespace!
+// FIXME: move into the moosk::alloc namespace; blocked on the global
+// C-linkage malloc/free/calloc names that kernel and user code call
 
 /* provider hook: returns the backing arena, NULL if none */
 struct moosk_arena {

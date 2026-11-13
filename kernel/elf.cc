@@ -7,6 +7,7 @@
 #include "elf.hh"
 #include "hal.hh"
 #include "mm.hh"
+#include "moosk/alloc.hh"
 #include "moosk/moosk.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -29,6 +30,7 @@ namespace moos {
 #define PF_W 2u
 #define PF_R 4u
 #define E_TYPE_EXEC 2
+#define PHDR_MAX 64 /* e_phnum cap; phs[] in elf_run is sized to this */
 
 struct elf64_ehdr {
   uint8_t e_ident[16];
@@ -64,24 +66,34 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
   return 0;
 }
 
-/* per-load page cache: segments may share a page (lld emits
- * overlapping PT_LOADs), so a VA mapped twice must reuse its page */
-#define LPAGES 128
-
 #define USTACK_PAS_MAX 8 /* pas[] capacity in elf_run */
+
+/* per-load page cache: segments may share a page (lld emits overlapping
+ * PT_LOADs), so a VA mapped twice must reuse its page. The cache is
+ * heap-allocated in elf_run and sized to the load's actual page
+ * footprint (sum of PT_LOAD pages + stack pages), capped at LPAGE_MAX.
+ * The cap is checked UPFRONT and fails loudly: with a fixed-size cache
+ * that silently stopped caching past its end, a large binary failed
+ * later with a confusing EEXIST from aspace_map on the first revisited
+ * page (round-1 finding F4). */
+#define LPAGE_MAX 4096 /* cap: 16 MiB of user pages per load */
 
 struct lpage {
   uintptr_t va;
   void *pa;
 };
+struct lpage_cache {
+  struct lpage *e;
+  unsigned n, cap;
+};
 
 /* map one user page: allocate + zero + map (cached per VA) */
-static int map_page(void *as, struct lpage *cache, unsigned *ncache,
-                    uintptr_t va, unsigned prot, void **pa_out) {
+static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
+                    unsigned prot, void **pa_out) {
   va &= ~hal::page_mask;
-  for (unsigned i = 0; i < *ncache; i++)
-    if (cache[i].va == va) {
-      *pa_out = cache[i].pa;
+  for (unsigned i = 0; i < c->n; i++)
+    if (c->e[i].va == va) {
+      *pa_out = c->e[i].pa;
       return 0;
     }
   void *p = mm_page_alloc();
@@ -90,14 +102,24 @@ static int map_page(void *as, struct lpage *cache, unsigned *ncache,
   memset(p, 0, hal::page_size);
   int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
   if (rc) {
+    /* EEXIST here = the VA was already mapped but is not in the cache,
+     * which the upfront sizing in elf_run makes impossible — loud, not
+     * a silent wrong mapping */
+    if (rc == MOOSK_EEXIST)
+      pr_err("elf: va %p already mapped, not in lpage cache (cap %u)\n",
+             (void *)va, c->cap);
     mm_page_free(p);
     return rc;
   }
-  if (*ncache < LPAGES) {
-    cache[*ncache].va = va;
-    cache[*ncache].pa = p;
-    (*ncache)++;
+  if (c->n >= c->cap) { /* unreachable while the upfront cap holds */
+    pr_err("elf: lpage cache full (cap %u) — raise LPAGE_MAX\n", c->cap);
+    hal::aspace_unmap(as, va, NULL);
+    mm_page_free(p);
+    return MOOSK_EIO;
   }
+  c->e[c->n].va = va;
+  c->e[c->n].pa = p;
+  c->n++;
   *pa_out = p;
   return 0;
 }
@@ -134,30 +156,44 @@ static int elf_check(const struct elf64_ehdr *eh) {
       eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F' || eh->e_ident[4] != 2)
     return MOOSK_ENOEXEC; /* not ELF64 */
   if (eh->e_type != E_TYPE_EXEC || eh->e_machine != ELF_MACHINE ||
-      !eh->e_phnum || eh->e_phnum > 64 ||
+      !eh->e_phnum || eh->e_phnum > PHDR_MAX ||
       eh->e_phentsize < sizeof(struct elf64_phdr))
     return MOOSK_ENOEXEC;
   return 0;
 }
 
-/* map one PT_LOAD segment into as, copying p_filesz bytes from the
- * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
-static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
-                        unsigned *ncache, const struct elf64_phdr *ph) {
-  if (!ph->p_memsz)
+/* validate one PT_LOAD phdr (untrusted input: it must sit inside the
+ * user VA window and not wrap — p_memsz is compared against the
+ * remaining window, never added to p_vaddr) and return its page count.
+ * Shared by the cache-sizing pre-pass and load_segment. */
+static int phdr_pages(const struct elf64_phdr *ph, size_t *npages_out) {
+  if (!ph->p_memsz) {
+    *npages_out = 0;
     return 0;
-  /* the segment is untrusted input: it must sit inside the user VA
-   * window and not wrap. Overflow-safe form — p_memsz is compared
-   * against the remaining window, never added to p_vaddr. */
+  }
   if (ph->p_vaddr < task_uva_base() ||
       ph->p_memsz > task_uva_top() - ph->p_vaddr || ph->p_filesz > ph->p_memsz)
     return MOOSK_ENOEXEC;
+  size_t inoff = ph->p_vaddr & hal::page_mask;
+  *npages_out = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
+  return 0;
+}
+
+/* map one PT_LOAD segment into as, copying p_filesz bytes from the
+ * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
+static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
+                        const struct elf64_phdr *ph) {
+  size_t npages;
+  int rc = phdr_pages(ph, &npages);
+  if (rc)
+    return rc;
+  if (!npages)
+    return 0;
   /* file and vaddr offsets must match in-page (simple loader) */
   if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
   uintptr_t vbase = ph->p_vaddr & ~hal::page_mask;
   size_t inoff = ph->p_vaddr & hal::page_mask;
-  size_t npages = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
   unsigned prot = MMU_PROT_R | MMU_PROT_USER;
   if (ph->p_flags & PF_W)
     prot |= MMU_PROT_W;
@@ -167,8 +203,7 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
   size_t copied = 0;
   for (size_t pg = 0; pg < npages; pg++) {
     void *pa;
-    int rc =
-        map_page(as, cache, ncache, vbase + pg * hal::page_size, prot, &pa);
+    int rc = map_page(as, c, vbase + pg * hal::page_size, prot, &pa);
     if (rc)
       return rc;
     size_t off = pg ? 0 : inoff;
@@ -187,10 +222,10 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage *cache,
 }
 
 /* map the user-stack pages below top; pas gets the page pointers */
-static int map_stack(void *as, struct lpage *cache, unsigned *ncache,
-                     uintptr_t top, size_t npages, void **pas) {
+static int map_stack(void *as, struct lpage_cache *c, uintptr_t top,
+                     size_t npages, void **pas) {
   for (size_t pg = 0; pg < npages; pg++) {
-    int rc = map_page(as, cache, ncache, top - (pg + 1) * hal::page_size,
+    int rc = map_page(as, c, top - (pg + 1) * hal::page_size,
                       MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &pas[pg]);
     if (rc)
       return rc;
@@ -255,8 +290,9 @@ int elf_run(const char *path, int argc, const char *const *argv,
 
   struct elf64_ehdr eh;
   void *as;
-  struct lpage lpages[LPAGES];
-  unsigned nlp;
+  struct lpage_cache cache = {NULL, 0, 0};
+  struct elf64_phdr phs[PHDR_MAX];
+  size_t total;
 
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
@@ -269,14 +305,44 @@ int elf_run(const char *path, int argc, const char *const *argv,
     rc = MOOSK_ENOMEM;
     goto out;
   }
-  nlp = 0;
 
+  /* read all phdrs once, then size the page cache to the actual
+   * footprint: distinct pages <= sum of PT_LOAD pages + stack pages.
+   * Beyond LPAGE_MAX the load fails LOUDLY here (a fixed-size cache
+   * that silently stopped caching used to fail later with a confusing
+   * EEXIST on the first revisited page — round-1 finding F4). */
+  for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
+    rc = rd(&f, &phs[i], sizeof(phs[i]),
+            eh.e_phoff + (uint64_t)i * eh.e_phentsize);
+  if (rc)
+    goto fail;
+  total = task_ustack_pages();
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++) {
-    struct elf64_phdr ph;
-    rc = rd(&f, &ph, sizeof(ph), eh.e_phoff + (uint64_t)i * eh.e_phentsize);
-    if (!rc && ph.p_type == PT_LOAD)
-      rc = load_segment(&f, as, lpages, &nlp, &ph);
+    if (phs[i].p_type != PT_LOAD)
+      continue;
+    size_t np;
+    rc = phdr_pages(&phs[i], &np);
+    if (!rc)
+      total += np; /* per-segment window check keeps each np sane */
   }
+  if (rc)
+    goto fail;
+  if (total > LPAGE_MAX) {
+    pr_err("elf: '%s': %zu user pages > LPAGE_MAX (%d)\n", abs, total,
+           LPAGE_MAX);
+    rc = MOOSK_E2BIG;
+    goto fail;
+  }
+  cache.e = (struct lpage *)calloc(total ? total : 1, sizeof(*cache.e));
+  if (!cache.e) {
+    rc = MOOSK_ENOMEM;
+    goto fail;
+  }
+  cache.cap = (unsigned)total;
+
+  for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
+    if (phs[i].p_type == PT_LOAD)
+      rc = load_segment(&f, as, &cache, &phs[i]);
   if (rc)
     goto fail;
 
@@ -294,7 +360,7 @@ int elf_run(const char *path, int argc, const char *const *argv,
    * coupled */
   if (npages > USTACK_PAS_MAX)
     panic("elf: ustack %zu pages > pas[%d]\n", npages, USTACK_PAS_MAX);
-  rc = map_stack(as, lpages, &nlp, top, npages, pas);
+  rc = map_stack(as, &cache, top, npages, pas);
   if (rc)
     goto fail;
 
@@ -309,10 +375,12 @@ int elf_run(const char *path, int argc, const char *const *argv,
     goto fail;
   }
   *task_out = t;
+  free(cache.e);
   vfs_close(&f);
   return 0;
 
 fail:
+  free(cache.e);
   load_fail(as);
 out:
   vfs_close(&f);

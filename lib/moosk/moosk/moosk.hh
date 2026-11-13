@@ -4,7 +4,9 @@
 #ifndef MOOSK_H
 #define MOOSK_H
 
-// FIXME: Delete this header! Define error codes in a enum in lib/moosk/moosk.hh
+// FIXME: fold this header into lib/moosk/moosk.hh (error codes as an
+// enum there); the MOOSK_E* macros must stay while the C syscall
+// interface still uses them
 
 #include <stdint.h>
 
