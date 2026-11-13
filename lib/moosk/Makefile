@@ -8,7 +8,10 @@ ARCHFLAGS ?= --target=riscv64-unknown-elf
 # -Wthread-safety (enforced via -Werror in COMMON_CXXFLAGS): the MOOSK_*
 # lock annotations in moosk/attrs.hh are shared with the kernel, so the
 # userspace lib is analyzed with the same pass
-COMMON_LIB := $(ARCHFLAGS) -Og -Wthread-safety \
+# -MMD -MP: header dependencies. Without them a change to moosk.hh (which
+# is header-only for everything but the six .cc files below) never rebuilt
+# libmoosk.a, so every user app silently kept linking the old inline code.
+COMMON_LIB := $(ARCHFLAGS) -Og -Wthread-safety -MMD -MP \
               -I.. -I.
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 
@@ -34,6 +37,8 @@ $(BUILD)/lib/libmoosk.a: $(OBJS)
 $(BUILD)/lib/%.o: %.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+-include $(OBJS:.o=.d)
 
 clean:
 	rm -rf $(BUILD)

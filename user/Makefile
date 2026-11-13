@@ -17,7 +17,9 @@ FIXTURE    ?= ../tests/fixture
 
 # -Wthread-safety (enforced via -Werror in COMMON_CXXFLAGS): same
 # annotation analysis as the kernel lib (moosk/attrs.hh is shared)
-COMMON_USER := $(ARCHFLAGS) -Wthread-safety \
+# -MMD -MP: header dependencies, so a change to moosk.hh or userlib.hh
+# rebuilds the apps instead of leaving stale ELFs in the 9p share.
+COMMON_USER := $(ARCHFLAGS) -Wthread-safety -MMD -MP \
                -I../lib/moosk
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_USER)
 
@@ -59,6 +61,9 @@ $(FIXTURE)/bin/$(ARCH)/%: $(LIB) user.ld $(CRT) $$*/$$(notdir $$*).cc
 	@mkdir -p $(dir $@) $(BUILD)/user
 	$(CXX) $(CXXFLAGS) -c $*/$(notdir $*).cc -o $(BUILD)/user/$*.o
 	$(LD) $(LDARCHFLAGS) -Tuser.ld -o $@ $(BUILD)/user/$*.o $(CRT) $(LIB)
+
+# the .d files are written next to the .o by -MMD
+-include $(BUILD)/user/*.d
 
 clean:
 	rm -rf $(BUILD)/user $(BUILD)/lib $(FIXTURE)/bin/$(ARCH) $(WASM_APP)
