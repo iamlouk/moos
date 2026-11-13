@@ -70,7 +70,8 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     if (!(tf->sstatus & SSTATUS_SPP)) {
       struct moos::task *cur = moos::sched_current();
       pr_err("moosk: task '%s' fault: cause %lu, epc 0x%lx, tval 0x%lx\n",
-             cur ? cur->name : "?", cause, tf->sepc, hal_csr_read(stval));
+             cur ? cur->name.c_str() : "?", cause, tf->sepc,
+             hal_csr_read(stval));
       moos::task_do_exit(139); /* SIGSEGV-ish */
     }
 

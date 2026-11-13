@@ -144,22 +144,32 @@ static uint64_t ticks;
 static bool started;
 static void *boot_sp[SMP_MAX_CPUS];
 
+/* bounded copy of a task name into a fixed snapshot buffer (the kernel has
+ * no snprintf, and the snapshots must not alias the owning task string) */
+static void snap_name(char *dst, size_t cap, const char *src) {
+  size_t l = strnlen(src, cap - 1);
+  memcpy(dst, src, l);
+  dst[l] = '\0';
+}
+
 /* Last context switch per cpu. A "stale current" tripwire report is only
  * actionable if it says WHICH switch published the task that is now
  * wrong, so every switch records (prev, next, where) here. A few stores
  * per switch, and it is what turns a silent SMP wedge into a one-line
  * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
  * shows up as a log that does not match the reported cpu. */
+enum { SW_NAME = 24 };
 struct sw_rec {
-  const char *prev, *next, *where;
+  char prev[SW_NAME], next[SW_NAME]; /* snapshotted task names */
+  const char *where;
   unsigned seq;
 };
 static struct sw_rec sw_log[SMP_MAX_CPUS];
 static void note_switch(const char *where, per_cpu *pc, struct task *prev,
                         struct task *next) {
   struct sw_rec *r = &sw_log[pc->id];
-  r->prev = prev ? prev->name : "-";
-  r->next = next ? next->name : "-";
+  snap_name(r->prev, SW_NAME, prev ? prev->name.c_str() : "-");
+  snap_name(r->next, SW_NAME, next ? next->name.c_str() : "-");
   r->where = where;
   r->seq++;
 }
@@ -182,8 +192,9 @@ static void switch_to(const char *where, per_cpu *pc, struct task *prev,
   if (sp < (uintptr_t)next->stack || sp >= (uintptr_t)next->stack + STACK_SIZE)
     panic("sched: switch to %s with sp %p outside its stack [%p,%p) "
           "(from %s, cpu %u, at %s)\n",
-          next->name, (void *)sp, (void *)next->stack,
-          (void *)(next->stack + STACK_SIZE), prev ? prev->name : "-", pc->id,
+          next->name.c_str(), (void *)sp, (void *)next->stack,
+          (void *)(next->stack + STACK_SIZE), prev ? prev->name.c_str() : "-",
+          pc->id,
           where);
   note_switch(where, pc, prev, next);
   /* prev == NULL is the boot/secondary context: it has no task, so its
@@ -234,9 +245,9 @@ void sched_check_current(const char *where) {
       sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
     panic("sched: stale current %s (state %d), real %s (cpu %u, at %s, "
           "lastsw %s->%s@%u#%u/%s)\n",
-          pc->current->name, (int)pc->current->state, sched_stack_owner(&pc),
-          pc->id, where, sw_log[pc->id].prev ? sw_log[pc->id].prev : "-",
-          sw_log[pc->id].next ? sw_log[pc->id].next : "-", pc->id,
+          pc->current->name.c_str(), (int)pc->current->state,
+          sched_stack_owner(&pc),
+          pc->id, where, sw_log[pc->id].prev, sw_log[pc->id].next, pc->id,
           sw_log[pc->id].seq,
           sw_log[pc->id].where ? sw_log[pc->id].where : "-");
 }
@@ -272,9 +283,9 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   }
   /* corruption tripwire: a task with no entry function or no stack must
    * never be picked (a zeroed fn made harts jump to 0) */
-  if (!t->fn || !t->stack || !t->name) {
-    pr_err("sched: corrupt task %p: name=%p fn=%p stack=%p state=%d sp=%p\n",
-           (void *)t, (const void *)t->name, (void *)t->fn.invoke,
+  if (!t->fn || !t->stack || t->name.empty()) {
+    pr_err("sched: corrupt task %p: name=%s fn=%p stack=%p state=%d sp=%p\n",
+           (void *)t, t->name.c_str(), (void *)t->fn.invoke,
            (void *)t->stack, (int)t->state, t->sp);
     panic("sched: corrupt task picked");
   }
@@ -295,12 +306,12 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
  * spins on buddy_lock — the -smp wedge). Alloc/free BEFORE taking
  * sched_lock, never inside. */
 static struct task *task_new(const char *name) {
-  struct task *t = (struct task *)calloc(1, sizeof(*t));
+  struct task *t = new task();
   if (!t)
     return NULL;
   t->stack = (uint8_t *)moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
   if (!t->stack) {
-    free(t);
+    delete t;
     return NULL;
   }
   t->name = name;
@@ -550,8 +561,7 @@ static void free_tasks(struct task *freelist) {
     struct task *t = freelist;
     freelist = t->next;
     free(t->stack);
-    free(t->init_cwd);
-    free(t);
+    delete t;
   }
 }
 
@@ -570,17 +580,8 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
   struct task *t = task_new(name);
   if (!t)
     return NULL;
-  const char *cwd = task_cwd(); /* inherited cwd, heap copy below */
-  t->init_cwd = (char *)calloc(1, VFS_PATH);
-  if (!t->init_cwd) {
-    free(t->stack);
-    free(t);
-    return NULL;
-  }
-  size_t n = strlen(cwd);
-  if (n >= VFS_PATH)
-    n = VFS_PATH - 1;
-  memcpy(t->init_cwd, cwd, n);
+  const char *cwd = task_cwd(); /* inherited cwd, copied into the task */
+  t->init_cwd = cwd;
 
   hal::hal_irq_disable();
   {
@@ -627,13 +628,6 @@ struct sched_snap {
   unsigned nready;
   unsigned ncpus;
 };
-static void snap_name(char dst[SNAP_NAME], const char *src) {
-  size_t l = strlen(src);
-  if (l >= SNAP_NAME)
-    l = SNAP_NAME - 1;
-  memcpy(dst, src, l);
-  dst[l] = 0;
-}
 static void sched_snapshot(struct sched_snap *s) {
   hal::hal_irq_disable();
   {
@@ -642,7 +636,7 @@ static void sched_snapshot(struct sched_snap *s) {
     for (struct task *t = tasks_all; t && s->ntasks < SNAP_MAX;
          t = t->allnext) {
       struct task_snap *ts = &s->tasks[s->ntasks++];
-      snap_name(ts->name, t->name);
+      snap_name(ts->name, SNAP_NAME, t->name.c_str());
       ts->state = (int)t->state;
       ts->wq = t->wq;
       ts->saved = t->saved;
@@ -650,10 +644,11 @@ static void sched_snapshot(struct sched_snap *s) {
     }
     s->ncpus = smp_ncpus();
     for (unsigned i = 0; i < s->ncpus && i < SMP_MAX_CPUS; i++)
-      snap_name(s->cur[i], cpus[i].current ? cpus[i].current->name : "-");
+      snap_name(s->cur[i], SNAP_NAME,
+                cpus[i].current ? cpus[i].current->name.c_str() : "-");
     s->nready = 0;
     for (struct task *t = ready; t && s->nready < SNAP_MAX; t = t->next)
-      snap_name(s->ready[s->nready++], t->name);
+      snap_name(s->ready[s->nready++], SNAP_NAME, t->name.c_str());
   }
   hal::hal_irq_enable();
 }
@@ -855,7 +850,8 @@ void sleep_lock::lock(const char *where) {
   /* TRIPWIRE (permanent): re-acquiring a held lock from the task that
    * already holds it self-deadlocks on the waitq. Panic loudly instead. */
   if (prev && prev == cur)
-    panic("%s: recursive lock (task %s, cpu %u, at %s)\n", name, prev->name,
+    panic("%s: recursive lock (task %s, cpu %u, at %s)\n", name,
+          prev->name.c_str(),
           this_cpu()->id, where);
   if (!started) {
     /* boot ctx: single sequential user. owner stays NULL: the per-cpu
@@ -889,7 +885,8 @@ void sleep_lock::unlock(const char *where) {
   if (started && own != cur)
     panic("%s: unlock by non-owner (owner %s@%p, current %s@%p, cpu %u, at "
           "%s)\n",
-          name, own ? own->name : "none", (void *)own, cur ? cur->name : "none",
+          name, own ? own->name.c_str() : "none", (void *)own,
+          cur ? cur->name.c_str() : "none",
           (void *)cur, this_cpu()->id, where);
   depth--;
   if (!started) {
@@ -1163,15 +1160,15 @@ struct task *sched_stack_task(const void *p) {
 
 const char *sched_stack_owner(const void *p) {
   struct task *t = sched_stack_task(p);
-  return t ? t->name : "?";
+  return t ? t->name.c_str() : "?";
 }
 
 void sched_last_switch(unsigned cpu, const char **where, const char **prev,
                        const char **next, unsigned *seq) {
   struct sw_rec *r = &sw_log[cpu];
   *where = r->where ? r->where : "-";
-  *prev = r->prev ? r->prev : "-";
-  *next = r->next ? r->next : "-";
+  *prev = r->prev[0] ? r->prev : "-";
+  *next = r->next[0] ? r->next : "-";
   *seq = r->seq;
 }
 struct task *sched_current(void) { return this_cpu()->current; }
@@ -1196,7 +1193,7 @@ void sched_set_ctx(void *ctx) {
 /* cwd this task was spawned with: fs_init seeds a fresh context */
 const char *sched_init_cwd(void) {
   struct task *cur = this_cpu()->current;
-  return (cur && cur->init_cwd) ? cur->init_cwd : "/";
+  return (cur && !cur->init_cwd.empty()) ? cur->init_cwd.c_str() : "/";
 }
 
 struct console *sched_con(void) {

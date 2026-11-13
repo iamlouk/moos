@@ -286,17 +286,20 @@ struct string {
       delete[] heap.ptr;
   }
 
+  /* INVARIANT: size() < cap() always — one spare byte for c_str()'s NUL. */
   void init(const char *data, unsigned len) {
-    if (len <= SSO_CAP) {
+    if (len < SSO_CAP) {
       sso.len = uint8_t(len);
       if (len > 0 && data)
         memcpy(sso.buf, data, len);
+      sso.buf[len] = '\0';
     } else {
       heap.size = len | ON_HEAP_MARKER;
-      heap.capacity = len;
-      heap.ptr = new char[len];
+      heap.capacity = len + 1;
+      heap.ptr = new char[len + 1];
       if (len > 0 && data)
         memcpy(heap.ptr, data, len);
+      heap.ptr[len] = '\0';
     }
   }
 
@@ -313,6 +316,22 @@ struct string {
   }
 
   string(const char *data, unsigned len) { init(data, len); }
+
+  string(const char *s) { init(s, s ? strlen(s) : 0); }
+
+  string &operator=(const char *s) {
+    destroy();
+    init(s, s ? strlen(s) : 0);
+    return *this;
+  }
+
+  /// NUL-terminated view for printf-style consumers. Allocation-free: init()
+  /// and grow() always keep one spare byte, so this never reallocates (it is
+  /// called from context-switch and panic paths).
+  const char *c_str() noexcept {
+    data()[size()] = '\0';
+    return data();
+  }
 
   string(const string &other) { init(other.data(), other.size()); }
 
@@ -356,7 +375,7 @@ struct string {
     if (ncap < csize)
       ncap = csize;
 
-    if (ncap <= SSO_CAP) {
+    if (ncap < SSO_CAP) {
       if (!is_sso()) {
         char tmp[SSO_CAP];
         const char *old = heap.ptr;
@@ -367,13 +386,13 @@ struct string {
         sso.len = (unsigned char)(csize);
       }
     } else {
-      char *newptr = new char[ncap];
+      char *newptr = new char[ncap + 1];
       memcpy(newptr, data(), csize);
       if (!is_sso())
         delete[] heap.ptr;
       heap.ptr = newptr;
       heap.size = csize | ON_HEAP_MARKER;
-      heap.capacity = ncap;
+      heap.capacity = ncap + 1;
     }
   }
 
@@ -397,7 +416,7 @@ struct string {
       return;
 
     unsigned csize = size(), nsize = csize + len;
-    if (unsigned ccap = cap(); nsize > ccap)
+    if (unsigned ccap = cap(); nsize >= ccap)
       grow(max(ccap * 2, nsize));
 
     char *dest = is_sso() ? sso.buf : heap.ptr;

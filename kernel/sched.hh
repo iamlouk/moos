@@ -4,7 +4,10 @@
 #define SCHED_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include "moosk/string.hh" /* freestanding memset/memcpy/strlen (::memset) */
 
 #include "moosk/attrs.hh"
 #include "moosk.hh"
@@ -73,9 +76,12 @@ struct task_env {
   char val[TASK_ENV_VAL_MAX];
 };
 
-/* A task: kernel task (fn) or user task (aspace + userframe). */
+/* A task: kernel task (fn) or user task (aspace + userframe). Allocated
+ * with `new` (the owning string members need their ctor/dtor); the ctor
+ * zeroes the POD tail. */
 struct task {
-  const char *name;
+  moosk::string name;         /* owning: task names may be built at runtime */
+  moosk::string init_cwd;     /* cwd inherited by spawned user tasks */
   moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
   void *sp; /* saved stack pointer, arch switch frame */
   uint64_t wake_tick;
@@ -86,7 +92,6 @@ struct task {
   void *aspace;        /* user page tables; NULL = kernel map */
   void *userframe;     /* first-entry trapframe (user tasks) */
   void *ctx;           /* per-task private data (syscall fs ctx) */
-  char *init_cwd;      /* heap cwd inherited by spawned user tasks */
   uint8_t *stack;      /* heap block of STACK_SIZE */
   enum tstate state MOOSK_GUARDED_BY(sched_lock);
   struct waitq exit_wq; /* parent blocked in sched_wait_task */
@@ -107,6 +112,8 @@ struct task {
   struct task *allnext MOOSK_GUARDED_BY(sched_lock); /* all-tasks list link */
   struct task_env env[TASK_ENV_MAX]; /* inherited key/value config */
   unsigned env_n;
+
+  task() noexcept { memset(&fn, 0, sizeof(*this) - offsetof(struct task, fn)); }
 };
 
 /* env-like per-task key/value config (sched.cc). val == NULL removes.
