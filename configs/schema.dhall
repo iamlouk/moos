@@ -13,6 +13,10 @@ in  { toolchain :
           -- compiler (it is a separate Homebrew formula), so it gets its own
           -- path instead of being derived from LLVM_BINDIR.
           clang_format : Text
+        , -- Host C++ driver for the tests/moosk header tests. Must be the
+          -- clang++ spelling: the driver picks C++ mode (and links libc++)
+          -- from argv[0], so plain `clang` leaves operator new undefined.
+          host_cxx : Text
         , -- Rust toolchain for the wasm/ crate: cargo/rustc binaries plus the
           -- nostd target triple used when building the rlib for the kernel
           -- ("" = host default, used for the host CLI tool)

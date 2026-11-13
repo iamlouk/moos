@@ -11,7 +11,10 @@ from dhallconf import dtb_path, load_target, target_names  # noqa: E402
 config.name = "moos"
 config.test_format = lit.formats.ShTest()
 # .test (shell/FileCheck), .wat (kernel run-wasm tests, ;; RUN lines), .dhall
-config.suffixes = [".test", ".wat", ".dhall"]
+# .cc: header tests under tests/moosk/ — the file IS the test, its RUN line
+# compiles it for the host and runs it, so moosk.hh gets real asserts
+# instead of a guest round trip. Nothing else under tests/ is a .cc.
+config.suffixes = [".test", ".wat", ".dhall", ".cc"]
 config.test_source_root = os.path.dirname(os.path.abspath(__file__))
 config.test_exec_root = config.test_source_root
 # A backstop, not the real limit: utils/qemu-util.py kills a wedged guest
@@ -146,6 +149,20 @@ for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)
     config.substitutions.append(("%" + sub, bin_path))
     config.substitutions.append(("%{" + sub + "}", bin_path))
+
+# Host C++ compiler for the tests/moosk header tests. `make test` exports
+# the same clang the kernel is built with; standalone lit runs fall back to
+# whatever clang++ is on PATH. It must be the clang++ spelling: the driver
+# picks C++ mode (and links libc++) from argv[0], so plain `clang` leaves
+# operator new undefined.
+host_cxx = os.environ.get("MOOS_HOST_CXX") or shutil.which("clang++") or "clang++"
+config.substitutions.append(("%{hostcxx}", host_cxx))
+config.substitutions.append(("%{mooskinc}", os.path.join(moos_root, "lib", "moosk")))
+# -O2, not -O0: the header is inline code, and the optimizer is what turns
+# its UB (aliasing, uninitialised reads, lifetime) into a visible failure.
+config.substitutions.append(
+    ("%{hostcxxflags}", "-std=c++23 -O2 -DMOOSK_HOSTED -Wall -Wextra -Werror")
+)
 
 # dhall-lang checkout used by the dhallx tests (%lang substitution + env)
 dhall_lang = os.path.join(moos_root, "dhallx", "dhall-lang")

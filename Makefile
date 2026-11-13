@@ -369,7 +369,8 @@ test:
 	$(MAKE) --no-print-directory test-build
 	@echo "== lit suite ($(LIT_TEST_COUNT) tests) =="
 	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) \
-	  MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LIT) $(LIT_FLAGS) tests/
+	  MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) MOOS_HOST_CXX=$(HOST_CXX) \
+	  $(LIT) $(LIT_FLAGS) tests/
 	@echo '== cargo suites (wasm dhallx fs, --lib) =='
 	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) test --lib --manifest-path wasm/Cargo.toml
 	CARGO_TARGET_DIR=$(DHALLX_DIR) $(CARGO) test --lib --manifest-path dhallx/Cargo.toml
