@@ -47,10 +47,9 @@ static long uvirt_check(const void *p, size_t len) {
 
 /* a user (ptr, len) string argument: the whole range must be inside the
  * user window. No NUL is required or scanned for — the length is the
- * contract, so a caller cannot make the kernel read past its own buffer. */
+ * contract, so a caller cannot make the kernel read past its own buffer.
+ * There is no separate length cap: the user window is the bound. */
 static long ustr_check(const void *p, size_t len) {
-  if (len > VFS_PATH)
-    return MOOSK_ENAMETOOLONG;
   return uvirt_check(p, len);
 }
 
@@ -62,8 +61,7 @@ struct ufd {
 
 struct task_fs {
   struct ufd fd[VFS_NOFILE];
-  char cwd[VFS_PATH];
-  size_t cwd_len; /* cwd is not NUL-terminated */
+  moosk::string cwd; /* owning, no length cap */
   uintptr_t mmap_top;
 };
 
@@ -75,22 +73,19 @@ static struct task_fs *fs_init(void) {
   fs = (struct task_fs *)calloc(1, sizeof(*fs));
   if (!fs)
     return NULL;
-  moosk::strref cwd = sched_init_cwd();
-  size_t n = cwd.size();
-  if (n >= sizeof(fs->cwd))
-    n = sizeof(fs->cwd) - 1;
-  memcpy(fs->cwd, cwd.data(), n);
-  fs->cwd_len = n;
+  /* calloc zeroes the string, which is a valid empty SSO string; the
+   * assignment below then just copies the inherited cwd in */
+  fs->cwd = sched_init_cwd();
   fs->mmap_top = MMAP_BASE;
   sched_set_ctx(fs);
   return fs;
 }
 
-long task_path(char *out, size_t cap, moosk::strref name) {
+long task_path(moosk::string &out, moosk::strref name) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL; /* boot ctx: no cwd */
-  return vfs_path_join(out, cap, task_cwd(), name);
+  return vfs_path_join(out, task_cwd(), name);
 }
 
 /* ---- fd helpers ---- */
@@ -165,16 +160,15 @@ static long sys_open(moosk::strref path, long flags) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  char abs[VFS_PATH];
-  long n = task_path(abs, sizeof(abs), path);
+  moosk::string abs;
+  long n = task_path(abs, path);
   if (n < 0)
     return n;
 
   long fd = fd_alloc(fs);
   if (fd < 0)
     return fd;
-  int rc = vfs_open(moosk::strref(abs, (unsigned)n), (uint32_t)flags,
-                    &fs->fd[fd].f);
+  int rc = vfs_open(abs.ref(), (uint32_t)flags, &fs->fd[fd].f);
   if (rc) {
     fs->fd[fd].inuse = false;
     return rc;
@@ -196,11 +190,11 @@ static long sys_mkdir(moosk::strref path) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  char abs[VFS_PATH];
-  long n = task_path(abs, sizeof(abs), path);
+  moosk::string abs;
+  long n = task_path(abs, path);
   if (n < 0)
     return n;
-  return vfs_mkdir(moosk::strref(abs, (unsigned)n));
+  return vfs_mkdir(abs.ref());
 }
 
 /* anonymous mmap: kernel-picked address, eager zero pages */
@@ -264,12 +258,13 @@ int task_chdir(moosk::strref path) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  char abs[VFS_PATH];
-  long n = vfs_path_join(abs, sizeof(abs), task_cwd(), path);
+  /* join into a temp: vfs_path_join clears its output first, and the
+   * base it reads is fs->cwd itself */
+  moosk::string abs;
+  long n = vfs_path_join(abs, task_cwd(), path);
   if (n < 0)
     return (int)n;
-  memcpy(fs->cwd, abs, (size_t)n);
-  fs->cwd_len = (size_t)n;
+  fs->cwd = moosk::move(abs);
   return 0;
 }
 
@@ -277,7 +272,7 @@ moosk::strref task_cwd(void) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return moosk::strref("/");
-  return moosk::strref(fs->cwd, (unsigned)fs->cwd_len);
+  return fs->cwd.ref();
 }
 
 static long sys_chdir(moosk::strref path) { return task_chdir(path); }
@@ -289,10 +284,10 @@ static long sys_getcwd(char *buf, size_t len) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  size_t n = fs->cwd_len;
+  size_t n = fs->cwd.size();
   if (n > len)
     return MOOSK_ERANGE;
-  memcpy(buf, fs->cwd, n);
+  memcpy(buf, fs->cwd.data(), n);
   return (long)n;
 }
 
@@ -326,12 +321,12 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  char abs[VFS_PATH];
-  long n = task_path(abs, sizeof(abs), path);
+  moosk::string abs;
+  long n = task_path(abs, path);
   if (n < 0)
     return n;
   struct vfs_stat st;
-  rc = vfs_stat(moosk::strref(abs, (unsigned)n), &st);
+  rc = vfs_stat(abs.ref(), &st);
   if (rc)
     return rc;
   return stat_copy(&st, ust);

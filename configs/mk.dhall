@@ -63,7 +63,10 @@ in  λ(cfg : Schema) →
           WARNFLAGS  := -Wall -Wextra -Werror -Wno-c99-designator -Wno-gnu
           BASEFLAGS  := $(WARNFLAGS) -$(OPT) -g -ffreestanding -fno-builtin \
                         -fno-stack-protector
-          CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++
+          # -fno-c++-static-destructors: a freestanding kernel never runs
+          # static destructors, and registering them would need __cxa_atexit
+          CXXSTDFLAGS := -fno-exceptions -fno-rtti -fno-threadsafe-statics \
+                         -fno-c++-static-destructors -nostdinc++
           COMMON_CXXFLAGS := -std=c++23 $(BASEFLAGS) $(CXXSTDFLAGS)
 
           ARCH        := ${cfg.arch}

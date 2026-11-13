@@ -220,30 +220,65 @@ static void fid_free(uint32_t fid) {
 /* walk root -> newfid along path ("" or "/" = root itself) */
 static int p9_clunk(uint32_t fid);
 
-static int p9_walk(moosk::strref path, uint32_t newfid) {
+/* walk root -> newfid along path ("" or "/" = root itself). A single
+ * Twalk carries at most 16 names, so a deeper path is walked in chunks:
+ * each intermediate fid is clunked once the next chunk has been walked.
+ * There is no component-count limit. */
+static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
   moosk::strref comps[16];
-  unsigned n = 0;
+  uint32_t cur = P9_ROOT_FID;
+  uint32_t tmp = 0; /* intermediate fid still to be clunked */
+  int rc = 0;
 
-  while (!path.empty()) {
-    while (!path.empty() && path[0] == '/')
-      path = path.slice(1);
-    if (path.empty())
+  for (;;) {
+    unsigned n = 0;
+    while (n < 16 && !path.empty()) {
+      while (!path.empty() && path[0] == '/')
+        path = path.slice(1);
+      if (path.empty())
+        break;
+      unsigned end = path.find('/');
+      comps[n++] = path.slice(0, end);
+      path = path.slice(end);
+    }
+    /* always send at least one Twalk: a zero-component walk is how a fid
+     * gets attached to the root (the "" / "/" path case) */
+    bool more = !path.empty();
+    uint32_t to = newfid;
+    if (more) {
+      to = fid_alloc_locked(); /* p9_walk runs under p9_lk */
+      if (!to) {
+        rc = MOOSK_EMFILE;
+        break;
+      }
+    }
+
+    toff = 7;
+    w32(cur);
+    w32(to);
+    w16((uint16_t)n);
+    for (unsigned i = 0; i < n; i++)
+      wstr(comps[i]);
+    rc = p9_rpc(P9_TWALK, 9);
+
+    if (tmp) { /* the fid we just walked from is no longer needed */
+      p9_clunk(tmp);
+      fid_free_locked(tmp);
+      tmp = 0;
+    }
+    if (rc)
       break;
-    unsigned end = path.find('/');
-    moosk::strref comp = path.slice(0, end);
-    path = path.slice(end);
-    if (n >= 16 || comp.size() >= 28)
-      return MOOSK_ENAMETOOLONG;
-    comps[n++] = comp;
+    cur = to;
+    tmp = more ? to : 0;
+    if (!more)
+      break;
   }
 
-  toff = 7;
-  w32(P9_ROOT_FID);
-  w32(newfid);
-  w16((uint16_t)n);
-  for (unsigned i = 0; i < n; i++)
-    wstr(comps[i]);
-  return p9_rpc(P9_TWALK, 9);
+  if (tmp) {
+    p9_clunk(tmp);
+    fid_free_locked(tmp);
+  }
+  return rc;
 }
 
 static int p9_lopen(uint32_t fid, uint32_t flags) {
@@ -253,12 +288,14 @@ static int p9_lopen(uint32_t fid, uint32_t flags) {
   return p9_rpc(P9_TLOPEN, 24);
 }
 
-/* lcreate: parent dir dfid, name; leaves newfid open for writing */
-static int p9_lcreate(uint32_t dfid, moosk::strref name) {
+/* lcreate: dfid is the parent dir fid and becomes the new file's fid on
+ * success (9P2000.L turns the fid into the open file), so the caller must
+ * pass the fid it wants to keep using. accmode is the requested one. */
+static int p9_lcreate(uint32_t dfid, moosk::strref name, uint32_t accmode) {
   toff = 7;
   w32(dfid);
   wstr(name);
-  w32(0x1);   /* O_WRONLY: accmode only reaches the server */
+  w32(accmode);
   w32(0755u); /* mode */
   w32(0);     /* gid */
   return p9_rpc(P9_TLCREATE, 24);
@@ -307,13 +344,11 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
 }
 
 /* split path into parent ("" = root/cwd) + name at the last '/'.
- * Shared by p9_mkdir and the p9_open create path. dir must be a
- * VFS_PATH buffer; parent/name point into it. */
-static int split_parent(moosk::strref path, char *dir, moosk::strref *parent,
+ * Shared by p9_mkdir and the p9_open create path. Both results are
+ * slices of path, so the caller must keep path alive for as long as it
+ * uses them — no copy, no length cap. */
+static int split_parent(moosk::strref path, moosk::strref *parent,
                         moosk::strref *name) {
-  if (path.size() >= VFS_PATH)
-    return MOOSK_ENAMETOOLONG;
-  memcpy(dir, path.data(), path.size());
   unsigned slash = path.size();
   for (unsigned i = path.size(); i > 0; i--)
     if (path[i - 1] == '/') {
@@ -322,21 +357,20 @@ static int split_parent(moosk::strref path, char *dir, moosk::strref *parent,
     }
   if (slash == path.size()) { /* single component: parent is the root */
     *parent = moosk::strref();
-    *name = moosk::strref(dir, path.size());
+    *name = path;
     return 0;
   }
   if (slash + 1 == path.size())
     return MOOSK_EINVAL; /* trailing '/' */
-  *parent = moosk::strref(dir, slash);
-  *name = moosk::strref(dir + slash + 1, path.size() - slash - 1);
+  *parent = path.slice(0, slash);
+  *name = path.slice(slash + 1);
   return 0;
 }
 
 static int p9_mkdir(moosk::strref path) MOOSK_REQUIRES(p9_lk) {
   /* split into parent dir + name; walk parent, Tmkdir */
-  char dir[VFS_PATH];
   moosk::strref parent, name;
-  int rc = split_parent(path, dir, &parent, &name);
+  int rc = split_parent(path, &parent, &name);
   if (rc)
     return rc;
   uint32_t dfid = fid_alloc_locked(); /* p9_vfs_mkdir holds p9_lk */
@@ -448,22 +482,19 @@ static int p9_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
     moosk::guard<sleep_lock> g(&p9_lk);
     if (flags & VFS_O_CREAT) {
       /* split parent/name, walk parent, create+open */
-      char dir[VFS_PATH];
       moosk::strref parent, name;
-      rc = split_parent(path, dir, &parent, &name);
+      rc = split_parent(path, &parent, &name);
       if (rc) {
         split_failed = true; /* fid never attached server-side */
       } else {
-        uint32_t dfid = fid_alloc_locked();
-        if (!dfid) {
-          rc = MOOSK_EMFILE;
-        } else {
-          rc = p9_walk(parent, dfid);
-          if (!rc)
-            rc = p9_lcreate(dfid, name);
-          p9_clunk(dfid); /* attached by walk/lcreate: no server leak */
-          fid_free_locked(dfid);
-        }
+        /* walk the PARENT into our own fid, then lcreate on it: 9P2000.L
+         * turns that fid into the open file, so `fid` ends up being the
+         * handle we hand out. (Creating on a throwaway fid and clunking
+         * it left the returned handle unattached, so every write on a
+         * freshly created file failed with EINVAL.) */
+        rc = p9_walk(parent, fid);
+        if (!rc)
+          rc = p9_lcreate(fid, name, flags & P9_O_ACCMODE);
       }
     } else {
       rc = p9_walk(path, fid);

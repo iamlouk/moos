@@ -392,6 +392,14 @@ struct string {
     return *this;
   }
 
+  /* exact match for a literal, otherwise `s = "x"` is ambiguous between
+   * operator=(strref) and operator=(const string &) */
+  template <size_t N> string &operator=(const char (&arr)[N]) {
+    destroy();
+    init(arr, (arr[N - 1] == '\0') ? N - 1 : N);
+    return *this;
+  }
+
   strarg arg() const noexcept { return {data(), size()}; }
 
   string(const string &other) { init(other.data(), other.size()); }
@@ -462,6 +470,16 @@ struct string {
   void clear() {
     destroy();
     sso.len = 0;
+  }
+
+  /// drop everything past n bytes (no-op when n >= size())
+  void truncate(unsigned n) noexcept {
+    if (n >= size())
+      return;
+    if (is_sso())
+      sso.len = (uint8_t)n;
+    else
+      heap.size = n | ON_HEAP_MARKER;
   }
 
   const char *data() const noexcept { return is_sso() ? sso.buf : heap.ptr; }

@@ -3,9 +3,9 @@
  *
  * Every path is a moosk::strref (ptr + len): nothing in the VFS scans for a
  * NUL, so a path may be a slice of a longer buffer and need not be
- * terminated. Output buffers (vfs_path_join, readdir) are written with an
- * explicit length and are NUL-terminated only as a convenience for
- * debugging; callers must use the returned length. */
+ * terminated. There is no maximum path length: resolved paths are built in
+ * an owning moosk::string that grows as needed (short paths stay in the
+ * SSO buffer, so the common case still allocates nothing). */
 #ifndef VFS_H
 #define VFS_H
 
@@ -17,7 +17,6 @@
 namespace moos {
 
 #define VFS_NOFILE 8
-#define VFS_PATH 256
 
 /* open(2)-ish flags shared by the syscall layer and backends */
 #define VFS_O_RDONLY 0x00u
@@ -87,10 +86,10 @@ int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
 /* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'
  * resolved (a '..' at the root stays at the root), duplicate slashes
- * collapsed. Returns the length written, or a negative MOOSK_E*.
- * Pure string work, never blocks. */
-long vfs_path_join(char *out, size_t cap, moosk::strref base,
-                   moosk::strref name) MOOSK_NONNULL(1) MOOSK_NO_BLOCK;
+ * collapsed. out is replaced, not appended to. Returns the resulting
+ * length, or a negative MOOSK_E*. Pure string work, never blocks. */
+long vfs_path_join(moosk::string &out, moosk::strref base,
+                   moosk::strref name) MOOSK_NO_BLOCK;
 
 } /* namespace moos */
 

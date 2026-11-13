@@ -13,20 +13,19 @@
 namespace moos {
 namespace {
 
-/* resolve argv[i] against the task cwd; returns the length or -MOOSK_E* */
-static long abs_path(char *out, size_t cap, moosk::strref name) {
-  return task_path(out, cap, name);
+/* resolve argv[i] against the task cwd into out; returns the length or
+ * -MOOSK_E* */
+static long abs_path(moosk::string &out, moosk::strref name) {
+  return task_path(out, name);
 }
 
 SHELL_CMD("ls", "list a directory",
           [](struct console *con, int argc, const moosk::strref *argv) {
-            char path[VFS_PATH];
-            long n = argc < 2 ? -1 : abs_path(path, sizeof(path), argv[1]);
-            if (n < 0) {
-              memcpy(path, "/", 2);
-              n = 1;
-            }
-            moosk::strref absref(path, (unsigned)n);
+            moosk::string path;
+            long n = argc < 2 ? -1 : abs_path(path, argv[1]);
+            if (n < 0)
+              path = "/"; /* no argument: list the cwd */
+            moosk::strref absref = path.ref();
 
             struct vfs_file f;
             int rc = vfs_open(absref, VFS_O_RDONLY | VFS_O_DIRECTORY, &f);
@@ -55,11 +54,11 @@ SHELL_CMD("cat", "print a file",
               pr_err("cat: need a path\n");
               return -1;
             }
-            char path[VFS_PATH];
-            long n = abs_path(path, sizeof(path), argv[1]);
+            moosk::string path;
+            long n = abs_path(path, argv[1]);
             if (n < 0)
               return (int)n;
-            moosk::strref absref(path, (unsigned)n);
+            moosk::strref absref = path.ref();
 
             struct vfs_file f;
             int rc = vfs_open(absref, VFS_O_RDONLY, &f);
@@ -96,11 +95,11 @@ SHELL_CMD("mkdir", "make a directory",
               pr_err("mkdir: need a path\n");
               return -1;
             }
-            char path[VFS_PATH];
-            long n = abs_path(path, sizeof(path), argv[1]);
+            moosk::string path;
+            long n = abs_path(path, argv[1]);
             if (n < 0)
               return (int)n;
-            moosk::strref absref(path, (unsigned)n);
+            moosk::strref absref = path.ref();
             int rc = vfs_mkdir(absref);
             if (rc)
               pr_err("mkdir: '%v': %d\n", absref.arg(), rc);
@@ -115,11 +114,11 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
               pr_err("write: need a path and text\n");
               return -1;
             }
-            char path[VFS_PATH];
-            long n = abs_path(path, sizeof(path), argv[1]);
+            moosk::string path;
+            long n = abs_path(path, argv[1]);
             if (n < 0)
               return (int)n;
-            moosk::strref absref(path, (unsigned)n);
+            moosk::strref absref = path.ref();
 
             char text[512];
             size_t used = 0;
@@ -156,11 +155,11 @@ SHELL_CMD("rm", "remove a file or empty directory",
               pr_err("rm: need a path\n");
               return -1;
             }
-            char path[VFS_PATH];
-            long n = abs_path(path, sizeof(path), argv[1]);
+            moosk::string path;
+            long n = abs_path(path, argv[1]);
             if (n < 0)
               return (int)n;
-            moosk::strref absref(path, (unsigned)n);
+            moosk::strref absref = path.ref();
             int rc = vfs_unlink(absref);
             if (rc)
               pr_err("rm: '%v': %d\n", absref.arg(), rc);

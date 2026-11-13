@@ -16,9 +16,10 @@ long sys_call(long nr, long a0, long a1, long a2, long a3);
  * user address space, never returns */
 void task_do_exit(int code) __attribute__((noreturn));
 
-/* resolve name against the current task's cwd into an absolute path;
- * returns its length or a negative MOOSK_E* */
-long task_path(char *out, size_t cap, moosk::strref name);
+/* resolve name against the current task's cwd into an absolute path in
+ * out (replaced, grows as needed); returns its length or a negative
+ * MOOSK_E* */
+long task_path(moosk::string &out, moosk::strref name);
 
 /* change / read the current task's cwd (kernel shell builtins) */
 int task_chdir(moosk::strref path);

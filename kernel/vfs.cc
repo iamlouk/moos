@@ -10,8 +10,9 @@ namespace moos {
 #define NMOUNTS 4
 
 struct mount {
-  char path[VFS_PATH];
-  size_t len;
+  /* owning, no length cap. Zero-initialized static storage is a valid
+   * empty moosk::string (SSO, len 0), so the table needs no ctor run. */
+  moosk::string path;
   const struct vfs_ops *ops;
 };
 
@@ -21,14 +22,12 @@ static unsigned nmounts;
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
-  if (path.size() >= VFS_PATH)
+  if (path.empty() || path[0] != '/')
     return MOOSK_EINVAL; /* validate BEFORE claiming the slot: a failed
-                           * mount must not leave a zeroed entry that
+                           * mount must not leave an empty entry that
                            * find_mount matches against every path */
   struct mount *m = &mounts[nmounts++];
-  memcpy(m->path, path.data(), path.size());
-  m->path[path.size()] = 0;
-  m->len = path.size();
+  m->path = path;
   m->ops = ops;
   return 0;
 }
@@ -39,20 +38,21 @@ static struct mount *find_mount(moosk::strref path, moosk::strref *rest) {
   struct mount *best = NULL;
   for (unsigned i = 0; i < nmounts; i++) {
     struct mount *m = &mounts[i];
-    if (m->len > path.size())
+    unsigned mlen = m->path.size();
+    if (mlen > path.size())
       continue;
-    if (!path.starts_with(moosk::strref(m->path, m->len)))
+    if (!path.starts_with(m->path.ref()))
       continue;
     /* deeper mounts must end at a component boundary; "/" (len 1)
      * matches every absolute path */
-    if (m->len > 1 && m->len < path.size() && path[m->len] != '/')
+    if (mlen > 1 && mlen < path.size() && path[mlen] != '/')
       continue;
-    if (!best || m->len > best->len)
+    if (!best || mlen > best->path.size())
       best = m;
   }
   if (!best)
     return NULL;
-  unsigned off = best->len;
+  unsigned off = best->path.size();
   while (off < path.size() && path[off] == '/')
     off++;
   *rest = path.slice(off);
@@ -116,16 +116,16 @@ int vfs_close(struct vfs_file *f) {
 }
 
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
- * at the root stays at the root), duplicate slashes collapsed */
-long vfs_path_join(char *out, size_t cap, moosk::strref base,
+ * at the root stays at the root), duplicate slashes collapsed. out is
+ * rebuilt from scratch and grows as needed, so there is no length cap. */
+long vfs_path_join(moosk::string &out, moosk::strref base,
                    moosk::strref name) {
-  if (name.empty() || cap < 2)
+  if (name.empty())
     return MOOSK_EINVAL;
 
-  size_t starts[VFS_PATH / 2 + 1]; /* offsets of each written segment */
-  size_t nseg = 0, n = 1;
-  out[0] = '/';
-  out[1] = 0;
+  moosk::buf<unsigned> starts; /* offset of each written segment */
+  out.clear();
+  out.push('/');
 
   /* relative names resolve their segments against base's */
   moosk::strref parts[2];
@@ -154,24 +154,16 @@ long vfs_path_join(char *out, size_t cap, moosk::strref base,
       if (seg.size() == 1 && seg[0] == '.')
         continue;
       if (seg.size() == 2 && seg[0] == '.' && seg[1] == '.') {
-        if (nseg) {
-          n = starts[--nseg]; /* pop: truncate back before the segment */
-          out[n] = 0;
-        }
+        if (starts.length)
+          out.truncate(starts.pointer[--starts.length]); /* pop */
         continue;
       }
-      if (nseg >= sizeof(starts) / sizeof(*starts))
-        return MOOSK_ENAMETOOLONG;
-      if (n + 1 + seg.size() >= cap)
-        return MOOSK_ENAMETOOLONG;
-      starts[nseg++] = n;
-      if (n > 1) /* no separator right after the root '/' */
-        out[n++] = '/';
-      memcpy(out + n, seg.data(), seg.size());
-      n += seg.size();
-      out[n] = 0;
+      starts.push(out.size());
+      if (out.size() > 1) /* no separator right after the root '/' */
+        out.push('/');
+      out.push(seg);
     }
   }
-  return (long)n;
+  return (long)out.size();
 }
 } /* namespace moos */

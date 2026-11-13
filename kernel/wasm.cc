@@ -229,7 +229,7 @@ const MoosWASMOps k_wasm_ops = {
 } // namespace
 SHELL_CMD("run-wasm", "run a wasm module in kernel space",
           [](struct console *con, int argc, const moosk::strref *argv) {
-            char abs[VFS_PATH];
+            moosk::string abs;
             moosk::strref absref;
             long abslen;
             char err[256] = {0};
@@ -274,12 +274,12 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
               goto out;
             }
 #endif
-            abslen = task_path(abs, sizeof(abs), argv[1]);
+            abslen = task_path(abs, argv[1]);
             if (abslen < 0) {
               sh_printf(con, "run-wasm: bad path\n");
               goto out;
             }
-            absref = moosk::strref(abs, (unsigned)abslen);
+            absref = abs.ref();
             if (vfs_open(absref, VFS_O_RDONLY, &f)) {
               sh_printf(con, "run-wasm: cannot open '%v'\n", absref.arg());
               goto out;

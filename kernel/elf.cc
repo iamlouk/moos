@@ -283,11 +283,11 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
 
 int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
             struct task **task_out) {
-  char abs[VFS_PATH];
-  long n = task_path(abs, sizeof(abs), path);
+  moosk::string abs;
+  long n = task_path(abs, path);
   if (n < 0)
     return (int)n;
-  moosk::strref absref(abs, (unsigned)n);
+  moosk::strref absref = abs.ref();
 
   struct vfs_file f;
   pr_dbg("ld: open '%v'\n", absref.arg());
@@ -335,8 +335,8 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
   if (total > LPAGE_MAX) {
-    pr_err("elf: '%s': %zu user pages > LPAGE_MAX (%d)\n", abs, total,
-           LPAGE_MAX);
+    pr_err("elf: '%v': %zu user pages > LPAGE_MAX (%d)\n", absref.arg(),
+           total, LPAGE_MAX);
     rc = MOOSK_E2BIG;
     goto fail;
   }
