@@ -121,6 +121,9 @@ pub mod primitive {
     pub const BOOL: &str = "Bool";
     pub const TEXT: &str = "Text";
     pub const BYTES: &str = "Bytes";
+    pub const TIME: &str = "Time";
+    pub const DATE: &str = "Date";
+    pub const TIMEZONE: &str = "TimeZone";
     pub const NAN: &str = "NaN";
     pub const TYPE: &str = "Type";
     pub const KIND: &str = "Kind";
@@ -135,6 +138,9 @@ pub mod primitive {
             BOOL => Expr::BoolType,
             TEXT => Expr::TextType,
             BYTES => Expr::BytesType,
+            TIME => Expr::TimeType,
+            DATE => Expr::DateType,
+            TIMEZONE => Expr::TimeZoneType,
             NAN => Expr::Double(f64::NAN),
             TYPE => Expr::TypeType,
             KIND => Expr::KindType,
@@ -173,6 +179,10 @@ pub struct Context {
     pub embedder: Box<dyn Any>,
     fetch_import: Option<FetchImportFn>,
     env_lookup: Option<EnvLookupFn>,
+    /// Resolved imports, cached across `resolve_imports` calls of this
+    /// context (`base|kind|hash|mode` -> resolved expression). RefCell: the
+    /// crate is single-threaded (Rc throughout).
+    import_cache: RefCell<HashMap<String, Rc<ast::Node>>>,
 }
 
 impl Default for Context {
@@ -190,6 +200,7 @@ impl Context {
             embedder: Box::new(()),
             fetch_import: None,
             env_lookup: None,
+            import_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -587,6 +598,9 @@ fn dbl() -> Rc<Node> {
 fn bool_t() -> Rc<Node> {
     k(Expr::BoolType)
 }
+fn time_t() -> Rc<Node> {
+    k(Expr::TimeType)
+}
 fn text_t() -> Rc<Node> {
     k(Expr::TextType)
 }
@@ -771,6 +785,7 @@ fn standard_builtins() -> Vec<BuiltinDef> {
         BuiltinDef::function("Integer/negate"),
         BuiltinDef::function("Double/show"),
         BuiltinDef::function("Text/show"),
+        BuiltinDef::function("Time/show"),
         BuiltinDef::function("Text/replace"),
         BuiltinDef::function("showConstructor"),
         BuiltinDef::function("List/build"),
@@ -835,6 +850,7 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
         "Integer/negate" => arr(int(), int()),
         "Double/show" => arr(dbl(), text_t()),
         "Text/show" => arr(text_t(), text_t()),
+        "Time/show" => arr(time_t(), text_t()),
         "Text/replace" => forall("needle", text_t(), |_| {
             forall("replacement", text_t(), |_| {
                 forall("haystack", text_t(), |_| text_t())
@@ -975,6 +991,16 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         },
         "Double/show" => {
             Ok(text_lit(show_double(arg_double(args, 0)?)))
+        },
+        "Time/show" => {
+            match &args[0].expr {
+                // the literal's raw text is already the `HH:MM:SS[.frac]` form
+                Expr::TimeLit(t) => Ok(text_lit(t.to_string())),
+                _ => Err(crate::Error::EvaluationError(
+                    u(),
+                    "Time/show: expected a Time literal".to_string(),
+                )),
+            }
         },
         "Text/show" => {
             match &args[0].expr {
@@ -1274,6 +1300,10 @@ impl Ctx<'_> {
         if let Some(cached) = self.cache.get(&key) {
             return Ok(cached.clone());
         }
+        // persistent across resolve_imports calls of this context
+        if let Some(cached) = self.ctx.import_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
         let fetched = match &imp.kind {
             // `env:` imports read through the context's env lookup callback
             ImportKind::Env(var) => self.fetch_env(&base, imp, var)?,
@@ -1306,7 +1336,11 @@ impl Ctx<'_> {
             self.stack.pop();
         }
         let resolved = resolved?;
-        self.cache.insert(key, resolved.clone());
+        self.cache.insert(key.clone(), resolved.clone());
+        self.ctx
+            .import_cache
+            .borrow_mut()
+            .insert(key, resolved.clone());
         Ok(resolved)
     }
 
@@ -1748,6 +1782,10 @@ pub mod output {
             Expr::Bool(_) => "bool literal",
             Expr::Text(_) => "text literal",
             Expr::Bytes(_) => "bytes literal",
+            Expr::TimeLit(_) => "time literal",
+            Expr::DateLit(_) => "date literal",
+            Expr::TimeZoneLit(_) => "time zone literal",
+            Expr::DateTimeLit(_) => "date-time literal",
             Expr::Var(_) => "variable",
             Expr::Builtin(_) => "builtin",
             Expr::NaturalType
@@ -1755,7 +1793,10 @@ pub mod output {
             | Expr::DoubleType
             | Expr::BoolType
             | Expr::TextType
-            | Expr::BytesType => "primitive type",
+            | Expr::BytesType
+            | Expr::TimeType
+            | Expr::DateType
+            | Expr::TimeZoneType => "primitive type",
             Expr::TypeType | Expr::KindType | Expr::SortType => "universe",
             Expr::Lambda { .. } => "lambda",
             Expr::App { .. } => "function application",

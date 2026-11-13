@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt::Display;
@@ -102,6 +103,14 @@ pub enum Expr {
     Double(f64),
     Bool(bool),
     Text(Rc<str>),
+    /// `HH:MM:SS[.frac]` time literal, raw text preserved (frac verbatim)
+    TimeLit(Rc<str>),
+    /// `YYYY-MM-DD` date literal, raw text
+    DateLit(Rc<str>),
+    /// `±HH:MM` time zone literal, raw text (sign included)
+    TimeZoneLit(Rc<str>),
+    /// `YYYY-MM-DDTHH:MM:SS[.frac][±HH:MM]` date-time literal, raw text
+    DateTimeLit(Rc<str>),
 
     /// Variable use: bound (def points at its binder) or free
     Var(Var),
@@ -117,6 +126,12 @@ pub enum Expr {
     TextType,
     /// `Bytes`
     BytesType,
+    /// `Time` as an expression
+    TimeType,
+    /// `Date` as an expression
+    DateType,
+    /// `TimeZone` as an expression
+    TimeZoneType,
     /// `Type` as an expression
     TypeType,
     /// `Kind` as an expression
@@ -356,6 +371,10 @@ impl PartialEq for Expr {
             (Bool(a), Bool(b)) => a == b,
             (Text(a), Text(b)) => a == b,
             (Bytes(a), Bytes(b)) => a == b,
+            (TimeLit(a), TimeLit(b)) => a == b,
+            (DateLit(a), DateLit(b)) => a == b,
+            (TimeZoneLit(a), TimeZoneLit(b)) => a == b,
+            (DateTimeLit(a), DateTimeLit(b)) => a == b,
             (Var(a), Var(b)) => a == b,
             (Builtin(a), Builtin(b)) => a == b,
             (NaturalType, NaturalType)
@@ -364,6 +383,9 @@ impl PartialEq for Expr {
             | (BoolType, BoolType)
             | (TextType, TextType)
             | (BytesType, BytesType)
+            | (TimeType, TimeType)
+            | (DateType, DateType)
+            | (TimeZoneType, TimeZoneType)
             | (TypeType, TypeType)
             | (KindType, KindType)
             | (SortType, SortType)
@@ -684,6 +706,10 @@ fn postfix_operand_needs_parens(expr: &Expr) -> bool {
             | Expr::Bool(_)
             | Expr::Text(_)
             | Expr::Bytes(_)
+            | Expr::TimeLit(_)
+            | Expr::DateLit(_)
+            | Expr::TimeZoneLit(_)
+            | Expr::DateTimeLit(_)
             | Expr::Var(_)
             | Expr::Builtin(_)
             | Expr::NaturalType
@@ -692,6 +718,9 @@ fn postfix_operand_needs_parens(expr: &Expr) -> bool {
             | Expr::BoolType
             | Expr::TextType
             | Expr::BytesType
+            | Expr::TimeType
+            | Expr::DateType
+            | Expr::TimeZoneType
             | Expr::TypeType
             | Expr::KindType
             | Expr::SortType
@@ -747,6 +776,10 @@ impl Display for Expr {
             Expr::Bool(b) => write!(f, "{}", if *b { "True" } else { "False" }),
             Expr::Bytes(h) => write!(f, "0x\"{}\"", h),
             Expr::Text(s) => write!(f, "\"{}\"", s),
+            Expr::TimeLit(t) => write!(f, "{}", t),
+            Expr::DateLit(d) => write!(f, "{}", d),
+            Expr::TimeZoneLit(z) => write!(f, "{}", z),
+            Expr::DateTimeLit(dt) => write!(f, "{}", dt),
 
             // Variables
             Expr::Var(var) => write!(f, "{}", var),
@@ -759,6 +792,9 @@ impl Display for Expr {
             Expr::BoolType => write!(f, "Bool"),
             Expr::BytesType => write!(f, "Bytes"),
             Expr::TextType => write!(f, "Text"),
+            Expr::TimeType => write!(f, "Time"),
+            Expr::DateType => write!(f, "Date"),
+            Expr::TimeZoneType => write!(f, "TimeZone"),
             Expr::TypeType => write!(f, "Type"),
             Expr::KindType => write!(f, "Kind"),
             Expr::SortType => write!(f, "Sort"),
@@ -1850,6 +1886,11 @@ impl Parser {
                 Tok::IntegerLit(_) |
                 Tok::DoubleLit(_) |
                 Tok::BoolLit(_) |
+                Tok::TimeLit(_) |
+                Tok::DateLit(_) |
+                Tok::TimeZoneLit(_) |
+                Tok::DateTimeLit(_) |
+                Tok::TimeTzLit(_) |
                 Tok::True |
                 Tok::False |
                 Tok::Lambda |
@@ -1958,6 +1999,44 @@ impl Parser {
             Some(Tok::BoolLit(b)) => {
                 self.advance();
                 Ok(Node::bool(*b, sloc))
+            }
+            Some(Tok::TimeLit(t)) => {
+                self.advance();
+                Ok(Node::new(Expr::TimeLit(t.clone()), sloc))
+            }
+            Some(Tok::DateLit(d)) => {
+                self.advance();
+                Ok(Node::new(Expr::DateLit(d.clone()), sloc))
+            }
+            Some(Tok::TimeZoneLit(z)) => {
+                self.advance();
+                Ok(Node::new(Expr::TimeZoneLit(z.clone()), sloc))
+            }
+            Some(Tok::DateTimeLit(dt)) => {
+                self.advance();
+                Ok(Node::new(Expr::DateTimeLit(dt.clone()), sloc))
+            }
+            Some(Tok::TimeTzLit(raw)) => {
+                // `HH:MM:SS[.frac]±HH:MM` desugars to the record
+                // `{ time = …, timeZone = … }`
+                self.advance();
+                let split = raw
+                    .char_indices()
+                    .skip(8) // past `HH:MM:SS`
+                    .find(|(_, c)| *c == '+' || *c == '-')
+                    .map(|(i, _)| i)
+                    .ok_or_else(|| {
+                        Error::Parse(sloc.clone(), "malformed time+timezone literal".to_string())
+                    })?;
+                let time = Rc::from(&raw[..split]);
+                let tz = Rc::from(&raw[split..]);
+                Ok(Node::record(
+                    alloc::vec![
+                        (Rc::from("time"), Node::new(Expr::TimeLit(time), sloc.clone())),
+                        (Rc::from("timeZone"), Node::new(Expr::TimeZoneLit(tz), sloc.clone())),
+                    ],
+                    sloc,
+                ))
             }
             Some(Tok::StrLit(_)) | Some(Tok::StrLitMl(_)) | Some(Tok::InterpolationStart) => {
                 // The lexer emits `StrLit(chunk), InterpStart, <expr>, InterpEnd,

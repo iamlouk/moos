@@ -117,7 +117,14 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
+        | Expr::TimeLit(_)
+        | Expr::DateLit(_)
+        | Expr::TimeZoneLit(_)
+        | Expr::DateTimeLit(_)
         | Expr::BytesType
+        | Expr::TimeType
+        | Expr::DateType
+        | Expr::TimeZoneType
         | Expr::Var(_)
         | Expr::Builtin(_)
         | Expr::NaturalType
@@ -284,8 +291,62 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
 
 // Shifting
 
+/// All names occurring free in `node` (same depth rule as `free_in`).
+fn free_names(node: &Node) -> Vec<Rc<str>> {
+    fn go(node: &Node, binders: &mut Vec<Rc<str>>, out: &mut Vec<Rc<str>>) {
+        match &node.expr {
+            Expr::Var(v) => {
+                let same = binders.iter().filter(|b| b.as_ref() == v.name.as_ref()).count();
+                if v.index >= same && !out.iter().any(|n| n.as_ref() == v.name.as_ref()) {
+                    out.push(v.name.clone());
+                }
+            }
+            Expr::Lambda { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, binders, out);
+                }
+                binders.push(binder.name.clone());
+                go(body, binders, out);
+                binders.pop();
+            }
+            Expr::Forall { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, binders, out);
+                }
+                binders.push(binder.name.clone());
+                go(body, binders, out);
+                binders.pop();
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, binders, out);
+                }
+                go(value, binders, out);
+                binders.push(binder.name.clone());
+                go(body, binders, out);
+                binders.pop();
+            }
+            other => {
+                for c in children(other) {
+                    go(c, binders, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(node, &mut Vec::new(), &mut out);
+    out
+}
+
 /// Shift free occurrences of `name` in `node` by `d`.
 pub fn shift(node: &Node, d: usize, name: &str) -> Node {
+    if d == 0 || !free_in(node, name) {
+        return node.clone();
+    }
     fn go(node: &Node, d: usize, name: &str, depth: usize) -> Node {
         let sloc = node.sloc.clone();
         match &node.expr {
@@ -357,8 +418,21 @@ impl Var {
 /// Substitute `value` for free `V(name, 0)` occurrences in `node` (beta).
 /// References past the substituted binder (`V(name, i > 0)`) decrement.
 pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
-    fn go(node: &Node, name: &str, value: &Node) -> Node {
+    // Names free in `value`, computed once: shifting preserves the free-name
+    // set (indices only grow), so a binder named `n` needs `value` shifted
+    // iff `n` is in this set — an O(1) check instead of a `free_in` walk per
+    // binder.
+    let free = free_names(value);
+    fn go(node: &Node, name: &str, value: &Node, free: &[Rc<str>]) -> Node {
         let sloc = node.sloc.clone();
+        // shift `value` under a non-shadowing binder iff its name is free in it
+        let under = |binder_name: &Rc<str>| {
+            if free.iter().any(|n| n.as_ref() == binder_name.as_ref()) {
+                shift(value, 1, binder_name)
+            } else {
+                value.clone()
+            }
+        };
         match &node.expr {
             Expr::Var(v) => {
                 if v.name.as_ref() != name {
@@ -380,7 +454,7 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
             Expr::Lambda { binder, body } => {
                 if binder.name.as_ref() == name {
                     // Shadowed: only the annotation can still see `name`
-                    let b = rebuild_binder(binder, |t| go(t, name, value));
+                    let b = rebuild_binder(binder, |t| go(t, name, value, free));
                     Node::new(
                         Expr::Lambda {
                             binder: Rc::new(b),
@@ -389,12 +463,12 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
                         sloc,
                     )
                 } else {
-                    let shifted = shift_under(value, &binder.name);
-                    let b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    let shifted = under(&binder.name);
+                    let b = rebuild_binder(binder, |t| go(t, name, &shifted, free));
                     Node::new(
                         Expr::Lambda {
                             binder: Rc::new(b),
-                            body: Rc::new(go(body, name, &shifted)),
+                            body: Rc::new(go(body, name, &shifted, free)),
                         },
                         sloc,
                     )
@@ -402,7 +476,7 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
             }
             Expr::Forall { binder, body } => {
                 if binder.name.as_ref() == name {
-                    let b = rebuild_binder(binder, |t| go(t, name, value));
+                    let b = rebuild_binder(binder, |t| go(t, name, value, free));
                     Node::new(
                         Expr::Forall {
                             binder: Rc::new(b),
@@ -411,12 +485,12 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
                         sloc,
                     )
                 } else {
-                    let shifted = shift_under(value, &binder.name);
-                    let b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    let shifted = under(&binder.name);
+                    let b = rebuild_binder(binder, |t| go(t, name, &shifted, free));
                     Node::new(
                         Expr::Forall {
                             binder: Rc::new(b),
-                            body: Box::new(go(body, name, &shifted)),
+                            body: Box::new(go(body, name, &shifted, free)),
                         },
                         sloc,
                     )
@@ -428,8 +502,8 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
                 body,
             } => {
                 if binder.name.as_ref() == name {
-                    let v2 = Rc::new(go(let_value, name, value));
-                    let mut b = rebuild_binder(binder, |t| go(t, name, value));
+                    let v2 = Rc::new(go(let_value, name, value, free));
+                    let mut b = rebuild_binder(binder, |t| go(t, name, value, free));
                     b.value = Some(v2.clone());
                     Node::new(
                         Expr::Let {
@@ -440,24 +514,24 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
                         sloc,
                     )
                 } else {
-                    let shifted = shift_under(value, &binder.name);
-                    let v2 = Rc::new(go(let_value, name, &shifted));
-                    let mut b = rebuild_binder(binder, |t| go(t, name, &shifted));
+                    let shifted = under(&binder.name);
+                    let v2 = Rc::new(go(let_value, name, &shifted, free));
+                    let mut b = rebuild_binder(binder, |t| go(t, name, &shifted, free));
                     b.value = Some(v2.clone());
                     Node::new(
                         Expr::Let {
                             binder: Rc::new(b),
                             value: v2,
-                            body: Box::new(go(body, name, &shifted)),
+                            body: Box::new(go(body, name, &shifted, free)),
                         },
                         sloc,
                     )
                 }
             }
-            other => Node::new(map_children(other, &mut |c| go(c, name, value)), sloc),
+            other => Node::new(map_children(other, &mut |c| go(c, name, value, free)), sloc),
         }
     }
-    go(node, name, value)
+    go(node, name, value, &free)
 }
 
 /// Re-link `Var.def` pointers to the enclosing binder (tree-rebuilding passes
@@ -530,16 +604,6 @@ pub fn relink(node: &Node) -> Node {
         }
     }
     go(node, &[])
-}
-
-/// When a substituted value passes a binder whose name occurs free in it,
-/// its free references to that name shift by one.
-fn shift_under(value: &Node, binder_name: &str) -> Node {
-    if free_in(value, binder_name) {
-        shift(value, 1, binder_name)
-    } else {
-        value.clone()
-    }
 }
 
 // Alpha normalization / equivalence
@@ -964,6 +1028,26 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         Expr::ProjectByLabels { record, fields } => {
             let r = normalize(ctx, record);
             match &r.expr {
+                // timestamps are records: projecting a date-time literal by its
+                // full field set is a no-op, a subset yields the record of parts
+                Expr::DateTimeLit(raw) => {
+                    let parts = datetime_record(raw, &sloc).unwrap();
+                    let all_names: Vec<&Rc<str>> = parts.iter().map(|(k, _)| k).collect();
+                    if fields.len() == parts.len()
+                        && fields.iter().all(|f| all_names.contains(&f))
+                    {
+                        return Node::new(Expr::DateTimeLit(raw.clone()), sloc);
+                    }
+                    let kept: Vec<(Rc<str>, Box<Node>)> = parts
+                        .into_iter()
+                        .filter(|(k, _)| fields.iter().any(|f| f == k))
+                        .collect();
+                    if kept.is_empty() {
+                        Node::new(Expr::EmptyRecord, sloc)
+                    } else {
+                        Node::new(Expr::Record(kept), sloc)
+                    }
+                }
                 // projecting a record literal keeps the selected fields
                 Expr::Record(rec_fields) => {
                     let kept: Vec<(Rc<str>, Box<Node>)> = rec_fields
@@ -1735,6 +1819,42 @@ fn record_fields(expr: &Expr) -> Option<Vec<(Rc<str>, Box<Node>)>> {
     }
 }
 
+/// Split a date-time literal's raw text into its record form:
+/// `{ date, time }` plus `timeZone` when a `±HH:MM` suffix is present.
+/// Returns None when the literal is malformed.
+fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+    let b = raw.as_bytes();
+    if b.len() < 19 || b[10] != b'T' {
+        return None;
+    }
+    let mut time_end = 19; // `YYYY-MM-DDTHH:MM:SS`
+    if b.get(19) == Some(&b'.') {
+        let mut n = 20;
+        while matches!(b.get(n), Some(c) if c.is_ascii_digit()) {
+            n += 1;
+        }
+        if n == 20 {
+            return None;
+        }
+        time_end = n;
+    }
+    let has_tz = time_end < b.len();
+    let date = Rc::from(&raw[..10]);
+    let time = Rc::from(&raw[11..time_end]);
+    let mut fields: Vec<(Rc<str>, Box<Node>)> = vec![
+        (Rc::from("date"), Box::new(Node::new(Expr::DateLit(date), sloc.clone()))),
+        (Rc::from("time"), Box::new(Node::new(Expr::TimeLit(time), sloc.clone()))),
+    ];
+    if has_tz {
+        let tz = Rc::from(&raw[time_end..]);
+        fields.push((
+            Rc::from("timeZone"),
+            Box::new(Node::new(Expr::TimeZoneLit(tz), sloc.clone())),
+        ));
+    }
+    Some(fields)
+}
+
 /// Merge `right` into `left`; `overlap` combines shared keys (`None` =
 /// stuck). Shared by record and record-type combine/prefer.
 pub(crate) fn merge_fields(
@@ -1967,7 +2087,14 @@ pub(crate) fn map_children<F: FnMut(&Node) -> Node>(expr: &Expr, f: &mut F) -> E
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
+        | Expr::TimeLit(_)
+        | Expr::DateLit(_)
+        | Expr::TimeZoneLit(_)
+        | Expr::DateTimeLit(_)
         | Expr::BytesType
+        | Expr::TimeType
+        | Expr::DateType
+        | Expr::TimeZoneType
         | Expr::Var(_)
         | Expr::Builtin(_)
         | Expr::NaturalType

@@ -52,6 +52,17 @@ pub enum Tok {
     /// `0x"..."` bytes literal; raw hex content, case preserved
     BytesLit(Rc<str>),
     BoolLit(bool),
+    /// `HH:MM:SS[.frac]` time literal; raw text, fraction preserved verbatim
+    TimeLit(Rc<str>),
+    /// `YYYY-MM-DD` date literal; raw text
+    DateLit(Rc<str>),
+    /// `±HH:MM` time zone literal; raw text, sign included
+    TimeZoneLit(Rc<str>),
+    /// `YYYY-MM-DDTHH:MM:SS[.frac][±HH:MM]` date-time literal; raw text
+    DateTimeLit(Rc<str>),
+    /// `HH:MM:SS[.frac]±HH:MM` time-with-timezone; raw text (the parser
+    /// desugars it to a `{ time, timeZone }` record)
+    TimeTzLit(Rc<str>),
 
     /* Keywords: */
     Let,
@@ -144,6 +155,11 @@ impl Display for Tok {
             DoubleLit(n) => return write!(f, "{}", n),
             BytesLit(h) => return write!(f, "0x\"{}\"", h),
             BoolLit(b) => return write!(f, "{}", b),
+            TimeLit(t) => return write!(f, "{}", t),
+            DateLit(d) => return write!(f, "{}", d),
+            TimeZoneLit(z) => return write!(f, "{}", z),
+            DateTimeLit(dt) => return write!(f, "{}", dt),
+            TimeTzLit(t) => return write!(f, "{}", t),
             Let => "let",
             In => "in",
             As => "as",
@@ -294,6 +310,11 @@ fn tok_ends_expr(tok: &Tok) -> bool {
             | Tok::DoubleLit(_)
             | Tok::BytesLit(_)
             | Tok::BoolLit(_)
+            | Tok::TimeLit(_)
+            | Tok::DateLit(_)
+            | Tok::TimeZoneLit(_)
+            | Tok::DateTimeLit(_)
+            | Tok::TimeTzLit(_)
             | Tok::InterpolationEnd
             | Tok::RParen
             | Tok::RBracket
@@ -526,6 +547,126 @@ impl File {
         }
     }
 
+    /// Consume `n` characters (advancing pos + sloc)
+    fn skip(&mut self, n: usize) {
+        for _ in 0..n {
+            self.read_char();
+        }
+    }
+
+    /// Try to lex a date / time / datetime literal starting with the already
+    /// consumed digit `first_char` (pos points just past it). Returns None
+    /// when the input does not match any of those patterns.
+    fn try_date_time(&mut self, sloc: SLoc, first_char: char) -> Option<(SLoc, Tok)> {
+        let start = self.pos - first_char.len_utf8();
+        // match first (immutable borrows), consume afterwards
+        let matched: Option<(usize, u8)> = {
+            let b = |off: usize| self.data.get(start + off).copied();
+            let dig = |off: usize, n: usize| {
+                (0..n).all(|i| matches!(b(off + i), Some(c) if c.is_ascii_digit()))
+            };
+            // date: `dddd-dd-dd`
+            let is_date =
+                dig(1, 3) && b(4) == Some(b'-') && dig(5, 2) && b(7) == Some(b'-') && dig(8, 2);
+            // time: `dd:dd:dd` (first_char + one more digit)
+            let is_time =
+                dig(1, 1) && b(2) == Some(b':') && dig(3, 2) && b(5) == Some(b':') && dig(6, 2);
+            // time zone suffix: `±dd:dd`
+            let tz_len = |off: usize| {
+                if matches!(b(off), Some(b'+') | Some(b'-'))
+                    && dig(off + 1, 2)
+                    && b(off + 3) == Some(b':')
+                    && dig(off + 4, 2)
+                {
+                    Some(6)
+                } else {
+                    None
+                }
+            };
+            // fractional seconds: `.` followed by 1+ digits
+            let frac_len = |off: usize| {
+                if b(off) == Some(b'.') {
+                    let mut n = 1;
+                    while matches!(b(off + n), Some(c) if c.is_ascii_digit()) {
+                        n += 1;
+                    }
+                    if n > 1 {
+                        return Some(n);
+                    }
+                }
+                None
+            };
+            if is_date {
+                if b(10) == Some(b'T') {
+                    // datetime: date `T` time [frac] [tz]
+                    let t = 11; // past 'T'
+                    if dig(t, 2)
+                        && b(t + 2) == Some(b':')
+                        && dig(t + 3, 2)
+                        && b(t + 5) == Some(b':')
+                        && dig(t + 6, 2)
+                    {
+                        let mut end = t + 8;
+                        if let Some(n) = frac_len(end) {
+                            end += n;
+                        }
+                        if let Some(n) = tz_len(end) {
+                            end += n;
+                        }
+                        Some((end, b'D'))
+                    } else {
+                        None
+                    }
+                } else {
+                    Some((10, b'd'))
+                }
+            } else if is_time {
+                let mut end = 8; // `dd:dd:dd`
+                if let Some(n) = frac_len(end) {
+                    end += n;
+                }
+                if let Some(n) = tz_len(end) {
+                    Some((end + n, b'z'))
+                } else {
+                    Some((end, b't'))
+                }
+            } else {
+                None
+            }
+        };
+        let (end, kind) = matched?;
+        let raw: Rc<str> = Rc::from(core::str::from_utf8(&self.data[start..start + end]).unwrap());
+        self.skip(end - 1); // first_char already consumed
+        let tok = match kind {
+            b'D' => Tok::DateTimeLit(raw),
+            b'd' => Tok::DateLit(raw),
+            b'z' => Tok::TimeTzLit(raw),
+            _ => Tok::TimeLit(raw),
+        };
+        Some((sloc, tok))
+    }
+
+    /// Try to lex a `±HH:MM` time zone literal starting with the already
+    /// consumed sign `first_char`.
+    fn try_timezone(&mut self, sloc: SLoc, first_char: char) -> Option<(SLoc, Tok)> {
+        let start = self.pos - first_char.len_utf8();
+        let matched = {
+            let b = |off: usize| self.data.get(start + off).copied();
+            let dig = |off: usize, n: usize| {
+                (0..n).all(|i| matches!(b(off + i), Some(c) if c.is_ascii_digit()))
+            };
+            dig(1, 2) && b(3) == Some(b':') && dig(4, 2)
+        };
+        if matched {
+            let raw: Rc<str> = Rc::from(
+                core::str::from_utf8(&self.data[start..start + 6]).expect("ascii literal"),
+            );
+            self.skip(5); // rest of the 6 tz chars
+            return Some((sloc, Tok::TimeZoneLit(raw)));
+        }
+        None
+    }
+
     // Read a number literal (natural, integer, or double)
     fn read_number(
         &mut self,
@@ -535,6 +676,18 @@ impl File {
     ) -> Result<(SLoc, Tok), Error> {
         state.buf.clear();
         state.buf.push(first_char);
+
+        // Date/time/datetime literals (`2000-01-01`, `12:00:00.5`, …) and
+        // time zones (`+08:00`) match before the generic number path
+        if first_char.is_ascii_digit() {
+            if let Some(tok) = self.try_date_time(sloc.clone(), first_char) {
+                return Ok(tok);
+            }
+        } else if first_char == '+' || first_char == '-' {
+            if let Some(tok) = self.try_timezone(sloc.clone(), first_char) {
+                return Ok(tok);
+            }
+        }
 
         // Superset extension: `0x1A` hex natural literal (distinct from the
         // `0x"..."` bytes literal, handled by the caller)

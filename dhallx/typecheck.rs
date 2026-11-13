@@ -75,6 +75,27 @@ impl<'a> TypeChecker<'a> {
             Expr::Bool(_) => Ok(t(Expr::BoolType, &sloc)),
             Expr::Text(_) => Ok(t(Expr::TextType, &sloc)),
             Expr::Bytes(_) => Ok(t(Expr::BytesType, &sloc)),
+            Expr::TimeLit(_) => Ok(t(Expr::TimeType, &sloc)),
+            Expr::DateLit(_) => Ok(t(Expr::DateType, &sloc)),
+            Expr::TimeZoneLit(_) => Ok(t(Expr::TimeZoneType, &sloc)),
+            Expr::DateTimeLit(raw) => {
+                // a date-time literal's type is the record type of its parts
+                let has_tz = raw
+                    .char_indices()
+                    .skip(10) // past `YYYY-MM-DD`
+                    .any(|(_, c)| c == '+' || c == '-');
+                let mut fields: Vec<(Rc<str>, Box<Node>)> = vec![
+                    (Rc::from("date"), Box::new(Node::new(Expr::DateType, sloc.clone()))),
+                    (Rc::from("time"), Box::new(Node::new(Expr::TimeType, sloc.clone()))),
+                ];
+                if has_tz {
+                    fields.push((
+                        Rc::from("timeZone"),
+                        Box::new(Node::new(Expr::TimeZoneType, sloc.clone())),
+                    ));
+                }
+                Ok(t(Expr::RecordType(fields), &sloc))
+            }
 
             // --- Universes ---
             Expr::NaturalType
@@ -82,7 +103,10 @@ impl<'a> TypeChecker<'a> {
             | Expr::DoubleType
             | Expr::BoolType
             | Expr::TextType
-            | Expr::BytesType => Ok(t(Expr::TypeType, &sloc)),
+            | Expr::BytesType
+            | Expr::TimeType
+            | Expr::DateType
+            | Expr::TimeZoneType => Ok(t(Expr::TypeType, &sloc)),
             Expr::TypeType => Ok(t(Expr::KindType, &sloc)),
             Expr::KindType => Ok(t(Expr::SortType, &sloc)),
             Expr::SortType => Err(Error::TypeError(sloc, "Sort is not typeable".to_string())),
@@ -183,8 +207,10 @@ impl<'a> TypeChecker<'a> {
                 }
                 *binder.ty.borrow_mut() = Some(value_ty.clone());
                 // Lets are transparent: check the body with the value inlined.
+                // No normalize before infer: evaluating first would collapse
+                // e.g. record projections and lose the selector's type.
                 // TODO: repeated use duplicates the value per occurrence
-                let body_n = crate::eval::relink(&normalize(self.ctx, &crate::eval::subst(body, &binder.name, value)));
+                let body_n = crate::eval::relink(&crate::eval::subst(body, &binder.name, value));
                 self.infer(&body_n)
             }
 
@@ -911,9 +937,8 @@ impl<'a> TypeChecker<'a> {
         }
         // Free variable: resolve to type constant or builtin
         match v.name.as_ref() {
-            "Natural" | "Integer" | "Double" | "Bool" | "Text" | "Bytes" => {
-                Ok(t(Expr::TypeType, sloc))
-            }
+            "Natural" | "Integer" | "Double" | "Bool" | "Text" | "Bytes" | "Time" | "Date"
+            | "TimeZone" => Ok(t(Expr::TypeType, sloc)),
             "NaN" => Ok(t(Expr::DoubleType, sloc)),
             "Type" => Ok(t(Expr::KindType, sloc)),
             "Kind" => Ok(t(Expr::SortType, sloc)),

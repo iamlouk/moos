@@ -1,3 +1,3 @@
 -- RUN: %dhall --parse %lang/tests/parser/success/unit/TimeLiteralHighPrecisionA.dhall | FileCheck %s
 
--- CHECK: {{\(9 : \(0 : 0\.09876543210987654\)\)}}
+-- CHECK: {{09:00:00\.0987654321098765432109876543210000000000}}
