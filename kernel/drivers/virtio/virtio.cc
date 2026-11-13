@@ -111,14 +111,20 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   pr_dbg("virtio: notify req=%u\n", req_len);
 
   /* completion: sleep on the virtio irq (any task context, incl. task
-   * trap handlers, may sleep); boot ctx idles (no scheduler yet) */
+   * trap handlers, may sleep); boot ctx has no scheduler yet and must
+   * NOT wfi: the device's PLIC irq is not enabled during boot and STIE
+   * stays off until sched_run, so no interrupt is guaranteed to wake a
+   * parked hart — the device updates the used ring by DMA regardless, so
+   * a plain bounded spin (like the uart boot putc) is the only correct
+   * wait here (the vshell boot hang: wfi parked forever after the 3rd
+   * vgpu cmd) */
   if (sched_may_block()) {
     hal_irq_disable();
     sched_wait_until(&q->wq, vq_completed, q);
     hal_irq_enable();
   } else {
     while (q->used->idx == q->last_used)
-      hal_idle();
+      ;
   }
   q->last_used = q->used->idx;
   volatile struct virtq_used_elem *e =

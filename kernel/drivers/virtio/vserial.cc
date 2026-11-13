@@ -107,8 +107,10 @@ static int vserial_tx(const char *buf, uint32_t len) {
     sched_wait_until(&tx_wq, tx_acked, nullptr);
     hal_irq_enable();
   } else {
+    /* boot ctx: bounded spin, NOT wfi — no scheduler and no guaranteed
+     * wakeup source (see vq_xfer); the isr updates tx_last_used by irq */
     while (tx_last_used != tx_posted)
-      hal_idle(); /* boot ctx: bounded poll */
+      ;
   }
   return (int)len;
 }
