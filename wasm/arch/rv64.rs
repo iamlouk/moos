@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::interp::layout as L;
-use crate::jit::{Cond, FRel, JITBackend, ShiftKind};
+use crate::jit::{AluOp, Cond, FRel, JITBackend, ShiftKind};
 use crate::Error;
 
 /// rv64 registers: X(n) = integer reg n, F(n) = FP reg n.
@@ -212,6 +212,7 @@ impl JITBackend for Rv64JIT {
     // a0-a5 = x10-x15 are the C ABI args)
     const VM: Reg = Reg::X(8); // s0
     const FRAME_BASE: Reg = Reg::X(9); // s1
+    const FRAME_PTR: Reg = Reg::X(25); // s9: stack.ptr + frame_base*16
     const ZR: Reg = ZR;
     const RET0: Reg = Reg::X(10); // a0
     const SCRATCH_A: Reg = Reg::X(28); // t3
@@ -299,6 +300,65 @@ impl JITBackend for Rv64JIT {
     }
     fn add_imm(&mut self, rd: Reg, rn: Reg, imm: u32, w: bool) {
         self.i_type(imm as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+    }
+    fn alu_imm(&mut self, op: AluOp, rd: Reg, rn: Reg, imm: u64, w: bool) {
+        let fits = (-2048..2048).contains(&(imm as i64));
+        match op {
+            AluOp::Add => {
+                if fits {
+                    self.i_type(imm as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                } else {
+                    // T2: mov_imm uses T as its own scratch, so rd==T would alias
+                    self.mov_imm(T2, imm);
+                    self.alu(0, 0, rd, rn, T2, w);
+                }
+            }
+            AluOp::Sub => {
+                let n = imm.wrapping_neg();
+                if (-2048..2048).contains(&(n as i64)) {
+                    self.i_type(n as i64 as i32, rn, 0, rd, if w { OP_IMM32 } else { OP_IMM });
+                } else {
+                    self.mov_imm(T2, n);
+                    self.alu(0x20, 0, rd, rn, T2, w);
+                }
+            }
+            // and/or/eor are 64-bit on sign-extended i32 values (exact for the
+            // low 32 bits); the imm forms sign-extend imm12 the same way
+            AluOp::And | AluOp::Or | AluOp::Xor => {
+                let f3 = match op {
+                    AluOp::And => 7,
+                    AluOp::Or => 6,
+                    _ => 4,
+                };
+                if fits {
+                    self.i_type(imm as i64 as i32, rn, f3, rd, OP_IMM);
+                } else {
+                    self.mov_imm(T2, imm);
+                    self.alu(0, f3, rd, rn, T2, false);
+                }
+            }
+        }
+    }
+    fn cmp_imm(&mut self, rn: Reg, imm: u64, w: bool) {
+        // SCRATCH_D is never touched by the cond_to/csel consumers
+        if w {
+            // sign-extended u32: 64-bit signed cmp == i32 signed cmp, and the
+            // unsigned-w path in cond_to masks both operands to 32 bits
+            self.mov_imm_w(Self::SCRATCH_D, imm as u32);
+        } else {
+            self.mov_imm(Self::SCRATCH_D, imm);
+        }
+        self.cmp = Some((rn, Self::SCRATCH_D, w));
+    }
+    fn shift_imm(&mut self, kind: ShiftKind, rd: Reg, rn: Reg, amount: u32, w: bool) {
+        let sh = amount & if w { 31 } else { 63 };
+        let (f7, f3) = match kind {
+            ShiftKind::Lsl => (0, 1),
+            ShiftKind::Lsr => (0, 5),
+            ShiftKind::Asr => (0x20, 5),
+            ShiftKind::Ror => (0x30, 5), // Zbb rori/roriw
+        };
+        self.i_type(((f7 << 5) | sh) as i32, rn, f3, rd, if w { OP_IMM32 } else { OP_IMM });
     }
     fn neg(&mut self, rd: Reg, rm: Reg, w: bool) {
         self.r_type(0x20, rm, ZR, 0, rd, if w { OP32 } else { OP }); // sub rd, x0, rm
@@ -672,6 +732,20 @@ mod tests {
         e.mul(a, b, c, false);
         e.add_shifted(a, b, c, 4, false);
         e.add_imm(a, b, 8, false);
+        e.alu_imm(crate::jit::AluOp::Add, a, b, 100, false);
+        e.alu_imm(crate::jit::AluOp::Add, a, b, 100, true);
+        e.alu_imm(crate::jit::AluOp::Sub, a, b, 0x8000_0000, true);
+        e.alu_imm(crate::jit::AluOp::And, a, b, 0xF0F0_F0F0, false);
+        e.alu_imm(crate::jit::AluOp::Or, a, b, 0x1234, true);
+        e.alu_imm(crate::jit::AluOp::Xor, a, b, -1i64 as u64, false);
+        e.cmp_imm(b, 42, true);
+        e.cset(a, Cond::Lt, true);
+        e.cmp_imm(b, 0x1_0000_0000, false);
+        e.cset(a, Cond::Lo, false);
+        e.shift_imm(ShiftKind::Lsl, a, b, 3, true);
+        e.shift_imm(ShiftKind::Asr, a, b, 7, false);
+        e.shift_imm(ShiftKind::Lsr, a, b, 33, false);
+        e.shift_imm(ShiftKind::Ror, a, b, 5, true);
         e.neg(a, b, true);
         e.shift_var(ShiftKind::Lsl, a, b, c, false);
         e.shift_var(ShiftKind::Asr, a, b, c, true);
