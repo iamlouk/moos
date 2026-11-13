@@ -1007,12 +1007,16 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
 /// `Context::eval_error` so embedders can surface them after normalization.
 const GENUINE_SENTINEL: &str = "builtin error";
 
+/// A non-Map argument is a REFUSAL (the application stays stuck — the arg may
+/// be an unreduced term that becomes a Map after further reduction), not a
+/// genuine error: well-typed programs never reach the error case, and
+/// poisoning here would fire while a lambda body is still stuck pre-beta.
 fn as_map(node: &Node) -> Result<&crate::map::PMap, Error> {
     match &node.expr {
         Expr::Map(m) => Ok(m),
         _ => Err(Error::EvaluationError(
             node.sloc.clone(),
-            format!("{}: expected a Map value, got {}", GENUINE_SENTINEL, node),
+            format!("expected a Map value, got {}", node),
         )),
     }
 }
@@ -1033,9 +1037,10 @@ fn node_to_key(node: &Node) -> Result<crate::map::MapKey, Error> {
     match &node.expr {
         Expr::Text(s) => Ok(crate::map::MapKey::Text(s.clone())),
         Expr::Natural(n) => Ok(crate::map::MapKey::Natural(*n)),
+        // refusal, not genuine error (see as_map)
         _ => Err(Error::EvaluationError(
             node.sloc.clone(),
-            format!("{}: Map: key must be a Text or Natural literal, got {}", GENUINE_SENTINEL, node),
+            format!("Map: key must be a Text or Natural literal, got {}", node),
         )),
     }
 }

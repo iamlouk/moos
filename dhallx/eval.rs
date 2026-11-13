@@ -117,7 +117,6 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
-        | Expr::Map(_)
         | Expr::TimeLit(_)
         | Expr::DateLit(_)
         | Expr::TimeZoneLit(_)
@@ -139,6 +138,12 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::EmptyRecord
         | Expr::Import(_) => {
             let _ = expr;
+        }
+        // Map values are terms too: tree passes must see inside the leaf
+        Expr::Map(m) => {
+            for (_, v) in m.iter_refs() {
+                out.push(v.as_ref());
+            }
         }
         Expr::Lambda { binder, body } => {
             if let Some(t) = &binder.declared_type {
@@ -2090,7 +2095,6 @@ pub(crate) fn map_children<F: FnMut(&Node) -> Node>(expr: &Expr, f: &mut F) -> E
         | Expr::Bool(_)
         | Expr::Text(_)
         | Expr::Bytes(_)
-        | Expr::Map(_)
         | Expr::TimeLit(_)
         | Expr::DateLit(_)
         | Expr::TimeZoneLit(_)
@@ -2111,6 +2115,14 @@ pub(crate) fn map_children<F: FnMut(&Node) -> Node>(expr: &Expr, f: &mut F) -> E
         | Expr::SortType
         | Expr::EmptyRecord
         | Expr::Import(_) => expr.clone(),
+        // Map values are terms too: rebuild the tree with mapped values
+        Expr::Map(m) => {
+            let mut out = crate::map::PMap::new();
+            for (k, v) in m.iter() {
+                out = out.insert(k, Rc::new(n(&v)));
+            }
+            Expr::Map(Rc::new(out))
+        }
         Expr::App { func, arg } => Expr::App {
             func: Box::new(n(func)),
             arg: Box::new(n(arg)),

@@ -161,6 +161,14 @@ fn collect_in(n: &Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, Rc<Node>)>) {
     }
 }
 
+fn collect_in_ref<'a>(n: &'a Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, &'a Rc<Node>)>) {
+    if let Some(t) = n {
+        collect_in_ref(&t.left, out);
+        out.push((t.key.clone(), &t.value));
+        collect_in_ref(&t.right, out);
+    }
+}
+
 impl PMap {
     pub fn new() -> Self {
         Self::default()
@@ -202,6 +210,13 @@ impl PMap {
     pub fn iter(&self) -> Vec<(MapKey, Rc<Node>)> {
         let mut out = Vec::with_capacity(self.len);
         collect_in(&self.root, &mut out);
+        out
+    }
+
+    /// Sorted (key order) entries, borrowing the values
+    pub fn iter_refs(&self) -> Vec<(MapKey, &Rc<Node>)> {
+        let mut out = Vec::with_capacity(self.len);
+        collect_in_ref(&self.root, &mut out);
         out
     }
 
