@@ -3,6 +3,7 @@
 # dev loop:
 #   make                    build + dtb + test ALL targets in TARGETS
 #   make CONFIG=aarch64-qemu run    single-target focus
+#   make test               build ALL targets + test deps, then lit + cargo suites
 #   make test CONFIG=rv64-qemu      test one target only
 CONFIG ?= rv64-qemu
 # targets = every configs/targets/<name>.dhall
@@ -188,10 +189,10 @@ user-%:
 	$(MAKE) CONFIG=$* user-build
 
 user-build:
-	$(MAKE) -C lib/moosk CC='$(CC)' CXX='$(CXX)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
+	$(MAKE) -C lib/moosk all CC='$(CC)' CXX='$(CXX)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
 	  BUILD='$(BUILD)' \
 	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
-	$(MAKE) -C user CC='$(CC)' CXX='$(CXX)' LD='$(LD)' ARCH='$(ARCH)' \
+	$(MAKE) -C user all CC='$(CC)' CXX='$(CXX)' LD='$(LD)' ARCH='$(ARCH)' \
 	  ARCHFLAGS='$(ARCHFLAGS)' \
 	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)' \
 	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
@@ -345,11 +346,34 @@ tests/ext2/fixtures/basic.img: $(FS_BIN) | tests/ext2/fixtures
 # suites (tests/wasm, tests/dhallx, tests/fat32) are ALSO runnable per crate
 # via `cargo test` (one #[test] lit driver in each cli.rs). Unit tests only:
 # cargo test --lib, so the lit suites are not run twice here.
-test: dhallx wasm fs fs-fixtures $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
-	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LLVM_BUILD)/bin/llvm-lit -v tests/
+LIT := $(abspath $(LLVM_BUILD)/bin/llvm-lit)
+LIT_FLAGS ?= -v
+# discovered lit test count (for the phase banner), via lit itself so it
+# always matches what the suite below actually runs
+LIT_TEST_COUNT = $$(($(LIT) --show-tests tests/ 2>/dev/null || true) | grep -c '::')
+
+# make test runs three phases, each with a banner; a failure in any phase
+# aborts immediately (fail fast — a build error never reaches the test run):
+#   1. build ALL targets/configs + test deps (sub-make, see test-build)
+#   2. the whole lit/FileCheck suite, per-test PASS/FAIL via $(LIT_FLAGS)
+#   3. the cargo unit suites of the Rust crates (--lib only: their lit
+#      suites already ran in phase 2)
+test:
+	@echo '== building configs: dhallx wasm fs fs-fixtures + kernels/dtbs/user bins for all TARGETS =='
+	$(MAKE) --no-print-directory test-build
+	@echo "== lit suite ($(LIT_TEST_COUNT) tests) =="
+	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) \
+	  MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) $(LIT) $(LIT_FLAGS) tests/
+	@echo '== cargo suites (wasm dhallx fs, --lib) =='
 	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) test --lib --manifest-path wasm/Cargo.toml
 	CARGO_TARGET_DIR=$(DHALLX_DIR) $(CARGO) test --lib --manifest-path dhallx/Cargo.toml
 	CARGO_TARGET_DIR=$(FS_DIR) $(CARGO) test --lib --manifest-path lib/fs/Cargo.toml
+	@echo "== make test PASSED: lit $(LIT_TEST_COUNT) tests + cargo wasm/dhallx/fs =="
+
+# everything phases 2-3 of `make test` need, built for EVERY config in
+# TARGETS (not just the default CONFIG): dhallx, the host CLI tools, the
+# fs fixture images, per-target kernels, device trees and user binaries
+test-build: dhallx wasm fs fs-fixtures $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
 
 analyze:
 	$(MAKE) -C kernel analyze $(KERNELARGS)
@@ -379,5 +403,5 @@ loc:
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
           snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
           compile-commands analyze \
-          tidy gdb lldb size disasm headers symbols test fmt clean clean-all loc dhallx \
-          wasm wasm-header fs fs-kernel fs-fixtures
+          tidy gdb lldb size disasm headers symbols test test-build fmt clean clean-all loc \
+          dhallx wasm wasm-header fs fs-kernel fs-fixtures
