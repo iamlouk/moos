@@ -3,6 +3,7 @@
 
 #include "config.hh"
 #include "console.hh"
+#include "sched.hh" /* sleep_lock */
 #include "shell.hh"
 #if MOOSK_CFG_DRIVERS_GPU
 #include "drivers/display/bochs-display.hh"
@@ -15,6 +16,10 @@ namespace moos {
 
 static struct fb cur;
 static bool up;
+/* cur/up are set once in fb_init (boot, single-threaded) and read-only
+ * after, but flush/draw commands can now run concurrently with BKL-free
+ * wasm guest host-calls (moos.fb_flush) on another hart. */
+static sleep_lock fb_lock("fb");
 #if MOOSK_CFG_DRIVERS_GPU
 static bool use_bochs;
 #endif
@@ -48,11 +53,13 @@ bool fb_available(void) { return up; }
 int fb_get(struct fb *out) {
   if (!up)
     return -1;
+  fb_lock.lock("fb_get");
   *out = cur;
+  fb_lock.unlock("fb_get");
   return 0;
 }
 
-int fb_flush(void) {
+static int fb_flush_locked(void) {
   if (!up)
     return -1;
 #if MOOSK_CFG_DRIVERS_GPU
@@ -62,6 +69,13 @@ int fb_flush(void) {
 #else
   return 0;
 #endif
+}
+
+int fb_flush(void) {
+  fb_lock.lock("fb_flush");
+  int rc = fb_flush_locked();
+  fb_lock.unlock("fb_flush");
+  return rc;
 }
 
 #if MOOSK_CFG_DRIVERS_GPU
@@ -101,7 +115,16 @@ static void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
       *(uint32_t *)(cur.base + (y + j) * cur.stride + (x + i) * 4) = argb;
 }
 
+static int cmd_fb_locked(struct console *con, int argc, const char *const *argv);
+
 static int cmd_fb(struct console *con, int argc, const char *const *argv) {
+  fb_lock.lock("cmd_fb");
+  int rc = cmd_fb_locked(con, argc, argv);
+  fb_lock.unlock("cmd_fb");
+  return rc;
+}
+
+static int cmd_fb_locked(struct console *con, int argc, const char *const *argv) {
   if (!up) {
     sh_printf(con, "moosk: fb: no framebuffer device\n");
     return 0;
@@ -116,7 +139,7 @@ static int cmd_fb(struct console *con, int argc, const char *const *argv) {
     if (hex_parse(argv[2], &c))
       return 1;
     fb_fill_rect(0, 0, cur.width, cur.height, c);
-    fb_flush();
+    fb_flush_locked();
     sh_printf(con, "moosk: fb cleared 0x%08x\n", c);
     return 0;
   }
@@ -137,7 +160,7 @@ static int cmd_fb(struct console *con, int argc, const char *const *argv) {
     return 0;
   }
   if (!strcmp(argv[1], "flush")) {
-    int rc = fb_flush();
+    int rc = fb_flush_locked();
     sh_printf(con, "moosk: fb flush %s\n", rc ? "failed" : "ok");
     return rc;
   }

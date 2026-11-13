@@ -9,6 +9,8 @@ COMMON_LIB := $(ARCHFLAGS) -Og \
               -I.. -I.
 CXXFLAGS := $(COMMON_CXXFLAGS) $(COMMON_LIB)
 
+.DEFAULT_GOAL := all
+
 OBJS := $(BUILD)/lib/string.o $(BUILD)/lib/userio.o $(BUILD)/lib/alloc.o \
          $(BUILD)/lib/provider.o $(BUILD)/lib/printf.o $(BUILD)/lib/new.o
 

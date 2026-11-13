@@ -10,6 +10,7 @@
 #include "drivers/rxring.hh"
 #include "drivers/virtio/virtio.hh"
 #include "hal.hh"
+#include "moosk/moosk.hh" /* moosk::spinlock */
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
@@ -37,6 +38,10 @@ static struct rxring pool;
 static struct waitq wq;        /* readers waiting for pool bytes */
 static uint8_t freestk[RNG_BUFS]; /* free buffer ids */
 static unsigned nfree;         /* free buffer count */
+/* pool/freestk/nfree are shared between the ISR and task context — and with
+ * BKL-free guest host-calls (WASI random_get) multiple task contexts can
+ * now run vrng_read concurrently. spinlock, never held across a wait. */
+static moosk::spinlock pool_lock;
 static uint64_t total_in;      /* lifetime entropy harvested (diagnostics) */
 
 static bool pool_has(void *ctx) {
@@ -72,6 +77,7 @@ static void post_one(void) {
 static void vrng_isr(void) {
   if (!dev.trans->int_ack(&dev, 1))
     return;
+  pool_lock.lock(); /* irqs are off in the ISR */
   while (q.used->idx != q.last_used) {
     volatile struct virtio::virtq_used_elem *e =
         &q.used->ring[q.last_used % q.size];
@@ -84,16 +90,24 @@ static void vrng_isr(void) {
       freestk[nfree++] = (uint8_t)id; /* buffer free again */
     }
   }
+  pool_lock.unlock();
   sched_wake_all(&wq);
 }
 
 /* read len bytes of entropy; blocks (task ctx) until pooled */
 void vrng_read(uint8_t *out, uint32_t len) {
   while (len) {
-    /* keep the device fed: post while there is pool room */
+    /* keep the device fed + pop atomically vs the ISR: irqs off so the
+     * ISR on this hart cannot deadlock on pool_lock */
+    hal_irq_disable();
+    pool_lock.lock();
     while (nfree && pool_space() >= RNG_BUFSZ)
       post_one();
-    if (!pool.pending()) {
+    bool pending = pool.pending();
+    uint8_t byte = pending ? (uint8_t)pool.pop() : 0;
+    pool_lock.unlock();
+    hal_irq_enable();
+    if (!pending) {
       if (sched_may_block()) {
         hal_irq_disable();
         sched_wait_until(&wq, pool_has, nullptr);
@@ -104,7 +118,7 @@ void vrng_read(uint8_t *out, uint32_t len) {
       }
       continue;
     }
-    *out++ = (uint8_t)pool.pop();
+    *out++ = byte;
     len--;
   }
 }

@@ -60,6 +60,9 @@ struct virtq_used {
 struct virtqueue {
   struct virtio_dev *dev;
   struct waitq wq; /* per-queue completion waiters (vq_xfer) */
+  sleep_lock xfer_lock; /* serializes vq_xfer per queue: guests run BKL-free
+                         * now, so ring push + single-in-flight can no longer
+                         * rely on the big kernel lock */
   volatile struct virtq_desc *desc;
   volatile struct virtq_avail *avail;
   volatile struct virtq_used *used;

@@ -620,37 +620,40 @@ mod tests {
     }
 
     // Full C-API roundtrip over a real MemDisk wired through a static ops
-    // table (the extern "C" fns below forward into it).
-    use std::sync::OnceLock;
-    static DISK: OnceLock<std::sync::Mutex<MemDisk>> = OnceLock::new();
+    // table (the extern "C" fns below forward into it). The disk is a
+    // thread_local so every #[test] (each runs on its own thread) gets a
+    // fresh mkfs image — a shared static made tests order-dependent
+    // (c_api_zero_len_and_null_safety failed with ENOENT whenever it ran
+    // before the test that creates /HELLO.TXT).
+    use std::cell::RefCell;
+    thread_local! {
+        static DISK: RefCell<MemDisk> = RefCell::new({
+            let mut d = MemDisk::new(64 * 2048, 512);
+            mkfs(&mut d, 64 * 2048, b"NO NAME    ").unwrap();
+            d
+        });
+    }
 
     extern "C" fn d_read(lba: u64, buf: *mut u8, nsec: u32) -> i32 {
-        let mut d = DISK.get().unwrap().lock().unwrap();
         let buf = unsafe { core::slice::from_raw_parts_mut(buf, nsec as usize * 512) };
-        match d.read_sectors(lba, buf) {
+        DISK.with(|d| match d.borrow_mut().read_sectors(lba, buf) {
             Ok(()) => 0,
             Err(_) => -1,
-        }
+        })
     }
     extern "C" fn d_write(lba: u64, buf: *const u8, nsec: u32) -> i32 {
-        let mut d = DISK.get().unwrap().lock().unwrap();
         let buf = unsafe { core::slice::from_raw_parts(buf, nsec as usize * 512) };
-        match d.write_sectors(lba, buf) {
+        DISK.with(|d| match d.borrow_mut().write_sectors(lba, buf) {
             Ok(()) => 0,
             Err(_) => -1,
-        }
+        })
     }
     extern "C" fn d_flush() -> i32 {
         0
     }
 
     fn disk_ops() -> MoosFSMountOps {
-        let disk = DISK.get_or_init(|| {
-            let mut d = MemDisk::new(64 * 2048, 512);
-            mkfs(&mut d, 64 * 2048, b"NO NAME    ").unwrap();
-            std::sync::Mutex::new(d)
-        });
-        let _ = disk;
+        DISK.with(|_| ()); // touch so the thread-local image exists
         MoosFSMountOps {
             version: MOOS_FS_OPS_VERSION,
             alloc: mock_alloc,
@@ -753,6 +756,7 @@ mod tests {
             let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0);
             assert!(!m.is_null());
             let path = c"/HELLO.TXT".as_ptr();
+            assert_eq!(moos_fs_create(m, path, 0x20), MOOS_FS_OK);
             // len 0 with null buf is fine (no from_raw_parts on null)
             assert_eq!(moos_fs_read(m, path, 0, core::ptr::null_mut(), 0), 0);
             assert_eq!(moos_fs_write(m, path, 0, core::ptr::null(), 0), 0);
