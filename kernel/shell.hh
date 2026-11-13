@@ -14,8 +14,10 @@ struct shell_cmd {
   int (*fn)(struct console *con, int argc, const moosk::strref *argv);
 };
 
-/* Registers _fn (static function or non-capturing lambda) as command _name;
- * place in any .cc file. The symbol name uses __COUNTER__ so lambdas work. */
+/* Registers _fn as command _name; place in any .cc file. _fn is always an
+ * inline non-capturing lambda written at the registration site — a command
+ * body belongs next to its name/help, not in a separate static function.
+ * The symbol name uses __COUNTER__ so several lambdas can live in one TU. */
 #define MOOSK_SHELL_CAT_(_a, _b) _a##_b
 #define MOOSK_SHELL_CAT(_a, _b) MOOSK_SHELL_CAT_(_a, _b)
 #define SHELL_CMD(_name, _help, _fn)                                           \

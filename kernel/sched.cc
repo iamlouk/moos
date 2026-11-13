@@ -1233,63 +1233,56 @@ static const char *state_name(enum tstate s) {
   }
 }
 
-static int cmd_ps(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  /* snapshot first: another hart's tick can free tasks while we print */
-  struct sched_snap s;
-  sched_snapshot(&s);
-  for (unsigned i = 0; i < s.ntasks; i++)
-    sh_printf(con, "ps: %s %s\n", s.tasks[i].name,
-              state_name((enum tstate)s.tasks[i].state));
-  return 0;
-}
-SHELL_CMD("ps", "list tasks", cmd_ps);
+SHELL_CMD("ps", "list tasks",
+          [](struct console *con, int, const moosk::strref *) {
+            /* snapshot first: another hart's tick can free tasks while we print */
+            struct sched_snap s;
+            sched_snapshot(&s);
+            for (unsigned i = 0; i < s.ntasks; i++)
+              sh_printf(con, "ps: %s %s\n", s.tasks[i].name,
+                        state_name((enum tstate)s.tasks[i].state));
+            return 0;
+          });
 
-static int cmd_sched(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  struct sched_snap s;
-  sched_snapshot(&s);
-  for (unsigned i = 0; i < s.ncpus; i++)
-    sh_printf(con, "sched: cpu %u: current %s\n", i, s.cur[i]);
-  for (unsigned i = 0; i < s.ntasks; i++)
-    sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n",
-              s.tasks[i].name, state_name((enum tstate)s.tasks[i].state),
-              s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
-  sh_printf(con, "sched: ready:");
-  for (unsigned i = 0; i < s.nready; i++)
-    sh_printf(con, " %s", s.ready[i]);
-  sh_printf(con, "\n");
-  return 0;
-}
-SHELL_CMD("sched", "dump scheduler state", cmd_sched);
+SHELL_CMD("sched", "dump scheduler state",
+          [](struct console *con, int, const moosk::strref *) {
+            struct sched_snap s;
+            sched_snapshot(&s);
+            for (unsigned i = 0; i < s.ncpus; i++)
+              sh_printf(con, "sched: cpu %u: current %s\n", i, s.cur[i]);
+            for (unsigned i = 0; i < s.ntasks; i++)
+              sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n",
+                        s.tasks[i].name, state_name((enum tstate)s.tasks[i].state),
+                        s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
+            sh_printf(con, "sched: ready:");
+            for (unsigned i = 0; i < s.nready; i++)
+              sh_printf(con, " %s", s.ready[i]);
+            sh_printf(con, "\n");
+            return 0;
+          });
 
 /* BKL wait heuristics: active waiting on the BKL is the one allowed
  * polling exception; these per-cpu counters show how much of it happens
  * (acquisitions, total spins waited, worst single wait). */
-static int cmd_bkl(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  unsigned n = smp_ncpus();
-  sh_printf(con, "bkl: cpus %u\n", n);
-  for (unsigned i = 0; i < n && i < SMP_MAX_CPUS; i++) {
-    struct bkl_stat *st = &bkl_stats[i];
-    sh_printf(con, "bkl: cpu %u: acquires %llu spins %llu max-spin %llu\n", i,
-              (unsigned long long)st->acquires, (unsigned long long)st->spins,
-              (unsigned long long)st->max_spins);
-  }
-  return 0;
-}
-SHELL_CMD("bkl", "per-cpu big-kernel-lock wait heuristics", cmd_bkl);
+SHELL_CMD("bkl", "per-cpu big-kernel-lock wait heuristics",
+          [](struct console *con, int, const moosk::strref *) {
+            unsigned n = smp_ncpus();
+            sh_printf(con, "bkl: cpus %u\n", n);
+            for (unsigned i = 0; i < n && i < SMP_MAX_CPUS; i++) {
+              struct bkl_stat *st = &bkl_stats[i];
+              sh_printf(con, "bkl: cpu %u: acquires %llu spins %llu max-spin %llu\n", i,
+                        (unsigned long long)st->acquires, (unsigned long long)st->spins,
+                        (unsigned long long)st->max_spins);
+            }
+            return 0;
+          });
 
-static int cmd_sleep(struct console *con, int argc, const moosk::strref *argv) {
-  (void)con;
-  uint32_t ms;
-  if (argc < 2 || u32_parse(argv[1], &ms))
-    return -1;
-  sched_sleep_ms(ms);
-  return 0;
-}
-SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)", cmd_sleep);
+SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
+          [](struct console *, int argc, const moosk::strref *argv) {
+            uint32_t ms;
+            if (argc < 2 || u32_parse(argv[1], &ms))
+              return -1;
+            sched_sleep_ms(ms);
+            return 0;
+          });
 } /* namespace moos */

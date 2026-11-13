@@ -117,14 +117,7 @@ static void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
       *(uint32_t *)(cur.base + (y + j) * cur.stride + (x + i) * 4) = argb;
 }
 
-static int cmd_fb_locked(struct console *con, int argc,
-                         const moosk::strref *argv) MOOSK_REQUIRES(&fb_lock);
-
-static int cmd_fb(struct console *con, int argc, const moosk::strref *argv) {
-  moosk::guard<sleep_lock> g(&fb_lock);
-  return cmd_fb_locked(con, argc, argv);
-}
-
+/* caller must hold fb_lock (the shell lambda below takes the guard) */
 static int cmd_fb_locked(struct console *con, int argc,
                          const moosk::strref *argv) MOOSK_REQUIRES(&fb_lock) {
   if (!up) {
@@ -170,7 +163,11 @@ static int cmd_fb_locked(struct console *con, int argc,
                   "rect <x> <y> <w> <h> <argb> | flush]\n");
   return 1;
 }
-SHELL_CMD("fb", "framebuffer: info/clear/pixel/rect/flush", cmd_fb);
+SHELL_CMD("fb", "framebuffer: info/clear/pixel/rect/flush",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            moosk::guard<sleep_lock> g(&fb_lock);
+            return cmd_fb_locked(con, argc, argv);
+          });
 #endif
 
 } /* namespace moos */

@@ -390,24 +390,23 @@ out:
   return rc;
 }
 
-static int cmd_run(struct console *con, int argc, const moosk::strref *argv) {
-  if (argc < 2) {
-    sh_printf(con, "run: need a path\n");
-    return -1;
-  }
-  struct task *t = NULL;
-  int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
-  if (!rc)
-    sh_printf(con, "run: '%v' started\n", argv[1].arg());
-  if (rc) {
-    sh_printf(con, "run: '%v' failed: %d\n", argv[1].arg(), rc);
-    return rc;
-  }
-  /* foreground: the child owns the console stdin until it exits */
-  int code = sched_wait_task(t);
-  sh_printf(con, "run: '%v' exited (%d)\n", argv[1].arg(), code);
-  return code;
-}
 SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",
-          cmd_run);
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            if (argc < 2) {
+              sh_printf(con, "run: need a path\n");
+              return -1;
+            }
+            struct task *t = NULL;
+            int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
+            if (!rc)
+              sh_printf(con, "run: '%v' started\n", argv[1].arg());
+            if (rc) {
+              sh_printf(con, "run: '%v' failed: %d\n", argv[1].arg(), rc);
+              return rc;
+            }
+            /* foreground: the child owns the console stdin until it exits */
+            int code = sched_wait_task(t);
+            sh_printf(con, "run: '%v' exited (%d)\n", argv[1].arg(), code);
+            return code;
+          });
 } /* namespace moos */

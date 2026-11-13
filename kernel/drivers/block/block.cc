@@ -30,21 +30,21 @@ struct block_dev *block_first(void) {
   return ndevs ? devs[0] : nullptr;
 }
 
-static int cmd_block(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  if (!ndevs) {
-    sh_printf(con, "moosk: block: no block devices\n");
-    return 0;
-  }
-  for (unsigned i = 0; i < ndevs; i++)
-    sh_printf(con, "moosk: block %v: %u B sectors, %lu sectors (%lu MiB)\n",
-              devs[i]->name.arg(), devs[i]->sector_size,
-              (unsigned long)devs[i]->num_sectors,
-              (unsigned long)(devs[i]->num_sectors * devs[i]->sector_size / 1024 / 1024));
-  return 0;
-}
-SHELL_CMD("block", "list registered block devices", cmd_block);
+SHELL_CMD("block", "list registered block devices",
+          [](struct console *con, int, const moosk::strref *) {
+            if (!ndevs) {
+              sh_printf(con, "moosk: block: no block devices\n");
+              return 0;
+            }
+            for (unsigned i = 0; i < ndevs; i++)
+              sh_printf(
+                  con, "moosk: block %v: %u B sectors, %lu sectors (%lu MiB)\n",
+                  devs[i]->name.arg(), devs[i]->sector_size,
+                  (unsigned long)devs[i]->num_sectors,
+                  (unsigned long)(devs[i]->num_sectors * devs[i]->sector_size /
+                                  1024 / 1024));
+            return 0;
+          });
 
 } /* namespace hal */
 } /* namespace moos */

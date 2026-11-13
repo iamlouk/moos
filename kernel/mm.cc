@@ -159,55 +159,53 @@ void mm_free(void *p) {
   free(p);
 }
 
-static int cmd_mem(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
-  if (a)
-    sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
-              (unsigned long)a->base);
-  else
-    sh_printf(con, "moosk: arena none\n");
-  unsigned long free_pages = mm_free_pages();
-  sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", free_pages,
-            free_pages * PAGE >> 20);
-  return 0;
-}
-SHELL_CMD("mem", "memory stats", cmd_mem);
+SHELL_CMD("mem", "memory stats",
+          [](struct console *con, int, const moosk::strref *) {
+            struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
+            if (a)
+              sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n", (unsigned long)a->size >> 10,
+                        (unsigned long)a->base);
+            else
+              sh_printf(con, "moosk: arena none\n");
+            unsigned long free_pages = mm_free_pages();
+            sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", free_pages,
+                      free_pages * PAGE >> 20);
+            return 0;
+          });
 
 #if MOOSK_DEBUG
 #define HEAP_TOP_MAX 16
-static int cmd_heap(struct console *con, int argc, const moosk::strref *argv) {
-  if (argc >= 2 && argv[1] == "top") {
-    unsigned cap = HEAP_TOP_MAX;
-    if (argc >= 3) {
-      uint32_t n;
-      if (u32_parse(argv[2], &n) || !n || n > HEAP_TOP_MAX)
-        n = HEAP_TOP_MAX;
-      cap = n;
-    }
-    void *callers[HEAP_TOP_MAX];
-    size_t bytes[HEAP_TOP_MAX];
-    unsigned counts[HEAP_TOP_MAX];
-    unsigned n = moosk_heap_top(callers, bytes, counts, cap);
-    sh_printf(con, "moosk: heap top %u sites (outstanding):\n", n);
-    for (unsigned i = 0; i < n; i++)
-      sh_printf(con, "moosk:   %p  %lu B  %u allocs\n", callers[i],
-                (unsigned long)bytes[i], counts[i]);
-    return 0;
-  }
-  struct moosk_heap_stats st;
-  moosk_heap_stats(&st);
-  sh_printf(con,
-            "moosk: heap outstanding %lu allocs, %lu bytes "
-            "(total %llu allocs / %llu frees)\n",
-            (unsigned long)st.outstanding_count,
-            (unsigned long)st.outstanding_bytes,
-            (unsigned long long)st.total_allocs,
-            (unsigned long long)st.total_frees);
-  return 0;
-}
-SHELL_CMD("heap", "heap allocation stats (debug builds)", cmd_heap);
+SHELL_CMD("heap", "heap allocation stats (debug builds)",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            if (argc >= 2 && argv[1] == "top") {
+              unsigned cap = HEAP_TOP_MAX;
+              if (argc >= 3) {
+                uint32_t n;
+                if (u32_parse(argv[2], &n) || !n || n > HEAP_TOP_MAX)
+                  n = HEAP_TOP_MAX;
+                cap = n;
+              }
+              void *callers[HEAP_TOP_MAX];
+              size_t bytes[HEAP_TOP_MAX];
+              unsigned counts[HEAP_TOP_MAX];
+              unsigned n = moosk_heap_top(callers, bytes, counts, cap);
+              sh_printf(con, "moosk: heap top %u sites (outstanding):\n", n);
+              for (unsigned i = 0; i < n; i++)
+                sh_printf(con, "moosk:   %p  %lu B  %u allocs\n", callers[i],
+                          (unsigned long)bytes[i], counts[i]);
+              return 0;
+            }
+            struct moosk_heap_stats st;
+            moosk_heap_stats(&st);
+            sh_printf(con,
+                      "moosk: heap outstanding %lu allocs, %lu bytes "
+                      "(total %llu allocs / %llu frees)\n",
+                      (unsigned long)st.outstanding_count,
+                      (unsigned long)st.outstanding_bytes,
+                      (unsigned long long)st.total_allocs,
+                      (unsigned long long)st.total_frees);
+            return 0;
+          });
 #endif
 } /* namespace moos */
 

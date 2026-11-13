@@ -670,16 +670,14 @@ static int p9_mount(void) {
   return 0;
 }
 
-static int cmd_mount(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  if (mounted) {
-    sh_printf(con, "mount: already mounted as '%s'\n", mount_tag);
-    return 0;
-  }
-  return p9_mount() != 0 ? -1 : 0; /* positive errnos are failures too */
-}
-SHELL_CMD("mount", "mount the virtio-9p share", cmd_mount);
+SHELL_CMD("mount", "mount the virtio-9p share",
+          [](struct console *con, int, const moosk::strref *) {
+            if (mounted) {
+              sh_printf(con, "mount: already mounted as '%s'\n", mount_tag);
+              return 0;
+            }
+            return p9_mount() != 0 ? -1 : 0; /* positive errnos are failures too */
+          });
 
 void fs9p_auto_mount(const struct dtb_node *root) {
   const struct dtb_node *chosen = dtb_get_child(root, "chosen");

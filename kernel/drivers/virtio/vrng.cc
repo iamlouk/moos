@@ -129,34 +129,35 @@ void vrng_read(uint8_t *out, uint32_t len) {
 
 bool vrng_available(void) { return ready; }
 
-static int cmd_rng(struct console *con, int argc, const moosk::strref *argv) {
-  uint32_t n = 16;
-  if (argc > 1)
-    u32_parse(argv[1], &n);
-  if (!n)
-    n = 16;
-  if (n > 256)
-    n = 256;
-  uint8_t b[256];
-  if (!ready) {
-    sh_printf(con, "moosk: rng: no virtio-rng device\n");
-    return 0;
-  }
-  vrng_read(b, n);
-  sh_printf(con, "moosk: rng %u bytes:", n);
-  for (uint32_t i = 0; i < n; i++)
-    sh_printf(con, " %02x", b[i]);
-  hal_irq_disable(); /* spinlock with irqs off: the isr takes pool_lock too */
-  uint64_t ti;
-  {
-    moosk::guard<moosk::spinlock> g(&pool_lock);
-    ti = total_in;
-  }
-  hal_irq_enable();
-  sh_printf(con, " (total %lu)\n", (unsigned long)ti);
-  return 0;
-}
-SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)", cmd_rng);
+SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            uint32_t n = 16;
+            if (argc > 1)
+              u32_parse(argv[1], &n);
+            if (!n)
+              n = 16;
+            if (n > 256)
+              n = 256;
+            uint8_t b[256];
+            if (!ready) {
+              sh_printf(con, "moosk: rng: no virtio-rng device\n");
+              return 0;
+            }
+            vrng_read(b, n);
+            sh_printf(con, "moosk: rng %u bytes:", n);
+            for (uint32_t i = 0; i < n; i++)
+              sh_printf(con, " %02x", b[i]);
+            /* spinlock with irqs off: the isr takes pool_lock too */
+            hal_irq_disable();
+            uint64_t ti;
+            {
+              moosk::guard<moosk::spinlock> g(&pool_lock);
+              ti = total_in;
+            }
+            hal_irq_enable();
+            sh_printf(con, " (total %lu)\n", (unsigned long)ti);
+            return 0;
+          });
 
 /* boot probe: single-threaded pre-scheduler context, irq not enabled
  * until ready=true, so the unguarded freestk/pool setup below is safe */

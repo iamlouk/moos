@@ -225,133 +225,133 @@ const MoosWASMOps k_wasm_ops = {
 
 /* ---- the command ---- */
 
-int cmd_run_wasm(struct console *con, int argc, const moosk::strref *argv) {
-  char abs[VFS_PATH];
-  moosk::strref absref;
-  long abslen;
-  char err[256] = {0};
-  struct vfs_file f;
-  struct vfs_stat st;
-  MoosWASMCtx *ctx = NULL;
-  MoosWASMModule *m = NULL;
-  MoosWASMInstance *in = NULL;
-  uint8_t *buf = NULL;
-  uint64_t off = 0;
-  size_t total = 0;
-  int f_open = 0;
-  int rc = 1;
-  int use_jit = 0;
-
-  if (argc < 2) {
-    sh_printf(con, "usage: run-wasm <path.wasm> [--jit] [args...]\n");
-    return 1;
-  }
-  /* one in-flight invocation at a time (the guest runs BKL-free, so the
-   * BKL no longer serializes this): held until the invoke has returned */
-  moosk::guard<sleep_lock> g(&g_wasm_args_lock);
-  /* argv[0] for the guest = the module path; further positional args are
-   * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
-  g_wasm_nargs = 0;
-  for (int i = 1; i < argc && g_wasm_nargs < WASM_MAX_ARGS; i++) {
-    if (argv[i] == "--jit") {
-      use_jit = 1;
-      continue;
-    }
-    if (argv[i].size() >= WASM_MAX_ARG_LEN) {
-      sh_printf(con, "run-wasm: argument too long '%v'\n", argv[i].arg());
-      goto out;
-    }
-    memcpy(g_wasm_args[g_wasm_nargs], argv[i].data(), argv[i].size());
-    g_wasm_args[g_wasm_nargs][argv[i].size()] = 0; /* guest ABI: C string */
-    g_wasm_nargs++;
-  }
-#if !defined(__aarch64__) && !defined(__riscv)
-  if (use_jit) {
-    sh_printf(con, "run-wasm: no jit backend in this build\n");
-    goto out;
-  }
-#endif
-  abslen = task_path(abs, sizeof(abs), argv[1]);
-  if (abslen < 0) {
-    sh_printf(con, "run-wasm: bad path\n");
-    goto out;
-  }
-  absref = moosk::strref(abs, (unsigned)abslen);
-  if (vfs_open(absref, VFS_O_RDONLY, &f)) {
-    sh_printf(con, "run-wasm: cannot open '%v'\n", absref.arg());
-    goto out;
-  }
-  f_open = 1;
-  if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
-    sh_printf(con, "run-wasm: bad file size\n");
-    goto out;
-  }
-  buf = (uint8_t *)malloc((size_t)st.size);
-  if (!buf) {
-    sh_printf(con, "run-wasm: out of memory\n");
-    goto out;
-  }
-  /* 9p caps reads at P9_CHUNK; read in 1 KiB pieces */
-  while (total < st.size) {
-    size_t want = st.size - total;
-    long r;
-
-    if (want > 1024)
-      want = 1024;
-    r = vfs_read(&f, buf + total, want, off + total);
-    if (r <= 0)
-      break;
-    total += (size_t)r;
-  }
-  if (total != st.size) {
-    sh_printf(con, "run-wasm: short read\n");
-    goto out;
-  }
-
-  ctx = moos_wasm_ctx_create(&k_wasm_ops);
-  moos_wasm_ctx_set_backend(ctx, use_jit ? 1 : 0);
-  m = moos_wasm_module_load(ctx, buf, total, err, sizeof(err));
-  if (!m) {
-    sh_printf(con, "run-wasm: malformed: %s\n", err);
-    goto out;
-  }
-  /* GUEST CODE from here (instantiate may run the module start function,
-   * invoke runs _start): the BKL is released for the whole guest run so
-   * the other harts can make progress. The host-call surface reachable
-   * from the guest uses its own locks (console tx sleep_lock, buddy/mm
-   * locks), never bare BKL assumptions. */
-  bkl_guest_begin();
-  in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
-  if (in) {
-    int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err,
-                             sizeof(err));
-
-    if (r > 0)
-      sh_printf(con, "run-wasm: exited (%d)\n", r);
-    else if (r == 0)
-      sh_printf(con, "run-wasm: _start returned\n");
-    else
-      sh_printf(con, "run-wasm: %s\n", err);
-    if (r >= 0)
-      rc = 0;
-  } else {
-    sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
-  }
-  bkl_guest_end();
-
-out:
-  if (f_open)
-    vfs_close(&f);
-  if (in)
-    moos_wasm_instance_free(in);
-  if (m)
-    moos_wasm_module_free(m);
-  if (ctx)
-    moos_wasm_ctx_destroy(ctx);
-  free(buf);
-  return rc;
-}
 
 } // namespace
-SHELL_CMD("run-wasm", "run a wasm module in kernel space", cmd_run_wasm);
+SHELL_CMD("run-wasm", "run a wasm module in kernel space",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            char abs[VFS_PATH];
+            moosk::strref absref;
+            long abslen;
+            char err[256] = {0};
+            struct vfs_file f;
+            struct vfs_stat st;
+            MoosWASMCtx *ctx = NULL;
+            MoosWASMModule *m = NULL;
+            MoosWASMInstance *in = NULL;
+            uint8_t *buf = NULL;
+            uint64_t off = 0;
+            size_t total = 0;
+            int f_open = 0;
+            int rc = 1;
+            int use_jit = 0;
+
+            if (argc < 2) {
+              sh_printf(con, "usage: run-wasm <path.wasm> [--jit] [args...]\n");
+              return 1;
+            }
+            /* one in-flight invocation at a time (the guest runs BKL-free, so the
+             * BKL no longer serializes this): held until the invoke has returned */
+            moosk::guard<sleep_lock> g(&g_wasm_args_lock);
+            /* argv[0] for the guest = the module path; further positional args are
+             * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
+            g_wasm_nargs = 0;
+            for (int i = 1; i < argc && g_wasm_nargs < WASM_MAX_ARGS; i++) {
+              if (argv[i] == "--jit") {
+                use_jit = 1;
+                continue;
+              }
+              if (argv[i].size() >= WASM_MAX_ARG_LEN) {
+                sh_printf(con, "run-wasm: argument too long '%v'\n", argv[i].arg());
+                goto out;
+              }
+              memcpy(g_wasm_args[g_wasm_nargs], argv[i].data(), argv[i].size());
+              g_wasm_args[g_wasm_nargs][argv[i].size()] = 0; /* guest ABI: C string */
+              g_wasm_nargs++;
+            }
+#if !defined(__aarch64__) && !defined(__riscv)
+            if (use_jit) {
+              sh_printf(con, "run-wasm: no jit backend in this build\n");
+              goto out;
+            }
+#endif
+            abslen = task_path(abs, sizeof(abs), argv[1]);
+            if (abslen < 0) {
+              sh_printf(con, "run-wasm: bad path\n");
+              goto out;
+            }
+            absref = moosk::strref(abs, (unsigned)abslen);
+            if (vfs_open(absref, VFS_O_RDONLY, &f)) {
+              sh_printf(con, "run-wasm: cannot open '%v'\n", absref.arg());
+              goto out;
+            }
+            f_open = 1;
+            if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
+              sh_printf(con, "run-wasm: bad file size\n");
+              goto out;
+            }
+            buf = (uint8_t *)malloc((size_t)st.size);
+            if (!buf) {
+              sh_printf(con, "run-wasm: out of memory\n");
+              goto out;
+            }
+            /* 9p caps reads at P9_CHUNK; read in 1 KiB pieces */
+            while (total < st.size) {
+              size_t want = st.size - total;
+              long r;
+
+              if (want > 1024)
+                want = 1024;
+              r = vfs_read(&f, buf + total, want, off + total);
+              if (r <= 0)
+                break;
+              total += (size_t)r;
+            }
+            if (total != st.size) {
+              sh_printf(con, "run-wasm: short read\n");
+              goto out;
+            }
+
+            ctx = moos_wasm_ctx_create(&k_wasm_ops);
+            moos_wasm_ctx_set_backend(ctx, use_jit ? 1 : 0);
+            m = moos_wasm_module_load(ctx, buf, total, err, sizeof(err));
+            if (!m) {
+              sh_printf(con, "run-wasm: malformed: %s\n", err);
+              goto out;
+            }
+            /* GUEST CODE from here (instantiate may run the module start function,
+             * invoke runs _start): the BKL is released for the whole guest run so
+             * the other harts can make progress. The host-call surface reachable
+             * from the guest uses its own locks (console tx sleep_lock, buddy/mm
+             * locks), never bare BKL assumptions. */
+            bkl_guest_begin();
+            in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
+            if (in) {
+              int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err,
+                                       sizeof(err));
+
+              if (r > 0)
+                sh_printf(con, "run-wasm: exited (%d)\n", r);
+              else if (r == 0)
+                sh_printf(con, "run-wasm: _start returned\n");
+              else
+                sh_printf(con, "run-wasm: %s\n", err);
+              if (r >= 0)
+                rc = 0;
+            } else {
+              sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
+            }
+            bkl_guest_end();
+
+          out:
+            if (f_open)
+              vfs_close(&f);
+            if (in)
+              moos_wasm_instance_free(in);
+            if (m)
+              moos_wasm_module_free(m);
+            if (ctx)
+              moos_wasm_ctx_destroy(ctx);
+            free(buf);
+            return rc;
+          });
 } /* namespace moos */

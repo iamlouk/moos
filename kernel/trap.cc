@@ -114,14 +114,11 @@ extern "C" void trap_bad_percpu(void) {
         (void *)cpus[0].idle);
 }
 
-static int cmd_crash(struct console *con, int argc, const moosk::strref *argv) {
-  volatile int *p = NULL;
-  (void)con;
-  (void)argc;
-  (void)argv;
-  /* intentional NULL deref (the crash command): the `make analyze`
-   * warning it triggers is expected and stays */
-  return *p;
-}
-SHELL_CMD("crash", "force a trap (deref NULL)", cmd_crash);
+SHELL_CMD("crash", "force a trap (deref NULL)",
+          [](struct console *, int, const moosk::strref *) {
+            volatile int *p = NULL;
+            /* intentional NULL deref (the crash command): the `make analyze`
+             * warning it triggers is expected and stays */
+            return *p;
+          });
 } /* namespace moos */

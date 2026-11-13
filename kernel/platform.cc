@@ -132,17 +132,13 @@ static int do_poweroff(struct console *con, const char *msg) {
   return 0;
 }
 
-static int cmd_poweroff(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  return do_poweroff(con, "powering off");
-}
-SHELL_CMD("poweroff", "power off moosk", cmd_poweroff);
+SHELL_CMD("poweroff", "power off moosk",
+          [](struct console *con, int, const moosk::strref *) {
+            return do_poweroff(con, "powering off");
+          });
 
-static int cmd_bye(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  return do_poweroff(con, "bye");
-}
-SHELL_CMD("bye", "power off moosk", cmd_bye);
+SHELL_CMD("bye", "power off moosk",
+          [](struct console *con, int, const moosk::strref *) {
+            return do_poweroff(con, "bye");
+          });
 } /* namespace moos */

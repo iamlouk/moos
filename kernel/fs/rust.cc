@@ -212,45 +212,45 @@ const struct vfs_ops rfs_ops = {
 
 /* ---- mount shell cmd ---- */
 
-int cmd_mountfs(struct console *con, int argc, const moosk::strref *argv) {
-  if (argc < 2) {
-    sh_printf(con, "usage: mountfs <path> [blockdev]\n");
-    return -1;
-  }
-  if (g_mount) {
-    sh_printf(con, "mountfs: already mounted\n");
-    return -1;
-  }
-  hal::block_dev *dev =
-      argc > 2 ? hal::block_find(argv[2]) : hal::block_first();
-  if (!dev) {
-    sh_printf(con, "mountfs: no block device%s\n", argc > 2 ? "" : " (pass one)");
-    return -1;
-  }
-  g_dev = dev; /* the ops table reads g_dev during moos_fs_mount */
-  char err[256];
-  size_t errlen = 0;
-  MoosFSMount *m = moos_fs_mount(&k_fs_ops, (uint8_t *)err, sizeof(err), &errlen);
-  if (!m) {
-    g_dev = nullptr;
-    sh_printf(con, "mountfs: %v: %v\n", dev->name.arg(),
-              moosk::strarg{err, (unsigned)errlen});
-    return -1;
-  }
-  g_mount = m;
-  if (vfs_mount(argv[1], &rfs_ops)) {
-    moos_fs_mount_destroy(m);
-    g_mount = nullptr;
-    sh_printf(con, "mountfs: vfs_mount %v failed\n", argv[1].arg());
-    return -1;
-  }
-  size_t vlen = 0;
-  const uint8_t *ver = moos_fs_version(&vlen);
-  sh_printf(con, "mountfs: %v (%v) at %v\n", dev->name.arg(),
-            moosk::strarg{(const char *)ver, (unsigned)vlen}, argv[1].arg());
-  return 0;
-}
-SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>", cmd_mountfs);
+SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            if (argc < 2) {
+              sh_printf(con, "usage: mountfs <path> [blockdev]\n");
+              return -1;
+            }
+            if (g_mount) {
+              sh_printf(con, "mountfs: already mounted\n");
+              return -1;
+            }
+            hal::block_dev *dev =
+                argc > 2 ? hal::block_find(argv[2]) : hal::block_first();
+            if (!dev) {
+              sh_printf(con, "mountfs: no block device%s\n", argc > 2 ? "" : " (pass one)");
+              return -1;
+            }
+            g_dev = dev; /* the ops table reads g_dev during moos_fs_mount */
+            char err[256];
+            size_t errlen = 0;
+            MoosFSMount *m = moos_fs_mount(&k_fs_ops, (uint8_t *)err, sizeof(err), &errlen);
+            if (!m) {
+              g_dev = nullptr;
+              sh_printf(con, "mountfs: %v: %v\n", dev->name.arg(),
+                        moosk::strarg{err, (unsigned)errlen});
+              return -1;
+            }
+            g_mount = m;
+            if (vfs_mount(argv[1], &rfs_ops)) {
+              moos_fs_mount_destroy(m);
+              g_mount = nullptr;
+              sh_printf(con, "mountfs: vfs_mount %v failed\n", argv[1].arg());
+              return -1;
+            }
+            size_t vlen = 0;
+            const uint8_t *ver = moos_fs_version(&vlen);
+            sh_printf(con, "mountfs: %v (%v) at %v\n", dev->name.arg(),
+                      moosk::strarg{(const char *)ver, (unsigned)vlen}, argv[1].arg());
+            return 0;
+          });
 
 } /* namespace */
 } /* namespace moos */

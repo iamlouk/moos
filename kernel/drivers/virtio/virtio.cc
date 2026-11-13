@@ -179,18 +179,16 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
 }
 
 /* ---- shell ---- */
-static int cmd_virtio(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
+SHELL_CMD("virtio", "list virtio devices",
+          [](struct console *con, int, const moosk::strref *) {
 #if MOOSK_CFG_DRIVERS_VIRTIO_MMIO
-  virtio_mmio_dump(con);
+            virtio_mmio_dump(con);
 #endif
 #if MOOSK_CFG_DRIVERS_VIRTIO_PCI
-  virtio_pci_dump(con);
+            virtio_pci_dump(con);
 #endif
-  return 0;
-}
-SHELL_CMD("virtio", "list virtio devices", cmd_virtio);
+            return 0;
+          });
 } /* namespace virtio */
 } /* namespace hal */
 } /* namespace moos */

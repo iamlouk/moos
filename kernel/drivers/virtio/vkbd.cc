@@ -182,19 +182,18 @@ int vkbd_init(void) {
   return 0;
 }
 
-static int cmd_kbd(struct console *con, int argc, const moosk::strref *argv) {
-  (void)argc;
-  (void)argv;
-  if (!ready) {
-    sh_printf(con, "moosk: kbd: no virtio-keyboard device\n");
-    return 1;
-  }
-  sh_printf(con, "moosk: kbd: %u events, %u arrows, last key code %u value %u\n",
-            n_events, n_arrows, last_key.code, last_key.value);
-  return 0;
-}
-
-SHELL_CMD("kbd", "virtio-keyboard: event count + last event", cmd_kbd);
+SHELL_CMD("kbd", "virtio-keyboard: event count + last event",
+          [](struct console *con, int, const moosk::strref *) {
+            if (!ready) {
+              sh_printf(con, "moosk: kbd: no virtio-keyboard device\n");
+              return 1;
+            }
+            sh_printf(
+                con,
+                "moosk: kbd: %u events, %u arrows, last key code %u value %u\n",
+                n_events, n_arrows, last_key.code, last_key.value);
+            return 0;
+          });
 
 } /* namespace virtio_kbd */
 } /* namespace hal */
