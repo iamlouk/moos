@@ -2353,6 +2353,11 @@ mod tests {
         let f1 = parse("\\(x : Natural) -> y");
         let f2 = parse("\\(x : Natural) -> z");
         assert!(!alpha_eq(&f1, &f2));
+
+        // Doubles compare by binary encoding: NaN ≡ NaN, +0.0 ≢ -0.0
+        assert!(alpha_eq(&parse("NaN"), &parse("NaN")));
+        assert!(!alpha_eq(&parse("0.0"), &parse("-0.0")));
+        assert!(alpha_eq(&parse("1.5"), &parse("1.5")));
     }
 
     #[test]

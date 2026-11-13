@@ -179,7 +179,8 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
     let ty = ctx.typecheck(&node)?;
 
     if cli.check {
-        return Ok(format!("{}\n", ty));
+        // print the inferred type in normal form (record fields sorted etc.)
+        return Ok(format!("{}\n", ctx.normalize(&ty)));
     }
 
     let value = ctx.normalize(&node);

@@ -788,9 +788,11 @@ fn standard_builtins() -> Vec<BuiltinDef> {
 /// kept distinct where the standard reuses a name (name-based de Bruijn).
 fn builtin_sig_code(name: &str) -> Rc<Node> {
     match name {
-        "List" => forall("a", ty(), |_| ty()),
-        "Optional" => forall("a", ty(), |_| ty()),
-        "None" => forall("a", ty(), opt),
+        // Binder names match the dhall-lang reference outputs (`Type → Type`
+        // prints with the anonymous binder `_`, `None` with `A`, ...)
+        "List" => arr(ty(), ty()),
+        "Optional" => arr(ty(), ty()),
+        "None" => forall("A", ty(), opt),
         "Optional/build" => forall("a", ty(), |a| {
             arr(
                 forall("optional", ty(), |o| {
@@ -833,7 +835,11 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
         "Integer/negate" => arr(int(), int()),
         "Double/show" => arr(dbl(), text_t()),
         "Text/show" => arr(text_t(), text_t()),
-        "Text/replace" => arr(text_t(), arr(text_t(), arr(text_t(), text_t()))),
+        "Text/replace" => forall("needle", text_t(), |_| {
+            forall("replacement", text_t(), |_| {
+                forall("haystack", text_t(), |_| text_t())
+            })
+        }),
         "showConstructor" => arr(text_t(), text_t()),
         "List/build" => forall("a", ty(), |a| {
             arr(
@@ -1304,12 +1310,25 @@ impl Ctx<'_> {
         Ok(resolved)
     }
 
-    /// Resolve an `env:VAR` import via the context's env lookup (`as Text`
-    /// only: the value is the variable's text).
+    /// Resolve an `env:VAR` import via the context's env lookup. A plain
+    /// `env:VAR` imports the variable's value as Dhall code (parsed); `as
+    /// Text` imports the raw text.
     fn fetch_env(&self, base: &str, imp: &ImportExpr, var: &Rc<str>) -> Result<Rc<Node>, Error> {
         let sloc = SLoc::new(base, 0, 0);
         match imp.mode {
-            None | Some(ImportMode::Text) => match self.ctx.env_var(var) {
+            None => match self.ctx.env_var(var) {
+                Some(v) => {
+                    let label = format!("env:{}", var);
+                    ast::Parser::parse_with_label(&label, &v).map(Rc::new).map_err(|e| {
+                        Error::Import(sloc.clone(), format!("env:{} does not parse: {}", var, e))
+                    })
+                }
+                None => Err(Error::Import(
+                    sloc,
+                    format!("environment variable {} is not set", var),
+                )),
+            },
+            Some(ImportMode::Text) => match self.ctx.env_var(var) {
                 Some(v) => Ok(Rc::new(Node::text(Rc::from(v.as_str()), sloc))),
                 None => Err(Error::Import(
                     sloc,
@@ -1552,7 +1571,11 @@ mod tests {
     #[test]
     fn env_import_and_alt_fallback() {
         let ctx = test_ctx();
+        // plain `env:VAR` imports the value as Dhall code; `as Text` as text
         let node = Parser::parse_source("env:ANSWER").unwrap();
+        let resolved = resolve_imports(&ctx, &node).unwrap();
+        assert_eq!(format!("{}", resolved), "42");
+        let node = Parser::parse_source("env:ANSWER as Text").unwrap();
         let resolved = resolve_imports(&ctx, &node).unwrap();
         assert_eq!(format!("{}", resolved), "\"42\"");
         // unset env falls back through `?`
