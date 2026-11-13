@@ -187,10 +187,16 @@ static int p9_rpc(uint8_t type, uint32_t min_rsize) {
   return 0;
 }
 
-/* ---- fid table ---- */
+/* ---- fid table ----
+ * The table itself is guarded by p9_lk like everything else here: with
+ * shell2 on SMP two tasks can drive fs commands concurrently, and an
+ * unguarded alloc could hand the same fid to both (round-2 finding).
+ * Call sites already holding p9_lk use the *_locked variants (the lock
+ * is not recursive — a wrapper here would trip the tripwire); all
+ * others go through the locking wrappers. */
 static bool fid_used[P9_LAST_FID + 1];
 
-static uint32_t fid_alloc(void) {
+static uint32_t fid_alloc_locked(void) MOOSK_REQUIRES(p9_lk) {
   for (uint32_t f = P9_FIRST_FID; f <= P9_LAST_FID; f++)
     if (!fid_used[f]) {
       fid_used[f] = true;
@@ -199,9 +205,22 @@ static uint32_t fid_alloc(void) {
   return 0;
 }
 
-static void fid_free(uint32_t fid) {
+static void fid_free_locked(uint32_t fid) MOOSK_REQUIRES(p9_lk) {
   if (fid >= P9_FIRST_FID && fid <= P9_LAST_FID)
     fid_used[fid] = false;
+}
+
+static uint32_t fid_alloc(void) {
+  p9_lock();
+  uint32_t f = fid_alloc_locked();
+  p9_unlock();
+  return f;
+}
+
+static void fid_free(uint32_t fid) {
+  p9_lock();
+  fid_free_locked(fid);
+  p9_unlock();
 }
 
 /* walk root -> newfid along path ("" or "/" = root itself) */
@@ -321,14 +340,14 @@ static int split_parent(const char *path, char *dir, const char **parent,
   return 0;
 }
 
-static int p9_mkdir(const char *path) {
+static int p9_mkdir(const char *path) MOOSK_REQUIRES(p9_lk) {
   /* split into parent dir + name; walk parent, Tmkdir */
   char dir[VFS_PATH];
   const char *parent, *name;
   int rc = split_parent(path, dir, &parent, &name);
   if (rc)
     return rc;
-  uint32_t dfid = fid_alloc();
+  uint32_t dfid = fid_alloc_locked(); /* p9_vfs_mkdir holds p9_lk */
   if (!dfid)
     return MOOSK_EMFILE;
   rc = p9_walk(parent, dfid);
@@ -346,7 +365,7 @@ out:
    * fid_free leaks the server-side fid and the next Twalk that
    * reuses the number fails with EINVAL */
   p9_clunk(dfid);
-  fid_free(dfid);
+  fid_free_locked(dfid);
   return rc;
 }
 
@@ -392,8 +411,8 @@ static int p9_clunk(uint32_t fid) {
 }
 
 /* Tremove: walk to the fid, then remove it server-side */
-static int p9_remove(const char *path) {
-  uint32_t fid = fid_alloc();
+static int p9_remove(const char *path) MOOSK_REQUIRES(p9_lk) {
+  uint32_t fid = fid_alloc_locked(); /* p9_vfs_unlink holds p9_lk */
   if (!fid)
     return MOOSK_EMFILE;
   int rc = p9_walk(path, fid);
@@ -403,7 +422,7 @@ static int p9_remove(const char *path) {
     rc = p9_rpc(P9_TREMOVE, 7);
   }
   p9_clunk(fid);
-  fid_free(fid);
+  fid_free_locked(fid);
   return rc;
 }
 
@@ -444,7 +463,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
       mm_free(f);
       return rc;
     }
-    uint32_t dfid = fid_alloc();
+    uint32_t dfid = fid_alloc_locked();
     if (!dfid) {
       rc = MOOSK_EMFILE;
     } else {
@@ -452,7 +471,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
       if (!rc)
         rc = p9_lcreate(dfid, name);
       p9_clunk(dfid); /* attached by walk/lcreate: no server leak */
-      fid_free(dfid);
+      fid_free_locked(dfid);
     }
   } else {
     rc = p9_walk(path, fid);
@@ -471,8 +490,8 @@ err:
    * it): clunk to avoid leaking the server-side fid */
   p9_lock();
   p9_clunk(fid);
+  fid_free_locked(fid);
   p9_unlock();
-  fid_free(fid);
   mm_free(f);
   return rc;
 }
@@ -558,8 +577,8 @@ static int p9_vfs_close(struct vfs_file *vf) {
   struct p9file *f = (struct p9file *)vf->priv;
   p9_lock();
   int rc = p9_clunk(f->fid);
+  fid_free_locked(f->fid);
   p9_unlock();
-  fid_free(f->fid);
   mm_free(f);
   return rc;
 }
@@ -587,8 +606,8 @@ static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
   if (!rc)
     rc = p9_getattr(fid, &st->mode, &st->size);
   p9_clunk(fid);
+  fid_free_locked(fid);
   p9_unlock();
-  fid_free(fid);
   return rc;
 }
 

@@ -1120,14 +1120,45 @@ bool sched_in_trap(void) {
 }
 bool sched_started(void) { return started; }
 
-/* which task's stack contains p? used by the stale-current tripwires */
+/* which task's stack contains p? used by the stale-current tripwires
+ * (con_putc calls this per emitted byte, sched_check_current on trap
+ * entry). The walk MUST run under sched_lock: another hart's tick
+ * unlinks dead tasks from tasks_all AND FREES them (reap_dead_locked +
+ * free_tasks, round-1 finding F3), so a lockless walk is a
+ * use-after-free. Unlinking needs sched_lock, so holding it for the
+ * whole walk makes the list stable. If this hart already holds the
+ * lock (sched_lock_depths > 0 — e.g. the sched_check_current panic path
+ * reached from pick_next_locked) walk directly: re-taking would trip
+ * the recursion tripwire, and the list cannot change under us anyway
+ * because the unlink needs the lock we hold. */
 struct task *sched_stack_task(const void *p) MOOSK_NO_TSA;
-struct task *sched_stack_task(const void *p) {
-  uintptr_t a = (uintptr_t)p;
+/* the walk itself; sched_lock held (directly or via the caller's section) */
+static struct task *stack_task_locked(uintptr_t a) MOOSK_REQUIRES(sched_lock);
+static struct task *stack_task_locked(uintptr_t a) {
   for (struct task *t = tasks_all; t; t = t->allnext)
     if (a >= (uintptr_t)t->stack && a < (uintptr_t)t->stack + STACK_SIZE)
       return t;
   return NULL;
+}
+struct task *sched_stack_task(const void *p) {
+  uintptr_t a = (uintptr_t)p;
+  unsigned slot = this_cpu()->id;
+  if (slot < SMP_MAX_CPUS && sched_lock_depths[slot])
+    return stack_task_locked(a);
+  /* not holding it: become a proper critical section (irqs off, lock
+   * held) for the walk; restore the caller's irq state afterwards —
+   * con_putc also runs from irq context, where irqs are already off */
+  bool irqs = hal::hal_irqs_enabled();
+  if (irqs)
+    hal::hal_irq_disable();
+  struct task *found;
+  {
+    sched_guard g;
+    found = stack_task_locked(a);
+  }
+  if (irqs)
+    hal::hal_irq_enable();
+  return found;
 }
 
 const char *sched_stack_owner(const void *p) {

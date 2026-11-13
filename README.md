@@ -88,7 +88,8 @@ Agents may tick off TODO items in this file.
         followed by a arith instr. (assoziativity aware).
   - [ ] Move to WASI Preview 2
   - [ ] Any other drive-by cleanups/deduplications/fixes
-- [ ] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories.
+- [x] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories
+      (rounds 1-3 done; durable findings consolidated into ~/dev/memories, per-round reports in moos/scratch/r*-*.md).
 - [ ] Testsuite improvements
   - [x] Slight directory restructuring: test/ renamed to tests/, all lit tests
         under it in per-area subdirs (kernel/, wasm/, dhallx/, fat32/), single

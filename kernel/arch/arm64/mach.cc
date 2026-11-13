@@ -57,7 +57,9 @@ static uint64_t l2pt[512] __attribute__((aligned(4096)));
  * AT S1E0R). Until that is understood, MOOSK_SHARED_ASPACE runs every
  * task inside the kernel tables: user mappings are installed into the
  * global l0pt/l1pt/l2pt. User/kernel isolation and page permissions
- * are unchanged; user-user isolation is lost on this target (TODO). */
+ * are unchanged; user-user isolation is lost on this target (open:
+ * per-task TTBR0 roots on arm64 HVF — QEMU hvf only walks the boot
+ * root, see above). */
 #ifndef MOOSK_SHARED_ASPACE
 #define MOOSK_SHARED_ASPACE 0
 #endif

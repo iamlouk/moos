@@ -189,7 +189,11 @@ struct task *sched_current(void);
 /* The task whose stack contains p (the LIVE-stack owner), NULL if none.
  * Ground truth for "whose code is executing", unlike sched_current(),
  * which transiently mismatches during the pick->switch window (see
- * pick_next_locked). */
+ * pick_next_locked). The walk runs under sched_lock (see sched.cc):
+ * another hart's tick frees reaped tasks concurrently, so a lockless
+ * walk over the all-tasks list would be a use-after-free. Callers in
+ * arbitrary context (e.g. con_putc per byte, possibly in an irq) are
+ * fine — the lock/irq state is saved and restored internally. */
 struct task *sched_stack_task(const void *p);
 /* Last context switch on cpu, for tripwire reports. */
 void sched_last_switch(unsigned cpu, const char **where, const char **prev,

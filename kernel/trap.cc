@@ -119,7 +119,8 @@ static int cmd_crash(struct console *con, int argc, const char *const *argv) {
   (void)con;
   (void)argc;
   (void)argv;
-  // TODO: Suppress the `make analyze` warning here.
+  /* intentional NULL deref (the crash command): the `make analyze`
+   * warning it triggers is expected and stays */
   return *p;
 }
 SHELL_CMD("crash", "force a trap (deref NULL)", cmd_crash);
