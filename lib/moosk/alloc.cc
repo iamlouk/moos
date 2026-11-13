@@ -1,6 +1,6 @@
 /* Pow-2 buddy allocator, shared by kernel and userspace.
  * Blocks are power-of-two sized, 32 B .. arena size. Every allocation
- * carries a small header holding the block's order and base (offsets
+ * carries a small header holding the block's order and arena (offsets
  * stay recoverable when the user pointer is aligned up). */
 #include <stdint.h>
 
@@ -10,10 +10,11 @@
 #define BUDDY_MIN 5 /* 32 B smallest block (16 B header + payload) */
 #define HDR 16
 #define ORDER_CAP 32
+#define ARENA_CAP 32 /* provider arenas chained before malloc gives up */
 
 struct bhdr {
   uint32_t order;
-  uint32_t pad;
+  uint32_t arena; /* index into buddy.a */
   uint64_t block; /* arena-relative block base */
 };
 
@@ -21,11 +22,20 @@ struct blk {
   struct blk *next;
 };
 
-static struct {
+/* One provider arena. The freelists are PER ARENA: a block can only ever
+ * be linked into the list of the arena it was carved from, so the buddy
+ * merge in free_impl can never pair it with a same-offset block of a
+ * different arena (a shared freelist would need a range check to tell
+ * them apart, and getting that wrong aliases two live blocks). */
+struct arena {
   uint8_t *base;
   int max_order;
   struct blk *free[ORDER_CAP + 1];
-  int state; /* 0 = fresh, 1 = ready, -1 = no arena */
+};
+
+static struct {
+  struct arena a[ARENA_CAP];
+  unsigned narenas;
 } buddy;
 
 /* SMP: harts allocate concurrently (the kernel's mm_lock only wraps its
@@ -34,27 +44,54 @@ static struct {
  * cpu / userland. */
 static moosk::spinlock buddy_lock;
 
-void moosk_alloc_init(void *base, size_t size) {
-  buddy.base = (uint8_t *)base;
-  buddy.max_order = 0;
-  while ((size_t)1 << buddy.max_order < size)
-    buddy.max_order++;
+/* Register one provider arena. Rejects anything the buddy math cannot
+ * address: a non-pow2 size would make the top block larger than the
+ * region, so the allocator would hand out memory past its end. */
+static int add_arena(void *base, size_t size) MOOSK_REQUIRES(&buddy_lock) {
+  if (!base || !size || (size & (size - 1)) || buddy.narenas >= ARENA_CAP)
+    return 0;
+  int o = 0;
+  while (o < ORDER_CAP && (size_t)1 << o < size)
+    o++;
+  if ((size_t)1 << o < size)
+    return 0; /* bigger than the buddy can address */
+
+  struct arena *a = &buddy.a[buddy.narenas];
+  a->base = (uint8_t *)base;
+  a->max_order = o;
   for (int i = 0; i <= ORDER_CAP; i++)
-    buddy.free[i] = 0;
+    a->free[i] = 0;
   struct blk *top = (struct blk *)base;
   top->next = 0;
-  buddy.free[buddy.max_order] = top;
-  buddy.state = 1;
+  a->free[o] = top;
+  buddy.narenas++;
+  return 1;
 }
 
-static void ensure_init(void) MOOSK_REQUIRES(&buddy_lock) {
-  if (buddy.state)
-    return;
-  struct moosk_arena *a = moosk_arena_provider();
-  if (a)
-    moosk_alloc_init(a->base, a->size);
-  else
-    buddy.state = -1;
+/* Ask the provider for one more arena able to hold a block of at least
+ * min_size bytes (0 = its default). Returns 1 if an arena was added. */
+static int grow(size_t min_size) MOOSK_REQUIRES(&buddy_lock) {
+  if (buddy.narenas >= ARENA_CAP)
+    return 0; /* no room to register it: don't carve a run we'd leak */
+  struct moosk_arena a = {};
+  if (!moosk_arena_provider(&a, min_size))
+    return 0;
+  return add_arena(a.base, a.size);
+}
+
+void moosk_alloc_init(void *base, size_t size) {
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
+  buddy.narenas = 0;
+  add_arena(base, size);
+}
+
+void moosk_arena_stats(struct moosk_arena_stats *out) {
+  moosk::guard<moosk::spinlock> g(&buddy_lock);
+  out->count = buddy.narenas;
+  out->total_bytes = 0;
+  out->first_base = buddy.narenas ? buddy.a[0].base : 0;
+  for (unsigned i = 0; i < buddy.narenas; i++)
+    out->total_bytes += (size_t)1 << buddy.a[i].max_order;
 }
 
 static int order_for(size_t n) {
@@ -64,24 +101,40 @@ static int order_for(size_t n) {
   return o;
 }
 
-static void *alloc_order(int o) MOOSK_REQUIRES(&buddy_lock) {
-  if (buddy.state != 1 || o > buddy.max_order)
-    return 0;
+/* First arena with a free block of order o, split down to o. Reports the
+ * arena index through *arena so the header can record it. */
+static void *alloc_order(int o, unsigned *arena) MOOSK_REQUIRES(&buddy_lock) {
+  for (unsigned i = 0; i < buddy.narenas; i++) {
+    struct arena *a = &buddy.a[i];
+    if (o > a->max_order)
+      continue;
+    int k = o;
+    while (k <= a->max_order && !a->free[k])
+      k++;
+    if (k > a->max_order)
+      continue; /* this arena has nothing big enough */
 
-  int k = o;
-  while (k <= buddy.max_order && !buddy.free[k])
-    k++;
-  if (k > buddy.max_order)
-    return 0; /* out of memory */
-
-  struct blk *b = buddy.free[k];
-  buddy.free[k] = b->next;
-  while (k > o) { /* split down to the requested order */
-    k--;
-    struct blk *half = (struct blk *)((uint8_t *)b + (1u << k));
-    half->next = buddy.free[k];
-    buddy.free[k] = half;
+    struct blk *b = a->free[k];
+    a->free[k] = b->next;
+    while (k > o) { /* split down to the requested order */
+      k--;
+      struct blk *half = (struct blk *)((uint8_t *)b + ((size_t)1 << k));
+      half->next = a->free[k];
+      a->free[k] = half;
+    }
+    *arena = i;
+    return b;
   }
+  return 0;
+}
+
+/* One block of order o, growing the arena set once if the current arenas
+ * cannot serve it. A single grow attempt is enough: the provider is asked
+ * for an arena that can hold the block, so a second one would not help. */
+static void *alloc_block(int o, unsigned *arena) MOOSK_REQUIRES(&buddy_lock) {
+  void *b = alloc_order(o, arena);
+  if (!b && grow((size_t)1 << o))
+    b = alloc_order(o, arena);
   return b;
 }
 
@@ -210,17 +263,16 @@ static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
   (void)caller; /* only used by track_add under MOOSK_DEBUG */
   moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(&buddy_lock);
-  ensure_init();
-  if (buddy.state != 1)
-    return 0;
 
+  unsigned ai = 0;
   if (align <= 16) { /* header keeps small aligns for free */
     int o = order_for(n + HDR);
-    struct bhdr *h = (struct bhdr *)alloc_order(o);
+    struct bhdr *h = (struct bhdr *)alloc_block(o, &ai);
     if (!h)
       return 0;
     h->order = (uint32_t)o;
-    h->block = (uint64_t)((uint8_t *)h - buddy.base);
+    h->arena = ai;
+    h->block = (uint64_t)((uint8_t *)h - buddy.a[ai].base);
     uint8_t *ptr = (uint8_t *)h + HDR;
 #if MOOSK_DEBUG
     track_add(ptr, n, caller);
@@ -232,14 +284,15 @@ static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
   int o = order_for(n + HDR + align);
   while ((size_t)1 << o < align)
     o++;
-  uint8_t *block = (uint8_t *)alloc_order(o);
+  uint8_t *block = (uint8_t *)alloc_block(o, &ai);
   if (!block)
     return 0;
   uint8_t *ptr = (uint8_t *)(((uintptr_t)(block + HDR) + align - 1) &
                              ~(uintptr_t)(align - 1));
   struct bhdr *h = (struct bhdr *)(ptr - HDR);
   h->order = (uint32_t)o;
-  h->block = (uint64_t)(block - buddy.base);
+  h->arena = ai;
+  h->block = (uint64_t)(block - buddy.a[ai].base);
 #if MOOSK_DEBUG
   track_add(ptr, n, caller);
 #endif
@@ -257,32 +310,35 @@ void *malloc(size_t n) {
 }
 
 static void free_impl(void *p) {
-  if (!p || buddy.state != 1)
+  if (!p)
     return;
   moosk_alloc_may_alloc_check();
   moosk::guard<moosk::spinlock> g(&buddy_lock);
+  if (!buddy.narenas)
+    return;
 
 #if MOOSK_DEBUG
   track_del(p);
 #endif
   struct bhdr *h = (struct bhdr *)((uint8_t *)p - HDR);
   int o = (int)h->order;
+  struct arena *a = &buddy.a[h->arena];
   size_t off = (size_t)h->block;
 
-  while (o < buddy.max_order) { /* merge with free buddy */
-    size_t buddy_off = off ^ (1u << o);
-    struct blk **pp = &buddy.free[o];
-    while (*pp && (size_t)((uint8_t *)*pp - buddy.base) != buddy_off)
+  while (o < a->max_order) { /* merge with free buddy */
+    size_t buddy_off = off ^ ((size_t)1 << o);
+    struct blk **pp = &a->free[o];
+    while (*pp && (size_t)((uint8_t *)*pp - a->base) != buddy_off)
       pp = &(*pp)->next;
     if (!*pp)
-      break;           /* buddy not free */
-    *pp = (*pp)->next; /* unlink buddy */
-    off &= ~(1u << o); /* merged base = lower buddy */
+      break;                  /* buddy not free */
+    *pp = (*pp)->next;        /* unlink buddy */
+    off &= ~((size_t)1 << o); /* merged base = lower buddy */
     o++;
   }
-  struct blk *b = (struct blk *)(buddy.base + off);
-  b->next = buddy.free[o];
-  buddy.free[o] = b;
+  struct blk *b = (struct blk *)(a->base + off);
+  b->next = a->free[o];
+  a->free[o] = b;
 }
 
 void free(void *p) { free_impl(p); }

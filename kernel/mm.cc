@@ -1,6 +1,6 @@
 /* Kernel memory: free-page allocator over RAM above the kernel image.
  * Serves as arena provider for the shared moosk buddy allocator
- * (lib/moosk/alloc.c) and hands out pages for page tables etc. */
+ * (lib/moosk/alloc.cc) and hands out pages for page tables etc. */
 #include <stdint.h>
 
 #include "hal.hh"
@@ -13,7 +13,8 @@
 
 namespace moos {
 #define PAGE hal::page_size
-#define ARENA_PAGES (1024UL) /* 4 MiB buddy arena */
+/* default buddy arena: 4 MiB, the smallest run worth carving */
+#define ARENA_PAGES (1024UL)
 
 /* linker-provided symbol
  * NOLINTNEXTLINE(bugprone-reserved-identifier) */
@@ -36,8 +37,6 @@ static struct {
   uintptr_t start, end;
 } reserved[MM_MAX_RESERVED];
 static unsigned nreserved;
-
-static struct moosk_arena arena; /* lazily carved from the free pages */
 
 void mm_add_reserved(uintptr_t start, size_t len) {
   /* TRIPWIRE (permanent): silently dropping a reservation would hand
@@ -128,22 +127,35 @@ unsigned long mm_free_pages(void) {
  * current is still NULL. Sections are short (buddy alloc/free). */
 static moosk::spinlock mm_lock_lk;
 
-/* buddy arena backing: one contiguous run, grabbed on first malloc.
- * TODO: refill/chain arenas when the kernel grows; 4 MiB for now.
+/* buddy arena backing: one run of pages per call, carved from the page
+ * allocator. The buddy allocator asks again whenever its arenas cannot
+ * serve a request, so the heap grows with demand instead of hitting a
+ * fixed ceiling; `min_size` lets a single large allocation carve a run
+ * big enough to hold it. Runs are never handed back: the buddy allocator
+ * has no "arena is empty" signal, and a recycled run could be given to a
+ * second arena while blocks of the first still point into it.
  * Global scope: declared (C linkage) in moosk/alloc.h. */
-static struct moosk_arena *moosk_arena_provider_impl(void) {
+static bool moosk_arena_provider_impl(struct moosk_arena *out,
+                                      size_t min_size) {
   /* NO irq masking here: callers hold buddy_lock (possibly with irqs
    * off) and an unconditional re-enable here broke that state — a tick
    * could then preempt mid-task_new and observe half-built tasks. The
    * page allocator takes its own lock, so plain atomics suffice. */
-  if (!arena.base) {
-    void *p = mm_pages_alloc_contig(ARENA_PAGES);
-    if (p) {
-      arena.base = p;
-      arena.size = ARENA_PAGES * PAGE;
-    }
+  size_t npages = ARENA_PAGES;
+  if (min_size > ARENA_PAGES * PAGE)
+    npages = (min_size + PAGE - 1) >> hal::page_shift;
+  void *p = mm_pages_alloc_contig(npages);
+  if (!p && npages > ARENA_PAGES) {
+    /* the request needs a bigger run than the page allocator can still
+     * find: fall back to the default so the arena set grows anyway */
+    npages = ARENA_PAGES;
+    p = mm_pages_alloc_contig(npages);
   }
-  return arena.base ? &arena : NULL;
+  if (!p)
+    return false;
+  out->base = p;
+  out->size = npages * PAGE;
+  return true;
 }
 
 void *mm_alloc(size_t size, size_t align) {
@@ -160,11 +172,12 @@ void mm_free(void *p) {
 
 SHELL_CMD("mem", "memory stats",
           [](struct console *con, int, const moosk::strref *) {
-            struct moosk_arena *a =
-                moosk_arena_provider_impl(); /* touch: arena exists */
-            if (a)
-              sh_printf(con, "moosk: arena %lu KiB @ 0x%lx\n",
-                        (unsigned long)a->size >> 10, (unsigned long)a->base);
+            struct moosk_arena_stats st;
+            moosk_arena_stats(&st);
+            if (st.count)
+              sh_printf(con, "moosk: arena %u run(s), %lu KiB total @ 0x%lx\n",
+                        st.count, (unsigned long)st.total_bytes >> 10,
+                        (unsigned long)st.first_base);
             else
               sh_printf(con, "moosk: arena none\n");
             unsigned long free_pages = mm_free_pages();
@@ -210,6 +223,6 @@ SHELL_CMD("heap", "heap allocation stats (debug builds)",
 } /* namespace moos */
 
 /* C-linkage provider hook, see moosk/alloc.h */
-struct moosk_arena *moosk_arena_provider(void) {
-  return moos::moosk_arena_provider_impl();
+bool moosk_arena_provider(struct moosk_arena *out, size_t min_size) {
+  return moos::moosk_arena_provider_impl(out, min_size);
 }

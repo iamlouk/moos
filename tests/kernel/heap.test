@@ -1,16 +1,25 @@
-# Heap leak tracking (MOOSK_DEBUG): outstanding allocations must return to
-# the baseline after a workload — here run-wasm on a malformed module, which
-# allocates (file buffer, decoded module) and must free everything on the
-# error path. The two `heap` snapshots are checked for EQUAL outstanding
-# counts/bytes via FileCheck numeric backreferences.
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm
-# RUN: printf 'heap\nrun-wasm /bad.wasm\nheap\nheap top 2\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm
-# RUN: printf 'heap\nrun-wasm /bad.wasm\nheap\nheap top 2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm
-# RUN: printf 'heap\nrun-wasm /bad.wasm\nheap\nheap top 2\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# Heap leak tracking + arena growth (MOOSK_DEBUG): outstanding allocations
+# must return to the baseline after a workload, and the buddy arena must grow
+# past its initial 4 MiB run instead of failing.
+#
+# Part 1: run-wasm on a malformed module, which allocates (file buffer,
+# decoded module) and must free everything on the error path.
+# Part 2: run-wasm on a guest with a 6 MiB linear memory (wasm/bigmem.wat).
+# The instantiated memory is one 8 MiB buddy block, which no single 4 MiB
+# arena can serve, so the arena set has to grow — `mem` must report more
+# than one run afterwards. The two `heap` snapshots are checked for EQUAL
+# outstanding counts/bytes via FileCheck numeric backreferences.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
+# RUN: printf 'heap\nmem\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
+# RUN: printf 'heap\nmem\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
+# RUN: printf 'heap\nmem\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK: moosk: heap outstanding [[N:[0-9]+]] allocs, [[B:[0-9]+]] bytes
+# CHECK: moosk: arena 1 run(s), 4096 KiB total
 # CHECK: run-wasm: malformed
+# CHECK: bigmem: ok
 # CHECK: moosk: heap outstanding [[N]] allocs, [[B]] bytes
+# CHECK: moosk: arena {{[2-9]|[1-9][0-9]+}} run(s), {{[0-9]+}} KiB total
 # CHECK: moosk: heap top 2 sites (outstanding):
 # CHECK: moosk: bye

@@ -1,6 +1,8 @@
-# mem command: buddy arena carved from the page allocator.
+# mem command: buddy arena carved from the page allocator. The shell task's
+# own stack already forced the first arena, so the count is 1 until something
+# needs more than 4 MiB (see heap.test).
 # RUN: printf 'mem\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'mem\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
 # RUN: printf 'mem\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
-# CHECK: arena 4096 KiB @ 0x{{[0-9a-f]+}}
+# CHECK: arena 1 run(s), 4096 KiB total @ 0x{{[0-9a-f]+}}
 # CHECK: free pages {{[0-9]+}} ({{[0-9]+}} MiB)
