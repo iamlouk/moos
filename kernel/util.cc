@@ -5,12 +5,12 @@
 #include "util.hh"
 namespace moos {
 
-int u32_parse(const char *s, uint32_t *out) {
+int u32_parse(moosk::strref s, uint32_t *out) {
   uint32_t v = 0;
-  if (!*s)
+  if (s.empty())
     return -1;
-  for (; *s; s++) {
-    unsigned d = (unsigned)*s - '0';
+  for (unsigned i = 0; i < s.size(); i++) {
+    unsigned d = (unsigned)s[i] - '0';
     if (d > 9)
       return -1;
     if (v > (0xffffffffu - d) / 10)

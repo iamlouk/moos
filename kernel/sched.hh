@@ -74,6 +74,7 @@ enum { TASK_ENV_MAX = 8, TASK_ENV_KEY_MAX = 32, TASK_ENV_VAL_MAX = 96 };
 struct task_env {
   char key[TASK_ENV_KEY_MAX];
   char val[TASK_ENV_VAL_MAX];
+  uint16_t key_len, val_len; /* the buffers are not NUL-terminated */
 };
 
 /* A task: kernel task (fn) or user task (aspace + userframe). Allocated
@@ -116,21 +117,23 @@ struct task {
   task() noexcept { memset(&fn, 0, sizeof(*this) - offsetof(struct task, fn)); }
 };
 
-/* env-like per-task key/value config (sched.cc). val == NULL removes.
- * Returns 0, -MOOSK_ENOENT (get of unknown key), -MOOSK_ENAMETOOLONG,
- * -MOOSK_ENOSPC (table full). */
-int task_env_set(struct task *t, const char *key, const char *val);
-const char *task_env_get(struct task *t, const char *key);
+/* env-like per-task key/value config (sched.cc). A null val (default
+ * strref) removes the key. Returns 0, -MOOSK_ENOENT (get of unknown key),
+ * -MOOSK_ENAMETOOLONG, -MOOSK_ENOSPC (table full). */
+int task_env_set(struct task *t, moosk::strref key, moosk::strref val);
+moosk::strref task_env_get(struct task *t, moosk::strref key);
 
 void sched_init(void);
 /* per-cpu entry for secondary cpus (smp.cc); never returns */
 void sched_secondary_init(void);
 /* reschedule IPI handler (arch trap glue) */
 void sched_ipi(void);
-int task_create(const char *name, moosk::fn<void(struct task *)> fn);
-struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
-                              uintptr_t usp, int argc,
-                              const char *const *argv, bool wait);
+int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
+/* argv_va is the USER virtual address of the guest argv[] array (the
+ * loader already packed it onto the user stack) */
+struct task *task_create_user(moosk::strref name, void *aspace,
+                              uintptr_t entry, uintptr_t usp, int argc,
+                              uintptr_t argv_va, bool wait);
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;

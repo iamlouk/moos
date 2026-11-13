@@ -1,5 +1,11 @@
 /* Minimal VFS: mount table with longest-prefix resolution, file handles
- * with per-open offset state owned by the caller (task fd table). */
+ * with per-open offset state owned by the caller (task fd table).
+ *
+ * Every path is a moosk::strref (ptr + len): nothing in the VFS scans for a
+ * NUL, so a path may be a slice of a longer buffer and need not be
+ * terminated. Output buffers (vfs_path_join, readdir) are written with an
+ * explicit length and are NUL-terminated only as a convenience for
+ * debugging; callers must use the returned length. */
 #ifndef VFS_H
 #define VFS_H
 
@@ -7,6 +13,7 @@
 #include <stdint.h>
 
 #include "moosk/attrs.hh"
+#include "moosk/moosk.hh"
 namespace moos {
 
 #define VFS_NOFILE 8
@@ -34,35 +41,37 @@ struct vfs_file {
 };
 
 struct vfs_ops {
-  const char *name;
+  moosk::strref name;
   /* path is relative to the mount point, no leading '/' */
-  int (*open)(const char *path, uint32_t flags, struct vfs_file *out);
-  int (*mkdir)(const char *path);
-  int (*unlink)(const char *path);
-  int (*stat)(const char *path, struct vfs_stat *st);
+  int (*open)(moosk::strref path, uint32_t flags, struct vfs_file *out);
+  int (*mkdir)(moosk::strref path);
+  int (*unlink)(moosk::strref path);
+  int (*stat)(moosk::strref path, struct vfs_stat *st);
   /* len < 0 on error; read/write at absolute offset off */
   long (*read)(struct vfs_file *f, void *buf, size_t len, uint64_t off);
   long (*write)(struct vfs_file *f, const void *buf, size_t len, uint64_t off);
-  /* iterate: returns 1 name, 0 = end, <0 error; *cookie in/out */
-  int (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
+  /* iterate: returns the name length written to name (<= cap), 0 = end,
+   * < 0 = error; *cookie in/out */
+  long (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name,
+                  size_t cap);
   int (*fstat)(struct vfs_file *f, struct vfs_stat *st);
   int (*close)(struct vfs_file *f);
 };
 
 /* register ops at abs path (e.g. "/"); longest prefix wins. Pure table
  * write, no backend I/O, never blocks. */
-int vfs_mount(const char *path, const struct vfs_ops *ops) MOOSK_NONNULL(1, 2)
-    MOOSK_NO_BLOCK;
+int vfs_mount(moosk::strref path, const struct vfs_ops *ops)
+    MOOSK_NONNULL(2) MOOSK_NO_BLOCK;
 
 /* absolute paths only; open resolves the mount, rest goes to ops.
  * out is caller-allocated (task fd table, loader, ...); 0 on success.
  * All ops-dispatching calls MAY block: backends sleep (9p waits on its
  * virtqueue via vq_xfer). */
-int vfs_open(const char *path, uint32_t flags, struct vfs_file *out)
-    MOOSK_NONNULL(1, 3) MOOSK_MAY_BLOCK;
-int vfs_mkdir(const char *path) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
-int vfs_unlink(const char *path) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
-int vfs_stat(const char *path, struct vfs_stat *st) MOOSK_NONNULL(1, 2)
+int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out)
+    MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
+int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
+int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
+int vfs_stat(moosk::strref path, struct vfs_stat *st) MOOSK_NONNULL(2)
     MOOSK_MAY_BLOCK;
 
 /* handle wrappers (dispatch through the file's ops) */
@@ -70,16 +79,18 @@ long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
-int vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
-    MOOSK_NONNULL(1, 2, 3) MOOSK_MAY_BLOCK;
+long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
+    MOOSK_NONNULL(1, 3) MOOSK_MAY_BLOCK;
 int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) MOOSK_NONNULL(1, 2)
     MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
-/* join base (cwd) and name into out; absolute name wins; 0 on success.
+/* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'
+ * resolved (a '..' at the root stays at the root), duplicate slashes
+ * collapsed. Returns the length written, or a negative MOOSK_E*.
  * Pure string work, never blocks. */
-int vfs_path_join(char *out, size_t cap, const char *base, const char *name)
-    MOOSK_NONNULL(1, 3, 4) MOOSK_NO_BLOCK;
+long vfs_path_join(char *out, size_t cap, moosk::strref base,
+                   moosk::strref name) MOOSK_NONNULL(1) MOOSK_NO_BLOCK;
 
 } /* namespace moos */
 

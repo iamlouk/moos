@@ -44,19 +44,19 @@ in  λ(cfg : Schema) →
                                             { key : Text, value : Text }
                                             cfg.extra
                                         )}
-          inline constexpr const char *const moosk_cfg_extra[][2] = {
+          inline constexpr moosk::strref moosk_cfg_extra[][2] = {
           ${List/fold
               { key : Text, value : Text }
               cfg.extra
               Text
               ( λ(e : { key : Text, value : Text }) →
                 λ(acc : Text) →
-                      "  { \""
+                      "  { moosk::strref(\""
                   ++  e.key
-                  ++  "\", \""
+                  ++  "\"), moosk::strref(\""
                   ++  e.value
                   ++  ''
-                      " },
+                      "\") },
                       ''
                   ++  acc
               )

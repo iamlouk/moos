@@ -19,9 +19,9 @@ int block_register(struct block_dev *d) {
   return 0;
 }
 
-struct block_dev *block_find(const char *name) {
+struct block_dev *block_find(moosk::strref name) {
   for (unsigned i = 0; i < ndevs; i++)
-    if (!strcmp(devs[i]->name, name))
+    if (devs[i]->name == name)
       return devs[i];
   return nullptr;
 }
@@ -30,7 +30,7 @@ struct block_dev *block_first(void) {
   return ndevs ? devs[0] : nullptr;
 }
 
-static int cmd_block(struct console *con, int argc, const char *const *argv) {
+static int cmd_block(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   if (!ndevs) {
@@ -38,8 +38,8 @@ static int cmd_block(struct console *con, int argc, const char *const *argv) {
     return 0;
   }
   for (unsigned i = 0; i < ndevs; i++)
-    sh_printf(con, "moosk: block %s: %u B sectors, %lu sectors (%lu MiB)\n",
-              devs[i]->name, devs[i]->sector_size,
+    sh_printf(con, "moosk: block %v: %u B sectors, %lu sectors (%lu MiB)\n",
+              devs[i]->name.arg(), devs[i]->sector_size,
               (unsigned long)devs[i]->num_sectors,
               (unsigned long)(devs[i]->num_sectors * devs[i]->sector_size / 1024 / 1024));
   return 0;

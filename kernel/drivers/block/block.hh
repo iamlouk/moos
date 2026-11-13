@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+#include "moosk/moosk.hh"
+
 namespace moos {
 namespace hal {
 
@@ -13,7 +15,7 @@ namespace hal {
 
 /* buf holds nsec * sector_size bytes at absolute sector lba; 0 on success */
 struct block_dev {
-  const char *name;
+  moosk::strref name;
   uint32_t sector_size;
   uint64_t num_sectors;
   int (*read_sectors)(struct block_dev *d, uint64_t lba, void *buf, uint32_t nsec);
@@ -23,7 +25,7 @@ struct block_dev {
 };
 
 int block_register(struct block_dev *d);           /* 0 ok, -1 full/dup */
-struct block_dev *block_find(const char *name);     /* NULL if absent */
+struct block_dev *block_find(moosk::strref name);   /* NULL if absent */
 struct block_dev *block_first(void);                /* any registered dev */
 
 } /* namespace hal */

@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/moosk.hh" /* error codes shared with kernel + guest apps */
+#include "moosk/moosk.hh" /* error codes + moosk::strref, shared with the kernel */
 
 /* syscall numbers, shared across all moos arches */
 #define MOOSK_SYS_WRITE 1
@@ -108,16 +108,19 @@ static inline long moosk_read(long fd, void *buf, size_t len) {
   return moosk_syscall4(MOOSK_SYS_READ, fd, (long)(uintptr_t)buf, (long)len, 0);
 }
 
-static inline long moosk_open(const char *path, long flags) {
-  return moosk_syscall4(MOOSK_SYS_OPEN, (long)(uintptr_t)path, flags, 0, 0);
+/* every string argument is (ptr, len): nothing here scans for a NUL */
+static inline long moosk_open(moosk::strref path, long flags) {
+  return moosk_syscall4(MOOSK_SYS_OPEN, (long)(uintptr_t)path.data(),
+                        (long)path.size(), flags, 0);
 }
 
 static inline long moosk_close(long fd) {
   return moosk_syscall4(MOOSK_SYS_CLOSE, fd, 0, 0, 0);
 }
 
-static inline long moosk_mkdir(const char *path) {
-  return moosk_syscall4(MOOSK_SYS_MKDIR, (long)(uintptr_t)path, 0, 0, 0);
+static inline long moosk_mkdir(moosk::strref path) {
+  return moosk_syscall4(MOOSK_SYS_MKDIR, (long)(uintptr_t)path.data(),
+                        (long)path.size(), 0, 0);
 }
 
 static inline void *moosk_mmap(void *addr, size_t len, long prot, long flags) {
@@ -125,8 +128,9 @@ static inline void *moosk_mmap(void *addr, size_t len, long prot, long flags) {
                                 (long)len, prot, flags);
 }
 
-static inline long moosk_chdir(const char *path) {
-  return moosk_syscall4(MOOSK_SYS_CHDIR, (long)(uintptr_t)path, 0, 0, 0);
+static inline long moosk_chdir(moosk::strref path) {
+  return moosk_syscall4(MOOSK_SYS_CHDIR, (long)(uintptr_t)path.data(),
+                        (long)path.size(), 0, 0);
 }
 
 static inline long moosk_getcwd(char *buf, size_t len) {
@@ -138,9 +142,9 @@ static inline long moosk_fstat(long fd, struct moosk_stat *st) {
   return moosk_syscall4(MOOSK_SYS_FSTAT, fd, (long)(uintptr_t)st, 0, 0);
 }
 
-static inline long moosk_stat(const char *path, struct moosk_stat *st) {
-  return moosk_syscall4(MOOSK_SYS_STAT, (long)(uintptr_t)path,
-                        (long)(uintptr_t)st, 0, 0);
+static inline long moosk_stat(moosk::strref path, struct moosk_stat *st) {
+  return moosk_syscall4(MOOSK_SYS_STAT, (long)(uintptr_t)path.data(),
+                        (long)path.size(), (long)(uintptr_t)st, 0);
 }
 
 /* poll(2)-ish, single fd: 1 = readable, 0 = timeout. timeout < 0 =
@@ -155,28 +159,32 @@ static inline long moosk_now_ms(void) {
 }
 
 /* runtime-tunable kernel config: get renders the current value into
- * val, set parses/validates value against the entry's type and range */
-static inline long moosk_config_get(const char *name, char *val, size_t cap) {
-  return moosk_syscall4(MOOSK_SYS_CONFIG_GET, (long)(uintptr_t)name,
-                        (long)(uintptr_t)val, (long)cap, 0);
+ * val (returns its length, no NUL written), set parses/validates value
+ * against the entry's type and range */
+static inline long moosk_config_get(moosk::strref name, char *val,
+                                    size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_CONFIG_GET, (long)(uintptr_t)name.data(),
+                        (long)name.size(), (long)(uintptr_t)val, (long)cap);
 }
 
-static inline long moosk_config_set(const char *name, const char *value) {
-  return moosk_syscall4(MOOSK_SYS_CONFIG_SET, (long)(uintptr_t)name,
-                        (long)(uintptr_t)value, 0, 0);
+static inline long moosk_config_set(moosk::strref name, moosk::strref value) {
+  return moosk_syscall4(MOOSK_SYS_CONFIG_SET, (long)(uintptr_t)name.data(),
+                        (long)name.size(), (long)(uintptr_t)value.data(),
+                        (long)value.size());
 }
 
 /* per-task env-like key/value config (inherited from the parent task on
  * spawn). env_list writes NUL-separated "key=value" entries, terminated
  * by an extra NUL, into buf; returns the total byte count or a -MOOSK_E*. */
-static inline long moosk_env_get(const char *key, char *val, size_t cap) {
-  return moosk_syscall4(MOOSK_SYS_ENV_GET, (long)(uintptr_t)key,
-                        (long)(uintptr_t)val, (long)cap, 0);
+static inline long moosk_env_get(moosk::strref key, char *val, size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_ENV_GET, (long)(uintptr_t)key.data(),
+                        (long)key.size(), (long)(uintptr_t)val, (long)cap);
 }
 
-static inline long moosk_env_set(const char *key, const char *value) {
-  return moosk_syscall4(MOOSK_SYS_ENV_SET, (long)(uintptr_t)key,
-                        (long)(uintptr_t)value, 0, 0);
+static inline long moosk_env_set(moosk::strref key, moosk::strref value) {
+  return moosk_syscall4(MOOSK_SYS_ENV_SET, (long)(uintptr_t)key.data(),
+                        (long)key.size(), (long)(uintptr_t)value.data(),
+                        (long)value.size());
 }
 
 static inline long moosk_env_list(char *buf, size_t cap) {

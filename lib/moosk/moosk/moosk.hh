@@ -7,6 +7,12 @@
 // FIXME: fold this header into lib/moosk/moosk.hh (error codes as an
 // enum there); the MOOSK_E* macros must stay while the C syscall
 // interface still uses them
+//
+// NOTE: `-Ilib/moosk` makes `#include "moosk/moosk.hh"` land HERE, not on
+// the stdlib (lib/moosk/moosk.hh). Pull the stdlib in so both spellings
+// give you moosk::strref & friends; relying on include order was a trap.
+
+#include "../moosk.hh"
 
 #include <stdint.h>
 

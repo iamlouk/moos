@@ -3,8 +3,8 @@
 // (build/<CONFIG>/config.def, rendered by `dhall text` from configs/*.dhall).
 #pragma once
 
+#include "moosk.hh" /* size_t, moosk::strref (used by config.def) */
 #include "config.def"
-#include "moosk.hh" /* size_t */
 
 namespace moos::cfg {
 
@@ -32,9 +32,9 @@ inline constexpr bool drivers_p9 = MOOSK_CFG_DRIVERS_P9;
  * and range. Returns 0 or -MOOSK_ENOENT/-MOOSK_EINVAL/-MOOSK_ERANGE.
  */
 struct rt_entry {
-  const char *sec;
-  const char *name;
-  const char *desc;
+  moosk::strref sec;
+  moosk::strref name;
+  moosk::strref desc;
   int type; /* C_INT / C_BOOL / C_TEXT */
   void *ptr;
   long min, max;   /* C_INT range check */
@@ -45,7 +45,8 @@ enum { C_INT = 1, C_BOOL, C_TEXT };
 
 const struct rt_entry *rt_first(void);
 const struct rt_entry *rt_end(void);
-int rt_set(const char *sec_dot_name, const char *value);
-int rt_get(const char *sec_dot_name, char *out, size_t cap);
+int rt_set(moosk::strref sec_dot_name, moosk::strref value);
+/* renders the current value into out; returns its length or -MOOSK_E* */
+long rt_get(moosk::strref sec_dot_name, char *out, size_t cap);
 
 }  // namespace moos::cfg

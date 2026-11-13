@@ -1,4 +1,5 @@
-/* C runtime entry: sp points at argc, then argv[] and NULL.
+/* C runtime entry: sp points at argc, then argv[] as moosk::strref
+ * (ptr + len, 16 bytes each) terminated by a {0,0} entry.
  * Calls main(argc, argv); its return value becomes moosk_exit(code). */
     .section .text.init
     .globl _start

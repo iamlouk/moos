@@ -6,7 +6,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::c_void;
 use core::ptr;
 #[cfg(all(feature = "kernel", not(test)))]
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -17,8 +17,12 @@ use crate::Error;
 
 /// Engine version string (NUL-terminated).
 #[no_mangle]
-pub extern "C" fn moos_fs_version() -> *const c_char {
-    concat!("moos-fs ", env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+pub extern "C" fn moos_fs_version(len: *mut usize) -> *const u8 {
+    static V: &[u8] = concat!("moos-fs ", env!("CARGO_PKG_VERSION")).as_bytes();
+    if !len.is_null() {
+        unsafe { *len = V.len() };
+    }
+    V.as_ptr()
 }
 
 /// Version of the [`MoosFSBlockOps`] / [`MoosFSMountOps`] table layouts.
@@ -153,39 +157,42 @@ pub struct MoosFSMount {
 #[cfg(all(feature = "kernel", not(test)))]
 pub static OPS_PTR: AtomicPtr<MoosFSMountOps> = AtomicPtr::new(ptr::null_mut());
 
-fn set_last_error(m: &MoosFSMount, err: *mut c_char, cap: usize, msg: &str) {
+/// Copy `msg` into the caller's buffer (clamped to `cap`) and remember it
+/// as the mount's last error. No NUL is written: the length is the
+/// contract, and `last_error` stores the bytes without a terminator.
+fn set_last_error(m: &MoosFSMount, err: *mut u8, cap: usize, msg: &str) -> usize {
     let bytes = msg.as_bytes();
-    let n = bytes.len().min(cap.saturating_sub(1));
+    let n = bytes.len().min(cap);
     if !err.is_null() && cap > 0 {
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
-            *err.add(n) = 0;
-        }
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), err, n) };
     }
     let mut v = bytes.to_vec();
     v.truncate(255);
-    v.push(0);
     *m.last_error.borrow_mut() = v;
+    n
 }
 
-fn cstr<'a>(p: *const c_char) -> Result<&'a str, i32> {
+/// A path/name argument: (ptr, len), never NUL-terminated and never
+/// scanned for a NUL. The caller owns the bytes for the duration of the
+/// call; only UTF-8 validity is checked here.
+fn str_in<'a>(p: *const u8, len: usize) -> Result<&'a str, i32> {
     if p.is_null() {
-        return Err(MOOS_FS_EINVAL);
+        return if len == 0 { Ok("") } else { Err(MOOS_FS_EINVAL) };
     }
-    unsafe { CStr::from_ptr(p) }.to_str().map_err(|_| MOOS_FS_EINVAL)
+    let bytes = unsafe { core::slice::from_raw_parts(p, len) };
+    core::str::from_utf8(bytes).map_err(|_| MOOS_FS_EINVAL)
 }
 
-fn copy_name_out(name: &str, buf: *mut c_char, cap: usize) -> i32 {
-    if buf.is_null() || cap == 0 {
+/// Copy a name into the caller's buffer and return its length (clamped to
+/// `cap`). No NUL is written: the length is the contract.
+fn copy_name_out(name: &str, buf: *mut u8, cap: usize) -> i32 {
+    if buf.is_null() {
         return MOOS_FS_EINVAL;
     }
     let bytes = name.as_bytes();
-    let n = bytes.len().min(cap - 1);
-    unsafe {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, n);
-        *buf.add(n) = 0;
-    }
-    MOOS_FS_OK
+    let n = bytes.len().min(cap);
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n) };
+    n as i32
 }
 
 fn entry_info(e: &crate::fs::DirEntry) -> MoosFSEntryInfo {
@@ -205,8 +212,9 @@ fn entry_info(e: &crate::fs::DirEntry) -> MoosFSEntryInfo {
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_mount(
     ops: *const MoosFSMountOps,
-    err: *mut c_char,
+    err: *mut u8,
     err_cap: usize,
+    err_len: *mut usize,
 ) -> *mut MoosFSMount {
     assert!(!ops.is_null());
     assert!((*ops).version == MOOS_FS_OPS_VERSION);
@@ -220,11 +228,16 @@ pub unsafe extern "C" fn moos_fs_mount(
         })),
         Err(e) => {
             let msg = alloc::format!("{}", e);
-            if !err.is_null() && err_cap > 0 {
+            let n = if !err.is_null() && err_cap > 0 {
                 let bytes = msg.as_bytes();
-                let n = bytes.len().min(err_cap - 1);
-                ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
-                *err.add(n) = 0;
+                let n = bytes.len().min(err_cap);
+                ptr::copy_nonoverlapping(bytes.as_ptr(), err, n);
+                n
+            } else {
+                0
+            };
+            if !err_len.is_null() {
+                *err_len = n;
             }
             ptr::null_mut()
         }
@@ -240,20 +253,30 @@ pub unsafe extern "C" fn moos_fs_mount_destroy(m: *mut MoosFSMount) {
     }
 }
 
-/// NUL-terminated last error of `m` (empty string if none).
+/// Last error of `m` as (ptr, len); empty if none. The bytes are NOT
+/// NUL-terminated and stay valid until the next call on `m`.
 /// # Safety
 /// `m` must be live.
 #[no_mangle]
-pub unsafe extern "C" fn moos_fs_mount_last_error(m: *const MoosFSMount) -> *const c_char {
-    static EMPTY: &[u8] = b"\0";
+pub unsafe extern "C" fn moos_fs_mount_last_error(
+    m: *const MoosFSMount,
+    len: *mut usize,
+) -> *const u8 {
+    static EMPTY: &[u8] = b"";
     let Some(m) = m.as_ref() else {
-        return EMPTY.as_ptr() as *const c_char;
+        if !len.is_null() {
+            *len = 0;
+        }
+        return EMPTY.as_ptr();
     };
     let v = m.last_error.borrow();
-    if v.is_empty() {
-        return EMPTY.as_ptr() as *const c_char;
+    if !len.is_null() {
+        *len = v.len();
     }
-    v.as_ptr() as *const c_char
+    if v.is_empty() {
+        return EMPTY.as_ptr();
+    }
+    v.as_ptr()
 }
 
 /// Look up `path`; on success the entry name is written to `name` and its
@@ -263,13 +286,14 @@ pub unsafe extern "C" fn moos_fs_mount_last_error(m: *const MoosFSMount) -> *con
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_lookup(
     m: *mut MoosFSMount,
-    path: *const c_char,
-    name: *mut c_char,
+    path: *const u8,
+    path_len: usize,
+    name: *mut u8,
     name_cap: usize,
     out: *mut MoosFSEntryInfo,
 ) -> i32 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -279,11 +303,11 @@ pub unsafe extern "C" fn moos_fs_lookup(
     match m.fs.lookup(path) {
         Ok(e) => {
             let rc = copy_name_out(&e.name, name, name_cap);
-            if rc != MOOS_FS_OK {
+            if rc < 0 {
                 return rc;
             }
             *out = entry_info(&e);
-            MOOS_FS_OK
+            rc
         }
         Err(e) => {
             set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
@@ -299,14 +323,15 @@ pub unsafe extern "C" fn moos_fs_lookup(
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_read_dir(
     m: *mut MoosFSMount,
-    path: *const c_char,
+    path: *const u8,
+    path_len: usize,
     index: u64,
-    name: *mut c_char,
+    name: *mut u8,
     name_cap: usize,
     out: *mut MoosFSEntryInfo,
 ) -> i32 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -320,11 +345,11 @@ pub unsafe extern "C" fn moos_fs_read_dir(
             }
             let e = &entries[index as usize];
             let rc = copy_name_out(&e.name, name, name_cap);
-            if rc != MOOS_FS_OK {
+            if rc < 0 {
                 return rc;
             }
             *out = entry_info(e);
-            1
+            rc
         }
         Err(e) => {
             set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
@@ -340,13 +365,14 @@ pub unsafe extern "C" fn moos_fs_read_dir(
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_read(
     m: *mut MoosFSMount,
-    path: *const c_char,
+    path: *const u8,
+    path_len: usize,
     off: u64,
     buf: *mut u8,
     len: usize,
 ) -> i64 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c as i64,
     };
@@ -374,13 +400,14 @@ pub unsafe extern "C" fn moos_fs_read(
 #[no_mangle]
 pub unsafe extern "C" fn moos_fs_write(
     m: *mut MoosFSMount,
-    path: *const c_char,
+    path: *const u8,
+    path_len: usize,
     off: u64,
     buf: *const u8,
     len: usize,
 ) -> i64 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c as i64,
     };
@@ -405,9 +432,14 @@ pub unsafe extern "C" fn moos_fs_write(
 /// # Safety
 /// `m` must be live.
 #[no_mangle]
-pub unsafe extern "C" fn moos_fs_create(m: *mut MoosFSMount, path: *const c_char, attr: u8) -> i32 {
+pub unsafe extern "C" fn moos_fs_create(
+    m: *mut MoosFSMount,
+    path: *const u8,
+    path_len: usize,
+    attr: u8,
+) -> i32 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -423,9 +455,13 @@ pub unsafe extern "C" fn moos_fs_create(m: *mut MoosFSMount, path: *const c_char
 /// # Safety
 /// `m` must be live.
 #[no_mangle]
-pub unsafe extern "C" fn moos_fs_mkdir(m: *mut MoosFSMount, path: *const c_char) -> i32 {
+pub unsafe extern "C" fn moos_fs_mkdir(
+    m: *mut MoosFSMount,
+    path: *const u8,
+    path_len: usize,
+) -> i32 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -441,9 +477,13 @@ pub unsafe extern "C" fn moos_fs_mkdir(m: *mut MoosFSMount, path: *const c_char)
 /// # Safety
 /// `m` must be live.
 #[no_mangle]
-pub unsafe extern "C" fn moos_fs_unlink(m: *mut MoosFSMount, path: *const c_char) -> i32 {
+pub unsafe extern "C" fn moos_fs_unlink(
+    m: *mut MoosFSMount,
+    path: *const u8,
+    path_len: usize,
+) -> i32 {
     let m = &mut *m;
-    let path = match cstr(path) {
+    let path = match str_in(path, path_len) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -475,7 +515,7 @@ pub unsafe extern "C" fn moos_fs_flush(m: *mut MoosFSMount) -> i32 {
 #[cfg(all(feature = "kernel", not(test)))]
 mod imp {
     use core::alloc::{GlobalAlloc, Layout};
-    use core::ffi::{c_char, c_void};
+    use core::ffi::c_void;
     use core::fmt::Write;
     use core::panic::PanicInfo;
     use core::sync::atomic::Ordering;
@@ -485,7 +525,7 @@ mod imp {
     extern "C" {
         fn moos_fs_kmalloc(size: usize, align: usize) -> *mut c_void;
         fn moos_fs_kfree(ptr: *mut c_void);
-        fn moos_fs_kpanic(msg: *const c_char) -> !;
+        fn moos_fs_kpanic(msg: *const u8, len: usize) -> !;
     }
 
     struct KernelAlloc;
@@ -543,7 +583,7 @@ mod imp {
         }
         let _ = write!(w, "{}", info.message());
         let _ = writeln!(w);
-        unsafe { moos_fs_kpanic(w.buf.as_ptr() as *const c_char) }
+        unsafe { moos_fs_kpanic(w.buf.as_ptr(), w.len) }
     }
 }
 
@@ -669,47 +709,84 @@ mod tests {
         }
     }
 
+    /// Decode a (ptr, len) pair returned by the C API as UTF-8.
+    unsafe fn s(p: *const u8, len: usize) -> &'static str {
+        core::str::from_utf8(unsafe { core::slice::from_raw_parts(p, len) }).unwrap()
+    }
+
     #[test]
     fn c_api_mount_write_read_unlink() {
         let ops = disk_ops();
         unsafe {
-            let mut err = [0i8; 256];
-            let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len());
-            assert!(!m.is_null(), "mount failed: {}", CStr::from_ptr(err.as_ptr()).to_str().unwrap());
+            let mut err = [0u8; 256];
+            let mut errlen = 0usize;
+            let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len(), &mut errlen);
+            assert!(!m.is_null(), "mount failed: {}", s(err.as_ptr(), errlen));
 
-            let path = c"/HELLO.TXT".as_ptr();
-            assert_eq!(moos_fs_create(m, path, 0x20), MOOS_FS_OK);
+            let path = b"/HELLO.TXT";
+            assert_eq!(moos_fs_create(m, path.as_ptr(), path.len(), 0x20), MOOS_FS_OK);
             let data = b"hello kernel fs";
-            let n = moos_fs_write(m, path, 0, data.as_ptr(), data.len());
+            let n = moos_fs_write(m, path.as_ptr(), path.len(), 0, data.as_ptr(), data.len());
             assert_eq!(n, data.len() as i64);
             assert_eq!(moos_fs_flush(m), MOOS_FS_OK);
 
-            let mut name = [0i8; 64];
+            let mut name = [0u8; 64];
             let mut info = MoosFSEntryInfo { attr: 0, first_cluster: 0, size: 0 };
-            assert_eq!(
-                moos_fs_lookup(m, path, name.as_mut_ptr(), name.len(), &mut info),
-                MOOS_FS_OK
+            let nlen = moos_fs_lookup(
+                m,
+                path.as_ptr(),
+                path.len(),
+                name.as_mut_ptr(),
+                name.len(),
+                &mut info,
             );
-            assert_eq!(CStr::from_ptr(name.as_ptr()).to_str().unwrap(), "HELLO.TXT");
+            assert_eq!(nlen, "HELLO.TXT".len() as i32);
+            assert_eq!(s(name.as_ptr(), nlen as usize), "HELLO.TXT");
             assert_eq!(info.size, data.len() as u64);
 
             let mut buf = [0u8; 64];
-            let n = moos_fs_read(m, path, 0, buf.as_mut_ptr(), buf.len());
+            let n = moos_fs_read(m, path.as_ptr(), path.len(), 0, buf.as_mut_ptr(), buf.len());
             assert_eq!(n, data.len() as i64);
             assert_eq!(&buf[..n as usize], data);
 
             // readdir of root lists HELLO.TXT
-            let root = c"/".as_ptr();
-            let mut name2 = [0i8; 64];
+            let root = b"/";
+            let mut name2 = [0u8; 64];
             let mut info2 = MoosFSEntryInfo { attr: 0, first_cluster: 0, size: 0 };
-            let rc = moos_fs_read_dir(m, root, 0, name2.as_mut_ptr(), name2.len(), &mut info2);
-            assert_eq!(rc, 1);
-            assert_eq!(CStr::from_ptr(name2.as_ptr()).to_str().unwrap(), "HELLO.TXT");
-            assert_eq!(moos_fs_read_dir(m, root, 1, name2.as_mut_ptr(), name2.len(), &mut info2), 0);
-
-            assert_eq!(moos_fs_unlink(m, path), MOOS_FS_OK);
+            let rc = moos_fs_read_dir(
+                m,
+                root.as_ptr(),
+                root.len(),
+                0,
+                name2.as_mut_ptr(),
+                name2.len(),
+                &mut info2,
+            );
+            assert_eq!(rc, "HELLO.TXT".len() as i32);
+            assert_eq!(s(name2.as_ptr(), rc as usize), "HELLO.TXT");
             assert_eq!(
-                moos_fs_lookup(m, path, name.as_mut_ptr(), name.len(), &mut info),
+                moos_fs_read_dir(
+                    m,
+                    root.as_ptr(),
+                    root.len(),
+                    1,
+                    name2.as_mut_ptr(),
+                    name2.len(),
+                    &mut info2
+                ),
+                0
+            );
+
+            assert_eq!(moos_fs_unlink(m, path.as_ptr(), path.len()), MOOS_FS_OK);
+            assert_eq!(
+                moos_fs_lookup(
+                    m,
+                    path.as_ptr(),
+                    path.len(),
+                    name.as_mut_ptr(),
+                    name.len(),
+                    &mut info
+                ),
                 MOOS_FS_ENOENT
             );
             moos_fs_mount_destroy(m);
@@ -737,10 +814,11 @@ mod tests {
             },
         };
         unsafe {
-            let mut err = [0i8; 256];
-            let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len());
+            let mut err = [0u8; 256];
+            let mut errlen = 0usize;
+            let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len(), &mut errlen);
             assert!(m.is_null());
-            assert!(CStr::from_ptr(err.as_ptr()).to_str().unwrap().contains("not a FAT32"));
+            assert!(s(err.as_ptr(), errlen).contains("not a FAT32"));
         }
     }
 
@@ -753,18 +831,18 @@ mod tests {
     fn c_api_zero_len_and_null_safety() {
         let ops = disk_ops();
         unsafe {
-            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0);
+            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0, core::ptr::null_mut());
             assert!(!m.is_null());
-            let path = c"/HELLO.TXT".as_ptr();
-            assert_eq!(moos_fs_create(m, path, 0x20), MOOS_FS_OK);
+            let path = b"/HELLO.TXT";
+            assert_eq!(moos_fs_create(m, path.as_ptr(), path.len(), 0x20), MOOS_FS_OK);
             // len 0 with null buf is fine (no from_raw_parts on null)
-            assert_eq!(moos_fs_read(m, path, 0, core::ptr::null_mut(), 0), 0);
-            assert_eq!(moos_fs_write(m, path, 0, core::ptr::null(), 0), 0);
+            assert_eq!(moos_fs_read(m, path.as_ptr(), path.len(), 0, core::ptr::null_mut(), 0), 0);
+            assert_eq!(moos_fs_write(m, path.as_ptr(), path.len(), 0, core::ptr::null(), 0), 0);
             // null mount handle -> empty last error, not a panic
-            assert_eq!(
-                CStr::from_ptr(moos_fs_mount_last_error(core::ptr::null())).to_str().unwrap(),
-                ""
-            );
+            let mut len = 1234usize;
+            let p = moos_fs_mount_last_error(core::ptr::null(), &mut len);
+            assert_eq!(len, 0);
+            assert_eq!(s(p, len), "");
             moos_fs_mount_destroy(m);
         }
     }

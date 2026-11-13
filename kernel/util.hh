@@ -5,11 +5,12 @@
 
 #include <stdint.h>
 
-#include <moosk/string.hh>
+#include "moosk.hh" /* moosk::strref */
+#include "moosk/string.hh"
 namespace moos {
 
-/* decimal parse, 0 on success */
-int u32_parse(const char *s, uint32_t *out);
+/* decimal parse of a whole strref, 0 on success */
+int u32_parse(moosk::strref s, uint32_t *out);
 
 } /* namespace moos */
 

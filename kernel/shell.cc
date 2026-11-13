@@ -44,13 +44,13 @@ extern "C" const struct shell_cmd __shell_cmds_end[];
 /* NOLINTEND(bugprone-reserved-identifier) */
 
 SHELL_CMD("hello", "print hello world",
-          [](struct console *con, int, const char *const *) -> int {
+          [](struct console *con, int, const moosk::strref *) -> int {
             sh_printf(con, "moosk: hello world\n");
             return 0;
           });
 
 SHELL_CMD("uptime", "seconds since boot",
-          [](struct console *con, int, const char *const *) -> int {
+          [](struct console *con, int, const moosk::strref *) -> int {
             uint64_t ms = time_uptime_ms();
             sh_printf(con, "uptime: %u.%03u s\n", (uint32_t)(ms / 1000),
                       (uint32_t)(ms % 1000));
@@ -59,71 +59,71 @@ SHELL_CMD("uptime", "seconds since boot",
 
 /* config [name [value]]: get/set kernel tunables at runtime */
 SHELL_CMD("config", "list or set kernel tunables",
-          [](struct console *con, int argc, const char *const *argv) -> int {
+          [](struct console *con, int argc, const moosk::strref *argv) -> int {
             if (argc == 3)
               return cfg::rt_set(argv[1], argv[2]);
             if (argc == 2) {
               char val[32];
-              if (cfg::rt_get(argv[1], val, sizeof(val)))
-                return MOOSK_ENOENT;
-              sh_printf(con, "%s = %s\n", argv[1], val);
+              long n = cfg::rt_get(argv[1], val, sizeof(val));
+              if (n < 0)
+                return (int)n;
+              sh_printf(con, "%v = %v\n", argv[1].arg(),
+                        moosk::strarg{val, (unsigned)n});
               return 0;
             }
             for (const cfg::rt_entry *e = cfg::rt_first(); e < cfg::rt_end();
                  e++)
-              sh_printf(con, "%s.%s - %s\n", e->sec, e->name, e->desc);
+              sh_printf(con, "%v.%v - %v\n", e->sec.arg(), e->name.arg(),
+                        e->desc.arg());
             return 0;
           });
 
 /* env [KEY[=VAL]]: list/set the current task's env-like config (inherited
  * by spawned tasks) */
 SHELL_CMD("env", "list/set this task's env config (inherited on spawn)",
-          [](struct console *con, int argc, const char *const *argv) -> int {
+          [](struct console *con, int argc, const moosk::strref *argv) -> int {
             struct task *t = sched_current();
             if (argc == 1) {
               for (unsigned i = 0; i < t->env_n; i++)
-                sh_printf(con, "%s=%s\n", t->env[i].key, t->env[i].val);
+                sh_printf(con, "%v=%v\n",
+                          moosk::strarg{t->env[i].key, t->env[i].key_len},
+                          moosk::strarg{t->env[i].val, t->env[i].val_len});
               return 0;
             }
-            const char *eq = strchr(argv[1], '=');
-            if (eq) {
-              char key[TASK_ENV_KEY_MAX];
-              size_t k = (size_t)(eq - argv[1]);
-              if (k >= sizeof(key))
-                return MOOSK_ENAMETOOLONG;
-              memcpy(key, argv[1], k);
-              key[k] = '\0';
-              return task_env_set(t, key, eq + 1);
-            }
-            const char *v = task_env_get(t, argv[1]);
-            if (!v)
+            unsigned eq = argv[1].find('=');
+            if (eq < argv[1].size())
+              return task_env_set(t, argv[1].slice(0, eq),
+                                  argv[1].slice(eq + 1));
+            moosk::strref v = task_env_get(t, argv[1]);
+            if (!v.data())
               return MOOSK_ENOENT;
-            sh_printf(con, "%s=%s\n", argv[1], v);
+            sh_printf(con, "%v=%v\n", argv[1].arg(), v.arg());
             return 0;
           });
 
 SHELL_CMD("help", "list commands",
-          [](struct console *con, int, const char *const *) -> int {
+          [](struct console *con, int, const moosk::strref *) -> int {
             for (const struct shell_cmd *c = __shell_cmds_start;
                  c != __shell_cmds_end; c++)
-              sh_printf(con, "%s: %s\n", c->name, c->help);
+              sh_printf(con, "%v: %v\n", c->name.arg(), c->help.arg());
             return 0;
           });
 
 /* cwd is per-task: these builtins change the shell task's cwd only,
  * never a user task's (a process can only chdir itself via the syscall) */
 SHELL_CMD("cd", "change directory",
-          [](struct console *con, int argc, const char *const *argv) -> int {
-            const char *dir = argc > 1 ? argv[1] : "/"; /* bare cd -> root */
+          [](struct console *con, int argc, const moosk::strref *argv) -> int {
+            /* bare cd -> root */
+            moosk::strref dir = argc > 1 ? argv[1] : moosk::strref("/");
             int rc = task_chdir(dir);
             if (rc)
-              sh_printf(con, "cd: '%s' failed: %d\n", dir, rc);
+              sh_printf(con, "cd: '%v' failed: %d\n", dir.arg(), rc);
             return rc;
           });
 
 SHELL_CMD("pwd", "print working directory",
-          [](struct console *con, int, const char *const *) -> int {
-            sh_printf(con, "cwd: %s\n", task_cwd());
+          [](struct console *con, int, const moosk::strref *) -> int {
+            sh_printf(con, "cwd: %v\n", task_cwd().arg());
             return 0;
           });
 
@@ -140,7 +140,8 @@ static void echo_c(struct console *con, char c) {
   con_putc(con, c);
 }
 
-static void read_line(struct console *con, char *buf, size_t cap) {
+/* read one line into buf; returns its length (buf is not NUL-terminated) */
+static size_t read_line(struct console *con, char *buf, size_t cap) {
   size_t n = 0;
 
   for (;;) {
@@ -163,28 +164,28 @@ static void read_line(struct console *con, char *buf, size_t cap) {
         }
       continue;
     }
-    if (n + 1 < cap) {
+    if (n < cap) {
       buf[n++] = (char)c;
       echo_c(con, (char)c);
     }
   }
-  buf[n] = 0;
+  return n;
 }
 
-/* tokenize one command in place and dispatch it */
-static void run_cmd(struct console *con, char *line, char *argv[MAX_ARGS]) {
+/* split one command into space-separated tokens (slices of line, no NULs
+ * written) and dispatch it */
+static void run_cmd(struct console *con, moosk::strref line) {
+  moosk::strref argv[MAX_ARGS];
   int argc = 0;
-  char *p = line;
-  while (*p && argc < MAX_ARGS) {
-    while (*p == ' ')
-      p++;
-    if (!*p)
+  moosk::strref p = line;
+  while (!p.empty() && argc < MAX_ARGS) {
+    while (!p.empty() && p[0] == ' ')
+      p = p.slice(1);
+    if (p.empty())
       break;
-    argv[argc++] = p;
-    while (*p && *p != ' ')
-      p++;
-    if (*p)
-      *p++ = 0;
+    unsigned end = p.find(' ');
+    argv[argc++] = p.slice(0, end);
+    p = p.slice(end);
   }
   if (!argc)
     return;
@@ -192,42 +193,38 @@ static void run_cmd(struct console *con, char *line, char *argv[MAX_ARGS]) {
   const struct shell_cmd *found = NULL;
   for (const struct shell_cmd *c = __shell_cmds_start; c != __shell_cmds_end;
        c++) {
-    if (!strcmp(c->name, argv[0])) {
+    if (c->name == argv[0]) {
       found = c;
       break;
     }
   }
   if (!found) {
-    con_printf(con, "moosk: unknown command '%s'\n", argv[0]);
+    con_printf(con, "moosk: unknown command '%v'\n", argv[0].arg());
     return;
   }
-  int rc = found->fn(con, argc, (const char *const *)argv);
+  int rc = found->fn(con, argc, argv);
   if (rc)
-    con_printf(con, "%s: rc=%d\n", found->name, rc);
+    con_printf(con, "%v: rc=%d\n", found->name.arg(), rc);
 }
 
 void shell_run(struct console *con) {
   char line[LINE_MAX];
-  char *argv[MAX_ARGS];
 
   sched_set_con(con);
   con_printf(con, "moosk: shell, 'help' lists commands\n");
   for (;;) {
-    const char *cwd = task_cwd();
-    con_printf(con, "moosk:%s> ", cwd ? cwd : "/");
-    read_line(con, line, sizeof(line));
+    con_printf(con, "moosk:%v> ", task_cwd().arg());
+    size_t n = read_line(con, line, sizeof(line));
 
     /* ';' separates multiple commands on one line (bootargs use this too) */
-    for (char *seg = line;;) {
-      char *sep = seg;
-      while (*sep && *sep != ';')
-        sep++;
-      bool more = *sep == ';';
-      *sep = 0;
-      run_cmd(con, seg, argv);
+    moosk::strref rest(line, (unsigned)n);
+    for (;;) {
+      unsigned sep = rest.find(';');
+      bool more = sep < rest.size();
+      run_cmd(con, rest.slice(0, sep));
       if (!more)
         break;
-      seg = sep + 1;
+      rest = rest.slice(sep + 1);
     }
   }
 }

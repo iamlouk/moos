@@ -3,13 +3,15 @@
 #define SHELL_H
 
 #include "console.hh"
+#include "moosk/moosk.hh"
 namespace moos {
 
 struct shell_cmd {
-  const char *name;
-  const char *help;
-  /* con is the console of the shell invoking the command (for output) */
-  int (*fn)(struct console *con, int argc, const char *const *argv);
+  moosk::strref name;
+  moosk::strref help;
+  /* con is the console of the shell invoking the command (for output);
+   * argv are slices of the input line, not NUL-terminated */
+  int (*fn)(struct console *con, int argc, const moosk::strref *argv);
 };
 
 /* Registers _fn (static function or non-capturing lambda) as command _name;

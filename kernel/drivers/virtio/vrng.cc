@@ -129,7 +129,7 @@ void vrng_read(uint8_t *out, uint32_t len) {
 
 bool vrng_available(void) { return ready; }
 
-static int cmd_rng(struct console *con, int argc, const char *const *argv) {
+static int cmd_rng(struct console *con, int argc, const moosk::strref *argv) {
   uint32_t n = 16;
   if (argc > 1)
     u32_parse(argv[1], &n);

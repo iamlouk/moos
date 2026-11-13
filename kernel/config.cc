@@ -30,20 +30,22 @@ const struct rt_entry *rt_end(void) { return rt_table_end; }
 
 /* "sec.name" -> entry, NULL if unknown (name section must match exactly,
  * the name part exactly too — no prefix matching) */
-static const struct rt_entry *rt_lookup(const char *sec_dot_name) {
-  const char *dot = strchr(sec_dot_name, '.');
-  size_t sec_len = dot ? (size_t)(dot - sec_dot_name) : strlen(sec_dot_name);
+static const struct rt_entry *rt_lookup(moosk::strref sec_dot_name) {
+  unsigned dot = sec_dot_name.find('.');
+  moosk::strref sec = sec_dot_name.slice(0, dot);
+  moosk::strref name =
+      dot < sec_dot_name.size() ? sec_dot_name.slice(dot + 1) : moosk::strref();
   for (const struct rt_entry *e = rt_table; e < rt_table_end; e++) {
-    if (strncmp(e->sec, sec_dot_name, sec_len) || e->sec[sec_len])
+    if (e->sec != sec)
       continue;
-    if (strcmp(e->name, dot ? dot + 1 : ""))
+    if (e->name != name)
       continue;
     return e;
   }
   return NULL;
 }
 
-int rt_set(const char *sec_dot_name, const char *value) {
+int rt_set(moosk::strref sec_dot_name, moosk::strref value) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e)
     return MOOSK_ENOENT;
@@ -53,9 +55,9 @@ int rt_set(const char *sec_dot_name, const char *value) {
     /* u32_parse does the digit loop WITH overflow check (the old
      * hand-rolled one wrapped silently on huge input) */
     int neg = 0;
-    if (*value == '-') {
+    if (!value.empty() && value[0] == '-') {
       neg = 1;
-      value++;
+      value = value.slice(1);
     }
     uint32_t mag;
     if (u32_parse(value, &mag))
@@ -67,43 +69,39 @@ int rt_set(const char *sec_dot_name, const char *value) {
     return 0;
   }
   case C_BOOL:
-    if (!strcmp(value, "1") || !strcmp(value, "on") || !strcmp(value, "true")) {
+    if (value == "1" || value == "on" || value == "true") {
       *(bool *)e->ptr = true;
       return 0;
     }
-    if (!strcmp(value, "0") || !strcmp(value, "off") ||
-        !strcmp(value, "false")) {
+    if (value == "0" || value == "off" || value == "false") {
       *(bool *)e->ptr = false;
       return 0;
     }
     return MOOSK_EINVAL;
   case C_TEXT: {
-    size_t n = strlen(value);
-    if (n >= e->text_cap)
+    if (value.size() >= e->text_cap)
       return MOOSK_ERANGE;
-    memcpy(e->ptr, value, n + 1);
+    memcpy(e->ptr, value.data(), value.size());
+    ((char *)e->ptr)[value.size()] = 0;
     return 0;
   }
   }
   return MOOSK_EINVAL;
 }
 
-int rt_get(const char *sec_dot_name, char *out, size_t cap) {
+long rt_get(moosk::strref sec_dot_name, char *out, size_t cap) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e)
     return MOOSK_ENOENT;
   switch (e->type) {
   case C_INT:
-    moosk_snprintf(out, cap, "%ld", *(long *)e->ptr);
-    break;
+    return moosk_snprintf(out, cap, "%ld", *(long *)e->ptr);
   case C_BOOL:
-    moosk_snprintf(out, cap, "%d", *(bool *)e->ptr ? 1 : 0);
-    break;
+    return moosk_snprintf(out, cap, "%d", *(bool *)e->ptr ? 1 : 0);
   case C_TEXT:
-    moosk_snprintf(out, cap, "%s", (const char *)e->ptr);
-    break;
+    return moosk_snprintf(out, cap, "%s", (const char *)e->ptr);
   }
-  return 0;
+  return MOOSK_EINVAL;
 }
 
 }  // namespace moos::cfg

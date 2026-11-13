@@ -132,10 +132,10 @@ void panic(const char *fmt, ...) {
     hal::hal_idle();
 }
 
-static int cmd_debug(struct console *con, int argc, const char *const *argv) {
-  if (argc > 1 && !strcmp(argv[1], "on"))
+static int cmd_debug(struct console *con, int argc, const moosk::strref *argv) {
+  if (argc > 1 && argv[1] == "on")
     moosk_debug = true;
-  else if (argc > 1 && !strcmp(argv[1], "off"))
+  else if (argc > 1 && argv[1] == "off")
     moosk_debug = false;
   sh_printf(con, "debug: %s\n", moosk_debug ? "on" : "off");
   return 0;

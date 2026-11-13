@@ -45,17 +45,13 @@ static long uvirt_check(const void *p, size_t len) {
   return 0;
 }
 
-/* bounded variant for NUL-terminated user strings: the string must live
- * in the window AND terminate within max bytes (paths/env keys/values
- * are capped anyway), else strlen-based consumers would read past the
- * cap straight into unmapped/kernel memory */
-static long ustr_check(const char *s, size_t max) {
-  long rc = uvirt_check(s, max);
-  if (rc)
-    return rc;
-  if (strnlen(s, max) == max)
-    return MOOSK_ENAMETOOLONG; /* no NUL within the cap */
-  return 0;
+/* a user (ptr, len) string argument: the whole range must be inside the
+ * user window. No NUL is required or scanned for — the length is the
+ * contract, so a caller cannot make the kernel read past its own buffer. */
+static long ustr_check(const void *p, size_t len) {
+  if (len > VFS_PATH)
+    return MOOSK_ENAMETOOLONG;
+  return uvirt_check(p, len);
 }
 
 struct ufd {
@@ -67,6 +63,7 @@ struct ufd {
 struct task_fs {
   struct ufd fd[VFS_NOFILE];
   char cwd[VFS_PATH];
+  size_t cwd_len; /* cwd is not NUL-terminated */
   uintptr_t mmap_top;
 };
 
@@ -83,17 +80,17 @@ static struct task_fs *fs_init(void) {
   if (n >= sizeof(fs->cwd))
     n = sizeof(fs->cwd) - 1;
   memcpy(fs->cwd, cwd.data(), n);
-  fs->cwd[n] = 0;
+  fs->cwd_len = n;
   fs->mmap_top = MMAP_BASE;
   sched_set_ctx(fs);
   return fs;
 }
 
-int task_path(char *out, size_t cap, const char *name) {
+long task_path(char *out, size_t cap, moosk::strref name) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL; /* boot ctx: no cwd */
-  return vfs_path_join(out, cap, fs->cwd, name);
+  return vfs_path_join(out, cap, task_cwd(), name);
 }
 
 /* ---- fd helpers ---- */
@@ -164,22 +161,20 @@ static long sys_read(long fd, char *buf, size_t len) {
   return n;
 }
 
-static long sys_open(const char *path, long flags) {
-  long rc = ustr_check(path, VFS_PATH);
-  if (rc)
-    return rc;
+static long sys_open(moosk::strref path, long flags) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  rc = task_path(abs, sizeof(abs), path);
-  if (rc)
-    return rc;
+  long n = task_path(abs, sizeof(abs), path);
+  if (n < 0)
+    return n;
 
   long fd = fd_alloc(fs);
   if (fd < 0)
     return fd;
-  rc = vfs_open(abs, (uint32_t)flags, &fs->fd[fd].f);
+  int rc = vfs_open(moosk::strref(abs, (unsigned)n), (uint32_t)flags,
+                    &fs->fd[fd].f);
   if (rc) {
     fs->fd[fd].inuse = false;
     return rc;
@@ -197,18 +192,15 @@ static long sys_close(long fd) {
   return rc;
 }
 
-static long sys_mkdir(const char *path) {
-  long rc = ustr_check(path, VFS_PATH);
-  if (rc)
-    return rc;
+static long sys_mkdir(moosk::strref path) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  rc = task_path(abs, sizeof(abs), path);
-  if (rc)
-    return rc;
-  return vfs_mkdir(abs);
+  long n = task_path(abs, sizeof(abs), path);
+  if (n < 0)
+    return n;
+  return vfs_mkdir(moosk::strref(abs, (unsigned)n));
 }
 
 /* anonymous mmap: kernel-picked address, eager zero pages */
@@ -266,31 +258,29 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   return (long)base;
 }
 
-int task_chdir(const char *path) {
+int task_chdir(moosk::strref path) {
   /* NO user-pointer check here: kernel tasks (the shell's cd) pass
    * kernel pointers legitimately. The syscall entry checks instead. */
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  int rc = vfs_path_join(abs, sizeof(abs), fs->cwd, path);
-  if (rc)
-    return rc;
-  memcpy(fs->cwd, abs, strlen(abs) + 1);
+  long n = vfs_path_join(abs, sizeof(abs), task_cwd(), path);
+  if (n < 0)
+    return (int)n;
+  memcpy(fs->cwd, abs, (size_t)n);
+  fs->cwd_len = (size_t)n;
   return 0;
 }
 
-const char *task_cwd(void) {
+moosk::strref task_cwd(void) {
   struct task_fs *fs = fs_init();
-  return fs ? fs->cwd : "/";
+  if (!fs)
+    return moosk::strref("/");
+  return moosk::strref(fs->cwd, (unsigned)fs->cwd_len);
 }
 
-static long sys_chdir(const char *path) {
-  long rc = ustr_check(path, VFS_PATH);
-  if (rc)
-    return rc;
-  return task_chdir(path);
-}
+static long sys_chdir(moosk::strref path) { return task_chdir(path); }
 
 static long sys_getcwd(char *buf, size_t len) {
   long rc = uvirt_check(buf, len);
@@ -299,10 +289,10 @@ static long sys_getcwd(char *buf, size_t len) {
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
-  size_t n = strlen(fs->cwd);
-  if (n + 1 > len)
+  size_t n = fs->cwd_len;
+  if (n > len)
     return MOOSK_ERANGE;
-  memcpy(buf, fs->cwd, n + 1);
+  memcpy(buf, fs->cwd, n);
   return (long)n;
 }
 
@@ -329,22 +319,19 @@ static long sys_fstat(long fd, struct moosk_stat *ust) {
   return stat_copy(&st, ust);
 }
 
-static long sys_stat(const char *path, struct moosk_stat *ust) {
-  long rc = ustr_check(path, VFS_PATH);
-  if (rc)
-    return rc;
-  rc = uvirt_check(ust, sizeof(*ust));
+static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
+  long rc = uvirt_check(ust, sizeof(*ust));
   if (rc)
     return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
     return MOOSK_EINVAL;
   char abs[VFS_PATH];
-  rc = task_path(abs, sizeof(abs), path);
-  if (rc)
-    return rc;
+  long n = task_path(abs, sizeof(abs), path);
+  if (n < 0)
+    return n;
   struct vfs_stat st;
-  rc = vfs_stat(abs, &st);
+  rc = vfs_stat(moosk::strref(abs, (unsigned)n), &st);
   if (rc)
     return rc;
   return stat_copy(&st, ust);
@@ -376,6 +363,11 @@ static long sys_poll(long fd, long timeout_ms) {
 
 static long sys_time(void) { return (long)time_uptime_ms(); }
 
+/* a user (ptr, len) pair as a strref (validated by ustr_check first) */
+static moosk::strref user_str(long ptr, long len) {
+  return moosk::strref((const char *)(uintptr_t)ptr, (unsigned)len);
+}
+
 /* ---- dispatch ---- */
 
 long sys_call(long nr, long a0, long a1, long a2, long a3) {
@@ -388,67 +380,76 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     __builtin_unreachable();
   case MOOSK_SYS_READ:
     return sys_read(a0, (char *)a1, (size_t)a2);
-  case MOOSK_SYS_OPEN:
-    return sys_open((const char *)a0, a1);
+  /* path arguments are (ptr, len) and must be range-checked BEFORE
+   * anything dereferences them (vfs_path_join reads the bytes) */
+  case MOOSK_SYS_OPEN: {
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    return rc ? rc : sys_open(user_str(a0, a1), a2);
+  }
   case MOOSK_SYS_CLOSE:
     return sys_close(a0);
-  case MOOSK_SYS_MKDIR:
-    return sys_mkdir((const char *)a0);
+  case MOOSK_SYS_MKDIR: {
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    return rc ? rc : sys_mkdir(user_str(a0, a1));
+  }
   case MOOSK_SYS_MMAP:
     return sys_mmap(a0, a1, a2, a3);
-  case MOOSK_SYS_CHDIR:
-    return sys_chdir((const char *)a0);
+  case MOOSK_SYS_CHDIR: {
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    return rc ? rc : sys_chdir(user_str(a0, a1));
+  }
   case MOOSK_SYS_GETCWD:
     return sys_getcwd((char *)a0, (size_t)a1);
   case MOOSK_SYS_FSTAT:
     return sys_fstat(a0, (struct moosk_stat *)a1);
-  case MOOSK_SYS_STAT:
-    return sys_stat((const char *)a0, (struct moosk_stat *)a1);
+  case MOOSK_SYS_STAT: {
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    return rc ? rc : sys_stat(user_str(a0, a1), (struct moosk_stat *)a2);
+  }
   case MOOSK_SYS_POLL:
     return sys_poll(a0, a1);
   case MOOSK_SYS_TIME:
     return sys_time();
   case MOOSK_SYS_CONFIG_GET: {
-    long rc = ustr_check((const char *)a0, VFS_PATH);
+    long rc = ustr_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = uvirt_check((char *)a1, (size_t)a2);
+      rc = uvirt_check((char *)a2, (size_t)a3);
     if (rc)
       return rc;
-    return cfg::rt_get((const char *)a0, (char *)a1, (size_t)a2);
+    return cfg::rt_get(user_str(a0, a1), (char *)a2, (size_t)a3);
   }
   case MOOSK_SYS_CONFIG_SET: {
-    long rc = ustr_check((const char *)a0, VFS_PATH);
+    long rc = ustr_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = ustr_check((const char *)a1, VFS_PATH);
+      rc = ustr_check((const void *)a2, (size_t)a3);
     if (rc)
       return rc;
-    return cfg::rt_set((const char *)a0, (const char *)a1);
+    return cfg::rt_set(user_str(a0, a1), user_str(a2, a3));
   }
   case MOOSK_SYS_ENV_GET: {
-    long rc = ustr_check((const char *)a0, TASK_ENV_KEY_MAX);
+    long rc = ustr_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = uvirt_check((char *)a1, (size_t)a2);
+      rc = uvirt_check((char *)a2, (size_t)a3);
     if (rc)
       return rc;
-    const char *v = task_env_get(sched_current(), (const char *)a0);
-    if (!v)
+    moosk::strref v = task_env_get(sched_current(), user_str(a0, a1));
+    if (!v.data())
       return MOOSK_ENOENT;
-    size_t n = strlen(v) + 1;
-    if (n > (size_t)a2)
+    if (v.size() > (size_t)a3)
       return MOOSK_ERANGE;
-    memcpy((char *)a1, v, n);
-    return 0;
+    memcpy((char *)a2, v.data(), v.size());
+    return (long)v.size();
   }
   case MOOSK_SYS_ENV_SET: {
-    long rc = ustr_check((const char *)a0, TASK_ENV_KEY_MAX);
+    long rc = ustr_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = ustr_check((const char *)a1, TASK_ENV_VAL_MAX);
+      rc = ustr_check((const void *)a2, (size_t)a3);
     if (rc)
       return rc;
-    return task_env_set(sched_current(), (const char *)a0, (const char *)a1);
+    return task_env_set(sched_current(), user_str(a0, a1), user_str(a2, a3));
   }
   case MOOSK_SYS_ENV_LIST: {
-    /* NUL-separated "key=value" entries, extra NUL at the end */
+    /* entries are [u16 key_len][u16 val_len][key][val]; no NULs anywhere */
     long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (rc)
       return rc;
@@ -456,20 +457,20 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     char *out = (char *)a0;
     size_t left = (size_t)a1, used = 0;
     for (unsigned i = 0; i < t->env_n; i++) {
-      size_t k = strlen(t->env[i].key), v = strlen(t->env[i].val);
-      size_t n = k + 1 + v + 1; /* "key=value\0" */
-      if (n + 1 > left) /* entry + final NUL must fit */
+      size_t k = t->env[i].key_len, v = t->env[i].val_len;
+      size_t n = 4 + k + v;
+      if (n > left)
         return MOOSK_ERANGE;
-      memcpy(out + used, t->env[i].key, k);
-      out[used + k] = '=';
-      memcpy(out + used + k + 1, t->env[i].val, v + 1);
+      out[used] = (char)(k & 0xff);
+      out[used + 1] = (char)(k >> 8);
+      out[used + 2] = (char)(v & 0xff);
+      out[used + 3] = (char)(v >> 8);
+      memcpy(out + used + 4, t->env[i].key, k);
+      memcpy(out + used + 4 + k, t->env[i].val, v);
       used += n;
       left -= n;
     }
-    if (left < 1)
-      return MOOSK_ERANGE;
-    out[used] = '\0';
-    return (long)(used + 1);
+    return (long)used;
   }
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);

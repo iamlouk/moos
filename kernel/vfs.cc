@@ -11,52 +11,56 @@ namespace moos {
 
 struct mount {
   char path[VFS_PATH];
-  const struct vfs_ops *ops;
   size_t len;
+  const struct vfs_ops *ops;
 };
 
 static struct mount mounts[NMOUNTS];
 static unsigned nmounts;
 
-int vfs_mount(const char *path, const struct vfs_ops *ops) {
+int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
-  size_t len = strlen(path);
-  if (len >= VFS_PATH)
+  if (path.size() >= VFS_PATH)
     return MOOSK_EINVAL; /* validate BEFORE claiming the slot: a failed
                            * mount must not leave a zeroed entry that
                            * find_mount matches against every path */
   struct mount *m = &mounts[nmounts++];
-  memcpy(m->path, path, len + 1);
-  m->len = len;
+  memcpy(m->path, path.data(), path.size());
+  m->path[path.size()] = 0;
+  m->len = path.size();
   m->ops = ops;
   return 0;
 }
 
-static struct mount *find_mount(const char *path, const char **rest) {
+/* longest mount prefix of path; *rest is the remainder with leading
+ * slashes stripped */
+static struct mount *find_mount(moosk::strref path, moosk::strref *rest) {
   struct mount *best = NULL;
   for (unsigned i = 0; i < nmounts; i++) {
     struct mount *m = &mounts[i];
-    if (strncmp(m->path, path, m->len) != 0)
+    if (m->len > path.size())
+      continue;
+    if (!path.starts_with(moosk::strref(m->path, m->len)))
       continue;
     /* deeper mounts must end at a component boundary; "/" (len 1)
      * matches every absolute path */
-    if (m->len > 1 && path[m->len] && path[m->len] != '/')
+    if (m->len > 1 && m->len < path.size() && path[m->len] != '/')
       continue;
     if (!best || m->len > best->len)
       best = m;
   }
   if (!best)
     return NULL;
-  const char *r = path + best->len;
-  while (*r == '/')
-    r++;
-  *rest = r;
+  unsigned off = best->len;
+  while (off < path.size() && path[off] == '/')
+    off++;
+  *rest = path.slice(off);
   return best;
 }
 
-int vfs_open(const char *path, uint32_t flags, struct vfs_file *out) {
-  const char *rest;
+int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+  moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
@@ -64,24 +68,24 @@ int vfs_open(const char *path, uint32_t flags, struct vfs_file *out) {
   return m->ops->open(rest, flags, out);
 }
 
-int vfs_mkdir(const char *path) {
-  const char *rest;
+int vfs_mkdir(moosk::strref path) {
+  moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
   return m->ops->mkdir(rest);
 }
 
-int vfs_unlink(const char *path) {
-  const char *rest;
+int vfs_unlink(moosk::strref path) {
+  moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
   return m->ops->unlink(rest);
 }
 
-int vfs_stat(const char *path, struct vfs_stat *st) {
-  const char *rest;
+int vfs_stat(moosk::strref path, struct vfs_stat *st) {
+  moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
@@ -96,7 +100,8 @@ long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off) {
   return f->ops->write(f, buf, len, off);
 }
 
-int vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap) {
+long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
+                 size_t cap) {
   return f->ops->readdir(f, cookie, name, cap);
 }
 
@@ -112,8 +117,9 @@ int vfs_close(struct vfs_file *f) {
 
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
  * at the root stays at the root), duplicate slashes collapsed */
-int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
-  if (!name || !*name || cap < 2)
+long vfs_path_join(char *out, size_t cap, moosk::strref base,
+                   moosk::strref name) {
+  if (name.empty() || cap < 2)
     return MOOSK_EINVAL;
 
   size_t starts[VFS_PATH / 2 + 1]; /* offsets of each written segment */
@@ -122,13 +128,13 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   out[1] = 0;
 
   /* relative names resolve their segments against base's */
-  const char *parts[2];
+  moosk::strref parts[2];
   int nparts;
-  if (*name == '/') {
+  if (name[0] == '/') {
     parts[0] = name;
     nparts = 1;
   } else {
-    if (!base || !*base)
+    if (base.empty())
       return MOOSK_EINVAL;
     parts[0] = base;
     parts[1] = name;
@@ -136,19 +142,18 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
   }
 
   for (int i = 0; i < nparts; i++) {
-    const char *p = parts[i];
-    while (*p) {
-      while (*p == '/')
-        p++;
-      const char *seg = p;
-      while (*p && *p != '/')
-        p++;
-      size_t len = (size_t)(p - seg);
-      if (!len)
+    moosk::strref p = parts[i];
+    while (!p.empty()) {
+      while (!p.empty() && p[0] == '/')
+        p = p.slice(1);
+      unsigned seg_len = p.find('/');
+      moosk::strref seg = p.slice(0, seg_len);
+      p = p.slice(seg_len);
+      if (seg.empty())
         break;
-      if (len == 1 && seg[0] == '.')
+      if (seg.size() == 1 && seg[0] == '.')
         continue;
-      if (len == 2 && seg[0] == '.' && seg[1] == '.') {
+      if (seg.size() == 2 && seg[0] == '.' && seg[1] == '.') {
         if (nseg) {
           n = starts[--nseg]; /* pop: truncate back before the segment */
           out[n] = 0;
@@ -157,16 +162,16 @@ int vfs_path_join(char *out, size_t cap, const char *base, const char *name) {
       }
       if (nseg >= sizeof(starts) / sizeof(*starts))
         return MOOSK_ENAMETOOLONG;
-      if (n + 1 + len >= cap)
+      if (n + 1 + seg.size() >= cap)
         return MOOSK_ENAMETOOLONG;
       starts[nseg++] = n;
       if (n > 1) /* no separator right after the root '/' */
         out[n++] = '/';
-      memcpy(out + n, seg, len);
-      n += len;
+      memcpy(out + n, seg.data(), seg.size());
+      n += seg.size();
       out[n] = 0;
     }
   }
-  return 0;
+  return (long)n;
 }
 } /* namespace moos */

@@ -114,7 +114,7 @@ extern "C" void trap_bad_percpu(void) {
         (void *)cpus[0].idle);
 }
 
-static int cmd_crash(struct console *con, int argc, const char *const *argv) {
+static int cmd_crash(struct console *con, int argc, const moosk::strref *argv) {
   volatile int *p = NULL;
   (void)con;
   (void)argc;

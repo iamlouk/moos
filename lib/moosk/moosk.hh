@@ -256,6 +256,75 @@ struct strarg {
   unsigned len;
 };
 
+template <typename T> struct view {
+  T *pointer = nullptr;
+  unsigned length = 0;
+  [[maybe_unused]] unsigned pad0 = 0;
+
+  constexpr view() noexcept : pointer(nullptr), length(0) {}
+  constexpr view(T *ptr, unsigned len) noexcept : pointer(ptr), length(len) {}
+
+  /// from a string literal: the length is the array bound, so this is the
+  /// one place a NUL is not needed (and never scanned for)
+  template <size_t N>
+  constexpr view(const char (&arr)[N]) noexcept
+      : pointer(arr), length(N - 1) {}
+
+  template <typename U>
+  constexpr view(const buf<U> &b) noexcept
+      : pointer(b.data()), length(b.size()) {}
+
+  const T *data() const noexcept { return pointer; }
+  T *data() noexcept { return pointer; }
+  unsigned size() const noexcept { return length; }
+  bool empty() const noexcept { return length == 0; }
+
+  strarg arg() const noexcept { return {pointer, length}; }
+
+  const T &operator[](unsigned idx) const noexcept { return pointer[idx]; }
+  T &operator[](unsigned idx) noexcept { return pointer[idx]; }
+
+  view slice(unsigned from, unsigned to) const noexcept {
+    if (from > length)
+      from = length;
+    if (to > length)
+      to = length;
+    if (from > to)
+      to = from;
+    return view(pointer + from, to - from);
+  }
+
+  view slice(unsigned from) const noexcept { return slice(from, length); }
+
+  /// index of the first c, or size() if absent
+  unsigned find(char c) const noexcept {
+    for (unsigned i = 0; i < length; i++)
+      if (pointer[i] == c)
+        return i;
+    return length;
+  }
+
+  bool starts_with(view<T> prefix) const noexcept {
+    if (prefix.size() > size())
+      return false;
+    for (unsigned i = 0; i < prefix.size(); i++)
+      if (pointer[i] != prefix[i])
+        return false;
+    return true;
+  }
+
+  bool operator==(const view<T> &other) const {
+    if (size() != other.size())
+      return false;
+    for (unsigned i = 0; i < size(); i++)
+      if (data()[i] != other.data()[i])
+        return false;
+    return true;
+  }
+
+  bool operator!=(const view<T> &other) const { return !(*this == other); }
+};
+
 struct string {
   static constexpr unsigned SSO_CAP =
       sizeof(char *) + sizeof(unsigned) + sizeof(unsigned) - 1;
@@ -308,17 +377,18 @@ struct string {
 
   template <size_t N> string(const char (&arr)[N]) {
     static_assert(N > 0, "Array cannot be empty");
-    constexpr size_t len = (arr[N - 1] == '\0') ? N - 1 : N;
-    init(arr, len);
+    /* a literal is NUL-terminated, but a plain char[N] need not be: only
+     * drop the last byte when it actually is a NUL */
+    init(arr, (arr[N - 1] == '\0') ? N - 1 : N);
   }
 
   string(const char *data, unsigned len) { init(data, len); }
 
-  string(const char *s) { init(s, s ? strlen(s) : 0); }
+  string(strref s) { init(s.data(), s.size()); }
 
-  string &operator=(const char *s) {
+  string &operator=(strref s) {
     destroy();
-    init(s, s ? strlen(s) : 0);
+    init(s.data(), s.size());
     return *this;
   }
 
@@ -423,11 +493,11 @@ struct string {
   void push(char c) { push(&c, 1); }
 
   void push(const string &other) { push(other.data(), other.size()); }
+  void push(strref s) { push(s.data(), s.size()); }
 
   template <size_t N> void push(const char (&arr)[N]) noexcept {
     static_assert(N > 0, "Array cannot be empty");
-    constexpr size_t len = (arr[N - 1] == '\0') ? N - 1 : N;
-    push(arr, len);
+    push(arr, (arr[N - 1] == '\0') ? N - 1 : N);
   }
 
   strref slice(unsigned from, unsigned to) const noexcept;
@@ -435,50 +505,6 @@ struct string {
   strref ref() const noexcept;
 
   bool operator==(const string &other) const;
-};
-
-template <typename T> struct view {
-  T *pointer = nullptr;
-  unsigned length = 0;
-  [[maybe_unused]] unsigned pad0 = 0;
-
-  constexpr view() noexcept : pointer(nullptr), length(0) {}
-  constexpr view(T *ptr, unsigned len) noexcept : pointer(ptr), length(len) {}
-
-  template <typename U>
-  constexpr view(const buf<U> &b) noexcept
-      : pointer(b.data()), length(b.size()) {}
-
-  const T *data() const noexcept { return pointer; }
-  T *data() noexcept { return pointer; }
-  unsigned size() const noexcept { return length; }
-  bool empty() const noexcept { return length == 0; }
-
-  strarg arg() const noexcept { return {pointer, length}; }
-
-  const T &operator[](unsigned idx) const noexcept { return pointer[idx]; }
-  T &operator[](unsigned idx) noexcept { return pointer[idx]; }
-
-  view slice(unsigned from, unsigned to) const noexcept {
-    if (from > length)
-      from = length;
-    if (to > length)
-      to = length;
-    if (from > to)
-      to = from;
-    return view(pointer + from, to - from);
-  }
-
-  view slice(unsigned from) const noexcept { return slice(from, length); }
-
-  bool operator==(const view<T> &other) const {
-    if (size() != other.size())
-      return false;
-    for (unsigned i = 0; i < size(); i++)
-      if (data()[i] != other.data()[i])
-        return false;
-    return true;
-  }
 };
 
 template <typename T> struct buf {

@@ -18,7 +18,7 @@ static int t_hello(void) {
   return 0;
 }
 
-static int t_cat(int argc, char **argv) {
+static int t_cat(int argc, const moosk::strref *argv) {
   for (int i = 2; i < argc; i++) {
     long fd = moosk_open(argv[i], MOOSK_O_RDONLY);
     if (fd < 0) {
@@ -39,7 +39,7 @@ static int t_cat(int argc, char **argv) {
   return 0;
 }
 
-static int t_mkdir(int argc, char **argv) {
+static int t_mkdir(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("mkdir: need a path\n");
     return 1;
@@ -60,11 +60,11 @@ static int t_pwd(void) {
     moosk_puts("pwd: getcwd failed\n");
     return 1;
   }
-  moosk_printf("upwd: %s\n", cwd);
+  moosk_printf("upwd: %v\n", moosk::strarg{cwd, (unsigned)n});
   return 0;
 }
 
-static int t_stat(int argc, char **argv) {
+static int t_stat(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("stat: need a path\n");
     return 1;
@@ -75,7 +75,7 @@ static int t_stat(int argc, char **argv) {
     moosk_printf("stat: failed: %d\n", rc);
     return 1;
   }
-  moosk_printf("stat: %s size %lu", argv[2], st.size);
+  moosk_printf("stat: %v size %lu", argv[2].arg(), st.size);
   if (st.mode & MOOSK_S_IFDIR)
     moosk_puts(" (dir)");
   moosk_puts("\n");
@@ -145,17 +145,17 @@ static int t_badptr(void) {
       {"write-low", moosk_write(1, low, 4)},
       {"write-high", moosk_write(1, high, 4)},
       {"read", moosk_read(3, (char *)low, 4)},
-      {"open", moosk_open(low, MOOSK_O_RDONLY)},
-      {"mkdir", moosk_mkdir(high)},
-      {"chdir", moosk_chdir(low)},
+      {"open", moosk_open(moosk::strref(low, 4), MOOSK_O_RDONLY)},
+      {"mkdir", moosk_mkdir(moosk::strref(high, 4))},
+      {"chdir", moosk_chdir(moosk::strref(low, 4))},
       {"getcwd", moosk_getcwd((char *)low, sizeof(buf))},
-      {"stat", moosk_stat(low, &st)},
+      {"stat", moosk_stat(moosk::strref(low, 4), &st)},
       {"fstat-bad", moosk_fstat(3, (struct moosk_stat *)low)},
-      {"env-get", moosk_env_get(low, buf, sizeof(buf))},
-      {"env-set", moosk_env_set(low, "x")},
+      {"env-get", moosk_env_get(moosk::strref(low, 4), buf, sizeof(buf))},
+      {"env-set", moosk_env_set(moosk::strref(low, 4), "x")},
       {"env-list", moosk_env_list((char *)high, 8)},
-      {"config-get", moosk_config_get(low, buf, sizeof(buf))},
-      {"config-set", moosk_config_set(low, "1")},
+      {"config-get", moosk_config_get(moosk::strref(low, 4), buf, sizeof(buf))},
+      {"config-set", moosk_config_set(moosk::strref(low, 4), "1")},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
@@ -177,46 +177,46 @@ static int t_printf(void) {
   return 0;
 }
 
-extern "C" int main(int argc, char **argv) {
+extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf)\n");
     return 1;
   }
-  if (!strcmp(argv[1], "hello"))
+  if (argv[1] == "hello")
     return t_hello();
-  if (!strcmp(argv[1], "cat"))
+  if (argv[1] == "cat")
     return t_cat(argc, argv);
-  if (!strcmp(argv[1], "mkdir"))
+  if (argv[1] == "mkdir")
     return t_mkdir(argc, argv);
-  if (!strcmp(argv[1], "pwd"))
+  if (argv[1] == "pwd")
     return t_pwd();
-  if (!strcmp(argv[1], "stat"))
+  if (argv[1] == "stat")
     return t_stat(argc, argv);
-  if (!strcmp(argv[1], "mm"))
+  if (argv[1] == "mm")
     return t_mm();
-  if (!strcmp(argv[1], "poll"))
+  if (argv[1] == "poll")
     return t_poll();
-  if (!strcmp(argv[1], "config"))
+  if (argv[1] == "config")
     return t_config();
-  if (!strcmp(argv[1], "env"))
+  if (argv[1] == "env")
     return t_env();
-  if (!strcmp(argv[1], "badptr"))
+  if (argv[1] == "badptr")
     return t_badptr();
-  if (!strcmp(argv[1], "printf"))
+  if (argv[1] == "printf")
     return t_printf();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
 
 static int t_config(void) {
-  char val[32];
+  char val[32] = {}; /* the syscall fills it; the analyzer cannot see that */
   long rc = moosk_config_get("sched.tick_ms", val, sizeof(val));
-  if (rc) {
+  if (rc < 0) {
     moosk_printf("config: get failed: %ld\n", rc);
     return 1;
   }
-  moosk_printf("config: sched.tick_ms = %s\n", val);
+  moosk_printf("config: sched.tick_ms = %v\n", moosk::strarg{val, (unsigned)rc});
 
   /* out of range and unknown names must fail cleanly */
   if (moosk_config_set("sched.tick_ms", "0") != MOOSK_ERANGE ||
@@ -226,8 +226,8 @@ static int t_config(void) {
     return 1;
   }
   if (moosk_config_set("sched.tick_ms", "5") ||
-      moosk_config_get("sched.tick_ms", val, sizeof(val)) ||
-      val[0] != '5' || val[1]) {
+      moosk_config_get("sched.tick_ms", val, sizeof(val)) != 1 ||
+      val[0] != '5') {
     moosk_puts("config: set failed\n");
     return 1;
   }
@@ -235,25 +235,47 @@ static int t_config(void) {
   return 0;
 }
 
+/* walk the [u16 key_len][u16 val_len][key][val] entries moosk_env_list
+ * writes and report whether key maps to val */
+static bool env_list_has(const char *list, size_t len, moosk::strref key,
+                         moosk::strref val) {
+  size_t off = 0;
+  while (off + 4 <= len) {
+    unsigned klen = (unsigned char)list[off] | ((unsigned char)list[off + 1] << 8);
+    unsigned vlen = (unsigned char)list[off + 2] | ((unsigned char)list[off + 3] << 8);
+    off += 4;
+    if (off + klen + vlen > len)
+      return false;
+    if (moosk::strref(list + off, klen) == key &&
+        moosk::strref(list + off + klen, vlen) == val)
+      return true;
+    off += klen + vlen;
+  }
+  return false;
+}
+
 /* env: per-task key/value config. MOOSK_TEST_ENV must have been set in
  * the shell before spawning us (inheritance check); LOCAL is set here. */
 static int t_env(void) {
-  char val[96];
+  char val[96] = {};
   long rc = moosk_env_get("MOOSK_TEST_ENV", val, sizeof(val));
-  if (rc || strcmp(val, "inherited-ok")) {
-    moosk_printf("env: inherit failed rc=%ld val=%s\n", rc, val);
+  if (rc < 0 || moosk::strref(val, (unsigned)rc) != "inherited-ok") {
+    moosk_printf("env: inherit failed rc=%ld\n", rc);
     return 1;
   }
-  if (moosk_env_set("LOCAL", "42") || moosk_env_get("LOCAL", val, sizeof(val)) ||
-      strcmp(val, "42") || moosk_env_get("NOPE", val, sizeof(val)) != MOOSK_ENOENT) {
+  if (moosk_env_set("LOCAL", "42") ||
+      moosk_env_get("LOCAL", val, sizeof(val)) != 2 ||
+      moosk::strref(val, 2) != "42" ||
+      moosk_env_get("NOPE", val, sizeof(val)) != MOOSK_ENOENT) {
     moosk_puts("env: set/get failed\n");
     return 1;
   }
   char list[512];
   rc = moosk_env_list(list, sizeof(list));
-  /* NUL-separated "key=value" entries, extra NUL at the end */
-  if (rc <= 0 || strcmp(list, "MOOSK_TEST_ENV=inherited-ok") ||
-      strcmp(list + strlen(list) + 1, "LOCAL=42")) {
+  /* entries are [u16 key_len][u16 val_len][key][val], no NULs anywhere */
+  if (rc <= 0 || !env_list_has(list, (size_t)rc, "MOOSK_TEST_ENV",
+                               "inherited-ok") ||
+      !env_list_has(list, (size_t)rc, "LOCAL", "42")) {
     moosk_printf("env: list failed rc=%ld\n", rc);
     return 1;
   }

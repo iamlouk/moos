@@ -232,16 +232,19 @@ static int map_stack(void *as, struct lpage_cache *c, uintptr_t top,
   return 0;
 }
 
-/* pack argv onto the user stack: strings down from the top, then
- * [argc][argv[0..n-1]][NULL] glued at sp (crt0 derives argv from sp,
- * so the array must stay adjacent to the argc slot; sp stays
- * 16-aligned — realignment is safe because arr is derived from the
- * FINAL sp, not from an intermediate cursor). */
+/* pack argv onto the user stack: the argument bytes down from the top,
+ * then [argc][argv[0..n-1]][{0,0}] glued at sp. Each argv entry is a
+ * moosk::strref (ptr + len, 16 bytes) — the guest ABI is length-prefixed
+ * too, so no argument is NUL-terminated and nothing scans for one. crt0
+ * derives argv from sp, so the array must stay adjacent to the argc slot;
+ * sp stays 16-aligned (realignment is safe because arr is derived from
+ * the FINAL sp, not from an intermediate cursor). */
 #define ARGV_MAX 32      /* strva[] capacity below */
 #define USTACK_RESERVE 0x400 /* stack headroom below the argv area */
+#define ARGV_ENTRY 16    /* sizeof(moosk::strref) on LP64 */
 
 static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
-                      const char *const *argv, uintptr_t *sp_out,
+                      const moosk::strref *argv, uintptr_t *sp_out,
                       int *narg_out) {
   if (argc > ARGV_MAX)
     return MOOSK_E2BIG; /* no silent truncation */
@@ -249,41 +252,46 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
   uintptr_t strva[ARGV_MAX];
   int narg = argc;
   for (int i = narg - 1; i >= 0; i--) {
-    size_t len = strlen(argv[i]) + 1;
+    size_t len = argv[i].size();
     cursor -= len;
     if (top - cursor > npages * hal::page_size - USTACK_RESERVE)
       return MOOSK_E2BIG;
     strva[i] = cursor;
-    ustack_copy(top, npages, pas, cursor, argv[i], len);
+    ustack_copy(top, npages, pas, cursor, argv[i].data(), len);
   }
   cursor &= ~0xfUL;
-  cursor -= (uintptr_t)(narg + 2) * 8; /* argc + argv[] + NULL */
+  cursor -= (uintptr_t)(narg + 1) * ARGV_ENTRY; /* argv[] + terminator */
   cursor &= ~0xfUL;
   uintptr_t sp = cursor;
   uintptr_t arr = sp + 8;
 
   uint64_t w = (uint64_t)narg;
   ustack_copy(top, npages, pas, sp, &w, 8);
-  for (int i = 0; i < narg; i++)
-    ustack_copy(top, npages, pas, arr + (uintptr_t)i * 8, &strva[i], 8);
-  w = 0;
-  ustack_copy(top, npages, pas, arr + (uintptr_t)narg * 8, &w, 8);
+  for (int i = 0; i < narg; i++) {
+    uint64_t entry[2] = {strva[i], (uint64_t)argv[i].size()};
+    ustack_copy(top, npages, pas, arr + (uintptr_t)i * ARGV_ENTRY, entry,
+                ARGV_ENTRY);
+  }
+  uint64_t zero[2] = {0, 0};
+  ustack_copy(top, npages, pas, arr + (uintptr_t)narg * ARGV_ENTRY, zero,
+              ARGV_ENTRY);
 
   *sp_out = sp;
   *narg_out = narg;
   return 0;
 }
 
-int elf_run(const char *path, int argc, const char *const *argv,
+int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
             struct task **task_out) {
   char abs[VFS_PATH];
-  int rc = task_path(abs, sizeof(abs), path);
-  if (rc)
-    return rc;
+  long n = task_path(abs, sizeof(abs), path);
+  if (n < 0)
+    return (int)n;
+  moosk::strref absref(abs, (unsigned)n);
 
   struct vfs_file f;
-  pr_dbg("ld: open '%s'\n", abs);
-  rc = vfs_open(abs, VFS_O_RDONLY, &f);
+  pr_dbg("ld: open '%v'\n", absref.arg());
+  int rc = vfs_open(absref, VFS_O_RDONLY, &f);
   if (rc)
     return rc;
 
@@ -366,8 +374,7 @@ int elf_run(const char *path, int argc, const char *const *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg,
-                       (char **)(sp + 8), true);
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;
@@ -383,7 +390,7 @@ out:
   return rc;
 }
 
-static int cmd_run(struct console *con, int argc, const char *const *argv) {
+static int cmd_run(struct console *con, int argc, const moosk::strref *argv) {
   if (argc < 2) {
     sh_printf(con, "run: need a path\n");
     return -1;
@@ -391,14 +398,14 @@ static int cmd_run(struct console *con, int argc, const char *const *argv) {
   struct task *t = NULL;
   int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
   if (!rc)
-    sh_printf(con, "run: '%s' started\n", argv[1]);
+    sh_printf(con, "run: '%v' started\n", argv[1].arg());
   if (rc) {
-    sh_printf(con, "run: '%s' failed: %d\n", argv[1], rc);
+    sh_printf(con, "run: '%v' failed: %d\n", argv[1].arg(), rc);
     return rc;
   }
   /* foreground: the child owns the console stdin until it exits */
   int code = sched_wait_task(t);
-  sh_printf(con, "run: '%s' exited (%d)\n", argv[1], code);
+  sh_printf(con, "run: '%v' exited (%d)\n", argv[1].arg(), code);
   return code;
 }
 SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",

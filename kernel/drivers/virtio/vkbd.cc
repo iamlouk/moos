@@ -182,7 +182,7 @@ int vkbd_init(void) {
   return 0;
 }
 
-static int cmd_kbd(struct console *con, int argc, const char *const *argv) {
+static int cmd_kbd(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   if (!ready) {

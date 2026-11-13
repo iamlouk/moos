@@ -159,7 +159,7 @@ void mm_free(void *p) {
   free(p);
 }
 
-static int cmd_mem(struct console *con, int argc, const char *const *argv) {
+static int cmd_mem(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   struct moosk_arena *a = moosk_arena_provider_impl(); /* touch: arena exists */
@@ -177,8 +177,8 @@ SHELL_CMD("mem", "memory stats", cmd_mem);
 
 #if MOOSK_DEBUG
 #define HEAP_TOP_MAX 16
-static int cmd_heap(struct console *con, int argc, const char *const *argv) {
-  if (argc >= 2 && !strcmp(argv[1], "top")) {
+static int cmd_heap(struct console *con, int argc, const moosk::strref *argv) {
+  if (argc >= 2 && argv[1] == "top") {
     unsigned cap = HEAP_TOP_MAX;
     if (argc >= 3) {
       uint32_t n;

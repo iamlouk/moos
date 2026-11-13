@@ -225,8 +225,10 @@ const MoosWASMOps k_wasm_ops = {
 
 /* ---- the command ---- */
 
-int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
+int cmd_run_wasm(struct console *con, int argc, const moosk::strref *argv) {
   char abs[VFS_PATH];
+  moosk::strref absref;
+  long abslen;
   char err[256] = {0};
   struct vfs_file f;
   struct vfs_stat st;
@@ -251,16 +253,17 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
    * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
   g_wasm_nargs = 0;
   for (int i = 1; i < argc && g_wasm_nargs < WASM_MAX_ARGS; i++) {
-    if (strcmp(argv[i], "--jit") == 0) {
+    if (argv[i] == "--jit") {
       use_jit = 1;
       continue;
     }
-    size_t l = strlen(argv[i]);
-    if (l >= WASM_MAX_ARG_LEN) {
-      sh_printf(con, "run-wasm: argument too long '%s'\n", argv[i]);
+    if (argv[i].size() >= WASM_MAX_ARG_LEN) {
+      sh_printf(con, "run-wasm: argument too long '%v'\n", argv[i].arg());
       goto out;
     }
-    memcpy(g_wasm_args[g_wasm_nargs++], argv[i], l + 1);
+    memcpy(g_wasm_args[g_wasm_nargs], argv[i].data(), argv[i].size());
+    g_wasm_args[g_wasm_nargs][argv[i].size()] = 0; /* guest ABI: C string */
+    g_wasm_nargs++;
   }
 #if !defined(__aarch64__) && !defined(__riscv)
   if (use_jit) {
@@ -268,12 +271,14 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
     goto out;
   }
 #endif
-  if (task_path(abs, sizeof(abs), argv[1])) {
+  abslen = task_path(abs, sizeof(abs), argv[1]);
+  if (abslen < 0) {
     sh_printf(con, "run-wasm: bad path\n");
     goto out;
   }
-  if (vfs_open(abs, VFS_O_RDONLY, &f)) {
-    sh_printf(con, "run-wasm: cannot open '%s'\n", abs);
+  absref = moosk::strref(abs, (unsigned)abslen);
+  if (vfs_open(absref, VFS_O_RDONLY, &f)) {
+    sh_printf(con, "run-wasm: cannot open '%v'\n", absref.arg());
     goto out;
   }
   f_open = 1;

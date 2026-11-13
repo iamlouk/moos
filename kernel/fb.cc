@@ -82,20 +82,20 @@ int fb_flush(void) {
 
 #if MOOSK_CFG_DRIVERS_GPU
 /* hex parse (0x optional), 0 on success */
-static int hex_parse(const char *s, uint32_t *out) {
-  if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
-    s += 2;
+static int hex_parse(moosk::strref s, uint32_t *out) {
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    s = s.slice(2);
   uint32_t v = 0;
-  if (!*s)
+  if (s.empty())
     return -1;
-  for (; *s; s++) {
+  for (unsigned i = 0; i < s.size(); i++) {
     uint32_t d;
-    if (*s >= '0' && *s <= '9')
-      d = (uint32_t)(*s - '0');
-    else if (*s >= 'a' && *s <= 'f')
-      d = (uint32_t)(*s - 'a' + 10);
-    else if (*s >= 'A' && *s <= 'F')
-      d = (uint32_t)(*s - 'A' + 10);
+    if (s[i] >= '0' && s[i] <= '9')
+      d = (uint32_t)(s[i] - '0');
+    else if (s[i] >= 'a' && s[i] <= 'f')
+      d = (uint32_t)(s[i] - 'a' + 10);
+    else if (s[i] >= 'A' && s[i] <= 'F')
+      d = (uint32_t)(s[i] - 'A' + 10);
     else
       return -1;
     v = (v << 4) | d;
@@ -117,16 +117,16 @@ static void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
       *(uint32_t *)(cur.base + (y + j) * cur.stride + (x + i) * 4) = argb;
 }
 
-static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
-    MOOSK_REQUIRES(&fb_lock);
+static int cmd_fb_locked(struct console *con, int argc,
+                         const moosk::strref *argv) MOOSK_REQUIRES(&fb_lock);
 
-static int cmd_fb(struct console *con, int argc, const char *const *argv) {
+static int cmd_fb(struct console *con, int argc, const moosk::strref *argv) {
   moosk::guard<sleep_lock> g(&fb_lock);
   return cmd_fb_locked(con, argc, argv);
 }
 
-static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
-    MOOSK_REQUIRES(&fb_lock) {
+static int cmd_fb_locked(struct console *con, int argc,
+                         const moosk::strref *argv) MOOSK_REQUIRES(&fb_lock) {
   if (!up) {
     sh_printf(con, "moosk: fb: no framebuffer device\n");
     return 0;
@@ -136,7 +136,7 @@ static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
               cur.stride, (unsigned long)cur.base);
     return 0;
   }
-  if (!strcmp(argv[1], "clear") && argc >= 3) {
+  if (argv[1] == "clear" && argc >= 3) {
     uint32_t c;
     if (hex_parse(argv[2], &c))
       return 1;
@@ -145,7 +145,7 @@ static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
     sh_printf(con, "moosk: fb cleared 0x%08x\n", c);
     return 0;
   }
-  if (!strcmp(argv[1], "pixel") && argc >= 5) {
+  if (argv[1] == "pixel" && argc >= 5) {
     uint32_t x, y, c;
     if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) || hex_parse(argv[4], &c))
       return 1;
@@ -153,7 +153,7 @@ static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
       *(uint32_t *)(cur.base + y * cur.stride + x * 4) = c;
     return 0;
   }
-  if (!strcmp(argv[1], "rect") && argc >= 7) {
+  if (argv[1] == "rect" && argc >= 7) {
     uint32_t x, y, w, h, c;
     if (u32_parse(argv[2], &x) || u32_parse(argv[3], &y) || u32_parse(argv[4], &w) ||
         u32_parse(argv[5], &h) || hex_parse(argv[6], &c))
@@ -161,7 +161,7 @@ static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
     fb_fill_rect(x, y, w, h, c);
     return 0;
   }
-  if (!strcmp(argv[1], "flush")) {
+  if (argv[1] == "flush") {
     int rc = fb_flush_locked();
     sh_printf(con, "moosk: fb flush %s\n", rc ? "failed" : "ok");
     return rc;

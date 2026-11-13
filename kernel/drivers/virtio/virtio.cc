@@ -179,7 +179,7 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
 }
 
 /* ---- shell ---- */
-static int cmd_virtio(struct console *con, int argc, const char *const *argv) {
+static int cmd_virtio(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
 #if MOOSK_CFG_DRIVERS_VIRTIO_MMIO

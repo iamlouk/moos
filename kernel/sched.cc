@@ -304,7 +304,7 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
  * the buddy holder spins on sched_lock while the reaper under sched_lock
  * spins on buddy_lock — the -smp wedge). Alloc/free BEFORE taking
  * sched_lock, never inside. */
-static struct task *task_new(const char *name) {
+static struct task *task_new(moosk::strref name) {
   struct task *t = new task();
   if (!t)
     return NULL;
@@ -357,36 +357,48 @@ static void idle_new(struct per_cpu *pc, struct task *t)
 
 /* env-like key/value config: fixed table in struct task, inherited from
  * the spawning (current) task. */
-int task_env_set(struct task *t, const char *key, const char *val) {
-  if (strlen(key) >= TASK_ENV_KEY_MAX)
+static moosk::strref env_key(const struct task_env *e) {
+  return moosk::strref(e->key, e->key_len);
+}
+static moosk::strref env_val(const struct task_env *e) {
+  return moosk::strref(e->val, e->val_len);
+}
+
+int task_env_set(struct task *t, moosk::strref key, moosk::strref val) {
+  if (key.size() >= TASK_ENV_KEY_MAX)
     return MOOSK_ENAMETOOLONG;
-  if (val && strlen(val) >= TASK_ENV_VAL_MAX)
+  if (val.data() && val.size() >= TASK_ENV_VAL_MAX)
     return MOOSK_ENAMETOOLONG;
   for (unsigned i = 0; i < t->env_n; i++)
-    if (!strcmp(t->env[i].key, key)) {
-      if (!val) { /* remove: shift the tail down */
-        memmove(&t->env[i], &t->env[i + 1], (t->env_n - i - 1) * sizeof(t->env[0]));
+    if (env_key(&t->env[i]) == key) {
+      if (!val.data()) { /* remove: shift the tail down */
+        memmove(&t->env[i], &t->env[i + 1],
+                (t->env_n - i - 1) * sizeof(t->env[0]));
         t->env_n--;
         return 0;
       }
-      memcpy(t->env[i].val, val, strlen(val) + 1);
+      memcpy(t->env[i].val, val.data(), val.size());
+      t->env[i].val_len = (uint16_t)val.size();
       return 0;
     }
-  if (!val)
+  if (!val.data())
     return MOOSK_ENOENT;
   if (t->env_n >= TASK_ENV_MAX)
     return MOOSK_ENOSPC;
-  memcpy(t->env[t->env_n].key, key, strlen(key) + 1);
-  memcpy(t->env[t->env_n].val, val, strlen(val) + 1);
+  struct task_env *e = &t->env[t->env_n];
+  memcpy(e->key, key.data(), key.size());
+  e->key_len = (uint16_t)key.size();
+  memcpy(e->val, val.data(), val.size());
+  e->val_len = (uint16_t)val.size();
   t->env_n++;
   return 0;
 }
 
-const char *task_env_get(struct task *t, const char *key) {
+moosk::strref task_env_get(struct task *t, moosk::strref key) {
   for (unsigned i = 0; i < t->env_n; i++)
-    if (!strcmp(t->env[i].key, key))
-      return t->env[i].val;
-  return NULL;
+    if (env_key(&t->env[i]) == key)
+      return env_val(&t->env[i]);
+  return moosk::strref();
 }
 
 /* copy the current (parent) task's env into a fresh task; no parent (idle
@@ -407,7 +419,7 @@ static void kick_others(void) {
       hal::mach_ipi_resched(i);
 }
 
-int task_create(const char *name, moosk::fn<void(struct task *)> fn) {
+int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
   if (!t)
     return MOOSK_ENOMEM;
@@ -572,15 +584,14 @@ static void user_trampoline(struct task *t) {
   __builtin_unreachable();
 }
 
-struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
-                              uintptr_t usp, int argc,
-                              const char *const *argv, bool wait) {
+struct task *task_create_user(moosk::strref name, void *aspace,
+                              uintptr_t entry, uintptr_t usp, int argc,
+                              uintptr_t argv_va, bool wait) {
   /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd */
   struct task *t = task_new(name);
   if (!t)
     return NULL;
-  const char *cwd = task_cwd(); /* inherited cwd, copied into the task */
-  t->init_cwd = cwd;
+  t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
 
   hal::hal_irq_disable();
   {
@@ -593,7 +604,7 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
     t->fn = user_trampoline;
     t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
     hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,
-                      (unsigned long)argv);
+                      (unsigned long)argv_va);
     t->state = T_READY;
     t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
     ready_push_tail(t);
@@ -735,8 +746,8 @@ void sched_init(void) {
 void sched_secondary_init(void) {
   per_cpu *pc = this_cpu();
   static char idle_name[SMP_MAX_CPUS][8];
-  moosk_snprintf(idle_name[pc->id], 8, "idle%u", pc->id);
-  struct task *t = task_new(idle_name[pc->id]); /* OUTSIDE sched_lock */
+  int n = moosk_snprintf(idle_name[pc->id], 8, "idle%u", pc->id);
+  struct task *t = task_new(moosk::strref(idle_name[pc->id], (unsigned)n));
   hal::hal_irq_disable();
   {
     sched_guard g;
@@ -1222,7 +1233,7 @@ static const char *state_name(enum tstate s) {
   }
 }
 
-static int cmd_ps(struct console *con, int argc, const char *const *argv) {
+static int cmd_ps(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   /* snapshot first: another hart's tick can free tasks while we print */
@@ -1235,7 +1246,7 @@ static int cmd_ps(struct console *con, int argc, const char *const *argv) {
 }
 SHELL_CMD("ps", "list tasks", cmd_ps);
 
-static int cmd_sched(struct console *con, int argc, const char *const *argv) {
+static int cmd_sched(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   struct sched_snap s;
@@ -1257,7 +1268,7 @@ SHELL_CMD("sched", "dump scheduler state", cmd_sched);
 /* BKL wait heuristics: active waiting on the BKL is the one allowed
  * polling exception; these per-cpu counters show how much of it happens
  * (acquisitions, total spins waited, worst single wait). */
-static int cmd_bkl(struct console *con, int argc, const char *const *argv) {
+static int cmd_bkl(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   unsigned n = smp_ncpus();
@@ -1272,7 +1283,7 @@ static int cmd_bkl(struct console *con, int argc, const char *const *argv) {
 }
 SHELL_CMD("bkl", "per-cpu big-kernel-lock wait heuristics", cmd_bkl);
 
-static int cmd_sleep(struct console *con, int argc, const char *const *argv) {
+static int cmd_sleep(struct console *con, int argc, const moosk::strref *argv) {
   (void)con;
   uint32_t ms;
   if (argc < 2 || u32_parse(argv[1], &ms))

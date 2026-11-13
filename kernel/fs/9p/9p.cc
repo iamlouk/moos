@@ -114,8 +114,8 @@ static void w64(uint64_t v) {
   toff += 8;
 }
 
-static void wstr(const char *s) {
-  uint16_t len = (uint16_t)strlen(s);
+static void wstr(moosk::strref s) {
+  uint16_t len = (uint16_t)s.size();
   w16(len);
   volatile uint8_t *p = tcur();
   for (uint16_t i = 0; i < len; i++)
@@ -220,24 +220,21 @@ static void fid_free(uint32_t fid) {
 /* walk root -> newfid along path ("" or "/" = root itself) */
 static int p9_clunk(uint32_t fid);
 
-static int p9_walk(const char *path, uint32_t newfid) {
-  char comps[16][28];
+static int p9_walk(moosk::strref path, uint32_t newfid) {
+  moosk::strref comps[16];
   unsigned n = 0;
 
-  while (*path == '/')
-    path++;
-  while (*path) {
-    const char *s = path;
-    while (*path && *path != '/')
-      path++;
-    size_t len = (size_t)(path - s);
-    if (n >= 16 || len >= sizeof(comps[0]))
+  while (!path.empty()) {
+    while (!path.empty() && path[0] == '/')
+      path = path.slice(1);
+    if (path.empty())
+      break;
+    unsigned end = path.find('/');
+    moosk::strref comp = path.slice(0, end);
+    path = path.slice(end);
+    if (n >= 16 || comp.size() >= 28)
       return MOOSK_ENAMETOOLONG;
-    memcpy(comps[n], s, len);
-    comps[n][len] = 0;
-    n++;
-    while (*path == '/')
-      path++;
+    comps[n++] = comp;
   }
 
   toff = 7;
@@ -257,7 +254,7 @@ static int p9_lopen(uint32_t fid, uint32_t flags) {
 }
 
 /* lcreate: parent dir dfid, name; leaves newfid open for writing */
-static int p9_lcreate(uint32_t dfid, const char *name) {
+static int p9_lcreate(uint32_t dfid, moosk::strref name) {
   toff = 7;
   w32(dfid);
   wstr(name);
@@ -312,32 +309,33 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
 /* split path into parent ("" = root/cwd) + name at the last '/'.
  * Shared by p9_mkdir and the p9_open create path. dir must be a
  * VFS_PATH buffer; parent/name point into it. */
-static int split_parent(const char *path, char *dir, const char **parent,
-                        const char **name) {
-  if (strlen(path) >= VFS_PATH)
+static int split_parent(moosk::strref path, char *dir, moosk::strref *parent,
+                        moosk::strref *name) {
+  if (path.size() >= VFS_PATH)
     return MOOSK_ENAMETOOLONG;
-  memcpy(dir, path, strlen(path) + 1);
-  char *slash = NULL;
-  for (char *p = dir; *p; p++)
-    if (*p == '/')
-      slash = p;
-  if (!slash) { /* single component: parent is the root */
-    *parent = "";
-    *name = dir;
+  memcpy(dir, path.data(), path.size());
+  unsigned slash = path.size();
+  for (unsigned i = path.size(); i > 0; i--)
+    if (path[i - 1] == '/') {
+      slash = i - 1;
+      break;
+    }
+  if (slash == path.size()) { /* single component: parent is the root */
+    *parent = moosk::strref();
+    *name = moosk::strref(dir, path.size());
     return 0;
   }
-  if (!slash[1])
+  if (slash + 1 == path.size())
     return MOOSK_EINVAL; /* trailing '/' */
-  *slash = 0;
-  *parent = dir;
-  *name = slash + 1;
+  *parent = moosk::strref(dir, slash);
+  *name = moosk::strref(dir + slash + 1, path.size() - slash - 1);
   return 0;
 }
 
-static int p9_mkdir(const char *path) MOOSK_REQUIRES(p9_lk) {
+static int p9_mkdir(moosk::strref path) MOOSK_REQUIRES(p9_lk) {
   /* split into parent dir + name; walk parent, Tmkdir */
   char dir[VFS_PATH];
-  const char *parent, *name;
+  moosk::strref parent, name;
   int rc = split_parent(path, dir, &parent, &name);
   if (rc)
     return rc;
@@ -405,7 +403,7 @@ static int p9_clunk(uint32_t fid) {
 }
 
 /* Tremove: walk to the fid, then remove it server-side */
-static int p9_remove(const char *path) MOOSK_REQUIRES(p9_lk) {
+static int p9_remove(moosk::strref path) MOOSK_REQUIRES(p9_lk) {
   uint32_t fid = fid_alloc_locked(); /* p9_vfs_unlink holds p9_lk */
   if (!fid)
     return MOOSK_EMFILE;
@@ -429,7 +427,7 @@ struct p9file {
   uint32_t rdpos;                         /* parse offset in rdbuf */
 };
 
-static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
+static int p9_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
@@ -451,7 +449,7 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
     if (flags & VFS_O_CREAT) {
       /* split parent/name, walk parent, create+open */
       char dir[VFS_PATH];
-      const char *parent, *name;
+      moosk::strref parent, name;
       rc = split_parent(path, dir, &parent, &name);
       if (rc) {
         split_failed = true; /* fid never attached server-side */
@@ -522,8 +520,8 @@ static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
   return p9_write(f->fid, off, buf, (uint32_t)len);
 }
 
-static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
-                          size_t cap) {
+static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
+                           size_t cap) {
   struct p9file *f = (struct p9file *)vf->priv;
   if (!cap)
     return MOOSK_EINVAL;
@@ -556,15 +554,14 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
   /* advance by the ON-WIRE name length; clamp only what is copied, else
    * the next call parses mid-record */
   f->rdpos = i + 24 + nl;
-  if (nl + 1 > cap)
-    nl = (uint16_t)(cap - 1);
+  if (nl > cap)
+    nl = (uint16_t)cap;
   memcpy(name, f->rdbuf + i + 24, nl);
-  name[nl] = 0;
   f->cookie = 0;
   for (unsigned k = 0; k < 8; k++)
     f->cookie |= (uint64_t)f->rdbuf[i + 13 + k] << (8 * k);
   *cookie = f->cookie; /* mirrors the per-file iteration state */
-  return 1;
+  return (long)nl;
 }
 
 static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
@@ -585,17 +582,17 @@ static int p9_vfs_close(struct vfs_file *vf) {
   return rc;
 }
 
-static int p9_vfs_mkdir(const char *path) {
+static int p9_vfs_mkdir(moosk::strref path) {
   moosk::guard<sleep_lock> g(&p9_lk);
   return p9_mkdir(path);
 }
 
-static int p9_vfs_unlink(const char *path) {
+static int p9_vfs_unlink(moosk::strref path) {
   moosk::guard<sleep_lock> g(&p9_lk);
   return p9_remove(path);
 }
 
-static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
+static int p9_vfs_stat(moosk::strref path, struct vfs_stat *st) {
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
@@ -659,7 +656,7 @@ static int p9_mount(void) {
       w32(P9_ROOT_FID);
       w32(P9_NOFID);
       wstr("guest");
-      wstr("");      /* aname: whole export */
+      wstr(moosk::strref()); /* aname: whole export */
       w32(P9_NOFID); /* n_uname */
       rc = p9_rpc(P9_TATTACH, 20);
     }
@@ -673,7 +670,7 @@ static int p9_mount(void) {
   return 0;
 }
 
-static int cmd_mount(struct console *con, int argc, const char *const *argv) {
+static int cmd_mount(struct console *con, int argc, const moosk::strref *argv) {
   (void)argc;
   (void)argv;
   if (mounted) {
