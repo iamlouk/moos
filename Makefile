@@ -301,13 +301,19 @@ compile-commands:
 	  all-rv64-qemu user-rv64-qemu
 
 # clang-tidy over everything in compile_commands.json (kernel + user).
-# One invocation PER FILE: batching all files into a single clang-tidy
-# process mis-handles same-named headers across different include
-# roots (kernel/moosk.h vs lib/moosk/moosk.h).
+# One invocation PER FILE (utils/tidy-run.py also rewrites each entry's
+# relative -I flags against the entry directory, so the lib/moosk entries
+# compile correctly): batching mis-handles same-named headers across
+# different include roots (kernel/moosk.h vs lib/moosk/moosk.h).
 TIDY := /opt/homebrew/opt/llvm/bin/clang-tidy
-TIDY_FILES := $(shell python3 utils/tidy-files.py compile_commands.json)
-tidy: compile-commands
-	printf '%s\n' $(TIDY_FILES) | xargs -P 8 -n 1 $(TIDY) -p . --quiet
+# mooskid: custom clang-tidy plugin (utils/clang-tidy-mooskid/) with the
+# mooskid-mouk-no-block-context check, enabled by default in .clang-tidy.
+TIDY_PLUGIN := $(CURDIR)/build/tidy-plugin/mooskid-tidy.so
+tidy-plugin: $(TIDY_PLUGIN)
+$(TIDY_PLUGIN): utils/clang-tidy-mooskid/mooskid-tidy.cc
+	$(MAKE) -C utils/clang-tidy-mooskid OUT=$(CURDIR)/build/tidy-plugin LLVM_PREFIX=$(LLVM_PREFIX)
+tidy: tidy-plugin compile-commands
+	python3 utils/tidy-run.py compile_commands.json $(TIDY) $(TIDY_PLUGIN)
 
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb
@@ -403,5 +409,5 @@ loc:
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
           snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
           compile-commands analyze \
-          tidy gdb lldb size disasm headers symbols test test-build fmt clean clean-all loc \
+          tidy tidy-plugin gdb lldb size disasm headers symbols test test-build fmt clean clean-all loc \
           dhallx wasm wasm-header fs fs-kernel fs-fixtures

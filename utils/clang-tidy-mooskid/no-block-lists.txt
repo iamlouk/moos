@@ -1,0 +1,18 @@
+# mooskid-mouk-no-block-context lists — consumed by the mooskid clang-tidy
+# plugin (see README.md in this dir). Paths are relative to the repo root;
+# '#' starts a comment. One entry per line.
+#
+# [roots]: qualified names of known no-block roots — functions that must
+# never block (irq handlers, timer tick, the per-cpu idle task, ...).
+# A single '*' is a wildcard, e.g. "*_isr".
+[roots]
+*_isr
+moos::sched_tick
+moos::sched_ipi
+moos::idle
+
+# [allow]: known-clean MAY_BLOCK call sites, ratcheted away — either
+#   <path-from-repo-root>:<line>   a single call site, or
+#   <qualified-function-name>      every call inside that function.
+# Remove entries as the underlying call sites get fixed.
+[allow]
