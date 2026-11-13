@@ -82,16 +82,17 @@ struct lpage {
   uintptr_t va;
   void *pa;
 };
+/* RAII: buf owns the entry array (dtor frees it); e.size() = used entries,
+ * e.cap() = capacity */
 struct lpage_cache {
-  struct lpage *e;
-  unsigned n, cap;
+  moosk::buf<struct lpage> e;
 };
 
 /* map one user page: allocate + zero + map (cached per VA) */
 static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
                     unsigned prot, void **pa_out) {
   va &= ~hal::page_mask;
-  for (unsigned i = 0; i < c->n; i++)
+  for (unsigned i = 0; i < c->e.size(); i++)
     if (c->e[i].va == va) {
       *pa_out = c->e[i].pa;
       return 0;
@@ -107,19 +108,17 @@ static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
      * a silent wrong mapping */
     if (rc == MOOSK_EEXIST)
       pr_err("elf: va %p already mapped, not in lpage cache (cap %u)\n",
-             (void *)va, c->cap);
+             (void *)va, c->e.cap());
     mm_page_free(p);
     return rc;
   }
-  if (c->n >= c->cap) { /* unreachable while the upfront cap holds */
-    pr_err("elf: lpage cache full (cap %u) — raise LPAGE_MAX\n", c->cap);
+  if (c->e.size() >= c->e.cap()) { /* unreachable while the upfront cap holds */
+    pr_err("elf: lpage cache full (cap %u) — raise LPAGE_MAX\n", c->e.cap());
     hal::aspace_unmap(as, va, NULL);
     mm_page_free(p);
     return MOOSK_EIO;
   }
-  c->e[c->n].va = va;
-  c->e[c->n].pa = p;
-  c->n++;
+  c->e.push(lpage{va, p});
   *pa_out = p;
   return 0;
 }
@@ -290,7 +289,7 @@ int elf_run(const char *path, int argc, const char *const *argv,
 
   struct elf64_ehdr eh;
   void *as;
-  struct lpage_cache cache = {NULL, 0, 0};
+  struct lpage_cache cache = {};
   struct elf64_phdr phs[PHDR_MAX];
   size_t total;
 
@@ -333,12 +332,11 @@ int elf_run(const char *path, int argc, const char *const *argv,
     rc = MOOSK_E2BIG;
     goto fail;
   }
-  cache.e = (struct lpage *)calloc(total ? total : 1, sizeof(*cache.e));
-  if (!cache.e) {
+  cache.e.resize(total ? total : 1);
+  if (!cache.e.data()) {
     rc = MOOSK_ENOMEM;
     goto fail;
   }
-  cache.cap = (unsigned)total;
 
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
     if (phs[i].p_type == PT_LOAD)
@@ -375,12 +373,10 @@ int elf_run(const char *path, int argc, const char *const *argv,
     goto fail;
   }
   *task_out = t;
-  free(cache.e);
   vfs_close(&f);
   return 0;
 
 fail:
-  free(cache.e);
   load_fail(as);
 out:
   vfs_close(&f);

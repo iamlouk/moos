@@ -15,9 +15,8 @@ namespace moos {
 static void con_emit(void *oarg, char c) { con_putc((struct console *)oarg, c); }
 
 static void con_vprintf(struct console *con, const char *fmt, va_list ap) {
-  con_tx_lock(con);
+  moosk::guard<sleep_lock> g(&con->tx);
   vprintf_out(con_emit, con, fmt, ap);
-  con_tx_unlock(con);
 }
 
 static void con_printf(struct console *con, const char *fmt, ...) {
@@ -132,15 +131,13 @@ SHELL_CMD("pwd", "print working directory",
  * region like any other: without the tx lock it interleaves with a
  * user task's output on another hart (SMP). */
 static void echo(struct console *con, const char *s) {
-  con_tx_lock(con);
+  moosk::guard<sleep_lock> g(&con->tx);
   con_puts(con, s);
-  con_tx_unlock(con);
 }
 
 static void echo_c(struct console *con, char c) {
-  con_tx_lock(con);
+  moosk::guard<sleep_lock> g(&con->tx);
   con_putc(con, c);
-  con_tx_unlock(con);
 }
 
 static void read_line(struct console *con, char *buf, size_t cap) {

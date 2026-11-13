@@ -144,10 +144,8 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   /* one in-flight request per queue, even with BKL-free guest host-calls
    * running concurrently on other harts (sleep_lock also covers the
    * completion wait below; boot ctx is single-threaded) */
-  q->xfer_lock.lock("vq_xfer");
-  int rc = vq_xfer_locked(q, req, req_len, resp, resp_cap, resp_len);
-  q->xfer_lock.unlock("vq_xfer");
-  return rc;
+  moosk::guard<sleep_lock> g(&q->xfer_lock);
+  return vq_xfer_locked(q, req, req_len, resp, resp_cap, resp_len);
 }
 
 /* ---- device irq ---- */

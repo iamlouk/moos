@@ -78,10 +78,11 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len) {
   struct console *c = sched_con();
   if (!c || fd > 2)
     return 8; /* EBADF */
-  con_tx_lock(c); /* whole buffer: a print region, see console.hh */
-  for (size_t i = 0; i < len; i++)
-    con_putc(c, (char)buf[i]);
-  con_tx_unlock(c);
+  { /* whole buffer: a print region, see console.hh */
+    moosk::guard<sleep_lock> g(&c->tx);
+    for (size_t i = 0; i < len; i++)
+      con_putc(c, (char)buf[i]);
+  }
   return 0;
 }
 
@@ -245,7 +246,7 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
   }
   /* one in-flight invocation at a time (the guest runs BKL-free, so the
    * BKL no longer serializes this): held until the invoke has returned */
-  g_wasm_args_lock.lock("run-wasm");
+  moosk::guard<sleep_lock> g(&g_wasm_args_lock);
   /* argv[0] for the guest = the module path; further positional args are
    * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
   g_wasm_nargs = 0;
@@ -343,7 +344,6 @@ out:
   if (ctx)
     moos_wasm_ctx_destroy(ctx);
   free(buf);
-  g_wasm_args_lock.unlock("run-wasm");
   return rc;
 }
 

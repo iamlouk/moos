@@ -59,13 +59,10 @@ bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
 /* tx atomicity for a multi-char print region (a whole line): printers
  * SLEEP inside the region (vserial waits per char for tx completion),
  * so irq-off cannot make it atomic — this is a sleep_lock (sched.hh).
+ * Print regions take it RAII-style as moosk::guard<sleep_lock>(&c->tx).
  * printk skips it in IRQ context only (an ISR cannot sleep); a syscall
  * trap CAN sleep and takes it, otherwise a user task's debug line
  * interleaves with the shell's output on another hart. */
-void con_tx_lock(struct console *c) MOOSK_NONNULL(1) MOOSK_ACQUIRE(c->tx)
-    MOOSK_MAY_BLOCK;
-void con_tx_unlock(struct console *c) MOOSK_NONNULL(1) MOOSK_RELEASE(c->tx)
-    MOOSK_NO_BLOCK;
 /* irq entry for channel c's device: drain + wake readers (never blocks) */
 void console_rx_isr_con(struct console *c) MOOSK_NO_BLOCK;
 /* inject one input byte into channel c (rx_push op) + wake readers */
