@@ -12,6 +12,8 @@ extern crate alloc as _alloc_macros;
 
 pub mod ast;
 pub mod eval;
+#[cfg(feature = "std")]
+pub mod extensions;
 pub mod lex;
 pub mod map;
 pub mod typecheck;

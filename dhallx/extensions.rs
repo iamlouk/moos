@@ -1,0 +1,222 @@
+//! duild-specific dhallx extensions (std-only): filesystem helpers used to
+//! write build configs in Dhall. Registered via `register_duild_extensions`,
+//! evaluated through the `Context::set_custom_eval` hook. Naming uses nested
+//! slashes (`duild/fs/glob`) — the lexer registers every `/`-prefix.
+//!
+//! No eval-time shell execution or file WRITES: the build graph stays
+//! hermetic apart from these read-only fs probes.
+
+use std::rc::Rc;
+
+use crate::ast::{Node, Parser};
+use crate::{BuiltinDef, Context, Error, GENUINE_SENTINEL};
+
+fn genuine(msg: String) -> Error {
+    Error::EvaluationError(crate::SLoc::unknown(), format!("{}: {}", GENUINE_SENTINEL, msg))
+}
+
+fn arg_text(args: &[Rc<Node>], i: usize) -> Result<Rc<str>, Error> {
+    match &args[i].expr {
+        crate::ast::Expr::Text(s) => Ok(s.clone()),
+        _ => Err(genuine(format!("expected a Text literal at arg {}", i))),
+    }
+}
+
+fn text_lit(s: String) -> Rc<Node> {
+    Rc::new(Node::text(Rc::from(s.as_str()), crate::SLoc::unknown()))
+}
+
+fn list_lit(elems: Vec<Rc<Node>>) -> Rc<Node> {
+    Rc::new(Node::new(
+        crate::ast::Expr::ListLiteral(elems.into_iter().map(|e| Box::new((*e).clone())).collect()),
+        crate::SLoc::unknown(),
+    ))
+}
+
+/// Glob a pattern like `kernel/arch/*/*.cc` or `kernel/**/*.cc` (`*` matches
+/// within one path segment, `**` any depth). Returns sorted matching paths,
+/// spelled like the pattern (relative stays relative).
+fn glob(pattern: &str) -> Result<Vec<String>, Error> {
+    let segs: Vec<&str> = pattern.split('/').collect();
+    let mut out = Vec::new();
+    walk(&segs, 0, String::new(), &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+fn walk(segs: &[&str], i: usize, prefix: String, out: &mut Vec<String>) -> Result<(), Error> {
+    if i == segs.len() {
+        out.push(prefix);
+        return Ok(());
+    }
+    let seg = segs[i];
+    if seg == "**" {
+        // `**` matches zero or more directories
+        walk(segs, i + 1, prefix.clone(), out)?;
+        let dir = if prefix.is_empty() { "." } else { &prefix };
+        for entry in read_dir(dir)? {
+            let p = join_seg(&prefix, &entry);
+            if is_dir(&p) {
+                walk(segs, i, p, out)?;
+            }
+        }
+        return Ok(());
+    }
+    let dir = if prefix.is_empty() { "." } else { &prefix };
+    if seg.contains('*') {
+        for entry in read_dir(dir)? {
+            if wildcard_match(seg, &entry) {
+                let p = join_seg(&prefix, &entry);
+                walk(segs, i + 1, p, out)?;
+            }
+        }
+    } else {
+        let p = join_seg(&prefix, seg);
+        if std::path::Path::new(&p).exists() {
+            walk(segs, i + 1, p, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn join_seg(prefix: &str, seg: &str) -> String {
+    if prefix.is_empty() {
+        if seg.is_empty() {
+            "/".to_string() // leading `/` of an absolute pattern
+        } else {
+            seg.to_string()
+        }
+    } else if prefix == "/" {
+        format!("/{}", seg)
+    } else {
+        format!("{}/{}", prefix, seg)
+    }
+}
+
+fn read_dir(dir: &str) -> Result<Vec<String>, Error> {
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| genuine(format!("duild/fs/glob: cannot read dir {}: {}", dir, e)))?;
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| genuine(format!("duild/fs/glob: {}", e)))?;
+        out.push(e.file_name().to_string_lossy().into_owned());
+    }
+    Ok(out)
+}
+
+fn is_dir(p: &str) -> bool {
+    std::path::Path::new(p).is_dir()
+}
+
+/// `*` matches any run of non-`/` characters (segment-local)
+fn wildcard_match(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = s.chars().collect();
+    fn go(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        if p[0] == '*' {
+            for k in 0..=t.len() {
+                if go(&p[1..], &t[k..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        !t.is_empty() && p[0] == t[0] && go(&p[1..], &t[1..])
+    }
+    go(&p, &t)
+}
+
+fn duild_eval(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
+    match name {
+        "duild/fs/glob" => {
+            let pat = arg_text(args, 0)?;
+            let matches = glob(&pat)?;
+            Ok(list_lit(matches.into_iter().map(text_lit).collect()))
+        }
+        "duild/fs/read" => {
+            let path = arg_text(args, 0)?;
+            let s = std::fs::read_to_string(path.as_ref())
+                .map_err(|e| genuine(format!("duild/fs/read: {}: {}", path, e)))?;
+            Ok(text_lit(s))
+        }
+        "duild/fs/exists" => {
+            let path = arg_text(args, 0)?;
+            Ok(Rc::new(Node::new(
+                crate::ast::Expr::Bool(std::path::Path::new(path.as_ref()).exists()),
+                crate::SLoc::unknown(),
+            )))
+        }
+        _ => Err(Error::EvaluationError(
+            crate::SLoc::unknown(),
+            format!("no eval semantics for builtin `{}`", name),
+        )),
+    }
+}
+
+/// Register the `duild/*` builtins on `ctx` (std-only extension point)
+pub fn register_duild_extensions(ctx: &mut Context) {
+    for (name, sig) in [
+        ("duild/fs/glob", "Text -> List Text"),
+        ("duild/fs/read", "Text -> Text"),
+        ("duild/fs/exists", "Text -> Bool"),
+    ] {
+        let sig_node = Parser::parse_source_with_ctx(sig, ctx).expect("static sig must parse");
+        ctx.register_builtin(BuiltinDef::with_sig(name, Rc::new(sig_node)));
+    }
+    ctx.set_custom_eval(Rc::new(duild_eval));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::normalize;
+    use crate::typecheck::typecheck;
+
+    fn test_ctx() -> Context {
+        let mut ctx = Context::new();
+        crate::register_superset_builtins(&mut ctx);
+        register_duild_extensions(&mut ctx);
+        ctx
+    }
+
+    fn norm(ctx: &Context, src: &str) -> String {
+        let node = Parser::parse_source_with_ctx(src, ctx).unwrap();
+        typecheck(ctx, &node).expect("should typecheck");
+        format!("{}", normalize(ctx, &node))
+    }
+
+    #[test]
+    fn fs_glob_read_exists() {
+        let dir = std::env::temp_dir().join(format!("duild-ext-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        std::fs::write(dir.join("a.cc"), "a").unwrap();
+        std::fs::write(dir.join("b.cc"), "b").unwrap();
+        std::fs::write(dir.join("c.hh"), "c").unwrap();
+        std::fs::write(dir.join("sub/deep/d.cc"), "d").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let ctx = test_ctx();
+        assert_eq!(
+            norm(&ctx, &format!("duild/fs/glob \"{root}/*.cc\"")),
+            format!("[\"{root}/a.cc\", \"{root}/b.cc\"]")
+        );
+        assert_eq!(
+            norm(&ctx, &format!("duild/fs/glob \"{root}/**/*.cc\"")),
+            format!("[\"{root}/a.cc\", \"{root}/b.cc\", \"{root}/sub/deep/d.cc\"]")
+        );
+        assert_eq!(
+            norm(&ctx, &format!("duild/fs/read \"{root}/a.cc\"")),
+            "\"a\""
+        );
+        assert_eq!(norm(&ctx, &format!("duild/fs/exists \"{root}/a.cc\"")), "True");
+        assert_eq!(norm(&ctx, &format!("duild/fs/exists \"{root}/nope\"")), "False");
+        // read of a missing file is a loud (genuine) error
+        let node = Parser::parse_source_with_ctx(&format!("duild/fs/read \"{root}/nope\""), &ctx).unwrap();
+        typecheck(&ctx, &node).unwrap();
+        let _ = normalize(&ctx, &node);
+        assert!(ctx.take_eval_error().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
