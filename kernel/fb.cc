@@ -115,7 +115,8 @@ static void fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
       *(uint32_t *)(cur.base + (y + j) * cur.stride + (x + i) * 4) = argb;
 }
 
-static int cmd_fb_locked(struct console *con, int argc, const char *const *argv);
+static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
+    MOOSK_REQUIRES(&fb_lock);
 
 static int cmd_fb(struct console *con, int argc, const char *const *argv) {
   fb_lock.lock("cmd_fb");
@@ -124,7 +125,8 @@ static int cmd_fb(struct console *con, int argc, const char *const *argv) {
   return rc;
 }
 
-static int cmd_fb_locked(struct console *con, int argc, const char *const *argv) {
+static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
+    MOOSK_REQUIRES(&fb_lock) {
   if (!up) {
     sh_printf(con, "moosk: fb: no framebuffer device\n");
     return 0;
