@@ -129,7 +129,7 @@ fn wildcard_match(pat: &str, s: &str) -> bool {
     go(&p, &t)
 }
 
-fn duild_eval(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
+fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
     match name {
         "duild/fs/glob" => {
             let pat = arg_text(args, 0)?;
@@ -153,6 +153,88 @@ fn duild_eval(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, 
             crate::SLoc::unknown(),
             format!("no eval semantics for builtin `{}`", name),
         )),
+    }
+}
+
+/// Shared local-file import fetcher used by both the `dhall` CLI and duild:
+/// `~/x` via $HOME, `/x` absolute, else `base/x`, with `.`/`..` normalized
+/// textually. `as Text`/`as Bytes` modes and remote/missing are handled by
+/// the caller's match (this fn covers `Local` code imports plus text/bytes).
+pub fn fetch_local_import(
+    ctx: &Context,
+    import: &crate::ast::ImportExpr,
+    base: &str,
+) -> Result<Rc<Node>, Error> {
+    use crate::ast::{ImportKind, ImportMode, Parser};
+    let sloc = crate::SLoc::new(base, 0, 0);
+    let resolve_local_path = |base: &str, path: &str| -> String {
+        let joined = if let Some(rest) = path.strip_prefix("~/") {
+            match std::env::var("HOME") {
+                Ok(home) => format!("{}/{}", home.trim_end_matches('/'), rest),
+                Err(_) => path.to_string(),
+            }
+        } else if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("{}/{}", base, path)
+        };
+        let mut out: Vec<&str> = Vec::new();
+        for seg in joined.split('/') {
+            match seg {
+                "" if out.is_empty() => out.push(""),
+                "" | "." => {}
+                ".." => {
+                    if out.len() > 1 || (out.len() == 1 && !out[0].is_empty()) {
+                        out.pop();
+                    } else if out.is_empty() {
+                        out.push("..");
+                    }
+                }
+                s => out.push(s),
+            }
+        }
+        out.join("/")
+    };
+    match &import.kind {
+        ImportKind::Missing => Err(Error::Import(sloc, "`missing` import has no value".to_string())),
+        ImportKind::Env(_) => Err(Error::Import(
+            sloc,
+            "env: imports are resolved through the Context env lookup".to_string(),
+        )),
+        ImportKind::Remote(url) => Err(Error::Import(
+            sloc,
+            format!("remote imports are not supported: {}", url),
+        )),
+        ImportKind::Local(path) => {
+            let full = resolve_local_path(base, path);
+            let bytes = std::fs::read(&full)
+                .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
+            match import.mode {
+                Some(ImportMode::Text) => {
+                    let s = String::from_utf8(bytes)
+                        .map_err(|e| Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e)))?;
+                    Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
+                }
+                Some(ImportMode::Bytes) => {
+                    let mut hex = String::with_capacity(bytes.len() * 2);
+                    for b in &bytes {
+                        hex.push_str(&format!("{:02x}", b));
+                    }
+                    Ok(Rc::new(Node::new(crate::ast::Expr::Bytes(Rc::from(hex.as_str())), sloc)))
+                }
+                Some(ImportMode::Location) => Err(Error::Import(
+                    sloc,
+                    "`as Location` imports are not supported yet".to_string(),
+                )),
+                None => {
+                    let src = String::from_utf8(bytes)
+                        .map_err(|e| Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e)))?;
+                    // Parse errors propagate as Error::Parse (NOT wrapped in
+                    // Error::Import) so `?` (ImportAlt) does not recover them
+                    Ok(Rc::new(Parser::parse_with_label_ctx(&full, &src, ctx)?))
+                }
+            }
+        }
     }
 }
 

@@ -1,18 +1,16 @@
 //! `dhall` CLI: parse -> resolve imports -> typecheck -> normalize -> output
 //! (YAML default, `--json`, `--normalize`, `--text`, `--check`, `--parse`).
 
-use std::fmt::Write as _;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::rc::Rc;
 
 use clap::Parser;
 
-use dhallrs::ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, Parser as DhallParser};
+use dhallrs::ast::Expr;
+use dhallrs::register_superset_builtins;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
-use dhallrs::register_superset_builtins;
 use dhallrs::{Context, Error, SLoc};
 
 /// A Dhall language implementation: parse, typecheck, normalize, output.
@@ -51,94 +49,7 @@ fn main() -> ExitCode {
     let mut ctx = Context::new();
     register_superset_builtins(&mut ctx);
     ctx.set_env_lookup(|_ctx: &Context, name: &str| std::env::var(name).ok());
-    ctx.set_fetch_import(|ctx: &Context, import: &ImportExpr, base: &str| {
-        // `base` is the directory of the importing file ("." for stdin)
-        let resolve_local_path = |base: &str, path: &str| -> String {
-            // `~/x` via `$HOME`, `/x` absolute, else `base/x`; `.`/`..`
-            // segments normalized textually
-            let joined = if let Some(rest) = path.strip_prefix("~/") {
-                match std::env::var("HOME") {
-                    Ok(home) => format!("{}/{}", home.trim_end_matches('/'), rest),
-                    Err(_) => path.to_string(),
-                }
-            } else if path.starts_with('/') {
-                path.to_string()
-            } else {
-                format!("{}/{}", base, path)
-            };
-            let mut out: Vec<&str> = Vec::new();
-            for seg in joined.split('/') {
-                match seg {
-                    "" if out.is_empty() => out.push(""), // keep a leading `/`
-                    "" | "." => {}
-                    ".." => {
-                        // pop the last segment; at the absolute root ([""]) stay,
-                        // in a relative path with nothing left keep the `..`
-                        if out.len() > 1 || (out.len() == 1 && !out[0].is_empty()) {
-                            out.pop();
-                        } else if out.is_empty() {
-                            out.push("..");
-                        }
-                    }
-                    s => out.push(s),
-                }
-            }
-            out.join("/")
-        };
-        let sloc = SLoc::new(base, 0, 0);
-        match &import.kind {
-            ImportKind::Missing => Err(Error::Import(
-                sloc,
-                "`missing` import has no value".to_string(),
-            )),
-            // unreachable through resolve_imports: `env:` is intercepted there
-            ImportKind::Env(_) => Err(Error::Import(
-                sloc,
-                "env: imports are resolved through the Context env lookup".to_string(),
-            )),
-            ImportKind::Remote(url) => Err(Error::Import(
-                sloc,
-                format!("remote imports are not supported by this CLI: {}", url),
-            )),
-            ImportKind::Local(path) => {
-                let full = resolve_local_path(base, path);
-                let bytes = std::fs::read(&full)
-                    .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
-                // NOTE: `sha256:` hashes cover the CBOR encoding (the
-                // `binary-decode` feature, not planned); accepted unchecked.
-                match import.mode {
-                    Some(ImportMode::Text) => {
-                        let s = String::from_utf8(bytes).map_err(|e| {
-                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
-                        })?;
-                        Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
-                    }
-                    Some(ImportMode::Bytes) => {
-                        let mut hex = String::with_capacity(bytes.len() * 2);
-                        for b in &bytes {
-                            let _ = write!(hex, "{:02x}", b);
-                        }
-                        Ok(Rc::new(Node::new(
-                            Expr::Bytes(Rc::from(hex.as_str())),
-                            sloc,
-                        )))
-                    }
-                    Some(ImportMode::Location) => Err(Error::Import(
-                        sloc,
-                        "`as Location` imports are not supported yet".to_string(),
-                    )),
-                    None => {
-                        let src = String::from_utf8(bytes).map_err(|e| {
-                            Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
-                        })?;
-                        Ok(Rc::new(DhallParser::parse_with_label_ctx(
-                            &full, &src, ctx,
-                        )?))
-                    }
-                }
-            }
-        }
-    });
+    ctx.set_fetch_import(dhallrs::extensions::fetch_local_import);
 
     let (source, path) = match &cli.file {
         Some(path) => match std::fs::read_to_string(path) {
@@ -248,14 +159,7 @@ mod lit {
 
         let llvm_dir = std::env::var("DHALL_LLVM_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                manifest
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join("llvm-project")
-            });
+            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().join("llvm-project"));
         let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
         assert!(
             lit_py.exists(),
