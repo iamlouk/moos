@@ -1,6 +1,13 @@
 # moosk clang-tidy config — freestanding C11 kernel + user lib.
 # Tuned to be useful, not noisy: bug-finding and correctness checks,
 # no style-only modernize churn. Run: make tidy
+#
+# mooskid-mouk-no-block-context is the custom plugin check
+# (utils/clang-tidy-mooskid/, built by `make tidy-plugin` and --load'ed by
+# the `tidy` target): it flags calls to MOOSK_MAY_BLOCK functions from
+# contexts that must never block (MOOSK_NO_BLOCK functions, under
+# MOOSK_REQUIRES(sched_lock), no-block roots like irq handlers/tick/idle).
+# It is an ERROR (ratchet), everything else stays a warning.
 Checks: >
   -*,
   bugprone-*,
@@ -12,10 +19,13 @@ Checks: >
   performance-*,
   -performance-no-int-to-ptr,
   misc-unused-*,
-  readability-function-cognitive-complexity
-WarningsAsErrors: ""
+  readability-function-cognitive-complexity,
+  mooskid-mouk-no-block-context
+WarningsAsErrors: "mooskid-mouk-no-block-context"
 HeaderFilterRegex: "^(kernel|lib)/"
 FormatStyle: file
 CheckOptions:
   - key: readability-function-cognitive-complexity.Threshold
     value: "35"
+  - key: mooskid-mouk-no-block-context.ListFile
+    value: "utils/clang-tidy-mooskid/no-block-lists.txt"
