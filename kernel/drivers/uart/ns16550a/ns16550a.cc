@@ -25,6 +25,7 @@ const struct uart_ops ns16550a_uart_ops = {
     .getc_nb = []() { return uart.getc_nb(); },
     .rx_pending = []() { return uart.rx_pending(); },
     .rx_push = [](char c) { uart.rx_push(c); },
+    .rx_drops = []() { return uart.rx_drops(); },
 };
 } /* namespace ns16550a */
 } /* namespace hal */

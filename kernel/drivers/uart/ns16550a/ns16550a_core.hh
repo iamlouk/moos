@@ -123,6 +123,8 @@ struct uart {
 
   bool rx_pending(void) { return rx.pending(); }
   void rx_push(char c) { rx.push(c); }
+
+  unsigned rx_drops() { return rx.drops; }
 };
 
 } /* namespace ns16550a_core */

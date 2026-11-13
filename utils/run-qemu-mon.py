@@ -30,8 +30,39 @@ _spec.loader.exec_module(qemu_util)
 
 BUDGET_S = 90.0
 INPUT_DELAY_S = 0.5
-MARKER_POLL_S = 0.25
+MARKER_POLL_S = 0.05
 CMD_GAP_S = 0.4
+
+
+class MonitorGate:
+    """Holds the next input line until the monitor script has acted on
+    every marker that is already visible.
+
+    Without this the feeder runs ahead: the guest finishes `fb flush`, the
+    prompt comes back, the next line (`run-wasm ...`) goes out, and the
+    scripted screendump for `fb flush ok` then captures the frame the
+    NEXT command drew. The gate makes the script's ordering explicit
+    instead of relying on the input pacing being slow enough."""
+
+    def __init__(self, entries, out_buf, out_lock):
+        self.entries = entries
+        self.out_buf = out_buf
+        self.out_lock = out_lock
+        self.next = 0
+        self.lock = threading.Lock()
+
+    def advance(self, i):
+        with self.lock:
+            self.next = i + 1
+
+    def caught_up(self):
+        with self.lock:
+            i = self.next
+        if i >= len(self.entries):
+            return True
+        needle = self.entries[i][0].encode()
+        with self.out_lock:
+            return needle not in self.out_buf
 
 
 def parse_script(path):
@@ -95,16 +126,20 @@ def main(argv):
             sys.stdout.buffer.flush()
         dead.set()
 
+    gate = MonitorGate(entries, out_buf, out_lock)
+
     def feeder():
         # Same input pacing as run-qemu.py: qemu-util's paced_stdin holds
         # all input until the "moosk: shell" banner showed up (or
-        # BOOT_GRACE_S elapsed), then feeds the lines paced.
+        # BOOT_GRACE_S elapsed), then feeds the lines paced. The gate keeps
+        # the script's markers ahead of the next command.
         qemu_util.paced_stdin(lines, INPUT_DELAY_S, out_buf, out_lock,
-                              qemu_util.BOOT_MARKER)(p.stdin)
+                              qemu_util.BOOT_MARKER, dead.is_set,
+                              gate.caught_up)(p.stdin)
 
     def monitor():
         s = None
-        for marker, mcmd in entries:
+        for idx, (marker, mcmd) in enumerate(entries):
             needle = marker.encode()
             while not dead.is_set():
                 with out_lock:
@@ -131,6 +166,7 @@ def main(argv):
                 s.recv(65536)
             except socket.timeout:
                 pass
+            gate.advance(idx)
         if s is not None:
             s.close()
 

@@ -95,7 +95,8 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::printk("moosk: cpus: %u, ram: %u MiB\n", moos::platform_ncpus,
          (uint32_t)(moos::platform_ram_size >> 20));
   moos::printk("moosk: timebase: %u Hz\n", moos::hal::timer_freq());
-  moos::printk("moosk: uart: %s @ 0x%lx (irq %u)\n", moos::console_name(),
+  moos::printk("moosk: uart: %v @ 0x%lx (irq %u)\n",
+               moos::console_name().arg(),
          moos::platform_uart_base, moos::platform_uart_irq);
   moos::printk("moosk: virtio devices: %u\n", moos::platform_nvirtio);
   moos::printk("moosk: mem: %lu free pages\n", moos::mm_free_pages());

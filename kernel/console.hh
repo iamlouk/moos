@@ -13,7 +13,7 @@ namespace moos {
 
 /* Driver vtable, one instance per console channel. */
 struct uart_ops {
-  const char *name;
+  moosk::strref name;
   void (*init)(uintptr_t base, uint32_t clock_hz);
   void (*putc)(uintptr_t base, char c);
   void (*puts)(uintptr_t base, moosk::strref s);
@@ -24,6 +24,8 @@ struct uart_ops {
   /* optional: inject one input byte (e.g. virtio-keyboard events) into the
    * rx ring; NULL = channel cannot be fed (input dropped) */
   void (*rx_push)(char c);
+  /* bytes dropped by the rx ring because the consumer was behind */
+  unsigned (*rx_drops)(void);
 };
 
 /* console channel: driver vtable + instance state */
@@ -45,7 +47,7 @@ int console_init(const struct uart_ops *ops, uintptr_t base, uint32_t clock_hz);
 /* extra channels (virtio-serial port, ...); NULL when full */
 struct console *console_register(const struct uart_ops *ops, uintptr_t base);
 struct console *console_boot(void);
-const char *console_name(void);
+moosk::strref console_name(void);
 
 /* per-channel API. putc/puts MAY block in task ctx (the virtio-serial
  * channel sleeps per char on its tx queue inside the tx region); the
@@ -55,6 +57,8 @@ void con_puts(struct console *c, moosk::strref s) MOOSK_MAY_BLOCK;
 int con_getc(struct console *c) MOOSK_MAY_BLOCK;    /* blocking (task ctx) */
 int con_getc_nb(struct console *c) MOOSK_NO_BLOCK;  /* ring pop, -1 if empty */
 bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
+/* input bytes this channel had to drop (0 = nothing was ever lost) */
+unsigned con_rx_drops(struct console *c) MOOSK_NO_BLOCK;
 
 /* tx atomicity for a multi-char print region (a whole line): printers
  * SLEEP inside the region (vserial waits per char for tx completion),

@@ -100,6 +100,8 @@ static bool rx_pending(void) { return rx.pending(); }
 
 static void rx_push(char c) { rx.push(c); }
 
+static unsigned rx_drops(void) { return rx.drops; }
+
 const struct uart_ops pl011_uart_ops = {
     .name = "pl011",
     .init = init,
@@ -110,6 +112,7 @@ const struct uart_ops pl011_uart_ops = {
     .getc_nb = getc_nb,
     .rx_pending = rx_pending,
     .rx_push = rx_push,
+    .rx_drops = rx_drops,
 };
 } /* namespace pl011 */
 } /* namespace hal */

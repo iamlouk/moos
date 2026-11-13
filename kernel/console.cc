@@ -4,6 +4,7 @@
 #include "console.hh"
 #include "hal.hh"
 #include "printk.hh"
+#include "shell.hh"
 #include "smp.hh"
 #include "trap.hh"
 namespace moos {
@@ -40,7 +41,7 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base)
 
 struct console *console_boot(void) { return &consoles[0]; }
 
-const char *console_name(void) {
+moosk::strref console_name(void) {
   return consoles[0].ops ? consoles[0].ops->name : "none";
 }
 
@@ -99,6 +100,10 @@ bool con_rx_pending(struct console *c) {
   return c->ops && c->ops->rx_pending ? c->ops->rx_pending() : false;
 }
 
+unsigned con_rx_drops(struct console *c) {
+  return c->ops && c->ops->rx_drops ? c->ops->rx_drops() : 0;
+}
+
 /* pred for con_getc: a byte is buffered on this channel */
 static bool rx_ready(void *ctx) {
   struct console *c = (struct console *)ctx;
@@ -147,4 +152,17 @@ void console_irq_enable(void) {
 }
 
 void console_rx_isr(void) { console_rx_isr_con(console_boot()); }
+
+/* Input loss is invisible otherwise: a dropped byte just makes a command
+ * line wrong, and the failure shows up somewhere else entirely. */
+SHELL_CMD("console", "per-channel console state (rx drops)",
+          [](struct console *con, int, const moosk::strref *) {
+            for (unsigned i = 0; i < nconsoles; i++) {
+              struct console *c = &consoles[i];
+              sh_printf(con, "console %u: %v rx drops %u\n", i,
+                        c->ops ? c->ops->name : "none",
+                        con_rx_drops(c));
+            }
+            return 0;
+          });
 } /* namespace moos */

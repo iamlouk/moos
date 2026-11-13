@@ -11,19 +11,28 @@ struct rxring {
   volatile char *buf;
   unsigned cap;
   volatile unsigned head, tail;
+  /* bytes the producer had to throw away because the consumer was behind.
+   * The producer is an irq handler and cannot block, so overflow is
+   * unavoidable — but it must never be silent: a dropped byte is a
+   * mangled command line, which is exactly the kind of flake that is
+   * impossible to diagnose after the fact. */
+  volatile unsigned drops;
 
   void init(volatile char *buf_, unsigned cap_) {
     buf = buf_;
     cap = cap_;
     head = 0;
     tail = 0;
+    drops = 0;
   }
 
   void push(char c) {
     unsigned next = (head + 1) % cap;
-    if (next != tail) { /* drop on overflow */
+    if (next != tail) {
       buf[head] = c;
       head = next;
+    } else {
+      drops = drops + 1;
     }
   }
 
