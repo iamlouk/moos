@@ -3,6 +3,15 @@
 #include "moosk/attrs.hh"
 #include "moosk/string.hh" /* freestanding memcpy & friends (::memcpy) */
 
+/* The kernel and userspace builds are freestanding, so the fixed-width
+ * types are spelled out here. A hosted build (the .cc files under
+ * tests/moosk, compiled and run natively by lit) must NOT redefine them:
+ * the host spells
+ * int64_t as `long long`, and a conflicting typedef is a hard error. */
+#ifdef MOOSK_HOSTED
+#include <cstdint>
+#include <sys/types.h> /* ssize_t */
+#else
 typedef unsigned long uint64_t;
 typedef signed long int64_t;
 typedef unsigned uint32_t;
@@ -14,6 +23,7 @@ typedef signed char int8_t;
 
 typedef uint64_t size_t;
 typedef int64_t ssize_t;
+#endif
 
 namespace moosk {
 
@@ -42,6 +52,35 @@ constexpr T &&forward(typename remove_reference<T>::type &&arg) noexcept {
   return static_cast<T &&>(arg);
 }
 
+template <typename T> struct remove_cv {
+  using type = T;
+};
+template <typename T> struct remove_cv<const T> {
+  using type = T;
+};
+template <typename T> struct remove_cv<volatile T> {
+  using type = T;
+};
+template <typename T> struct remove_cv<const volatile T> {
+  using type = T;
+};
+
+template <typename T> struct remove_cvref {
+  using type = typename remove_cv<typename remove_reference<T>::type>::type;
+};
+
+template <typename A, typename B> struct is_same {
+  static constexpr bool value = false;
+};
+template <typename A> struct is_same<A, A> {
+  static constexpr bool value = true;
+};
+
+template <bool B, typename T = void> struct enable_if {};
+template <typename T> struct enable_if<true, T> {
+  using type = T;
+};
+
 template <typename T> struct is_trivially_copyable {
   static constexpr bool value = __is_trivially_copyable(T);
 };
@@ -58,7 +97,20 @@ template <typename T> constexpr const T max(const T a, const T b) {
   return (a < b) ? b : a;
 }
 
+template <typename T> struct refcnt;
 template <typename T> struct weakref;
+
+/* True when the argument pack is exactly one refcnt<T>, however it is
+ * qualified. The forwarding constructor below must not swallow a copy or
+ * move argument: for a non-const lvalue `refcnt&` it would otherwise be a
+ * better match than the copy constructor and try to build a T out of it. */
+template <typename T, typename... Args> struct is_refcnt_of {
+  static constexpr bool value = false;
+};
+template <typename T, typename A> struct is_refcnt_of<T, A> {
+  static constexpr bool value =
+      is_same<typename remove_cvref<A>::type, refcnt<T>>::value;
+};
 
 /* Shared ownership. The counters are ATOMIC: a reference may be taken on
  * one hart (e.g. under a lock) and dropped on another (e.g. in task
@@ -70,6 +122,11 @@ template <typename T> struct weakref;
 template <typename T> struct refcnt {
   struct allocation {
     unsigned strong = 0;
+    /* Weak handles PLUS one implicit count held by the strong references.
+     * The implicit count is what makes exactly one party free the
+     * allocation: without it, a strong release and a weak release racing
+     * on different harts can each observe the other's counter at zero and
+     * both delete. */
     unsigned weak = 0;
     union {
       T object;
@@ -77,7 +134,8 @@ template <typename T> struct refcnt {
     };
 
     template <typename... Args>
-    allocation(Args &&...args) : strong(1), object(forward<Args>(args)...) {}
+    allocation(Args &&...args)
+        : strong(1), weak(1), object(forward<Args>(args)...) {}
 
     /* The union member is destroyed explicitly by release(), so the
      * implicit destructor (deleted, because T is not trivially
@@ -87,20 +145,27 @@ template <typename T> struct refcnt {
 
   allocation *a = nullptr;
 
+  /* Drop one weak count; whoever brings it to zero frees the allocation.
+   * Exactly one caller can, because the decrement is atomic. */
+  static void release_weak(allocation *a) noexcept {
+    if (__atomic_sub_fetch(&a->weak, 1, __ATOMIC_ACQ_REL) == 0)
+      delete a;
+  }
+
   void release() noexcept {
     if (!a)
       return;
     if (__atomic_sub_fetch(&a->strong, 1, __ATOMIC_ACQ_REL) != 0)
       return;
     a->object.~T();
-    if (__atomic_load_n(&a->weak, __ATOMIC_ACQUIRE) == 0)
-      delete a;
+    release_weak(a); /* the implicit weak count the strong refs held */
     a = nullptr;
   }
 
   constexpr refcnt() noexcept : a(nullptr) {}
 
-  template <typename... Args>
+  template <typename... Args, typename = typename enable_if<
+                                  !is_refcnt_of<T, Args...>::value>::type>
   explicit refcnt(Args &&...args) : a(new allocation(forward<Args>(args)...)) {}
 
   refcnt(const refcnt &other) noexcept : a(other.a) {
@@ -140,18 +205,27 @@ template <typename T> struct refcnt {
   explicit operator bool() const noexcept { return a != nullptr; }
 };
 
+/* Non-owning observer of a refcnt allocation. It keeps the ALLOCATION (not
+ * the object) alive, so the object can be observed after the last strong
+ * reference is gone. Copy is deleted — one handle per allocation slot, use
+ * move to transfer it — because a copy would have to bump the weak count
+ * and the point of this type is to be a single cheap observer.
+ *
+ * get() is a check-then-use: it returns non-null only while a strong
+ * reference exists, but another hart can drop the last one immediately
+ * afterwards. A caller that needs the object to stay alive must hold a
+ * refcnt, not a weakref. */
 template <typename T> struct weakref {
   typename refcnt<T>::allocation *a = nullptr;
 
   void release() noexcept {
     if (!a)
       return;
-    if (__atomic_sub_fetch(&a->weak, 1, __ATOMIC_ACQ_REL) != 0)
-      return;
-    if (__atomic_load_n(&a->strong, __ATOMIC_ACQUIRE) == 0)
-      delete a;
+    refcnt<T>::release_weak(a);
     a = nullptr;
   }
+
+  constexpr weakref() noexcept : a(nullptr) {}
 
   weakref(const refcnt<T> &rc) : a(rc.a) {
     if (a)
@@ -161,9 +235,18 @@ template <typename T> struct weakref {
   ~weakref() { release(); }
 
   weakref(const weakref &other) = delete;
-  weakref(weakref &&other) = delete;
   weakref &operator=(const weakref &other) = delete;
-  weakref &operator=(weakref &&other) = delete;
+
+  weakref(weakref &&other) noexcept : a(other.a) { other.a = nullptr; }
+
+  weakref &operator=(weakref &&other) noexcept {
+    if (this != &other) {
+      release();
+      a = other.a;
+      other.a = nullptr;
+    }
+    return *this;
+  }
 
   bool valid() const noexcept {
     return a && __atomic_load_n(&a->strong, __ATOMIC_ACQUIRE) > 0;
@@ -694,10 +777,29 @@ inline bool string::operator==(const string &other) const {
   return ref() == other.ref();
 }
 
+/* Bit vector over a byte buffer. hmap uses it as its occupancy map: one
+ * bit per slot, so a slot is either occupied or empty and no sentinel key
+ * values are needed — any K works, including one with no spare bit
+ * pattern. */
 struct bitset {
   string s = {};
 
+  /* how many bits this set can hold without growing */
+  unsigned size() const noexcept { return s.size() * 8; }
+
+  void resize(unsigned nbits) {
+    unsigned nbytes = (nbits + 7) / 8;
+    while (s.size() < nbytes)
+      s.push(0x0);
+  }
+
   void clear() { s.clear(); }
+
+  /* zero every bit but keep the allocation */
+  void reset() {
+    for (unsigned i = 0; i < s.size(); i++)
+      s.data()[i] = 0;
+  }
 
   bool get(unsigned pos) const {
     unsigned byte = pos / 8, bit = pos % 8;
@@ -709,8 +811,7 @@ struct bitset {
 
   void set(unsigned pos, bool b = true) {
     unsigned byte = pos / 8, bit = pos % 8;
-    for (unsigned i = s.size(); i <= byte; i++)
-      s.push(0x0);
+    resize(pos + 1);
 
     if (b)
       s.data()[byte] |= (1u << bit);
@@ -740,144 +841,231 @@ template <typename T> hash_t hash(const refcnt<T> &rc) {
   return hash(rc.get());
 }
 
+/* Open-addressing hash map, LLVM-DenseMap-shaped: closed addressing with
+ * linear probing, occupancy in a bitset (one bit per slot, so no sentinel
+ * key values are needed and any K works), power-of-two capacity indexed
+ * with a mask instead of a modulo, and Algorithm R (backward-shift)
+ * deletion.
+ *
+ * Linear probing is a hard requirement for Algorithm R: the shift only
+ * keeps lookups correct while every key's probe sequence is the contiguous
+ * run starting at its home slot. Do not switch to quadratic probing
+ * without also switching to tombstones.
+ *
+ * K needs operator== and a hash() overload; V must be default
+ * constructible, because every slot is default constructed up front.
+ */
 template <typename K, typename V> struct hmap {
   struct entry {
     K key = {};
     V value = {};
   };
 
-  bitset occupied = {};
-  buf<entry> table;
-  unsigned count = 0;
-  [[maybe_unused]] unsigned pad0 = 0;
+  static constexpr unsigned MIN_CAP = 8;
+  static constexpr unsigned NOT_FOUND = ~0u;
 
-  unsigned dist(unsigned a, unsigned b, unsigned cap) const noexcept {
+  buf<entry> table;
+  bitset occupied;
+  unsigned count = 0;
+
+  unsigned capacity() const noexcept { return table.size(); }
+  size_t size() const noexcept { return count; }
+  bool empty() const noexcept { return count == 0; }
+
+  /* Grow at 3/4 load. Linear probing degrades sharply past that, and
+   * Algorithm R's shift walks the whole probe run, so the runs have to
+   * stay short. */
+  bool needs_grow() const noexcept {
+    return capacity() == 0 || count * 4 >= capacity() * 3;
+  }
+
+  static unsigned round_up_pow2(unsigned n) noexcept {
+    unsigned cap = MIN_CAP;
+    while (cap < n)
+      cap <<= 1;
+    return cap;
+  }
+
+  /* forward distance from a to b around a ring of cap slots */
+  static unsigned dist(unsigned a, unsigned b, unsigned cap) noexcept {
     return (b >= a) ? (b - a) : (cap - a + b);
   }
 
-  void rehash(unsigned new_cap) {
-    if (new_cap < 8)
-      new_cap = 8;
-    buf<entry> old_table = move(table);
-    bitset old_occupied = move(occupied);
-
-    table = buf<entry>(new_cap);
-    count = 0;
-    if (old_table.size() > 0)
-      for (unsigned i = 0; i < old_table.size(); ++i)
-        if (old_occupied.get(i))
-          emplace(move(old_table[i].key), move(old_table[i].value));
+  /* Slot holding key, or NOT_FOUND. Stops at the first empty slot: with
+   * linear probing and backward-shift deletion every key is reachable
+   * before the first hole in its probe run. */
+  unsigned slot_of(const K &key) const noexcept {
+    unsigned cap = capacity();
+    if (cap == 0)
+      return NOT_FOUND;
+    unsigned idx = hash(key) & (cap - 1);
+    while (occupied.get(idx)) {
+      if (table[idx].key == key)
+        return idx;
+      idx = (idx + 1) & (cap - 1);
+    }
+    return NOT_FOUND;
   }
 
-  explicit hmap(size_t cap = 16) { rehash(cap); }
+  /* first empty slot in key's probe run; the caller guarantees room */
+  unsigned free_slot(const K &key) const noexcept {
+    unsigned cap = capacity();
+    unsigned idx = hash(key) & (cap - 1);
+    while (occupied.get(idx))
+      idx = (idx + 1) & (cap - 1);
+    return idx;
+  }
 
-  ~hmap() = default;
+  explicit hmap(unsigned cap = MIN_CAP) { rehash(cap); }
 
   hmap(const hmap &) = delete;
   hmap &operator=(const hmap &) = delete;
 
   hmap(hmap &&other) noexcept
-      : occupied(move(other.occupied)), table(move(other.table)),
+      : table(move(other.table)), occupied(move(other.occupied)),
         count(other.count) {
     other.count = 0;
   }
 
   hmap &operator=(hmap &&other) noexcept {
     if (this != &other) {
-      occupied = move(other.occupied);
       table = move(other.table);
+      occupied = move(other.occupied);
       count = other.count;
       other.count = 0;
     }
     return *this;
   }
 
-  void clear() {
-    size_t cap = table.size();
-    occupied.clear();
-    table = buf<entry>();
-    for (unsigned i = 0; i < cap; ++i)
+  void rehash(unsigned new_cap) {
+    unsigned cap = round_up_pow2(new_cap);
+
+    buf<entry> old_table = move(table);
+    bitset old_occupied = move(occupied);
+    unsigned old_cap = old_table.size();
+
+    table = buf<entry>(cap);
+    for (unsigned i = 0; i < cap; i++)
       table.push(entry{});
+    occupied = bitset{};
+    occupied.resize(cap);
     count = 0;
+
+    /* insert_raw, not insert: the table is already sized, and the public
+     * path would re-check the load factor in the middle of a rehash */
+    for (unsigned i = 0; i < old_cap; i++)
+      if (old_occupied.get(i))
+        insert_raw(move(old_table[i].key), move(old_table[i].value));
   }
 
-  template <typename... Args> V &emplace(const K &key, Args &&...args) {
-    if (table.size() == 0 || count >= table.size() * 0.75)
-      rehash(table.size() == 0 ? 16 : table.size() * 2);
+  /* make room for at least n entries without rehashing again */
+  void reserve(unsigned n) {
+    if (n * 4 >= capacity() * 3)
+      rehash(n * 2);
+  }
 
-    unsigned cap = table.size(), idx = hash(key) % cap;
-    while (occupied.get(idx)) {
-      if (table[idx].key == key) {
-        table[idx].value = V(forward<Args>(args)...);
-        return table[idx].value;
-      }
-      idx = (idx + 1) % cap;
-    }
-
+  /* place key/value in a slot known to be free: no lookup, no growth */
+  V &insert_raw(K &&key, V &&value) {
+    unsigned idx = free_slot(key);
     occupied.set(idx);
-    table[idx].key = key;
-    table[idx].value = V(forward<Args>(args)...);
+    table[idx].key = move(key);
+    table[idx].value = move(value);
     ++count;
     return table[idx].value;
   }
 
-  V &operator[](const K &key) { return emplace(key); }
-
-  V &operator[](K &&key) { return emplace(move(key)); }
-
-  V *find(const K &key) const {
-    if (table.size() == 0)
-      return nullptr;
-
-    unsigned cap = table.size(), idx = hash(key) % cap;
-    while (occupied.get(idx)) {
-      if (table[idx].key == key)
-        return &table[idx].value;
-      idx = (idx + 1) % cap;
-    }
-    return nullptr;
+  /* Insert only if absent, and return the value now in the map — the
+   * existing one when the key was already there, so this never
+   * overwrites. */
+  V &insert(const K &key, const V &value) {
+    unsigned idx = slot_of(key);
+    if (idx != NOT_FOUND)
+      return table[idx].value;
+    if (needs_grow())
+      rehash(capacity() * 2);
+    return insert_raw(K(key), V(value));
   }
 
-  bool remove(const K &key) {
-    if (table.size() == 0)
-      return false;
-
-    unsigned cap = table.size(), idx = hash(key) % cap;
-    while (occupied.get(idx)) {
-      if (table[idx].key == key)
-        break;
-      idx = (idx + 1) % cap;
+  /* insert or overwrite */
+  template <typename... Args> V &emplace(const K &key, Args &&...args) {
+    unsigned idx = slot_of(key);
+    if (idx != NOT_FOUND) {
+      table[idx].value = V(forward<Args>(args)...);
+      return table[idx].value;
     }
+    if (needs_grow())
+      rehash(capacity() * 2);
+    return insert_raw(K(key), V(forward<Args>(args)...));
+  }
 
-    if (!occupied.get(idx))
+  V &operator[](const K &key) { return emplace(key); }
+
+  V *find(const K &key) noexcept {
+    unsigned idx = slot_of(key);
+    return idx == NOT_FOUND ? nullptr : &table[idx].value;
+  }
+
+  const V *find(const K &key) const noexcept {
+    unsigned idx = slot_of(key);
+    return idx == NOT_FOUND ? nullptr : &table[idx].value;
+  }
+
+  bool contains(const K &key) const noexcept {
+    return slot_of(key) != NOT_FOUND;
+  }
+
+  /* Algorithm R (Knuth): after removing the entry at idx, walk the rest of
+   * the probe run and shift each entry back into the hole whenever its
+   * home slot is not inside the gap. Every probe sequence stays
+   * contiguous, so no tombstones accumulate and lookups never degrade. */
+  bool erase(const K &key) {
+    unsigned idx = slot_of(key);
+    if (idx == NOT_FOUND)
       return false;
 
-    // Algorithm R: backward-shift deletion
-    unsigned curr = idx, next = (curr + 1) % cap;
+    unsigned cap = capacity();
+    unsigned hole = idx, next = (hole + 1) & (cap - 1);
     while (occupied.get(next)) {
-      size_t home = hash(table[next].key) % cap;
-      if (dist(home, curr, cap) < dist(home, next, cap)) {
-        table[curr] = move(table[next]);
-        curr = next;
+      unsigned home = hash(table[next].key) & (cap - 1);
+      /* home outside the arc (hole, next] means next can move back */
+      if (dist(home, hole, cap) < dist(home, next, cap)) {
+        table[hole] = move(table[next]);
+        hole = next;
       }
-      next = (next + 1) % cap;
+      next = (next + 1) & (cap - 1);
     }
 
-    occupied.set(curr, false);
-    table[curr].key = K{};
-    table[curr].value = V{};
+    occupied.set(hole, false);
+    table[hole].key = K{};
+    table[hole].value = V{};
     --count;
     return true;
   }
 
-  size_t size() const noexcept { return count; }
-  bool empty() const noexcept { return count == 0; }
-
-  template <typename F> bool foreach (F &f) {
-    for (unsigned i = 0; i < table.size(); i++)
+  /* f(key, value) for every entry; return false from f to stop early */
+  template <typename F> bool foreach (F f) {
+    for (unsigned i = 0; i < capacity(); i++)
       if (occupied.get(i) && !f(table[i].key, table[i].value))
         return false;
     return true;
+  }
+
+  template <typename F> bool foreach (F f) const {
+    for (unsigned i = 0; i < capacity(); i++)
+      if (occupied.get(i) && !f(table[i].key, table[i].value))
+        return false;
+    return true;
+  }
+
+  /* drop every entry but keep the capacity */
+  void clear() {
+    for (unsigned i = 0; i < capacity(); i++)
+      if (occupied.get(i)) {
+        table[i].key = K{};
+        table[i].value = V{};
+      }
+    occupied.reset();
+    count = 0;
   }
 };
 
