@@ -133,13 +133,12 @@ impl Rv64JIT {
                 }
             }
             Cond::Lo | Cond::Hi | Cond::Ls | Cond::Hs => {
-                // unsigned: compare the zero-extended low 32 bits when w
+                // unsigned: comparing the high halves after slli x, 32 is
+                // the same as comparing the zero-extended low 32 bits when w
                 let (mut x, mut y) = (a, b);
                 if w {
                     self.i_type(32, a, 1, T, OP_IMM); // slli t, a, 32
-                    self.i_type(32, T, 5, T, OP_IMM); // srli t, t, 32
-                    self.i_type(32, b, 1, T2, OP_IMM);
-                    self.i_type(32, T2, 5, T2, OP_IMM);
+                    self.i_type(32, b, 1, T2, OP_IMM); // slli t2, b, 32
                     x = T;
                     y = T2;
                 }
@@ -171,11 +170,10 @@ impl Rv64JIT {
         let (a, b, w) = self.cmp.take().expect("cmp before cond consumer");
         let (mut a, mut b) = (a, b);
         if w && matches!(cc, Cond::Lo | Cond::Hi | Cond::Ls | Cond::Hs) {
-            // unsigned 32-bit compare needs zero-extended operands
-            self.i_type(32, a, 1, T, OP_IMM);
-            self.i_type(32, T, 5, T, OP_IMM);
-            self.i_type(32, b, 1, T2, OP_IMM);
-            self.i_type(32, T2, 5, T2, OP_IMM);
+            // unsigned 32-bit compare: comparing the high halves after
+            // slli x, 32 is the same as comparing the zero-extended lows
+            self.i_type(32, a, 1, T, OP_IMM); // slli t, a, 32
+            self.i_type(32, b, 1, T2, OP_IMM); // slli t2, b, 32
             a = T;
             b = T2;
         }
