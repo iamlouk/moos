@@ -135,6 +135,8 @@ void k_wasi_random(uint8_t *buf, size_t len) {
 static moos::sleep_lock g_wasm_args_lock("run-wasm args");
 static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN]
     MOOSK_GUARDED_BY(g_wasm_args_lock);
+/* the guest ABI is (ptr, len), so the stored args are not NUL-terminated */
+static uint32_t g_wasm_arglen[WASM_MAX_ARGS] MOOSK_GUARDED_BY(g_wasm_args_lock);
 static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
 
 /* called from guest host-calls while cmd_run_wasm holds the args lock
@@ -143,11 +145,11 @@ uint32_t k_wasi_args_count(void) MOOSK_REQUIRES(&g_wasm_args_lock) {
   return g_wasm_nargs;
 }
 size_t k_wasi_arg_len(uint32_t i) MOOSK_REQUIRES(&g_wasm_args_lock) {
-  return i < g_wasm_nargs ? strlen(g_wasm_args[i]) : 0;
+  return i < g_wasm_nargs ? g_wasm_arglen[i] : 0;
 }
 void k_wasi_arg_copy(uint32_t i, uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
-  if (i < g_wasm_nargs && len <= WASM_MAX_ARG_LEN)
+  if (i < g_wasm_nargs && len <= g_wasm_arglen[i])
     memcpy(buf, g_wasm_args[i], len);
 }
 uint32_t k_wasi_environ_count(void) { return 0; }
@@ -265,7 +267,7 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
                 goto out;
               }
               memcpy(g_wasm_args[g_wasm_nargs], argv[i].data(), argv[i].size());
-              g_wasm_args[g_wasm_nargs][argv[i].size()] = 0; /* guest ABI: C string */
+              g_wasm_arglen[g_wasm_nargs] = argv[i].size();
               g_wasm_nargs++;
             }
 #if !defined(__aarch64__) && !defined(__riscv)

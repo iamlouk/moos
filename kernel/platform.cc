@@ -39,7 +39,7 @@ uintptr_t platform_ram_base = 0x80000000;
 size_t platform_ram_size = 128UL << 20;
 unsigned platform_ncpus = 1;
 unsigned platform_nvirtio = 0;
-const char *platform_model = "unknown";
+moosk::strref platform_model = "unknown";
 
 static void probe_uart(const struct dtb_node *root) {
   const struct dtb_node *n = NULL;
@@ -83,8 +83,7 @@ static void probe_uart(const struct dtb_node *root) {
 static void probe_mem(const struct dtb_node *root) {
   for (const struct dtb_node *c = root->child; c; c = c->sibling) {
     const struct dtb_prop *dt = moos::dtb_get_prop(c, "device_type");
-    if (!dt || strcmp((const char *)dt->val, "memory") !=
-                   0) /* NOLINT(bugprone-suspicious-string-compare) */
+    if (moos::dtb_prop_str(dt) != "memory")
       continue;
     const struct dtb_prop *reg = moos::dtb_get_prop(c, "reg");
     if (reg) {
@@ -101,7 +100,7 @@ void platform_init(const struct dtb_node *root) {
 
   const struct dtb_prop *model = moos::dtb_get_prop(root, "model");
   if (model)
-    moos::platform_model = (const char *)model->val;
+    moos::platform_model = moos::dtb_prop_str(model);
 
   probe_mem(root);
 
@@ -109,7 +108,7 @@ void platform_init(const struct dtb_node *root) {
   if (cpus) {
     unsigned n = 0;
     for (const struct dtb_node *c = cpus->child; c; c = c->sibling)
-      if (!strncmp(c->name, "cpu@", 4)) /* skip cpu-map */
+      if (c->name.starts_with("cpu@")) /* skip cpu-map */
         n++;
     if (n)
       moos::platform_ncpus = n;

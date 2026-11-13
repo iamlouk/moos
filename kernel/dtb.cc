@@ -42,7 +42,7 @@ static const char *bounded_nul(const char *s, const char *end) {
   return s < end ? s : NULL;
 }
 
-static struct dtb_node *node_new(const char *name) {
+static struct dtb_node *node_new(moosk::strref name) {
   if (n_nodes >= MAX_NODES)
     return NULL;
   struct dtb_node *n = &nodes[n_nodes++];
@@ -122,7 +122,7 @@ const struct dtb_node *dtb_parse(const void *fdt) {
       p += adv;
       if (depth >= MAX_DEPTH)
         return NULL;
-      struct dtb_node *n = node_new(name);
+      struct dtb_node *n = node_new(moosk::strref(name, (unsigned)(nul - name)));
       if (!n)
         return NULL;
       if (depth == 0)
@@ -144,14 +144,16 @@ const struct dtb_node *dtb_parse(const void *fdt) {
       p += 8;
       if (!depth || n_props >= MAX_PROPS)
         return NULL;
-      if (nameoff >= size_strings ||
-          !bounded_nul(strings + nameoff, str_end))
+      const char *pname = strings + nameoff;
+      const char *pnul =
+          nameoff < size_strings ? bounded_nul(pname, str_end) : NULL;
+      if (!pnul)
         return NULL;
       uint64_t adv = ((uint64_t)len + 3) & ~3ULL;
       if (adv > (uint64_t)(end - p))
         return NULL;
       struct dtb_prop *pr = &props[n_props++];
-      pr->name = strings + nameoff;
+      pr->name = moosk::strref(pname, (unsigned)(pnul - pname));
       pr->val = (const uint32_t *)p;
       pr->len = len;
       node_add_prop(stack[depth - 1], pr);
@@ -180,34 +182,34 @@ size_t dtb_blob_size(const void *fdt) {
 }
 
 const struct dtb_prop *dtb_get_prop(const struct dtb_node *n,
-                                    const char *name) {
+                                    moosk::strref name) {
   if (!n)
     return NULL;
   for (const struct dtb_prop *p = n->props; p; p = p->next)
-    if (!strcmp(p->name, name))
+    if (p->name == name)
       return p;
   return NULL;
 }
 
 const struct dtb_node *dtb_get_child(const struct dtb_node *n,
-                                     const char *name) {
+                                     moosk::strref name) {
   if (!n)
     return NULL;
   for (const struct dtb_node *c = n->child; c; c = c->sibling)
-    if (!name || !strcmp(c->name, name))
+    if (name.empty() || c->name == name)
       return c;
   return NULL;
 }
 
-static bool compat_match(const struct dtb_prop *p, const char *compat) {
+/* `compatible` is a list of NUL-separated strings packed into one prop */
+static bool compat_match(const struct dtb_prop *p, moosk::strref compat) {
   const char *s = (const char *)p->val;
   const char *end = s + p->len;
-  size_t clen = strlen(compat);
   while (s < end) {
     const char *nul = bounded_nul(s, end);
     if (!nul)
       return false;
-    if ((size_t)(nul - s) == clen && !memcmp(s, compat, clen))
+    if (moosk::strref(s, (unsigned)(nul - s)) == compat)
       return true;
     s = nul + 1;
   }
@@ -215,7 +217,7 @@ static bool compat_match(const struct dtb_prop *p, const char *compat) {
 }
 
 const struct dtb_node *dtb_find_compatible(const struct dtb_node *root,
-                                           const char *compat) {
+                                           moosk::strref compat) {
   const struct dtb_prop *p = dtb_get_prop(root, "compatible");
   if (p && compat_match(p, compat))
     return root;
@@ -228,7 +230,8 @@ const struct dtb_node *dtb_find_compatible(const struct dtb_node *root,
   return NULL;
 }
 
-unsigned dtb_count_compatible(const struct dtb_node *root, const char *compat) {
+unsigned dtb_count_compatible(const struct dtb_node *root,
+                              moosk::strref compat) {
   unsigned n = 0;
   const struct dtb_prop *p = dtb_get_prop(root, "compatible");
   if (p && compat_match(p, compat))
@@ -238,7 +241,7 @@ unsigned dtb_count_compatible(const struct dtb_node *root, const char *compat) {
   return n;
 }
 
-void dtb_for_each_compatible(const struct dtb_node *root, const char *compat,
+void dtb_for_each_compatible(const struct dtb_node *root, moosk::strref compat,
                              void (*fn)(const struct dtb_node *n, void *arg),
                              void *arg) {
   const struct dtb_prop *p = dtb_get_prop(root, "compatible");
@@ -259,12 +262,16 @@ uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx) {
          dtb_prop_u32(p, idx * 2 + 1);
 }
 
-const char *dtb_bootargs(void) {
-  const struct dtb_node *chosen = dtb_get_child(root_node, "chosen");
-  const struct dtb_prop *p = chosen ? dtb_get_prop(chosen, "bootargs") : NULL;
+moosk::strref dtb_prop_str(const struct dtb_prop *p) {
   if (!p || !p->len)
-    return NULL;
+    return moosk::strref();
   const char *s = (const char *)p->val;
-  return bounded_nul(s, s + p->len) ? s : NULL; /* must be NUL-terminated */
+  const char *nul = bounded_nul(s, s + p->len);
+  return moosk::strref(s, (unsigned)((nul ? nul : s + p->len) - s));
+}
+
+moosk::strref dtb_bootargs(void) {
+  const struct dtb_node *chosen = dtb_get_child(root_node, "chosen");
+  return dtb_prop_str(chosen ? dtb_get_prop(chosen, "bootargs") : NULL);
 }
 } /* namespace moos */

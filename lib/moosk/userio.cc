@@ -6,7 +6,7 @@
 #include "moosk/printf.hh"
 #include "moosk/syscall.hh"
 
-void moosk_puts(const char *s) { moosk_write(1, s, strlen(s)); }
+void moosk_puts(moosk::strref s) { moosk_write(1, s.data(), s.size()); }
 
 void moosk_puti(long v) { moosk_printf("%ld", v); }
 

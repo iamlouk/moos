@@ -29,13 +29,13 @@ void arch_earlycon_init(void) {
   com1_ok = true;
 }
 
-void arch_earlycon_puts(const char *s) {
+void arch_earlycon_puts(moosk::strref s) {
   if (!com1_ok)
     return;
-  while (*s) {
+  for (unsigned i = 0; i < s.size(); i++) {
     while (!(inb(COM1 + 5) & 0x20)) /* THR empty */
       ;
-    outb(COM1, (uint8_t)*s++);
+    outb(COM1, (uint8_t)s[i]);
   }
 }
 

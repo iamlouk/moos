@@ -6,7 +6,7 @@
 namespace moos {
 
 /* arch backend, arch/$(ARCH)/earlycon.c */
-void arch_earlycon_puts(const char *s);
+void arch_earlycon_puts(moosk::strref s);
 
 static bool enabled;
 
@@ -17,7 +17,7 @@ void earlycon_init(const struct dtb_node *root) {
   if (!p)
     return;
 
-  const char *name = (const char *)p->val;
+  moosk::strref name = dtb_prop_str(p);
 #if defined(__riscv)
   (void)name; /* SBI console is always there under OpenSBI */
   enabled = true;
@@ -25,7 +25,7 @@ void earlycon_init(const struct dtb_node *root) {
   /* "pl011": poll the uart directly (works on hvf AND tcg). The old
    * "semihosting" backend is TCG-only, so panics were invisible under
    * hvf — do not bring it back. */
-  if (!strcmp(name, "pl011"))
+  if (name == "pl011")
     enabled = true;
 #else
   (void)name;
@@ -34,7 +34,7 @@ void earlycon_init(const struct dtb_node *root) {
 #endif
 }
 
-void earlycon_puts(const char *s) {
+void earlycon_puts(moosk::strref s) {
   if (enabled)
     arch_earlycon_puts(s);
 }

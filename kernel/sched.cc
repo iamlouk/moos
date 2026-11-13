@@ -149,7 +149,13 @@ static void *boot_sp[SMP_MAX_CPUS];
  * wrong, so every switch records (prev, next, where) here. A few stores
  * per switch, and it is what turns a silent SMP wedge into a one-line
  * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
- * shows up as a log that does not match the reported cpu. */
+ * shows up as a log that does not match the reported cpu.
+ *
+ * The names are shared refs, so a task that dies while it is still in
+ * this log keeps its name alive until the next switch on that cpu
+ * replaces the entry (at most one switch of deferral, and the free
+ * happens outside sched_lock). That is why the heap accounting can see
+ * a task name outlive its task by one switch. */
 struct sw_rec {
   moosk::refcnt<moosk::string> prev, next; /* shared, never dangling */
   const char *where;
@@ -159,8 +165,12 @@ static struct sw_rec sw_log[SMP_MAX_CPUS];
 static void note_switch(const char *where, per_cpu *pc, struct task *prev,
                         struct task *next) {
   struct sw_rec *r = &sw_log[pc->id];
-  r->prev = prev ? prev->name : moosk::refcnt<moosk::string>("-", 1);
-  r->next = next ? next->name : moosk::refcnt<moosk::string>("-", 1);
+  /* an EMPTY ref for "no task" (boot/secondary context), never a
+   * placeholder string: allocating one here would make the free happen
+   * at the NEXT switch instead of now, which shows up as a phantom
+   * outstanding allocation in the heap accounting. */
+  r->prev = prev ? prev->name : moosk::refcnt<moosk::string>();
+  r->next = next ? next->name : moosk::refcnt<moosk::string>();
   r->where = where;
   r->seq++;
 }
@@ -617,6 +627,10 @@ struct task *task_create_user(moosk::strref name, void *aspace,
  * into a bounded snapshot under sched_lock (names copied as strings,
  * not pointers) and print the copy after releasing it. */
 #define SNAP_MAX 64
+/* name of a snapshot ref, "-" when it holds no task (never allocates) */
+static moosk::strarg snap_arg(const moosk::refcnt<moosk::string> &r) {
+  return r ? r->arg() : moosk::strarg{"-", 1};
+}
 struct task_snap {
   moosk::refcnt<moosk::string> name;
   int state;
@@ -648,7 +662,7 @@ static void sched_snapshot(struct sched_snap *s) {
     s->ncpus = smp_ncpus();
     for (unsigned i = 0; i < s->ncpus && i < SMP_MAX_CPUS; i++)
       s->cur[i] = cpus[i].current ? cpus[i].current->name
-                                  : moosk::refcnt<moosk::string>("-", 1);
+                                  : moosk::refcnt<moosk::string>();
     s->nready = 0;
     for (struct task *t = ready; t && s->nready < SNAP_MAX; t = t->next)
       s->ready[s->nready++] = t->name;
@@ -694,10 +708,10 @@ static void sched_dump_state(void) {
   } while (0)
   DUMP("sched-dump: ready:");
   for (unsigned i = 0; i < s.nready; i++)
-    DUMP(" %v", s.ready[i]->arg());
+    DUMP(" %v", snap_arg(s.ready[i]));
   DUMP("\n");
   for (unsigned i = 0; i < s.ncpus; i++)
-    DUMP("sched-dump: cpu %u: current %v\n", i, s.cur[i]->arg());
+    DUMP("sched-dump: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
   for (unsigned i = 0; i < s.ntasks; i++)
     DUMP("sched-dump: task %v: %s wq %p saved %d bkl %d\n", s.tasks[i].name->arg(),
          state_name((enum tstate)s.tasks[i].state), s.tasks[i].wq,
@@ -1242,7 +1256,7 @@ SHELL_CMD("sched", "dump scheduler state",
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ncpus; i++)
-              sh_printf(con, "sched: cpu %u: current %v\n", i, s.cur[i]->arg());
+              sh_printf(con, "sched: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
             for (unsigned i = 0; i < s.ntasks; i++)
               sh_printf(con, "sched: task %v: %s wq %p saved %d bkl %d\n",
                         s.tasks[i].name->arg(),
@@ -1250,7 +1264,7 @@ SHELL_CMD("sched", "dump scheduler state",
                         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
             sh_printf(con, "sched: ready:");
             for (unsigned i = 0; i < s.nready; i++)
-              sh_printf(con, " %v", s.ready[i]->arg());
+              sh_printf(con, " %v", snap_arg(s.ready[i]));
             sh_printf(con, "\n");
             return 0;
           });

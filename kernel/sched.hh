@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "moosk/string.hh" /* freestanding memset/memcpy/strlen (::memset) */
+#include "moosk/string.hh" /* freestanding memset/memcpy (::memset) */
 
 #include "moosk/attrs.hh"
 #include "moosk.hh"

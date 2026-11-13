@@ -127,13 +127,14 @@ static void vs_putc(uintptr_t base, char c) {
   vserial_tx(&c, 1);
 }
 
-static void vs_puts(uintptr_t base, const char *s) {
+static void vs_puts(uintptr_t base, moosk::strref s) {
   (void)base;
-  size_t n = strlen(s);
+  unsigned n = s.size();
+  const char *p = s.data();
   while (n) {
     uint32_t chunk = n > VS_BUFSZ ? VS_BUFSZ : (uint32_t)n;
-    vserial_tx(s, chunk);
-    s += chunk;
+    vserial_tx(p, chunk);
+    p += chunk;
     n -= chunk;
   }
 }

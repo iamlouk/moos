@@ -37,13 +37,13 @@ static void shell_task(struct moos::task *t) {
 #endif
   /* /chosen/bootargs (QEMU -append): pushed into the boot console rx ring
    * verbatim, the shell runs them as if typed (';' separates commands) */
-  const char *bootargs = moos::dtb_bootargs();
-  if (bootargs && *bootargs) {
-    moos::printk("moosk: bootargs: %s\n", bootargs);
+  moosk::strref bootargs = moos::dtb_bootargs();
+  if (!bootargs.empty()) {
+    moos::printk("moosk: bootargs: %v\n", bootargs.arg());
     struct moos::console *con = moos::console_boot();
     moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
-    for (const char *c = bootargs; *c; c++)
-      moos::con_rx_push(con, *c);
+    for (unsigned i = 0; i < bootargs.size(); i++)
+      moos::con_rx_push(con, bootargs[i]);
     moos::con_rx_push(con, '\n');
     moos::hal::hal_irq_enable();
   }
@@ -51,13 +51,13 @@ static void shell_task(struct moos::task *t) {
 }
 
 #if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
-/* kernel task: probe the virtconsole port, run a second shell on it */
+/* kernel task: run a second shell on the virtconsole port. The port is
+ * probed in kmain, so this task only exists when there is a device to
+ * serve — spawning it unconditionally made it allocate a stack and die
+ * immediately on every board without virtio-serial. */
 static void vserial_task(struct moos::task *t) {
   (void)t;
-  struct moos::console *con = moos::hal::virtio_serial::vserial_init();
-  if (!con)
-    return; /* no virtio-serial device in the dtb */
-  moos::shell_run(con);
+  moos::shell_run(moos::hal::virtio_serial::vserial_init());
 }
 #endif
 
@@ -91,7 +91,7 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
   moos::printk("moosk: cpu %lu, dtb at %p\n", cpu, (const void *)dtb_addr);
   if (!dtb)
     pr_warn("dtb: invalid, using built-in platform map\n");
-  moos::printk("moosk: model: %s\n", moos::platform_model);
+  moos::printk("moosk: model: %v\n", moos::platform_model.arg());
   moos::printk("moosk: cpus: %u, ram: %u MiB\n", moos::platform_ncpus,
          (uint32_t)(moos::platform_ram_size >> 20));
   moos::printk("moosk: timebase: %u Hz\n", moos::hal::timer_freq());
@@ -128,7 +128,10 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
    * dhall flag, default off); dtb /chosen bootargs auto-run lives in
    * shell_task above */
 #if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
-  moos::task_create("shell2", vserial_task);
+  /* probe before spawning: vserial_init is idempotent, and a task that
+   * cannot serve anything must not be created at all */
+  if (moos::hal::virtio_serial::vserial_init())
+    moos::task_create("shell2", vserial_task);
 #endif
 
   moos::smp_boot_secondaries(); /* rv64: SBI HSM hart_start for harts 1..n-1 */

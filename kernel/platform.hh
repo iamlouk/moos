@@ -17,7 +17,7 @@ extern uintptr_t platform_ram_base;
 extern size_t platform_ram_size;
 extern unsigned platform_ncpus;
 extern unsigned platform_nvirtio;
-extern const char *platform_model;
+extern moosk::strref platform_model;
 
 void platform_init(const struct dtb_node *root);
 

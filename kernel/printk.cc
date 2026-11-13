@@ -58,22 +58,22 @@ static void defer_drain(struct console *con) {
   for (;;) {
     unsigned long ie = hal::hal_irq_save();
     bool empty = false;
+    unsigned len = 0;
     {
       moosk::guard<moosk::spinlock> g(&defer_lock);
       if (defer_head == defer_tail) {
         empty = true;
       } else {
         const char *src = defer_ring[defer_tail];
-        for (int i = 0; i < DEFER_LEN && src[i]; i++)
-          buf[i] = src[i];
-        buf[DEFER_LEN - 1] = 0;
+        for (; len < DEFER_LEN && src[len]; len++)
+          buf[len] = src[len];
         defer_tail = (defer_tail + 1) % DEFER_N;
       }
     }
     hal::hal_irq_restore(ie);
     if (empty)
       return;
-    con_puts(con, buf);
+    con_puts(con, moosk::strref(buf, len));
   }
 }
 
@@ -120,11 +120,15 @@ void panic(const char *fmt, ...) {
    * before printing a single character. A garbled line beats a wedge. */
   char buf[256];
   va_start(ap, fmt);
-  moosk_vsnprintf(buf, sizeof(buf), fmt, ap);
+  int n = moosk_vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
+  if (n < 0)
+    n = 0;
+  if ((size_t)n >= sizeof(buf))
+    n = (int)sizeof(buf) - 1;
 
   earlycon_puts("PANIC: ");
-  earlycon_puts(buf);
+  earlycon_puts(moosk::strref(buf, (unsigned)n));
   earlycon_puts("\n");
 
   hal::hal_irq_disable();

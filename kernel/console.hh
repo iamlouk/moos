@@ -16,7 +16,7 @@ struct uart_ops {
   const char *name;
   void (*init)(uintptr_t base, uint32_t clock_hz);
   void (*putc)(uintptr_t base, char c);
-  void (*puts)(uintptr_t base, const char *s);
+  void (*puts)(uintptr_t base, moosk::strref s);
   void (*irq_enable)(uintptr_t base); /* enable rx irq -> ring */
   void (*rx_isr)(void);
   int (*getc_nb)(void);     /* ring pop, -1 if empty */
@@ -51,7 +51,7 @@ const char *console_name(void);
  * channel sleeps per char on its tx queue inside the tx region); the
  * nb/pending variants never block. */
 void con_putc(struct console *c, char ch) MOOSK_MAY_BLOCK;
-void con_puts(struct console *c, const char *s) MOOSK_MAY_BLOCK;
+void con_puts(struct console *c, moosk::strref s) MOOSK_MAY_BLOCK;
 int con_getc(struct console *c) MOOSK_MAY_BLOCK;    /* blocking (task ctx) */
 int con_getc_nb(struct console *c) MOOSK_NO_BLOCK;  /* ring pop, -1 if empty */
 bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
@@ -70,7 +70,7 @@ void con_rx_push(struct console *c, char ch) MOOSK_NO_BLOCK;
 
 /* channel-0 shorthands (printk & friends) */
 void console_putc(char c) MOOSK_MAY_BLOCK;
-void console_puts(const char *s) MOOSK_MAY_BLOCK;
+void console_puts(moosk::strref s) MOOSK_MAY_BLOCK;
 int console_getc(void) MOOSK_MAY_BLOCK;
 int console_getc_nb(void) MOOSK_NO_BLOCK;
 void console_irq_enable(void);

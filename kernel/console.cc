@@ -81,7 +81,7 @@ void con_putc(struct console *c, char ch) {
     c->ops->putc(c->base, ch);
 }
 
-void con_puts(struct console *c, const char *s) {
+void con_puts(struct console *c, moosk::strref s) {
   if (c->ops)
     c->ops->puts(c->base, s);
 }
@@ -136,7 +136,7 @@ void con_rx_push(struct console *c, char ch) {
 
 /* ---- channel-0 shorthands (printk & friends) ---- */
 void console_putc(char c) { con_putc(console_boot(), c); }
-void console_puts(const char *s) { con_puts(console_boot(), s); }
+void console_puts(moosk::strref s) { con_puts(console_boot(), s); }
 int console_getc(void) { return con_getc(console_boot()); }
 int console_getc_nb(void) { return con_getc_nb(console_boot()); }
 

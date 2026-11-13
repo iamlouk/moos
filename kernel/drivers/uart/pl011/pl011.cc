@@ -73,9 +73,9 @@ static void uart_putc(uintptr_t base, char c) {
   hal_write32(base + DR, (uint8_t)c);
 }
 
-static void uart_puts(uintptr_t base, const char *s) {
-  while (*s)
-    uart_putc(base, *s++);
+static void uart_puts(uintptr_t base, moosk::strref s) {
+  for (unsigned i = 0; i < s.size(); i++)
+    uart_putc(base, s[i]);
 }
 
 static void irq_enable(uintptr_t base) {

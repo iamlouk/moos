@@ -90,7 +90,7 @@ static int t_mm(void) {
     return 1;
   }
   memcpy(p, "mm: mmap ok\n", 12);
-  moosk_puts(p);
+  moosk_puts(moosk::strref(p, 12));
 
   char *q = (char *)malloc(100); /* buddy arena -> moosk_mmap under the hood */
   if (!q) {
@@ -98,7 +98,7 @@ static int t_mm(void) {
     return 1;
   }
   memcpy(q, "mm: malloc ok", 14);
-  moosk_puts(q);
+  moosk_puts(moosk::strref(q, 14));
   moosk_puts("\n");
   free(q);
   return 0;

@@ -9,6 +9,8 @@
  * (platform_uart_base) once the driver is up. */
 #include <stdint.h>
 
+#include "moosk.hh"
+
 namespace moos {
 namespace {
 
@@ -27,15 +29,15 @@ inline void wr(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
 
 } // namespace
 
-void arch_earlycon_puts(const char *s) {
+void arch_earlycon_puts(moosk::strref s) {
   /* pre-console boot: the driver has not run yet, so bring the uart up
    * ourselves (console_init reconfigures it properly afterwards) */
   if (!(rd(PL011_BASE + CR) & 0x1))
     wr(PL011_BASE + CR, CR_UARTEN_TXE_RXE);
-  for (; *s; s++) {
+  for (unsigned i = 0; i < s.size(); i++) {
     while (rd(PL011_BASE + FR) & FR_TXFF)
       ;
-    wr(PL011_BASE + DR, (uint8_t)*s);
+    wr(PL011_BASE + DR, (uint8_t)s[i]);
   }
 }
 

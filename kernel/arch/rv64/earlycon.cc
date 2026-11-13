@@ -5,14 +5,15 @@
 #include <stdint.h>
 
 #include "hal_arch.hh"
+#include "moosk.hh"
 
 namespace moos {
-void arch_earlycon_puts(const char *s) {
-  while (*s) {
+void arch_earlycon_puts(moosk::strref s) {
+  for (unsigned i = 0; i < s.size(); i++) {
     unsigned long tp_save, ss_save;
     __asm__ volatile("mv %0, tp" : "=r"(tp_save));
     __asm__ volatile("csrr %0, sscratch" : "=r"(ss_save));
-    register unsigned long a0 __asm__("a0") = (unsigned char)*s++;
+    register unsigned long a0 __asm__("a0") = (unsigned char)s[i];
     register unsigned long a6 __asm__("a6") = 0;
     register unsigned long a7 __asm__("a7") = 0x01;
     /* irqs off: OpenSBI leaves tp/sscratch clobbered until the restore */

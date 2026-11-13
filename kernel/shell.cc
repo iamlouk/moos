@@ -130,7 +130,7 @@ SHELL_CMD("pwd", "print working directory",
 /* echo one already-read byte back to the terminal. The echo is a print
  * region like any other: without the tx lock it interleaves with a
  * user task's output on another hart (SMP). */
-static void echo(struct console *con, const char *s) {
+static void echo(struct console *con, moosk::strref s) {
   moosk::guard<sleep_lock> g(&con->tx);
   con_puts(con, s);
 }

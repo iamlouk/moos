@@ -7,9 +7,11 @@
 
 /* libc helpers: shared declarations (kernel + userspace) */
 #include "moosk/string.hh"
+/* moosk::strref: every string crossing an API boundary is (ptr, len) */
+#include "moosk.hh"
 
 /* fd-1 output helpers (user-space only, userio.cc) */
-void moosk_puts(const char *s);
+void moosk_puts(moosk::strref s);
 void moosk_puti(long v);
 void moosk_printf(const char *fmt, ...);
 

@@ -100,9 +100,9 @@ struct uart {
     io->write8(base + THR, (uint8_t)c);
   }
 
-  void puts(uintptr_t base, const char *s) {
-    while (*s)
-      putc(base, *s++);
+  void puts(uintptr_t base, moosk::strref s) {
+    for (unsigned i = 0; i < s.size(); i++)
+      putc(base, s[i]);
   }
 
   void irq_enable(uintptr_t base) {
