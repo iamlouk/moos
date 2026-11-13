@@ -21,6 +21,13 @@
  * guard, MOOSK_GUARDED_BY(x) marks a field guarded by capability x,
  * MOOSK_REQUIRES(...) marks a function that must be called holding the
  * capability. All no-ops on compilers without the attributes.
+ *
+ * Blocking annotations: clang -Wthread-safety has no "may block" notion,
+ * so MOOSK_MAY_BLOCK / MOOSK_NO_BLOCK are recorded as annotate() strings
+ * — no codegen effect, but present in the AST for a custom clang-tidy
+ * rule (design in moos/scratch/r2-g-sched.md) that flags calls to
+ * MAY_BLOCK functions from contexts that must never block (irq handlers,
+ * idle, under sched_lock, ...).
  */
 #ifndef MOOSK_ATTRS_H
 #define MOOSK_ATTRS_H
@@ -70,6 +77,18 @@
 #else
 #define MOOSK_COUNTED_BY(p)
 #endif
+#if __has_attribute(annotate)
+/* blocking annotations: recorded as AST annotate() strings, no codegen
+ * effect; consumed by a custom clang-tidy rule (see the design writeup
+ * in moos/scratch/r2-g-sched.md). MOOSK_MAY_BLOCK = the function may
+ * sleep/block the current task (waitq, sleep_lock, ...); MOOSK_NO_BLOCK
+ * = returns promptly (never touches a waitq). */
+#define MOOSK_MAY_BLOCK __attribute__((annotate("moosk_may_block")))
+#define MOOSK_NO_BLOCK __attribute__((annotate("moosk_no_block")))
+#else
+#define MOOSK_MAY_BLOCK
+#define MOOSK_NO_BLOCK
+#endif
 #else
 #define MOOSK_NONNULL(...)
 #define MOOSK_RET_NONNULL
@@ -83,6 +102,8 @@
 #define MOOSK_REQUIRES(...)
 #define MOOSK_ASSERT_CAP(...)
 #define MOOSK_NO_TSA
+#define MOOSK_MAY_BLOCK
+#define MOOSK_NO_BLOCK
 #endif
 
 #endif /* MOOSK_ATTRS_H */
