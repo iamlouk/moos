@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "moosk/attrs.hh"
+
 namespace moos {
 namespace hal {
 namespace virtio_rng {
@@ -13,7 +15,7 @@ namespace virtio_rng {
 int vrng_init(void);
 bool vrng_available(void);
 /* read len bytes of entropy; blocks in task context until pooled */
-void vrng_read(uint8_t *out, uint32_t len);
+void vrng_read(uint8_t *out, uint32_t len) MOOSK_MAY_BLOCK;
 
 } /* namespace virtio_rng */
 } /* namespace hal */

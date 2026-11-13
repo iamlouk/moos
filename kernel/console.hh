@@ -47,12 +47,14 @@ struct console *console_register(const struct uart_ops *ops, uintptr_t base);
 struct console *console_boot(void);
 const char *console_name(void);
 
-/* per-channel API */
-void con_putc(struct console *c, char ch);
-void con_puts(struct console *c, const char *s);
-int con_getc(struct console *c);        /* blocking (task ctx) */
-int con_getc_nb(struct console *c);     /* ring pop, -1 if empty */
-bool con_rx_pending(struct console *c); /* readable?, does NOT pop */
+/* per-channel API. putc/puts MAY block in task ctx (the virtio-serial
+ * channel sleeps per char on its tx queue inside the tx region); the
+ * nb/pending variants never block. */
+void con_putc(struct console *c, char ch) MOOSK_MAY_BLOCK;
+void con_puts(struct console *c, const char *s) MOOSK_MAY_BLOCK;
+int con_getc(struct console *c) MOOSK_MAY_BLOCK;    /* blocking (task ctx) */
+int con_getc_nb(struct console *c) MOOSK_NO_BLOCK;  /* ring pop, -1 if empty */
+bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
 
 /* tx atomicity for a multi-char print region (a whole line): printers
  * SLEEP inside the region (vserial waits per char for tx completion),
@@ -60,18 +62,20 @@ bool con_rx_pending(struct console *c); /* readable?, does NOT pop */
  * printk skips it in IRQ context only (an ISR cannot sleep); a syscall
  * trap CAN sleep and takes it, otherwise a user task's debug line
  * interleaves with the shell's output on another hart. */
-void con_tx_lock(struct console *c) MOOSK_NONNULL(1) MOOSK_ACQUIRE(c->tx);
-void con_tx_unlock(struct console *c) MOOSK_NONNULL(1) MOOSK_RELEASE(c->tx);
-/* irq entry for channel c's device: drain + wake readers */
-void console_rx_isr_con(struct console *c);
+void con_tx_lock(struct console *c) MOOSK_NONNULL(1) MOOSK_ACQUIRE(c->tx)
+    MOOSK_MAY_BLOCK;
+void con_tx_unlock(struct console *c) MOOSK_NONNULL(1) MOOSK_RELEASE(c->tx)
+    MOOSK_NO_BLOCK;
+/* irq entry for channel c's device: drain + wake readers (never blocks) */
+void console_rx_isr_con(struct console *c) MOOSK_NO_BLOCK;
 /* inject one input byte into channel c (rx_push op) + wake readers */
-void con_rx_push(struct console *c, char ch);
+void con_rx_push(struct console *c, char ch) MOOSK_NO_BLOCK;
 
 /* channel-0 shorthands (printk & friends) */
-void console_putc(char c);
-void console_puts(const char *s);
-int console_getc(void);
-int console_getc_nb(void);
+void console_putc(char c) MOOSK_MAY_BLOCK;
+void console_puts(const char *s) MOOSK_MAY_BLOCK;
+int console_getc(void) MOOSK_MAY_BLOCK;
+int console_getc_nb(void) MOOSK_NO_BLOCK;
 void console_irq_enable(void);
 void console_rx_isr(void);
 

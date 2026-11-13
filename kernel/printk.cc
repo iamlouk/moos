@@ -30,9 +30,10 @@ static void con_emit(void *oarg, char c) {
  * interleave byte-by-byte across harts. */
 #define DEFER_N 8
 #define DEFER_LEN 120
-static char defer_ring[DEFER_N][DEFER_LEN];
-static unsigned defer_head, defer_tail;
 static moosk::spinlock defer_lock;
+static char defer_ring[DEFER_N][DEFER_LEN] MOOSK_GUARDED_BY(defer_lock);
+static unsigned defer_head MOOSK_GUARDED_BY(defer_lock);
+static unsigned defer_tail MOOSK_GUARDED_BY(defer_lock);
 
 static void defer_push(const char *fmt, va_list ap) {
   /* save/restore, NOT disable/enable: in IRQ context SIE is already 0 and

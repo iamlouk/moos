@@ -13,8 +13,10 @@
  * member to carry the size relationship, so enable it once the first
  * counted_by fields land.
  *
- * Lock annotations (clang -Wthread-safety, enabled kernel-side in
- * kernel/Makefile): MOOSK_LOCKABLE marks a lock type, MOOSK_ACQUIRE()/
+ * Lock annotations (clang -Wthread-safety, enforced via -Werror in the
+ * kernel AND the userspace lib/app builds — kernel/Makefile,
+ * lib/moosk/Makefile, user/Makefile): MOOSK_LOCKABLE marks a lock type,
+ * MOOSK_ACQUIRE()/
  * MOOSK_RELEASE() on member functions acquire/release `this` (empty
  * argument list = this), MOOSK_SCOPED_LOCKABLE + pointer-taking ctor
  * with MOOSK_ACQUIRE(p) and empty MOOSK_RELEASE() dtor mark an RAII

@@ -36,13 +36,13 @@ static uint8_t bufs[RNG_BUFS][RNG_BUFSZ] __attribute__((aligned(8)));
 static volatile char poolbuf[RNG_POOL];
 static struct rxring pool;
 static struct waitq wq;        /* readers waiting for pool bytes */
-static uint8_t freestk[RNG_BUFS]; /* free buffer ids */
-static unsigned nfree;         /* free buffer count */
 /* pool/freestk/nfree are shared between the ISR and task context — and with
  * BKL-free guest host-calls (WASI random_get) multiple task contexts can
  * now run vrng_read concurrently. spinlock, never held across a wait. */
 static moosk::spinlock pool_lock;
-static uint64_t total_in;      /* lifetime entropy harvested (diagnostics) */
+static uint8_t freestk[RNG_BUFS] MOOSK_GUARDED_BY(pool_lock); /* free ids */
+static unsigned nfree MOOSK_GUARDED_BY(pool_lock); /* free buffer count */
+static uint64_t total_in MOOSK_GUARDED_BY(pool_lock); /* lifetime entropy */
 
 static bool pool_has(void *ctx) {
   (void)ctx;
@@ -55,8 +55,8 @@ static unsigned pool_space(void) {
   return pool.cap - used - 1; /* keep one slot free (ring convention) */
 }
 
-/* post one free buffer to the device (call with irqs off or task ctx) */
-static void post_one(void) {
+/* post one free buffer to the device (call with pool_lock held) */
+static void post_one(void) MOOSK_REQUIRES(&pool_lock) {
   if (!nfree || pool_space() < RNG_BUFSZ)
     return;
   unsigned id = freestk[--nfree];
@@ -142,12 +142,19 @@ static int cmd_rng(struct console *con, int argc, const char *const *argv) {
   sh_printf(con, "moosk: rng %u bytes:", n);
   for (uint32_t i = 0; i < n; i++)
     sh_printf(con, " %02x", b[i]);
-  sh_printf(con, " (total %lu)\n", (unsigned long)total_in);
+  hal_irq_disable(); /* spinlock with irqs off: the isr takes pool_lock too */
+  pool_lock.lock();
+  uint64_t ti = total_in;
+  pool_lock.unlock();
+  hal_irq_enable();
+  sh_printf(con, " (total %lu)\n", (unsigned long)ti);
   return 0;
 }
 SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)", cmd_rng);
 
-int vrng_init(void) {
+/* boot probe: single-threaded pre-scheduler context, irq not enabled
+ * until ready=true, so the unguarded freestk/pool setup below is safe */
+int vrng_init(void) MOOSK_NO_TSA {
   if (ready)
     return 0;
   if (virtio::virtio_find(VIRTIO_DEVID_RNG, &loc))

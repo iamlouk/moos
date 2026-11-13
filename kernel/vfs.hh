@@ -49,30 +49,37 @@ struct vfs_ops {
   int (*close)(struct vfs_file *f);
 };
 
-/* register ops at abs path (e.g. "/"); longest prefix wins */
-int vfs_mount(const char *path, const struct vfs_ops *ops) MOOSK_NONNULL(1, 2);
+/* register ops at abs path (e.g. "/"); longest prefix wins. Pure table
+ * write, no backend I/O, never blocks. */
+int vfs_mount(const char *path, const struct vfs_ops *ops) MOOSK_NONNULL(1, 2)
+    MOOSK_NO_BLOCK;
 
 /* absolute paths only; open resolves the mount, rest goes to ops.
- * out is caller-allocated (task fd table, loader, ...); 0 on success */
+ * out is caller-allocated (task fd table, loader, ...); 0 on success.
+ * All ops-dispatching calls MAY block: backends sleep (9p waits on its
+ * virtqueue via vq_xfer). */
 int vfs_open(const char *path, uint32_t flags, struct vfs_file *out)
-    MOOSK_NONNULL(1, 3);
-int vfs_mkdir(const char *path) MOOSK_NONNULL(1);
-int vfs_unlink(const char *path) MOOSK_NONNULL(1);
-int vfs_stat(const char *path, struct vfs_stat *st) MOOSK_NONNULL(1, 2);
+    MOOSK_NONNULL(1, 3) MOOSK_MAY_BLOCK;
+int vfs_mkdir(const char *path) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+int vfs_unlink(const char *path) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+int vfs_stat(const char *path, struct vfs_stat *st) MOOSK_NONNULL(1, 2)
+    MOOSK_MAY_BLOCK;
 
 /* handle wrappers (dispatch through the file's ops) */
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
-    MOOSK_NONNULL(1, 2);
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off)
-    MOOSK_NONNULL(1, 2);
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 int vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
-    MOOSK_NONNULL(1, 2, 3);
-int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) MOOSK_NONNULL(1, 2);
-int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1);
+    MOOSK_NONNULL(1, 2, 3) MOOSK_MAY_BLOCK;
+int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) MOOSK_NONNULL(1, 2)
+    MOOSK_MAY_BLOCK;
+int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
-/* join base (cwd) and name into out; absolute name wins; 0 on success */
+/* join base (cwd) and name into out; absolute name wins; 0 on success.
+ * Pure string work, never blocks. */
 int vfs_path_join(char *out, size_t cap, const char *base, const char *name)
-    MOOSK_NONNULL(1, 3, 4);
+    MOOSK_NONNULL(1, 3, 4) MOOSK_NO_BLOCK;
 
 } /* namespace moos */
 

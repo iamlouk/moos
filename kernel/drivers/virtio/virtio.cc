@@ -88,14 +88,12 @@ void virtio_config_read(const struct virtio_dev *d, unsigned off, void *buf,
   d->trans->config_read(d, off, buf, len);
 }
 
-int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
-            uint32_t resp_cap, uint32_t *resp_len) {
-  if (q->size < 2) /* the two-descriptor chain needs desc 0 and 1 */
-    return MOOSK_EIO;
-  /* one in-flight request per queue, even with BKL-free guest host-calls
-   * running concurrently on other harts (sleep_lock also covers the
-   * completion wait below; boot ctx is single-threaded) */
-  q->xfer_lock.lock("vq_xfer");
+/* body of vq_xfer with the per-queue xfer_lock held: TSA sees the ring
+ * push + completion wait through this annotated boundary (the lock is a
+ * member, so the capability expression is the pointer &q->xfer_lock) */
+static int vq_xfer_locked(struct virtqueue *q, void *req, uint32_t req_len,
+                          void *resp, uint32_t resp_cap, uint32_t *resp_len)
+    MOOSK_REQUIRES(&q->xfer_lock) MOOSK_MAY_BLOCK {
   q->desc[0].addr = (uintptr_t)req;
   q->desc[0].len = req_len;
   q->desc[0].flags = VQ_DESC_F_NEXT;
@@ -136,8 +134,20 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
       &q->used->ring[(q->last_used - 1) % q->size];
   if (resp_len)
     *resp_len = e->len;
-  q->xfer_lock.unlock("vq_xfer");
   return 0;
+}
+
+int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
+            uint32_t resp_cap, uint32_t *resp_len) {
+  if (q->size < 2) /* the two-descriptor chain needs desc 0 and 1 */
+    return MOOSK_EIO;
+  /* one in-flight request per queue, even with BKL-free guest host-calls
+   * running concurrently on other harts (sleep_lock also covers the
+   * completion wait below; boot ctx is single-threaded) */
+  q->xfer_lock.lock("vq_xfer");
+  int rc = vq_xfer_locked(q, req, req_len, resp, resp_cap, resp_len);
+  q->xfer_lock.unlock("vq_xfer");
+  return rc;
 }
 
 /* ---- device irq ---- */

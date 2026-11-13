@@ -3,10 +3,13 @@
 #define TIME_H
 
 #include <stdint.h>
+
+#include "moosk/attrs.hh"
 namespace moos {
 
 void time_init(void);
-uint64_t time_uptime_ms(void);
+/* plain counter read, never blocks */
+uint64_t time_uptime_ms(void) MOOSK_NO_BLOCK;
 
 } /* namespace moos */
 
