@@ -60,6 +60,13 @@ template <typename T> constexpr const T max(const T a, const T b) {
 
 template <typename T> struct weakref;
 
+/* Shared ownership. The counters are ATOMIC: a reference may be taken on
+ * one hart (e.g. under a lock) and dropped on another (e.g. in task
+ * context), which is the whole point of using this in an SMP kernel.
+ * The last release destroys the object and frees the allocation, so a
+ * caller must not drop the last reference while holding a lock that
+ * excludes the allocator (in moos: never under sched_lock, because free()
+ * takes the buddy lock). */
 template <typename T> struct refcnt {
   struct allocation {
     unsigned strong = 0;
@@ -71,19 +78,24 @@ template <typename T> struct refcnt {
 
     template <typename... Args>
     allocation(Args &&...args) : strong(1), object(forward<Args>(args)...) {}
+
+    /* The union member is destroyed explicitly by release(), so the
+     * implicit destructor (deleted, because T is not trivially
+     * destructible) must be replaced by an empty one. */
+    ~allocation() {}
   };
 
   allocation *a = nullptr;
 
   void release() noexcept {
-    if (a)
-      if (a->strong -= 1; a->strong == 0) {
-        a->object.~T();
-        if (a->weak == 0) {
-          delete a;
-          a = nullptr;
-        }
-      }
+    if (!a)
+      return;
+    if (__atomic_sub_fetch(&a->strong, 1, __ATOMIC_ACQ_REL) != 0)
+      return;
+    a->object.~T();
+    if (__atomic_load_n(&a->weak, __ATOMIC_ACQUIRE) == 0)
+      delete a;
+    a = nullptr;
   }
 
   constexpr refcnt() noexcept : a(nullptr) {}
@@ -93,7 +105,7 @@ template <typename T> struct refcnt {
 
   refcnt(const refcnt &other) noexcept : a(other.a) {
     if (a)
-      ++a->strong;
+      __atomic_add_fetch(&a->strong, 1, __ATOMIC_RELAXED);
   }
 
   refcnt(refcnt &&other) noexcept : a(other.a) { other.a = nullptr; }
@@ -103,7 +115,7 @@ template <typename T> struct refcnt {
       release();
       a = other.a;
       if (a)
-        ++a->strong;
+        __atomic_add_fetch(&a->strong, 1, __ATOMIC_RELAXED);
     }
     return *this;
   }
@@ -122,7 +134,9 @@ template <typename T> struct refcnt {
   T &operator*() const noexcept { return a->object; }
   T *operator->() const noexcept { return &a->object; }
   T *get() const noexcept { return a ? &a->object : nullptr; }
-  unsigned use_count() const noexcept { return a ? a->strong : 0; }
+  unsigned use_count() const noexcept {
+    return a ? __atomic_load_n(&a->strong, __ATOMIC_RELAXED) : 0;
+  }
   explicit operator bool() const noexcept { return a != nullptr; }
 };
 
@@ -130,16 +144,18 @@ template <typename T> struct weakref {
   typename refcnt<T>::allocation *a = nullptr;
 
   void release() noexcept {
-    if (a)
-      if (a->weak -= 1; a->weak == 0 && a->strong == 0) {
-        delete a;
-        a = nullptr;
-      }
+    if (!a)
+      return;
+    if (__atomic_sub_fetch(&a->weak, 1, __ATOMIC_ACQ_REL) != 0)
+      return;
+    if (__atomic_load_n(&a->strong, __ATOMIC_ACQUIRE) == 0)
+      delete a;
+    a = nullptr;
   }
 
   weakref(const refcnt<T> &rc) : a(rc.a) {
     if (a)
-      a->weak += 1;
+      __atomic_add_fetch(&a->weak, 1, __ATOMIC_RELAXED);
   }
 
   ~weakref() { release(); }
@@ -149,9 +165,13 @@ template <typename T> struct weakref {
   weakref &operator=(const weakref &other) = delete;
   weakref &operator=(weakref &&other) = delete;
 
-  bool valid() const noexcept { return a && a->strong > 0; };
+  bool valid() const noexcept {
+    return a && __atomic_load_n(&a->strong, __ATOMIC_ACQUIRE) > 0;
+  }
   T *get() const noexcept { return valid() ? &a->object : nullptr; }
-  unsigned use_count() const noexcept { return a ? a->strong : 0; }
+  unsigned use_count() const noexcept {
+    return a ? __atomic_load_n(&a->strong, __ATOMIC_RELAXED) : 0;
+  }
   explicit operator bool() const noexcept { return valid(); }
 };
 

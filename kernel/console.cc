@@ -59,20 +59,22 @@ void con_putc(struct console *c, char ch) {
   struct task *owner = __atomic_load_n(&c->tx.owner, __ATOMIC_ACQUIRE);
   if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
       owner != emitter) {
-    const char *sw_where, *sw_prev, *sw_next;
+    const char *sw_where;
+    moosk::strref sw_prev, sw_next;
     unsigned sw_seq;
     sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
     panic("console: putc '%c' outside tx region (owner %v@%p, emitter "
           "%v@%p, current %v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d "
-          "trap %d inirq %d, sp %p, lastsw %s->%s@%u#%u/%s)\n",
-          ch, owner ? owner->name.arg() : moosk::strarg{"none", 4}, (void *)owner,
-          emitter ? emitter->name.arg() : moosk::strarg{"none", 4},
+          "trap %d inirq %d, sp %p, lastsw %v->%v@%u#%u/%s)\n",
+          ch, owner ? owner->name->arg() : moosk::strarg{"none", 4}, (void *)owner,
+          emitter ? emitter->name->arg() : moosk::strarg{"none", 4},
           (void *)emitter,
-          cur ? cur->name.arg() : moosk::strarg{"none", 4}, (void *)cur,
+          cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)cur,
           this_cpu()->id,
           (int)c->tx.busy, c->tx.depth, __builtin_return_address(0),
           cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
-          (int)trap_in_irq(), (void *)&ch, sw_prev, sw_next, this_cpu()->id,
+          (int)trap_in_irq(), (void *)&ch, sw_prev.arg(), sw_next.arg(),
+          this_cpu()->id,
           sw_seq, sw_where);
   }
   if (c->ops)

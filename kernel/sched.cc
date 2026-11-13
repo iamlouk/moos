@@ -144,23 +144,14 @@ static uint64_t ticks;
 static bool started;
 static void *boot_sp[SMP_MAX_CPUS];
 
-/* bounded copy of a task name into a fixed snapshot buffer (the kernel has
- * no snprintf, and the snapshots must not alias the owning task string) */
-static void snap_name(char *dst, size_t cap, moosk::strref src) {
-  size_t l = src.size() < cap - 1 ? src.size() : cap - 1;
-  memcpy(dst, src.data(), l);
-  dst[l] = '\0';
-}
-
 /* Last context switch per cpu. A "stale current" tripwire report is only
  * actionable if it says WHICH switch published the task that is now
  * wrong, so every switch records (prev, next, where) here. A few stores
  * per switch, and it is what turns a silent SMP wedge into a one-line
  * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
  * shows up as a log that does not match the reported cpu. */
-enum { SW_NAME = 24 };
 struct sw_rec {
-  char prev[SW_NAME], next[SW_NAME]; /* snapshotted task names */
+  moosk::refcnt<moosk::string> prev, next; /* shared, never dangling */
   const char *where;
   unsigned seq;
 };
@@ -168,8 +159,8 @@ static struct sw_rec sw_log[SMP_MAX_CPUS];
 static void note_switch(const char *where, per_cpu *pc, struct task *prev,
                         struct task *next) {
   struct sw_rec *r = &sw_log[pc->id];
-  snap_name(r->prev, SW_NAME, prev ? prev->name.ref() : moosk::strref("-", 1));
-  snap_name(r->next, SW_NAME, next ? next->name.ref() : moosk::strref("-", 1));
+  r->prev = prev ? prev->name : moosk::refcnt<moosk::string>("-", 1);
+  r->next = next ? next->name : moosk::refcnt<moosk::string>("-", 1);
   r->where = where;
   r->seq++;
 }
@@ -192,9 +183,9 @@ static void switch_to(const char *where, per_cpu *pc, struct task *prev,
   if (sp < (uintptr_t)next->stack || sp >= (uintptr_t)next->stack + STACK_SIZE)
     panic("sched: switch to %v with sp %p outside its stack [%p,%p) "
           "(from %v, cpu %u, at %s)\n",
-          next->name.arg(), (void *)sp, (void *)next->stack,
+          next->name->arg(), (void *)sp, (void *)next->stack,
           (void *)(next->stack + STACK_SIZE),
-          prev ? prev->name.arg() : moosk::strarg{"-", 1}, pc->id, where);
+          prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id, where);
   note_switch(where, pc, prev, next);
   /* prev == NULL is the boot/secondary context: it has no task, so its
    * outgoing sp goes to the per-cpu boot slot (never resumed) */
@@ -243,11 +234,14 @@ void sched_check_current(const char *where) {
   if (sp < (uintptr_t)pc->current->stack ||
       sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
     panic("sched: stale current %v (state %d), real %v (cpu %u, at %s, "
-          "lastsw %s->%s@%u#%u/%s)\n",
-          pc->current->name.arg(), (int)pc->current->state,
-          sched_stack_owner(&pc).arg(),
-          pc->id, where, sw_log[pc->id].prev, sw_log[pc->id].next, pc->id,
-          sw_log[pc->id].seq,
+          "lastsw %v->%v@%u#%u/%s)\n",
+          pc->current->name->arg(), (int)pc->current->state,
+          sched_stack_owner(&pc).arg(), pc->id, where,
+          sw_log[pc->id].prev ? sw_log[pc->id].prev->arg()
+                              : moosk::strarg{"-", 1},
+          sw_log[pc->id].next ? sw_log[pc->id].next->arg()
+                              : moosk::strarg{"-", 1},
+          pc->id, sw_log[pc->id].seq,
           sw_log[pc->id].where ? sw_log[pc->id].where : "-");
 }
 
@@ -282,9 +276,9 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   }
   /* corruption tripwire: a task with no entry function or no stack must
    * never be picked (a zeroed fn made harts jump to 0) */
-  if (!t->fn || !t->stack || t->name.empty()) {
+  if (!t->fn || !t->stack || t->name->empty()) {
     pr_err("sched: corrupt task %p: name=%v fn=%p stack=%p state=%d sp=%p\n",
-           (void *)t, t->name.arg(), (void *)t->fn.invoke,
+           (void *)t, t->name->arg(), (void *)t->fn.invoke,
            (void *)t->stack, (int)t->state, t->sp);
     panic("sched: corrupt task picked");
   }
@@ -313,7 +307,7 @@ static struct task *task_new(moosk::strref name) {
     delete t;
     return NULL;
   }
-  t->name = name;
+  t->name = moosk::refcnt<moosk::string>(name);
   return t;
 }
 
@@ -623,9 +617,8 @@ struct task *task_create_user(moosk::strref name, void *aspace,
  * into a bounded snapshot under sched_lock (names copied as strings,
  * not pointers) and print the copy after releasing it. */
 #define SNAP_MAX 64
-#define SNAP_NAME 24
 struct task_snap {
-  char name[SNAP_NAME];
+  moosk::refcnt<moosk::string> name;
   int state;
   const void *wq;
   int saved, bkl;
@@ -633,8 +626,8 @@ struct task_snap {
 struct sched_snap {
   struct task_snap tasks[SNAP_MAX];
   unsigned ntasks;
-  char cur[SMP_MAX_CPUS][SNAP_NAME];   /* current task name per cpu */
-  char ready[SNAP_MAX][SNAP_NAME];     /* ready list names */
+  moosk::refcnt<moosk::string> cur[SMP_MAX_CPUS]; /* current task per cpu */
+  moosk::refcnt<moosk::string> ready[SNAP_MAX];   /* ready list names */
   unsigned nready;
   unsigned ncpus;
 };
@@ -646,7 +639,7 @@ static void sched_snapshot(struct sched_snap *s) {
     for (struct task *t = tasks_all; t && s->ntasks < SNAP_MAX;
          t = t->allnext) {
       struct task_snap *ts = &s->tasks[s->ntasks++];
-      snap_name(ts->name, SNAP_NAME, t->name.ref());
+      ts->name = t->name;
       ts->state = (int)t->state;
       ts->wq = t->wq;
       ts->saved = t->saved;
@@ -654,11 +647,11 @@ static void sched_snapshot(struct sched_snap *s) {
     }
     s->ncpus = smp_ncpus();
     for (unsigned i = 0; i < s->ncpus && i < SMP_MAX_CPUS; i++)
-      snap_name(s->cur[i], SNAP_NAME,
-                cpus[i].current ? cpus[i].current->name.ref() : moosk::strref("-", 1));
+      s->cur[i] = cpus[i].current ? cpus[i].current->name
+                                  : moosk::refcnt<moosk::string>("-", 1);
     s->nready = 0;
     for (struct task *t = ready; t && s->nready < SNAP_MAX; t = t->next)
-      snap_name(s->ready[s->nready++], SNAP_NAME, t->name.ref());
+      s->ready[s->nready++] = t->name;
   }
   hal::hal_irq_enable();
 }
@@ -701,12 +694,12 @@ static void sched_dump_state(void) {
   } while (0)
   DUMP("sched-dump: ready:");
   for (unsigned i = 0; i < s.nready; i++)
-    DUMP(" %s", s.ready[i]);
+    DUMP(" %v", s.ready[i]->arg());
   DUMP("\n");
   for (unsigned i = 0; i < s.ncpus; i++)
-    DUMP("sched-dump: cpu %u: current %s\n", i, s.cur[i]);
+    DUMP("sched-dump: cpu %u: current %v\n", i, s.cur[i]->arg());
   for (unsigned i = 0; i < s.ntasks; i++)
-    DUMP("sched-dump: task %s: %s wq %p saved %d bkl %d\n", s.tasks[i].name,
+    DUMP("sched-dump: task %v: %s wq %p saved %d bkl %d\n", s.tasks[i].name->arg(),
          state_name((enum tstate)s.tasks[i].state), s.tasks[i].wq,
          s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
@@ -861,7 +854,7 @@ void sleep_lock::lock(const char *where) {
    * already holds it self-deadlocks on the waitq. Panic loudly instead. */
   if (prev && prev == cur)
     panic("%s: recursive lock (task %v, cpu %u, at %s)\n", name,
-          prev->name.arg(), this_cpu()->id, where);
+          prev->name->arg(), this_cpu()->id, where);
   if (!started) {
     /* boot ctx: single sequential user. owner stays NULL: the per-cpu
      * current task does not exist yet. */
@@ -894,8 +887,8 @@ void sleep_lock::unlock(const char *where) {
   if (started && own != cur)
     panic("%s: unlock by non-owner (owner %v@%p, current %v@%p, cpu %u, at "
           "%s)\n",
-          name, own ? own->name.arg() : moosk::strarg{"none", 4}, (void *)own,
-          cur ? cur->name.arg() : moosk::strarg{"none", 4}, (void *)cur,
+          name, own ? own->name->arg() : moosk::strarg{"none", 4}, (void *)own,
+          cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)cur,
           this_cpu()->id, where);
   depth--;
   if (!started) {
@@ -1169,15 +1162,15 @@ struct task *sched_stack_task(const void *p) {
 
 moosk::strref sched_stack_owner(const void *p) {
   struct task *t = sched_stack_task(p);
-  return t ? t->name.ref() : moosk::strref("?", 1);
+  return t ? t->name->ref() : moosk::strref("?", 1);
 }
 
-void sched_last_switch(unsigned cpu, const char **where, const char **prev,
-                       const char **next, unsigned *seq) {
+void sched_last_switch(unsigned cpu, const char **where, moosk::strref *prev,
+                       moosk::strref *next, unsigned *seq) {
   struct sw_rec *r = &sw_log[cpu];
   *where = r->where ? r->where : "-";
-  *prev = r->prev[0] ? r->prev : "-";
-  *next = r->next[0] ? r->next : "-";
+  *prev = r->prev ? r->prev->ref() : moosk::strref("-", 1);
+  *next = r->next ? r->next->ref() : moosk::strref("-", 1);
   *seq = r->seq;
 }
 struct task *sched_current(void) { return this_cpu()->current; }
@@ -1239,7 +1232,7 @@ SHELL_CMD("ps", "list tasks",
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ntasks; i++)
-              sh_printf(con, "ps: %s %s\n", s.tasks[i].name,
+              sh_printf(con, "ps: %v %s\n", s.tasks[i].name->arg(),
                         state_name((enum tstate)s.tasks[i].state));
             return 0;
           });
@@ -1249,14 +1242,15 @@ SHELL_CMD("sched", "dump scheduler state",
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ncpus; i++)
-              sh_printf(con, "sched: cpu %u: current %s\n", i, s.cur[i]);
+              sh_printf(con, "sched: cpu %u: current %v\n", i, s.cur[i]->arg());
             for (unsigned i = 0; i < s.ntasks; i++)
-              sh_printf(con, "sched: task %s: %s wq %p saved %d bkl %d\n",
-                        s.tasks[i].name, state_name((enum tstate)s.tasks[i].state),
+              sh_printf(con, "sched: task %v: %s wq %p saved %d bkl %d\n",
+                        s.tasks[i].name->arg(),
+                        state_name((enum tstate)s.tasks[i].state),
                         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
             sh_printf(con, "sched: ready:");
             for (unsigned i = 0; i < s.nready; i++)
-              sh_printf(con, " %s", s.ready[i]);
+              sh_printf(con, " %v", s.ready[i]->arg());
             sh_printf(con, "\n");
             return 0;
           });

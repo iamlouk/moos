@@ -81,7 +81,10 @@ struct task_env {
  * with `new` (the owning string members need their ctor/dtor); the ctor
  * zeroes the POD tail. */
 struct task {
-  moosk::string name;         /* owning: task names may be built at runtime */
+  /* Shared, immutable: the task owns one reference and every snapshot
+   * (switch log, ps/sched introspection) takes another, so a snapshot
+   * never aliases a task that another hart is about to free. */
+  moosk::refcnt<moosk::string> name;
   moosk::string init_cwd;     /* cwd inherited by spawned user tasks */
   moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
   void *sp; /* saved stack pointer, arch switch frame */
@@ -208,8 +211,8 @@ struct task *sched_current(void);
  * fine — the lock/irq state is saved and restored internally. */
 struct task *sched_stack_task(const void *p);
 /* Last context switch on cpu, for tripwire reports. */
-void sched_last_switch(unsigned cpu, const char **where, const char **prev,
-                       const char **next, unsigned *seq);
+void sched_last_switch(unsigned cpu, const char **where, moosk::strref *prev,
+                       moosk::strref *next, unsigned *seq);
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */
 void sched_set_ctx(void *ctx);
