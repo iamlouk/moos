@@ -17,6 +17,15 @@ struct Cli {
     cmd: Cmd,
 }
 
+/// Make a possibly-relative path absolute against the caller's cwd
+fn absolutize(p: &PathBuf) -> PathBuf {
+    if p.is_absolute() {
+        p.clone()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p)
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Evaluate a variant dhall file and write build/<id>/build.ninja +
@@ -44,8 +53,23 @@ enum Cmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = cli.root.unwrap_or_else(|| PathBuf::from("."));
+    let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let root = std::fs::canonicalize(&root).unwrap_or(root);
+    // Resolve the variant path against the caller's cwd before switching to
+    // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
+    // variant files are repo-root-relative, and DUILD_ROOT lets variant dhall
+    // spell absolute paths (byte-identical compiler invocations).
+    let cli = Cli {
+        root: Some(root.clone()),
+        cmd: match cli.cmd {
+            Cmd::Render { variant } => Cmd::Render { variant: absolutize(&variant) },
+            Cmd::Build { variant, targets } => Cmd::Build { variant: absolutize(&variant), targets },
+            Cmd::List { variant } => Cmd::List { variant: absolutize(&variant) },
+            other => other,
+        },
+    };
+    std::env::set_current_dir(&root).expect("chdir to repo root");
+    std::env::set_var("DUILD_ROOT", &root);
     let run = || -> Result<String, duild::Error> {
         match &cli.cmd {
         Cmd::Render { variant } => {

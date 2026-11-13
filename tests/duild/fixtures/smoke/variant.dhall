@@ -5,6 +5,7 @@ in  { id = "smoke-release"
         , GCC = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
         , Rust = None { cargo : Text, rustc : Text, target : Text }
         , QEMU = None { binary : Text, flags : List Text }
+        , llvm = None { prefix : Text, build : Text }
         }
     , build =
         { rootEnv = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]

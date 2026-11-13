@@ -80,4 +80,28 @@ let qemuFlags : Toolchains -> List Text =
           (λ(q : { binary : Text, flags : List Text }) → q.flags)
           ([] : List Text)
 
-in  { toEnv, ccFlags, qemuFlags }
+-- bin/ dir of the llvm-project build tree (llvm-lit, FileCheck, not, ...)
+let llvmBin : Toolchains -> Text =
+      λ(tc : Toolchains) →
+        Optional/fold
+          { prefix : Text, build : Text }
+          tc.llvm
+          Text
+          (λ(l : { prefix : Text, build : Text }) → l.build ++ "/bin")
+          ""
+
+-- one tool out of the llvm-project build tree (e.g. llvmTool tc "FileCheck")
+let llvmTool : Toolchains -> Text -> Text =
+      λ(tc : Toolchains) → λ(name : Text) → llvmBin tc ++ "/" ++ name
+
+-- bin/ dir of the installed LLVM prefix (clang, llvm-ar, clang-tidy, lldb)
+let llvmPrefixBin : Toolchains -> Text =
+      λ(tc : Toolchains) →
+        Optional/fold
+          { prefix : Text, build : Text }
+          tc.llvm
+          Text
+          (λ(l : { prefix : Text, build : Text }) → l.prefix ++ "/bin")
+          ""
+
+in  { toEnv, ccFlags, qemuFlags, llvmBin, llvmTool, llvmPrefixBin }

@@ -8,6 +8,10 @@ let Toolchains =
       , GCC   : Optional { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
       , Rust  : Optional { cargo : Text, rustc : Text, target : Text }
       , QEMU  : Optional { binary : Text, flags : List Text }
+      , -- host LLVM: `prefix` = installed LLVM (clang/lld/llvm-*/clang-tidy/lldb),
+        -- `build` = an llvm-project build tree (lit/FileCheck/not live in
+        -- <build>/bin). Needed by test harnesses, not by compile steps.
+        llvm  : Optional { prefix : Text, build : Text }
       }
 
 let Step =

@@ -296,28 +296,40 @@ fn render_step(s: &Step) -> String {
     out
 }
 
+/// Effective env of a target: rootEnv with the target's own env merged over
+/// it (child wins — decision 10). Rendered as an `env K=V ...` prefix, where
+/// the shell's last-assignment-wins gives the same semantics.
+fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
+    let mut env = v.root_env.clone();
+    for (k, val) in &t.env {
+        env.retain(|(k2, _)| k2 != k);
+        env.push((k.clone(), val.clone()));
+    }
+    env
+}
+
 /// The target's command line. Convention (decision 21): cmd args in dhall
 /// are already relative to build/<id>/ (inputs spelled ../../path, outputs
 /// bare). Stop joins with &&, Continue with ;
-fn render_cmd_env(t: &Target, with_env: bool) -> String {
+fn render_cmd_env(v: &Variant, t: &Target, with_env: bool) -> String {
     let steps: Vec<String> = t.cmd.iter().map(render_step).collect();
     let sep = if t.on_error_stop { " && " } else { " ; " };
     let mut cmd = steps.join(sep);
-    // env assignments prefix (child env merged over root env by the caller)
-    if with_env && !t.env.is_empty() {
-        let mut env = String::from("env");
-        for (k, v) in &t.env {
-            env.push(' ');
-            env.push_str(&format!("{}={}", k, sh_quote(v)));
+    let env = if with_env { effective_env(v, t) } else { Vec::new() };
+    if !env.is_empty() {
+        let mut prefix = String::from("env");
+        for (k, val) in &env {
+            prefix.push(' ');
+            prefix.push_str(&format!("{}={}", k, sh_quote(val)));
         }
-        env.push(' ');
-        cmd = format!("{}{}", env, cmd);
+        prefix.push(' ');
+        cmd = format!("{}{}", prefix, cmd);
     }
     cmd
 }
 
-fn render_cmd(t: &Target) -> String {
-    render_cmd_env(t, true)
+fn render_cmd(v: &Variant, t: &Target) -> String {
+    render_cmd_env(v, t, true)
 }
 
 /// Render build.ninja for the variant. Paths inside are relative to
@@ -332,7 +344,7 @@ pub fn render_ninja(v: &Variant) -> String {
             continue;
         }
         out.push_str(&format!("rule r_{}\n", t.name));
-        out.push_str(&format!("  command = {}\n", render_cmd(t)));
+        out.push_str(&format!("  command = {}\n", render_cmd(v, t)));
         if let Some(d) = &t.description {
             out.push_str(&format!("  description = {}\n", d));
         }
@@ -377,8 +389,44 @@ pub fn render_ninja(v: &Variant) -> String {
     out
 }
 
+/// If the target's cmd is a single `/bin/sh -c <recipe>` step, return the
+/// recipe; if the recipe starts with `cd <dir> && `, split off the dir
+/// (resolved against build/<id>/ to a repo-root-relative path) and the rest.
+fn unwrap_sh_c(t: &Target, variant_id: &str) -> Option<(Option<String>, String)> {
+    if t.cmd.len() != 1
+        || t.cmd[0].exe != "/bin/sh"
+        || t.cmd[0].args.len() != 2
+        || t.cmd[0].args[0] != "-c"
+    {
+        return None;
+    }
+    let inner = t.cmd[0].args[1].clone();
+    if let Some(rest) = inner.strip_prefix("cd ") {
+        if let Some((dir, rest)) = rest.split_once(" && ") {
+            let mut segs: Vec<&str> = vec!["build", variant_id];
+            for s in dir.split('/') {
+                match s {
+                    "." | "" => {}
+                    ".." => {
+                        if segs.len() > 1 {
+                            segs.pop();
+                        }
+                    }
+                    other => segs.push(other),
+                }
+            }
+            let rel = if segs[0] == "build" { segs[1..].join("/") } else { segs.join("/") };
+            return Some((Some(rel), rest.to_string()));
+        }
+    }
+    Some((None, inner))
+}
+
 /// Per-variant compile_commands.json entries (targets with compileFile set).
-/// Commands are rendered repo-root-relative (clang-tidy runs from the root).
+/// Plain argv commands are rendered repo-root-relative (clang-tidy runs from
+/// the root); single-step `sh -c 'cd <dir> && ...'` recipes (used to keep
+/// byte-identical DWARF paths) are unwrapped so `directory` is the recipe's
+/// own working directory and `command` is the recipe body.
 pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, Error> {
     let mut entries = Vec::new();
     for t in &v.targets {
@@ -389,10 +437,23 @@ pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, 
                 t.name
             )));
         }
+        if let Some((cwd, inner)) = unwrap_sh_c(t, &v.id) {
+            let dir = match &cwd {
+                Some(d) => repo_root.join(d),
+                None => repo_root.to_path_buf(),
+            };
+            entries.push(serde_json::json!({
+                "directory": dir.to_string_lossy(),
+                "command": inner,
+                "file": file,
+                "output": format!("build/{}/{}", v.id, t.outputs[0]),
+            }));
+            continue;
+        }
         // repo-root-relative: strip the ../../ prefix from input args, prefix
         // bare outputs with build/<id>/, and drop the env prefix (consumers
         // like tidy-run.py split `command` on whitespace and expect argv0)
-        let mut cmd = render_cmd_env(t, false);
+        let mut cmd = render_cmd_env(v, t, false);
         cmd = cmd.replace("'../../", "'");
         for o in &t.outputs {
             let needle = sh_quote(o);
@@ -497,11 +558,42 @@ mod tests {
     fn render_ninja_shape() {
         let v = fixture_variant();
         let n = render_ninja(&v);
-        assert!(n.contains("rule r_app\n  command = env CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
+        // rootEnv ROOT=1 merged under the target's own env (child wins)
+        assert!(n.contains("rule r_app\n  command = env ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
         assert!(n.contains("build app: r_app obj ../../main.cc\n"));
         assert!(n.contains("build all: phony app"));
         assert!(n.contains("  depfile = main.o.d"));
         assert!(n.contains("default all"));
+    }
+
+    #[test]
+    fn root_env_child_wins() {
+        let mut v = fixture_variant();
+        v.root_env.push(("CXX".to_string(), "root-clang".to_string()));
+        let t = v.targets.iter().find(|t| t.name == "app").unwrap();
+        let env = effective_env(&v, t);
+        let cxx = env.iter().find(|(k, _)| k == "CXX").unwrap();
+        assert_eq!(cxx.1, "clang++"); // target's own CXX overrides root's
+        assert!(env.iter().any(|(k, val)| k == "ROOT" && val == "1"));
+    }
+
+    #[test]
+    fn compile_commands_unwraps_sh_c() {
+        let mut v = fixture_variant();
+        let mut t = v.targets[1].clone(); // app: make it a sh -c recipe
+        t.cmd = vec![Step {
+            exe: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "cd ../../kernel && /opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app".to_string(),
+            ],
+        }];
+        v.targets[1] = t;
+        let root = Path::new("/repo");
+        let cc = render_compile_commands(&v, root).unwrap();
+        assert!(cc.contains("\"directory\": \"/repo/kernel\""));
+        assert!(cc.contains("\"command\": \"/opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app\""));
+        assert!(cc.contains("\"file\": \"main.cc\""));
     }
 
     #[test]
