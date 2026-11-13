@@ -218,6 +218,8 @@ Features still to be planned out in more detail and implemented:
       No namespaces deeper than that. Core functionality like task management etc. can just
       be in the `moos` namespace.
     - Constructors (or = 0 in struct definitions) and destructors: The main reason I even want C++. Lower risk of memory leaks etc.
+      RAII IS ENCOURAGED: use destructors/RAII and scoped lock guards (guard<L>, see sched.hh) instead of manual lock/unlock or free pairs,
+      and prefer the moosk.hh types (string/strref/buf/slice/refcnt) over raw char*/pointer+length pairs where appropriate (user, 2026-11-12).
       Other than using destructors in general, also use the (partly to be created) `lib/moosk`
       types for strings (simple non-null terminated owning string type, with short string optimization),
       string refs (akin to `string_view`), and reference counting (akin to `shared_ptr`),
