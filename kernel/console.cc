@@ -62,14 +62,14 @@ void con_putc(struct console *c, char ch) {
     const char *sw_where, *sw_prev, *sw_next;
     unsigned sw_seq;
     sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
-    /* qualified: task names are moosk::string, so ADL would also find
-     * moosk::panic here */
-    moos::panic("console: putc '%c' outside tx region (owner %s@%p, emitter "
-          "%s@%p, current %s@%p, cpu %u, busy %d, depth %u, caller %p, irq %d "
+    panic("console: putc '%c' outside tx region (owner %v@%p, emitter "
+          "%v@%p, current %v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d "
           "trap %d inirq %d, sp %p, lastsw %s->%s@%u#%u/%s)\n",
-          ch, owner ? owner->name.c_str() : "none", (void *)owner,
-          emitter ? emitter->name.c_str() : "none", (void *)emitter,
-          cur ? cur->name.c_str() : "none", (void *)cur, this_cpu()->id,
+          ch, owner ? owner->name.arg() : moosk::strarg{"none", 4}, (void *)owner,
+          emitter ? emitter->name.arg() : moosk::strarg{"none", 4},
+          (void *)emitter,
+          cur ? cur->name.arg() : moosk::strarg{"none", 4}, (void *)cur,
+          this_cpu()->id,
           (int)c->tx.busy, c->tx.depth, __builtin_return_address(0),
           cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
           (int)trap_in_irq(), (void *)&ch, sw_prev, sw_next, this_cpu()->id,

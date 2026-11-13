@@ -17,15 +17,6 @@ typedef int64_t ssize_t;
 
 namespace moosk {
 
-void panic(const char *fmt, ...) __attribute__((noreturn));
-
-#define assert(condition)                                                      \
-  do {                                                                         \
-    if (!(condition)) {                                                        \
-      panic("assertion failed: %s (%s:%d)", #condition, __FILE__, __LINE__);   \
-    }                                                                          \
-  } while (0)
-
 template <typename T> struct remove_reference {
   using type = T;
 };
@@ -256,6 +247,15 @@ template <typename T> struct buf;
 
 using strref = view<const char>;
 
+/// (ptr, len) pair for the %v printf conversion. A plain aggregate on
+/// purpose: varargs requires a POD type, which strref is not (it has a
+/// user-provided default ctor), and a length-prefixed conversion means no
+/// caller ever needs a NUL-terminated copy of a moosk::string.
+struct strarg {
+  const char *ptr;
+  unsigned len;
+};
+
 struct string {
   static constexpr unsigned SSO_CAP =
       sizeof(char *) + sizeof(unsigned) + sizeof(unsigned) - 1;
@@ -286,20 +286,17 @@ struct string {
       delete[] heap.ptr;
   }
 
-  /* INVARIANT: size() < cap() always — one spare byte for c_str()'s NUL. */
   void init(const char *data, unsigned len) {
-    if (len < SSO_CAP) {
+    if (len <= SSO_CAP) {
       sso.len = uint8_t(len);
       if (len > 0 && data)
         memcpy(sso.buf, data, len);
-      sso.buf[len] = '\0';
     } else {
       heap.size = len | ON_HEAP_MARKER;
-      heap.capacity = len + 1;
-      heap.ptr = new char[len + 1];
+      heap.capacity = len;
+      heap.ptr = new char[len];
       if (len > 0 && data)
         memcpy(heap.ptr, data, len);
-      heap.ptr[len] = '\0';
     }
   }
 
@@ -325,13 +322,7 @@ struct string {
     return *this;
   }
 
-  /// NUL-terminated view for printf-style consumers. Allocation-free: init()
-  /// and grow() always keep one spare byte, so this never reallocates (it is
-  /// called from context-switch and panic paths).
-  const char *c_str() noexcept {
-    data()[size()] = '\0';
-    return data();
-  }
+  strarg arg() const noexcept { return {data(), size()}; }
 
   string(const string &other) { init(other.data(), other.size()); }
 
@@ -375,7 +366,7 @@ struct string {
     if (ncap < csize)
       ncap = csize;
 
-    if (ncap < SSO_CAP) {
+    if (ncap <= SSO_CAP) {
       if (!is_sso()) {
         char tmp[SSO_CAP];
         const char *old = heap.ptr;
@@ -386,13 +377,13 @@ struct string {
         sso.len = (unsigned char)(csize);
       }
     } else {
-      char *newptr = new char[ncap + 1];
+      char *newptr = new char[ncap];
       memcpy(newptr, data(), csize);
       if (!is_sso())
         delete[] heap.ptr;
       heap.ptr = newptr;
       heap.size = csize | ON_HEAP_MARKER;
-      heap.capacity = ncap + 1;
+      heap.capacity = ncap;
     }
   }
 
@@ -416,7 +407,7 @@ struct string {
       return;
 
     unsigned csize = size(), nsize = csize + len;
-    if (unsigned ccap = cap(); nsize >= ccap)
+    if (unsigned ccap = cap(); nsize > ccap)
       grow(max(ccap * 2, nsize));
 
     char *dest = is_sso() ? sso.buf : heap.ptr;
@@ -462,6 +453,8 @@ template <typename T> struct view {
   T *data() noexcept { return pointer; }
   unsigned size() const noexcept { return length; }
   bool empty() const noexcept { return length == 0; }
+
+  strarg arg() const noexcept { return {pointer, length}; }
 
   const T &operator[](unsigned idx) const noexcept { return pointer[idx]; }
   T &operator[](unsigned idx) noexcept { return pointer[idx]; }

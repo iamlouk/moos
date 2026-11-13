@@ -187,7 +187,7 @@ void bkl_trap_end(bool from_user);
 void bkl_guest_begin(void);
 void bkl_guest_end(void);
 bool sched_started(void);
-const char *sched_stack_owner(const void *p);
+moosk::strref sched_stack_owner(const void *p);
 /* TRIPWIRE (permanent): the LIVE stack must belong to this_cpu()->current.
  * Called from every place that acts on the current task (scheduler entry
  * points, trap entry, console tx ownership). Once current goes stale the
@@ -210,7 +210,7 @@ void sched_last_switch(unsigned cpu, const char **where, const char **prev,
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */
 void sched_set_ctx(void *ctx);
-const char *sched_init_cwd(void); /* cwd this task was spawned with */
+moosk::strref sched_init_cwd(void); /* cwd this task was spawned with */
 
 } /* namespace moos */
 

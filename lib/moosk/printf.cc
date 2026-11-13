@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "moosk/printf.hh"
+#include "moosk.hh" /* moosk::strarg (%v) */
 
 struct sbuf {
   char *p;
@@ -93,6 +94,13 @@ void moosk_vprintf(void (*out)(void *arg, char c), void *oarg, const char *fmt,
     case 's': {
       const char *s = va_arg(ap, const char *);
       emit_str(out, oarg, s);
+      break;
+    }
+    case 'v': {
+      moosk::strarg a = va_arg(ap, moosk::strarg);
+      if (a.ptr)
+        for (unsigned i = 0; i < a.len; i++)
+          out(oarg, a.ptr[i]);
       break;
     }
     case 'd':

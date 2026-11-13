@@ -78,11 +78,11 @@ static struct task_fs *fs_init(void) {
   fs = (struct task_fs *)calloc(1, sizeof(*fs));
   if (!fs)
     return NULL;
-  const char *cwd = sched_init_cwd();
-  size_t n = strlen(cwd);
+  moosk::strref cwd = sched_init_cwd();
+  size_t n = cwd.size();
   if (n >= sizeof(fs->cwd))
     n = sizeof(fs->cwd) - 1;
-  memcpy(fs->cwd, cwd, n);
+  memcpy(fs->cwd, cwd.data(), n);
   fs->cwd[n] = 0;
   fs->mmap_top = MMAP_BASE;
   sched_set_ctx(fs);

@@ -69,8 +69,8 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     /* faults from U-mode kill the task; kernel faults are kernel bugs */
     if (!(tf->sstatus & SSTATUS_SPP)) {
       struct moos::task *cur = moos::sched_current();
-      pr_err("moosk: task '%s' fault: cause %lu, epc 0x%lx, tval 0x%lx\n",
-             cur ? cur->name.c_str() : "?", cause, tf->sepc,
+      pr_err("moosk: task '%v' fault: cause %lu, epc 0x%lx, tval 0x%lx\n",
+             cur ? cur->name.arg() : moosk::strarg{"?", 1}, cause, tf->sepc,
              hal_csr_read(stval));
       moos::task_do_exit(139); /* SIGSEGV-ish */
     }

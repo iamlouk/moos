@@ -1,4 +1,6 @@
-/* Kernel log + panic. Supports %d %i %u %x %X %p %s %c, l/ll/z/h flags. */
+/* Kernel log + panic. Supports %d %i %u %x %X %p %s %c %v, l/ll/z/h flags.
+ * %v takes a moosk::strarg (ptr, len): use it for moosk::string, which is
+ * not NUL-terminated. */
 #ifndef PRINTK_H
 #define PRINTK_H
 

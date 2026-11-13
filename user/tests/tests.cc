@@ -6,9 +6,11 @@
  *   tests stat <path>     - moosk_stat (size + dir bit)
  *   tests mm              - anonymous mmap + mmap-backed malloc
  *   tests poll            - moosk_poll readiness + timeout (no busy wait)
+ *   tests printf          - %v length-prefixed string conversion
  */
 #include <moosk/syscall.hh>
 
+#include "moosk.hh" /* moosk::string (%v test) */
 #include "userlib.hh"
 
 static int t_hello(void) {
@@ -166,10 +168,19 @@ static int t_badptr(void) {
   return 0;
 }
 
+/* %v emits exactly len bytes, so a moosk::string (which is not
+ * NUL-terminated) can be printed without a copy. */
+static int t_printf(void) {
+  moosk::string s("hello world");
+  moosk_printf("printf: full=[%v] slice=[%v] empty=[%v]\n", s.arg(),
+               s.slice(6).arg(), moosk::string().arg());
+  return 0;
+}
+
 extern "C" int main(int argc, char **argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
-               "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr)\n");
+               "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf)\n");
     return 1;
   }
   if (!strcmp(argv[1], "hello"))
@@ -192,6 +203,8 @@ extern "C" int main(int argc, char **argv) {
     return t_env();
   if (!strcmp(argv[1], "badptr"))
     return t_badptr();
+  if (!strcmp(argv[1], "printf"))
+    return t_printf();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
