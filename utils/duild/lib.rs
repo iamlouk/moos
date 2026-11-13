@@ -344,11 +344,12 @@ pub fn render_ninja(v: &Variant) -> String {
             continue;
         }
         let outs: Vec<String> = t.outputs.iter().map(|o| o.clone()).collect();
-        let ins: Vec<String> = t.inputs.iter().map(|i| format!("{}{}", up, i)).collect();
+        let mut deps: Vec<String> = t.deps.clone();
+        deps.extend(t.inputs.iter().map(|i| format!("{}{}", up, i)));
         let impls: Vec<String> = t.implicit_inputs.iter().map(|i| format!("{}{}", up, i)).collect();
         let mut edge = format!("build {}: r_{}", outs.join(" "), t.name);
-        if !ins.is_empty() {
-            edge.push_str(&format!(" {}", ins.join(" ")));
+        if !deps.is_empty() {
+            edge.push_str(&format!(" {}", deps.join(" ")));
         }
         if !impls.is_empty() {
             edge.push_str(&format!(" | {}", impls.join(" ")));
@@ -363,6 +364,11 @@ pub fn render_ninja(v: &Variant) -> String {
         }
         if let Some(p) = &t.pool {
             out.push_str(&format!("  pool = {}\n", p));
+        }
+        // name alias so deps can reference the target by name (when the name
+        // is not itself one of the outputs)
+        if !outs.iter().any(|o| o == &t.name) {
+            out.push_str(&format!("build {}: phony {}\n", t.name, outs.join(" ")));
         }
     }
     if !v.default.is_empty() {
@@ -492,7 +498,7 @@ mod tests {
         let v = fixture_variant();
         let n = render_ninja(&v);
         assert!(n.contains("rule r_app\n  command = env CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
-        assert!(n.contains("build app: r_app ../../main.cc\n"));
+        assert!(n.contains("build app: r_app obj ../../main.cc\n"));
         assert!(n.contains("build all: phony app"));
         assert!(n.contains("  depfile = main.o.d"));
         assert!(n.contains("default all"));

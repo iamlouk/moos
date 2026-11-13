@@ -1,0 +1,18 @@
+; RUN: mkdir -p %S/Output/render && cp -r %S/fixtures/smoke %S/Output/render/smoke
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/render/smoke/variant.dhall
+; RUN: %duild --root %S/Output/render/smoke render %S/Output/render/smoke/variant.dhall
+; RUN: FileCheck %s --input-file %S/Output/render/smoke/build/smoke-release/build.ninja
+
+; CHECK: rule r_app
+; CHECK: command = env WHO='duild' 'cc' '-o' 'app' '../../src/main.cc'
+; CHECK: description = link app
+; CHECK: rule r_check
+; CHECK: command = './app' && 'touch' 'check.stamp'
+; CHECK: build all: phony check
+; CHECK: build app: r_app ../../src/main.cc
+; CHECK: build check.stamp: r_check
+; CHECK: default all
+
+; RUN: FileCheck %s --input-file %S/Output/render/smoke/build/smoke-release/compile_commands.json --check-prefix=CC
+; CC: "command": "'cc' '-o' 'build/smoke-release/app' 'src/main.cc'"
+; CC: "file": "src/main.cc"

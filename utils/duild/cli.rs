@@ -106,3 +106,83 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod lit {
+    //! Drive the lit/FileCheck suite under tests/duild from `cargo test`
+    //! (same pattern as dhallx/cli.rs: one #[test] driver per crate).
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    #[test]
+    fn lit_filecheck_suite() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let lit_dir = manifest.parent().unwrap().parent().unwrap().join("tests").join("duild");
+
+        let llvm_dir = std::env::var("DHALL_LLVM_DIR")
+            .map(PathBuf::from)
+            .or_else(|_| {
+                // DHALL_LLVM_BIN = <llvm-project>/build/rel+deb/bin
+                std::env::var("DHALL_LLVM_BIN").ok().map(|b| {
+                    PathBuf::from(b)
+                        .parent().unwrap().parent().unwrap().parent().unwrap().to_path_buf()
+                }).ok_or(())
+            })
+            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().join("llvm-project"));
+        let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
+        assert!(
+            lit_py.exists(),
+            "lit not found at {} (set DHALL_LLVM_DIR to the LLVM checkout)",
+            lit_py.display()
+        );
+
+        let output = Command::new("python3")
+            .arg(&lit_py)
+            .arg("-v")
+            .arg(&lit_dir)
+            .env(
+                "DUILD_BIN",
+                std::env::var("CARGO_BIN_EXE_duild").unwrap_or_else(|_| {
+                    manifest
+                        .parent()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .join("build/duild/debug/duild")
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+            )
+            .env("MOOS_LLVM_BIN", llvm_dir.join("build/rel+deb/bin"))
+            .output()
+            .expect("failed to spawn lit");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        print!("{}", stdout);
+        eprint!("{}", stderr);
+
+        let parse_count = |prefix: &str| {
+            stdout
+                .lines()
+                .find_map(|l| {
+                    let rest = l.trim().strip_prefix(prefix)?.trim_start();
+                    let rest = rest.strip_prefix(':')?;
+                    rest.split_whitespace().next()?.parse::<u64>().ok()
+                })
+                .unwrap_or(0)
+        };
+        let failed = parse_count("Failed");
+        let xpass = parse_count("Unexpectedly Passed");
+        let discovered = stdout
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("Total Discovered Tests:")
+                    .and_then(|rest| rest.trim().parse::<u64>().ok())
+            })
+            .unwrap_or(0);
+        assert!(discovered > 0, "lit discovered no tests");
+        assert_eq!(failed, 0, "lit suite has {} failing test(s)", failed);
+        assert_eq!(xpass, 0, "lit suite has {} XPASS test(s)", xpass);
+    }
+}

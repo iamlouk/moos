@@ -1,0 +1,14 @@
+; RUN: mkdir -p %S/Output/build && cp -r %S/fixtures/smoke %S/Output/build/smoke
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/build/smoke/variant.dhall
+; RUN: %duild --root %S/Output/build/smoke build %S/Output/build/smoke/variant.dhall
+; RUN: test -x %S/Output/build/smoke/build/smoke-release/app
+; RUN: test -f %S/Output/build/smoke/build/smoke-release/check.stamp
+
+; RUN: %duild --root %S/Output/build/smoke list %S/Output/build/smoke/variant.dhall | FileCheck %s
+; CHECK: variant smoke-release (3 targets):
+; CHECK: phony    all
+; CHECK: rule     app
+; CHECK: rule     check
+
+; RUN: %duild --root %S/Output/build/smoke clean %S/Output/build/smoke/variant.dhall
+; RUN: not test -d %S/Output/build/smoke/build/smoke-release
