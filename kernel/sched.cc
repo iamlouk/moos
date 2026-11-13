@@ -39,6 +39,8 @@ static struct task *tasks_all MOOSK_GUARDED_BY(sched_lock);
 static struct task *tasks_all_tail MOOSK_GUARDED_BY(sched_lock);
 static struct task *dead MOOSK_GUARDED_BY(sched_lock);
 static struct task *ready MOOSK_GUARDED_BY(sched_lock);
+/* tail of the ready list, so ready_push_tail is O(1) (sched_lock held) */
+static struct task *ready_tail MOOSK_GUARDED_BY(sched_lock);
 static struct task *sleepers MOOSK_GUARDED_BY(sched_lock);
 /* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
  * per-cpu current/idle pick. Taken only with irqs disabled. */
@@ -94,10 +96,31 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
  * fine, and it is always the OUTERMOST lock (sched_lock/mm/p9 are only
  * ever taken inside it; ISRs never take it). No-op on single-cpu. */
 static moosk::spinlock bkl;
+/* Per-cpu BKL wait heuristics (per_cpu is asm-visible at a fixed 32-byte
+ * layout, so these live in a side table indexed by cpu id). Active
+ * waiting ON the BKL is the allowed exception to the no-polling rule;
+ * the counters make the contention visible via the `bkl` shell command. */
+struct bkl_stat {
+  uint64_t acquires;  /* successful acquisitions */
+  uint64_t spins;     /* total failed test-and-sets while held elsewhere */
+  uint64_t max_spins; /* worst single acquisition's spin count */
+};
+static struct bkl_stat bkl_stats[SMP_MAX_CPUS];
 static void bkl_acquire(void) MOOSK_NO_TSA;
 static void bkl_acquire(void) {
-  if (smp_ncpus() > 1)
-    bkl.lock();
+  if (smp_ncpus() <= 1)
+    return;
+  struct bkl_stat *st = &bkl_stats[this_cpu()->id];
+  st->acquires++;
+  uint64_t spins = 0;
+  /* same test-and-set as spinlock::lock, but counted (the BKL is the one
+   * lock whose wait profile we want numbers for) */
+  while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE))
+    spins++;
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  st->spins += spins;
+  if (spins > st->max_spins)
+    st->max_spins = spins;
 }
 static void bkl_release(void) MOOSK_NO_TSA;
 static void bkl_release(void) {
@@ -183,14 +206,11 @@ static void switch_to(const char *where, per_cpu *pc, struct task *prev,
  * the ready list is only PICKED once its saved snapshot exists. */
 static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
   t->next = NULL;
-  if (!ready) {
+  if (ready_tail)
+    ready_tail->next = t;
+  else
     ready = t;
-    return;
-  }
-  struct task *p = ready;
-  while (p->next)
-    p = p->next;
-  p->next = t;
+  ready_tail = t;
 }
 
 /* pick the next task for this cpu: oldest READY task with a saved
@@ -236,6 +256,13 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
       t = *pp;
       *pp = t->next;
       t->next = NULL;
+      /* keep the tail pointer honest when the picked task was the tail
+       * (walk only in that case — pushes stay O(1)) */
+      if (t == ready_tail) {
+        ready_tail = ready;
+        while (ready_tail && ready_tail->next)
+          ready_tail = ready_tail->next;
+      }
       break;
     }
     pp = &(*pp)->next;
@@ -1044,6 +1071,26 @@ void bkl_trap_end(bool from_user) {
   }
 }
 
+/* Guest execution (in-kernel WASM, see sched.hh): drop/re-take the BKL
+ * around the guest run. bkl_held=false is exactly the state a user task
+ * runs in, so reschedule/task_die/sched_run and the trap hooks already
+ * handle it — including a preemption in the middle of the guest run. */
+void bkl_guest_begin(void) {
+  struct task *t = this_cpu()->current;
+  if (t && t->bkl_held) {
+    bkl_release();
+    t->bkl_held = false;
+  }
+}
+
+void bkl_guest_end(void) {
+  struct task *t = this_cpu()->current;
+  if (t && !t->bkl_held) {
+    bkl_acquire(); /* spin wait on the BKL: the allowed exception */
+    t->bkl_held = true;
+  }
+}
+
 /* ---- introspection ---- */
 
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
@@ -1180,6 +1227,24 @@ static int cmd_sched(struct console *con, int argc, const char *const *argv) {
   return 0;
 }
 SHELL_CMD("sched", "dump scheduler state", cmd_sched);
+
+/* BKL wait heuristics: active waiting on the BKL is the one allowed
+ * polling exception; these per-cpu counters show how much of it happens
+ * (acquisitions, total spins waited, worst single wait). */
+static int cmd_bkl(struct console *con, int argc, const char *const *argv) {
+  (void)argc;
+  (void)argv;
+  unsigned n = smp_ncpus();
+  sh_printf(con, "bkl: cpus %u\n", n);
+  for (unsigned i = 0; i < n && i < SMP_MAX_CPUS; i++) {
+    struct bkl_stat *st = &bkl_stats[i];
+    sh_printf(con, "bkl: cpu %u: acquires %llu spins %llu max-spin %llu\n", i,
+              (unsigned long long)st->acquires, (unsigned long long)st->spins,
+              (unsigned long long)st->max_spins);
+  }
+  return 0;
+}
+SHELL_CMD("bkl", "per-cpu big-kernel-lock wait heuristics", cmd_bkl);
 
 static int cmd_sleep(struct console *con, int argc, const char *const *argv) {
   (void)con;

@@ -50,7 +50,7 @@ struct MOOSK_LOCKABLE sleep_lock {
 
   sleep_lock(const char *n = "lock") : name(n) {}
 
-  void lock(const char *where) MOOSK_ACQUIRE();
+  void lock(const char *where) MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
   void unlock(const char *where) MOOSK_RELEASE();
 };
 
@@ -124,7 +124,7 @@ struct task *task_create_user(const char *name, void *aspace, uintptr_t entry,
                               const char *const *argv, bool wait);
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
-int sched_wait_task(struct task *t) MOOSK_NONNULL(1);
+int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w until pred(ctx) holds. The pred check and the
@@ -135,13 +135,13 @@ void sched_run(void) __attribute__((noreturn));
  * sched_lock with irqs off. Call with irqs disabled; returns with irqs
  * still disabled once pred() held. */
 void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx)
-    MOOSK_NONNULL(1, 2);
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 /* Block current task for ~ms milliseconds. */
-void sched_sleep_ms(uint32_t ms);
+void sched_sleep_ms(uint32_t ms) MOOSK_MAY_BLOCK;
 /* Cooperative round-robin rotation. */
-void sched_yield(void);
+void sched_yield(void) MOOSK_NO_BLOCK;
 /* Timer irq entry (called from arch trap glue). */
-void sched_tick(void);
+void sched_tick(void) MOOSK_NO_BLOCK;
 
 /* Wake all tasks blocked on w. Call from irq context or with irqs off. */
 void sched_wake_all(struct waitq *w) MOOSK_NONNULL(1);
@@ -166,6 +166,17 @@ bool sched_may_block(void);
  * task switch, so blocking while holding it is fine. */
 void bkl_trap_begin(bool from_user);
 void bkl_trap_end(bool from_user);
+/* GUEST EXECUTION (in-kernel WASM via run-wasm): the BKL is RELEASED while
+ * a task runs guest code, so the other harts can make progress (guest
+ * execution must not hold the kernel lock). bkl_guest_begin drops the
+ * current task's BKL (bkl_held=false — exactly the state a user task runs
+ * in, so every switch/trap path already handles it); bkl_guest_end
+ * re-acquires it. A preemption in between keeps the invariant: the switch
+ * code drops/re-takes precisely according to bkl_held. Only call from
+ * task context; the host-call surface reachable from guest code must be
+ * BKL-free safe (own locks: console tx sleep_lock, buddy/mm locks). */
+void bkl_guest_begin(void);
+void bkl_guest_end(void);
 bool sched_started(void);
 const char *sched_stack_owner(const void *p);
 /* TRIPWIRE (permanent): the LIVE stack must belong to this_cpu()->current.

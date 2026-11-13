@@ -125,12 +125,15 @@ void k_wasi_random(uint8_t *buf, size_t len) {
 
 /* WASI argv for the module being run: argv[0] = the module path, then any
  * extra run-wasm arguments. Static because the ops table is filled once;
- * set by cmd_run_wasm before instantiate (the shell runs under the BKL, so
- * one in-flight invocation at a time). */
+ * set by cmd_run_wasm before instantiate. The BKL is RELEASED while the
+ * guest runs (bkl_guest_begin/end), so two shells (boot console +
+ * virtio-serial) can invoke run-wasm concurrently — the args are guarded
+ * by this lock, held from before the args are set until the invoke ends. */
 #define WASM_MAX_ARGS 9
 #define WASM_MAX_ARG_LEN 128
 static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN];
 static uint32_t g_wasm_nargs;
+static moos::sleep_lock g_wasm_args_lock("run-wasm args");
 
 uint32_t k_wasi_args_count(void) { return g_wasm_nargs; }
 size_t k_wasi_arg_len(uint32_t i) {
@@ -234,6 +237,9 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
     sh_printf(con, "usage: run-wasm <path.wasm> [--jit] [args...]\n");
     return 1;
   }
+  /* one in-flight invocation at a time (the guest runs BKL-free, so the
+   * BKL no longer serializes this): held until the invoke has returned */
+  g_wasm_args_lock.lock("run-wasm");
   /* argv[0] for the guest = the module path; further positional args are
    * passed through (e.g. "run-wasm /bin/snake-wasm.wasm step 20") */
   g_wasm_nargs = 0;
@@ -245,23 +251,23 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
     size_t l = strlen(argv[i]);
     if (l >= WASM_MAX_ARG_LEN) {
       sh_printf(con, "run-wasm: argument too long '%s'\n", argv[i]);
-      return 1;
+      goto out;
     }
     memcpy(g_wasm_args[g_wasm_nargs++], argv[i], l + 1);
   }
 #if !defined(__aarch64__) && !defined(__riscv)
   if (use_jit) {
     sh_printf(con, "run-wasm: no jit backend in this build\n");
-    return 1;
+    goto out;
   }
 #endif
   if (task_path(abs, sizeof(abs), argv[1])) {
     sh_printf(con, "run-wasm: bad path\n");
-    return 1;
+    goto out;
   }
   if (vfs_open(abs, VFS_O_RDONLY, &f)) {
     sh_printf(con, "run-wasm: cannot open '%s'\n", abs);
-    return 1;
+    goto out;
   }
   f_open = 1;
   if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
@@ -297,25 +303,29 @@ int cmd_run_wasm(struct console *con, int argc, const char *const *argv) {
     sh_printf(con, "run-wasm: malformed: %s\n", err);
     goto out;
   }
+  /* GUEST CODE from here (instantiate may run the module start function,
+   * invoke runs _start): the BKL is released for the whole guest run so
+   * the other harts can make progress. The host-call surface reachable
+   * from the guest uses its own locks (console tx sleep_lock, buddy/mm
+   * locks), never bare BKL assumptions. */
+  bkl_guest_begin();
   in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
-  if (!in) {
-    sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
-    goto out;
-  }
-
-  {
-    int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err, sizeof(err));
+  if (in) {
+    int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err,
+                             sizeof(err));
 
     if (r > 0)
       sh_printf(con, "run-wasm: exited (%d)\n", r);
     else if (r == 0)
       sh_printf(con, "run-wasm: _start returned\n");
-    else {
+    else
       sh_printf(con, "run-wasm: %s\n", err);
-      goto out;
-    }
-    rc = 0;
+    if (r >= 0)
+      rc = 0;
+  } else {
+    sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
   }
+  bkl_guest_end();
 
 out:
   if (f_open)
@@ -327,6 +337,7 @@ out:
   if (ctx)
     moos_wasm_ctx_destroy(ctx);
   free(buf);
+  g_wasm_args_lock.unlock("run-wasm");
   return rc;
 }
 
