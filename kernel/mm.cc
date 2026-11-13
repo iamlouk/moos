@@ -129,10 +129,6 @@ unsigned long mm_free_pages(void) {
  * current is still NULL. Sections are short (buddy alloc/free). */
 static moosk::spinlock mm_lock_lk;
 
-static void mm_lock(void) MOOSK_ACQUIRE(mm_lock_lk) { mm_lock_lk.lock(); }
-
-static void mm_unlock(void) MOOSK_RELEASE(mm_lock_lk) { mm_lock_lk.unlock(); }
-
 /* buddy arena backing: one contiguous run, grabbed on first malloc.
  * TODO: refill/chain arenas when the kernel grows; 4 MiB for now.
  * Global scope: declared (C linkage) in moosk/alloc.h. */
@@ -152,18 +148,15 @@ static struct moosk_arena *moosk_arena_provider_impl(void) {
 }
 
 void *mm_alloc(size_t size, size_t align) {
-  mm_lock();
-  void *p = moosk_alloc_aligned(size, align);
-  mm_unlock();
-  return p;
+  moosk::guard<moosk::spinlock> g(&mm_lock_lk);
+  return moosk_alloc_aligned(size, align);
 }
 
 void mm_free(void *p) {
   if (!p)
     return;
-  mm_lock();
+  moosk::guard<moosk::spinlock> g(&mm_lock_lk);
   free(p);
-  mm_unlock();
 }
 
 static int cmd_mem(struct console *con, int argc, const char *const *argv) {

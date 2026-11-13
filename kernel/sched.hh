@@ -50,8 +50,10 @@ struct MOOSK_LOCKABLE sleep_lock {
 
   sleep_lock(const char *n = "lock") : name(n) {}
 
-  void lock(const char *where) MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
-  void unlock(const char *where) MOOSK_RELEASE();
+  /* `where` defaults so guard<sleep_lock> (moosk.hh) can call the no-arg
+   * lock()/unlock(); explicit call sites still pass their call-site tag. */
+  void lock(const char *where = "guard") MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
+  void unlock(const char *where = "guard") MOOSK_RELEASE();
 };
 
 enum tstate {

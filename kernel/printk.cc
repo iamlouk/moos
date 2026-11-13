@@ -41,13 +41,14 @@ static void defer_push(const char *fmt, va_list ap) {
    * ISR — a sched_wake_all later in the same ISR (uart/vserial rx path)
    * would then trip the "sched_lock with irqs enabled" panic */
   unsigned long ie = hal::hal_irq_save();
-  defer_lock.lock();
-  unsigned next = (defer_head + 1) % DEFER_N;
-  if (next != defer_tail) { /* full: drop */
-    moosk_vsnprintf(defer_ring[defer_head], DEFER_LEN, fmt, ap);
-    defer_head = next;
+  {
+    moosk::guard<moosk::spinlock> g(&defer_lock);
+    unsigned next = (defer_head + 1) % DEFER_N;
+    if (next != defer_tail) { /* full: drop */
+      moosk_vsnprintf(defer_ring[defer_head], DEFER_LEN, fmt, ap);
+      defer_head = next;
+    }
   }
-  defer_lock.unlock();
   hal::hal_irq_restore(ie);
 }
 
@@ -56,19 +57,22 @@ static void defer_drain(struct console *con) {
   char buf[DEFER_LEN];
   for (;;) {
     unsigned long ie = hal::hal_irq_save();
-    defer_lock.lock();
-    if (defer_head == defer_tail) {
-      defer_lock.unlock();
-      hal::hal_irq_restore(ie);
-      return;
+    bool empty = false;
+    {
+      moosk::guard<moosk::spinlock> g(&defer_lock);
+      if (defer_head == defer_tail) {
+        empty = true;
+      } else {
+        const char *src = defer_ring[defer_tail];
+        for (int i = 0; i < DEFER_LEN && src[i]; i++)
+          buf[i] = src[i];
+        buf[DEFER_LEN - 1] = 0;
+        defer_tail = (defer_tail + 1) % DEFER_N;
+      }
     }
-    const char *src = defer_ring[defer_tail];
-    for (int i = 0; i < DEFER_LEN && src[i]; i++)
-      buf[i] = src[i];
-    buf[DEFER_LEN - 1] = 0;
-    defer_tail = (defer_tail + 1) % DEFER_N;
-    defer_lock.unlock();
     hal::hal_irq_restore(ie);
+    if (empty)
+      return;
     con_puts(con, buf);
   }
 }
@@ -94,10 +98,9 @@ void printk(const char *fmt, ...) {
    * lines (boot.test checks them). */
   bool lock = !trap_in_irq();
   if (lock) {
-    con_tx_lock(con);
+    moosk::guard<sleep_lock> g(&con->tx);
     defer_drain(con); /* flush IRQ-context lines before our own */
     moosk_vprintf(con_emit, NULL, fmt, ap);
-    con_tx_unlock(con);
   } else {
     /* IRQ context: cannot sleep on the tx lock; defer to the next
      * task-context printk so the line doesn't interleave with a

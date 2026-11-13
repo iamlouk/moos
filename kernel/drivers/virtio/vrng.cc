@@ -77,20 +77,21 @@ static void post_one(void) MOOSK_REQUIRES(&pool_lock) {
 static void vrng_isr(void) {
   if (!dev.trans->int_ack(&dev, 1))
     return;
-  pool_lock.lock(); /* irqs are off in the ISR */
-  while (q.used->idx != q.last_used) {
-    volatile struct virtio::virtq_used_elem *e =
-        &q.used->ring[q.last_used % q.size];
-    uint32_t id = e->id, n = e->len;
-    q.last_used++;
-    if (id < RNG_BUFS) {
-      for (uint32_t i = 0; i < n; i++)
-        pool.push((char)bufs[id][i]);
-      total_in += n;
-      freestk[nfree++] = (uint8_t)id; /* buffer free again */
+  { /* irqs are off in the ISR */
+    moosk::guard<moosk::spinlock> g(&pool_lock);
+    while (q.used->idx != q.last_used) {
+      volatile struct virtio::virtq_used_elem *e =
+          &q.used->ring[q.last_used % q.size];
+      uint32_t id = e->id, n = e->len;
+      q.last_used++;
+      if (id < RNG_BUFS) {
+        for (uint32_t i = 0; i < n; i++)
+          pool.push((char)bufs[id][i]);
+        total_in += n;
+        freestk[nfree++] = (uint8_t)id; /* buffer free again */
+      }
     }
   }
-  pool_lock.unlock();
   sched_wake_all(&wq);
 }
 
@@ -100,12 +101,15 @@ void vrng_read(uint8_t *out, uint32_t len) {
     /* keep the device fed + pop atomically vs the ISR: irqs off so the
      * ISR on this hart cannot deadlock on pool_lock */
     hal_irq_disable();
-    pool_lock.lock();
-    while (nfree && pool_space() >= RNG_BUFSZ)
-      post_one();
-    bool pending = pool.pending();
-    uint8_t byte = pending ? (uint8_t)pool.pop() : 0;
-    pool_lock.unlock();
+    bool pending;
+    uint8_t byte;
+    {
+      moosk::guard<moosk::spinlock> g(&pool_lock);
+      while (nfree && pool_space() >= RNG_BUFSZ)
+        post_one();
+      pending = pool.pending();
+      byte = pending ? (uint8_t)pool.pop() : 0;
+    }
     hal_irq_enable();
     if (!pending) {
       if (sched_may_block()) {
@@ -143,9 +147,11 @@ static int cmd_rng(struct console *con, int argc, const char *const *argv) {
   for (uint32_t i = 0; i < n; i++)
     sh_printf(con, " %02x", b[i]);
   hal_irq_disable(); /* spinlock with irqs off: the isr takes pool_lock too */
-  pool_lock.lock();
-  uint64_t ti = total_in;
-  pool_lock.unlock();
+  uint64_t ti;
+  {
+    moosk::guard<moosk::spinlock> g(&pool_lock);
+    ti = total_in;
+  }
   hal_irq_enable();
   sh_printf(con, " (total %lu)\n", (unsigned long)ti);
   return 0;

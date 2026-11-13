@@ -89,10 +89,6 @@ void con_puts(struct console *c, const char *s) {
  * plain flag read/write lets two printers interleave on the uart.
  * The lock itself — claim + owner recording + tripwires — is the shared
  * sleep_lock (sched.hh). */
-void con_tx_lock(struct console *c) { c->tx.lock("con_tx_lock"); }
-
-void con_tx_unlock(struct console *c) { c->tx.unlock("con_tx_unlock"); }
-
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
 
 bool con_rx_pending(struct console *c) {

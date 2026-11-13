@@ -125,10 +125,11 @@ static long sys_write(long fd, const char *buf, size_t len) {
     return rc;
   if (fd >= 0 && fd <= 2) { /* console stdio: the task's own console */
     struct console *con = sched_con();
-    con_tx_lock(con); /* whole buffer, not per char */
-    for (size_t i = 0; i < len; i++)
-      con_putc(con, buf[i]);
-    con_tx_unlock(con);
+    { /* whole buffer, not per char: a print region, see console.hh */
+      moosk::guard<sleep_lock> g(&con->tx);
+      for (size_t i = 0; i < len; i++)
+        con_putc(con, buf[i]);
+    }
     return (long)len;
   }
   struct task_fs *fs = fs_init();

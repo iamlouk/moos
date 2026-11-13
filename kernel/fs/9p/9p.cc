@@ -80,12 +80,9 @@ static uint32_t p9_msize = P9_MSIZE;
 /* forward declaration for p9_ops */
 extern const struct vfs_ops p9_ops;
 
-/* ---- client lock: one rpc in flight at a time (shared sleep_lock) ---- */
+/* ---- client lock: one rpc in flight at a time (shared sleep_lock);
+ * call sites take it as moosk::guard<sleep_lock>(&p9_lk) ---- */
 static struct sleep_lock p9_lk("9p");
-
-static void p9_lock(void) MOOSK_ACQUIRE(p9_lk) { p9_lk.lock("p9_lock"); }
-
-static void p9_unlock(void) MOOSK_RELEASE(p9_lk) { p9_lk.unlock("p9_unlock"); }
 
 /* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;
@@ -211,16 +208,13 @@ static void fid_free_locked(uint32_t fid) MOOSK_REQUIRES(p9_lk) {
 }
 
 static uint32_t fid_alloc(void) {
-  p9_lock();
-  uint32_t f = fid_alloc_locked();
-  p9_unlock();
-  return f;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return fid_alloc_locked();
 }
 
 static void fid_free(uint32_t fid) {
-  p9_lock();
+  moosk::guard<sleep_lock> g(&p9_lk);
   fid_free_locked(fid);
-  p9_unlock();
 }
 
 /* walk root -> newfid along path ("" or "/" = root itself) */
@@ -449,37 +443,42 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
   f->rdbuf = (uint8_t *)(f + 1);
 
   int rc;
-  p9_lock(); /* the walk/lopen/create rpcs are one critical section:
-              * unlocked, they race another task's rpc (e.g. the shell
-              * clunking the ELF fd) and replies get cross-matched */
-  if (flags & VFS_O_CREAT) {
-    /* split parent/name, walk parent, create+open */
-    char dir[VFS_PATH];
-    const char *parent, *name;
-    rc = split_parent(path, dir, &parent, &name);
-    if (rc) {
-      p9_unlock();
-      fid_free(fid);
-      mm_free(f);
-      return rc;
-    }
-    uint32_t dfid = fid_alloc_locked();
-    if (!dfid) {
-      rc = MOOSK_EMFILE;
+  bool split_failed = false;
+  { /* the walk/lopen/create rpcs are one critical section: unlocked, they
+     * race another task's rpc (e.g. the shell clunking the ELF fd) and
+     * replies get cross-matched */
+    moosk::guard<sleep_lock> g(&p9_lk);
+    if (flags & VFS_O_CREAT) {
+      /* split parent/name, walk parent, create+open */
+      char dir[VFS_PATH];
+      const char *parent, *name;
+      rc = split_parent(path, dir, &parent, &name);
+      if (rc) {
+        split_failed = true; /* fid never attached server-side */
+      } else {
+        uint32_t dfid = fid_alloc_locked();
+        if (!dfid) {
+          rc = MOOSK_EMFILE;
+        } else {
+          rc = p9_walk(parent, dfid);
+          if (!rc)
+            rc = p9_lcreate(dfid, name);
+          p9_clunk(dfid); /* attached by walk/lcreate: no server leak */
+          fid_free_locked(dfid);
+        }
+      }
     } else {
-      rc = p9_walk(parent, dfid);
+      rc = p9_walk(path, fid);
       if (!rc)
-        rc = p9_lcreate(dfid, name);
-      p9_clunk(dfid); /* attached by walk/lcreate: no server leak */
-      fid_free_locked(dfid);
+        rc = p9_lopen(fid, flags & P9_O_ACCMODE);
     }
-  } else {
-    rc = p9_walk(path, fid);
-    if (!rc)
-      rc = p9_lopen(fid, flags & P9_O_ACCMODE);
   }
-  p9_unlock();
 
+  if (split_failed) {
+    fid_free(fid);
+    mm_free(f);
+    return rc;
+  }
   if (rc)
     goto err;
   out->ops = &p9_ops;
@@ -488,10 +487,11 @@ static int p9_open(const char *path, uint32_t flags, struct vfs_file *out) {
 err:
   /* the walk may have attached fid server-side (lopen failed after
    * it): clunk to avoid leaking the server-side fid */
-  p9_lock();
-  p9_clunk(fid);
-  fid_free_locked(fid);
-  p9_unlock();
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    p9_clunk(fid);
+    fid_free_locked(fid);
+  }
   mm_free(f);
   return rc;
 }
@@ -501,10 +501,12 @@ static long p9_vfs_read(struct vfs_file *vf, void *buf, size_t len,
   struct p9file *f = (struct p9file *)vf->priv;
   if (len > P9_CHUNK)
     len = P9_CHUNK;
-  p9_lock();
   uint32_t n;
-  int rc = p9_read(f->fid, off, (uint32_t)len, &n);
-  p9_unlock();
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    rc = p9_read(f->fid, off, (uint32_t)len, &n);
+  }
   if (rc)
     return rc;
   memcpy(buf, rbuf + 11, n); /* count[4] then data */
@@ -516,10 +518,8 @@ static long p9_vfs_write(struct vfs_file *vf, const void *buf, size_t len,
   struct p9file *f = (struct p9file *)vf->priv;
   if (len > P9_CHUNK)
     len = P9_CHUNK;
-  p9_lock();
-  int rc = p9_write(f->fid, off, buf, (uint32_t)len);
-  p9_unlock();
-  return rc;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_write(f->fid, off, buf, (uint32_t)len);
 }
 
 static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
@@ -530,15 +530,17 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
 
   /* refill the per-file batch cache when exhausted */
   if (f->rdpos >= f->rdlen) {
-    p9_lock();
     uint32_t n;
-    int rc = p9_readdir(f->fid, f->cookie, P9_CHUNK, &n);
-    if (!rc) {
-      memcpy(f->rdbuf, rbuf + 11, n);
-      f->rdlen = n;
-      f->rdpos = 0;
+    int rc;
+    {
+      moosk::guard<sleep_lock> g(&p9_lk);
+      rc = p9_readdir(f->fid, f->cookie, P9_CHUNK, &n);
+      if (!rc) {
+        memcpy(f->rdbuf, rbuf + 11, n);
+        f->rdlen = n;
+        f->rdpos = 0;
+      }
     }
-    p9_unlock();
     if (rc)
       return rc;
     if (!n)
@@ -567,47 +569,42 @@ static int p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
 
 static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
   struct p9file *f = (struct p9file *)vf->priv;
-  p9_lock();
-  int rc = p9_getattr(f->fid, &st->mode, &st->size);
-  p9_unlock();
-  return rc;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_getattr(f->fid, &st->mode, &st->size);
 }
 
 static int p9_vfs_close(struct vfs_file *vf) {
   struct p9file *f = (struct p9file *)vf->priv;
-  p9_lock();
-  int rc = p9_clunk(f->fid);
-  fid_free_locked(f->fid);
-  p9_unlock();
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    rc = p9_clunk(f->fid);
+    fid_free_locked(f->fid);
+  }
   mm_free(f);
   return rc;
 }
 
 static int p9_vfs_mkdir(const char *path) {
-  p9_lock();
-  int rc = p9_mkdir(path);
-  p9_unlock();
-  return rc;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_mkdir(path);
 }
 
 static int p9_vfs_unlink(const char *path) {
-  p9_lock();
-  int rc = p9_remove(path);
-  p9_unlock();
-  return rc;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_remove(path);
 }
 
 static int p9_vfs_stat(const char *path, struct vfs_stat *st) {
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
-  p9_lock();
+  moosk::guard<sleep_lock> g(&p9_lk);
   int rc = p9_walk(path, fid);
   if (!rc)
     rc = p9_getattr(fid, &st->mode, &st->size);
   p9_clunk(fid);
   fid_free_locked(fid);
-  p9_unlock();
   return rc;
 }
 
@@ -646,25 +643,27 @@ static int p9_mount(void) {
     mount_tag[i] = tag[i];
   mount_tag[tl] = 0;
 
-  p9_lock();
-  toff = 7;
-  w32(P9_MSIZE);
-  wstr("9P2000.L");
-  int rc = p9_rpc(P9_TVERSION, 11);
-  if (!rc) {
-    /* msize = min(ours, server's): every later message is so bound */
-    uint32_t m = r32(7);
-    if (m && m < p9_msize)
-      p9_msize = m;
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
     toff = 7;
-    w32(P9_ROOT_FID);
-    w32(P9_NOFID);
-    wstr("guest");
-    wstr("");      /* aname: whole export */
-    w32(P9_NOFID); /* n_uname */
-    rc = p9_rpc(P9_TATTACH, 20);
+    w32(P9_MSIZE);
+    wstr("9P2000.L");
+    rc = p9_rpc(P9_TVERSION, 11);
+    if (!rc) {
+      /* msize = min(ours, server's): every later message is so bound */
+      uint32_t m = r32(7);
+      if (m && m < p9_msize)
+        p9_msize = m;
+      toff = 7;
+      w32(P9_ROOT_FID);
+      w32(P9_NOFID);
+      wstr("guest");
+      wstr("");      /* aname: whole export */
+      w32(P9_NOFID); /* n_uname */
+      rc = p9_rpc(P9_TATTACH, 20);
+    }
   }
-  p9_unlock();
   if (rc)
     return rc;
 

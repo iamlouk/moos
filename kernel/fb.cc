@@ -56,13 +56,10 @@ int fb_init(void) MOOSK_NO_TSA {
 bool fb_available(void) MOOSK_NO_TSA { return up; }
 
 int fb_get(struct fb *out) {
-  fb_lock.lock("fb_get");
-  if (!up) {
-    fb_lock.unlock("fb_get");
+  moosk::guard<sleep_lock> g(&fb_lock);
+  if (!up)
     return -1;
-  }
   *out = cur;
-  fb_lock.unlock("fb_get");
   return 0;
 }
 
@@ -79,10 +76,8 @@ static int fb_flush_locked(void) MOOSK_REQUIRES(&fb_lock) {
 }
 
 int fb_flush(void) {
-  fb_lock.lock("fb_flush");
-  int rc = fb_flush_locked();
-  fb_lock.unlock("fb_flush");
-  return rc;
+  moosk::guard<sleep_lock> g(&fb_lock);
+  return fb_flush_locked();
 }
 
 #if MOOSK_CFG_DRIVERS_GPU
@@ -126,10 +121,8 @@ static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
     MOOSK_REQUIRES(&fb_lock);
 
 static int cmd_fb(struct console *con, int argc, const char *const *argv) {
-  fb_lock.lock("cmd_fb");
-  int rc = cmd_fb_locked(con, argc, argv);
-  fb_lock.unlock("cmd_fb");
-  return rc;
+  moosk::guard<sleep_lock> g(&fb_lock);
+  return cmd_fb_locked(con, argc, argv);
 }
 
 static int cmd_fb_locked(struct console *con, int argc, const char *const *argv)
