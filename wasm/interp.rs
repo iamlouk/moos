@@ -1059,9 +1059,15 @@ enum CallTarget {
     Host(HostFunc, usize, Vec<ValType>),
 }
 
+/// Upper bound on ctrl-stack capacity kept in the pool (avoids retaining a
+/// huge Vec from one deep-nesting call).
+const CTRL_POOL_MAX_CAP: usize = 64;
+
 pub struct Vm {
     stack: Stack,
     frames: Vec<Frame>,
+    /// recycled ctrl stacks of returned frames (avoids one Vec alloc per call)
+    ctrl_pool: Vec<Vec<Ctrl>>,
     /// raw pointer to `frames.last()` for JIT code (Vec layout is opaque)
     cur: *mut Frame,
     /// set by a JIT helper when a trap must unwind the run
@@ -1075,6 +1081,7 @@ impl Vm {
         Vm {
             stack: Stack::new(),
             frames: Vec::new(),
+            ctrl_pool: Vec::new(),
             cur: core::ptr::null_mut(),
             trap: None,
             exit: None,
@@ -1144,31 +1151,34 @@ impl Vm {
                 if self.frames.len() >= MAX_CALL_DEPTH {
                     return Err(Error::Trap(Trap::CallStackExhausted));
                 }
-                let f = match &inst.funcs[func as usize] {
+                let code = match &inst.funcs[func as usize] {
                     FuncInst::WASM { func, .. } => func.clone(),
                     _ => unreachable!(),
                 };
-                let base = self.stack.len() - f.params.len();
-                for t in &f.locals {
+                let base = self.stack.len() - code.params.len();
+                for t in &code.locals {
                     let v = Val::default(*t);
                     self.stack.push(v);
                 }
                 let inst_ptr = Rc::as_ptr(&inst);
+                let mut ctrl = self.ctrl_pool.pop().unwrap_or_default();
+                ctrl.clear();
+                // function-level label: branches to it return
+                ctrl.push(Ctrl {
+                    height: base,
+                    arity: code.results.len() as u32,
+                    end_pc: code.code.len(),
+                    start_pc: 0,
+                    is_loop: false,
+                });
                 self.frames.push(Frame {
                     inst,
                     inst_ptr,
-                    code: f.clone(),
+                    code,
                     funcidx: func,
                     pc: 0,
                     base,
-                    // function-level label: branches to it return
-                    ctrl: alloc::vec![Ctrl {
-                        height: base,
-                        arity: f.results.len() as u32,
-                        end_pc: f.code.len(),
-                        start_pc: 0,
-                        is_loop: false,
-                    }],
+                    ctrl,
                 });
                 self.cur = self.frames.last_mut().unwrap() as *mut Frame;
                 Ok(())
@@ -1225,9 +1235,13 @@ impl Vm {
     }
 
     fn ret(&mut self) {
-        if let Some(frame) = self.frames.pop() {
+        if let Some(mut frame) = self.frames.pop() {
             let n = frame.code.results.len();
             let base = frame.base;
+            if frame.ctrl.capacity() <= CTRL_POOL_MAX_CAP {
+                frame.ctrl.clear();
+                self.ctrl_pool.push(frame.ctrl);
+            }
             self.stack.move_top(base, n);
         }
         self.cur = match self.frames.last_mut() {
@@ -1258,17 +1272,21 @@ impl Vm {
 
     fn run(&mut self) -> Result<Vec<Val>, Error> {
         while let Some(f) = self.frames.last() {
-            let (pc, code) = (f.pc, f.code.clone());
-            if pc >= code.code.len() {
+            let pc = f.pc;
+            // Raw pointer to the current frame's Func instead of an Rc
+            // clone per instruction: the Rc heap allocation is stable for
+            // the whole iteration (call/branch keep the frame alive; ret
+            // only runs when pc is out of range, before `instr` is taken).
+            let code = Rc::as_ptr(&f.code);
+            if pc >= unsafe { (*code).code.len() } {
                 self.ret();
                 continue;
             }
-            // Dispatch on a reference (the Rc<Func> clone above is one
-            // refcount bump — no Instr/Vec copy per instruction). The
-            // hottest arms are handled inline here to skip the exec_instr
-            // call and its second dispatch; everything else goes through
-            // exec_instr.
-            let instr = &code.code[pc];
+            // Dispatch on a reference — no Rc refcount bump and no Instr/Vec
+            // copy per instruction. The hottest arms are handled inline here
+            // to skip the exec_instr call and its second dispatch; everything
+            // else goes through exec_instr.
+            let instr = unsafe { &(&(*code).code)[pc] };
             match instr {
                 Instr::LocalGet(i) => {
                     let i = *i as usize;
