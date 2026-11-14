@@ -161,7 +161,7 @@ impl<'a> TypeChecker<'a> {
                 Ok(t(
                     Expr::Forall {
                         binder: binder2,
-                        body: Rc::new((*body_ty).clone()),
+                        body: body_ty.clone(),
                     },
                     &sloc,
                 ))
@@ -446,7 +446,7 @@ impl<'a> TypeChecker<'a> {
                             .iter_mut()
                             .find(|(k, _)| k.as_ref() == name.as_ref())
                             .unwrap();
-                        entry.1 = Some(Rc::new((*vt).clone()));
+                        entry.1 = Some(vt.clone());
                         Ok(t(Expr::UnionType(out), &sloc))
                     }
                     (None, Some((_, None))) => Ok(Rc::new(ut)),
@@ -489,8 +489,7 @@ impl<'a> TypeChecker<'a> {
                         // after the alternative, as in the standard
                         Some((_, Some(payload))) => {
                             let mut binder = VarDef::new(field.clone(), sloc.clone());
-                            Rc::get_mut(&mut binder).unwrap().declared_type =
-                                Some(Rc::new(payload.as_ref().clone()));
+                            Rc::get_mut(&mut binder).unwrap().declared_type = Some(payload.clone());
                             Ok(t(
                                 Expr::Forall {
                                     binder,
@@ -507,7 +506,7 @@ impl<'a> TypeChecker<'a> {
                 }
                 match &record_ty.expr {
                     Expr::RecordType(fields) => match fields.iter().find(|(k, _)| k == field) {
-                        Some((_, ty)) => Ok(Rc::new(ty.as_ref().clone())),
+                        Some((_, ty)) => Ok(ty.clone()),
                         None => Err(Error::TypeError(
                             sloc,
                             format!("record type has no field `{}`", field),
@@ -726,7 +725,7 @@ impl<'a> TypeChecker<'a> {
                     Expr::OptionalType(a) => {
                         opt_variants = vec![
                             (Rc::from(BUILTIN_NONE), None),
-                            (Rc::from("Some"), Some(Rc::new(a.as_ref().clone()))),
+                            (Rc::from("Some"), Some(a.clone())),
                         ];
                         &opt_variants
                     }
@@ -765,7 +764,7 @@ impl<'a> TypeChecker<'a> {
                     })?;
                     let expected: Rc<Node> = match payload {
                         // Bare alternative: handler is the result value
-                        None => Rc::new(handler.1.as_ref().clone()),
+                        None => handler.1.clone(),
                         Some(payload) => {
                             // Handler must be payload -> result
                             let ht = normalize(self.ctx, &handler.1);
@@ -784,7 +783,7 @@ impl<'a> TypeChecker<'a> {
                                             ),
                                         ));
                                     }
-                                    Rc::new(body.as_ref().clone())
+                                    body.clone()
                                 }
                                 other => {
                                     return Err(Error::TypeError(
@@ -861,7 +860,7 @@ impl<'a> TypeChecker<'a> {
                             ));
                         }
                     } else {
-                        value_ty = Some(Rc::new(ty.as_ref().clone()));
+                        value_ty = Some(ty.clone());
                     }
                 }
                 let value_ty = match value_ty {
@@ -887,7 +886,7 @@ impl<'a> TypeChecker<'a> {
                             Rc::from(MAP_KEY_FIELD),
                             Rc::new(Node::new(Expr::TextType, SLoc::unknown())),
                         ),
-                        (Rc::from(MAP_VALUE_FIELD), Rc::new((*value_ty).clone())),
+                        (Rc::from(MAP_VALUE_FIELD), value_ty.clone()),
                     ]),
                     &sloc,
                 );
@@ -920,7 +919,7 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 // `assert : e : T` has type `T`, like an annotation
-                Ok(Rc::new(type_annotation.as_ref().clone()))
+                Ok(type_annotation.clone())
             }
             Expr::AssertEquiv { left, right } => {
                 let lt = self.infer(left)?;
@@ -1328,9 +1327,9 @@ fn expect(ctx: &Context, actual: &Node, expected: &Expr, node: &Node) -> Result<
 /// Element type of a normalized `List T` type
 fn list_elem(list_ty: &Node) -> Option<Rc<Node>> {
     match &list_ty.expr {
-        Expr::ListType(arg) => Some(Rc::new(arg.as_ref().clone())),
+        Expr::ListType(arg) => Some(arg.clone()),
         Expr::App { func, arg } => match &func.expr {
-            Expr::Builtin(b) if b.as_ref() == BUILTIN_LIST => Some(Rc::new(arg.as_ref().clone())),
+            Expr::Builtin(b) if b.as_ref() == BUILTIN_LIST => Some(arg.clone()),
             _ => None,
         },
         _ => None,

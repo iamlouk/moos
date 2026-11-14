@@ -922,7 +922,7 @@ fn apply_normal_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
                     Expr::UnionLiteral {
                         constructor: field.clone(),
                         value: Some(Rc::new(arg.clone())),
-                        union_type: Rc::new(record.as_ref().clone()),
+                        union_type: record.clone(),
                     },
                     sloc.clone(),
                 );
@@ -1140,7 +1140,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                         if let Some((_, v)) = lf.iter().find(|(k, _)| k.as_ref() == field.as_ref())
                         {
                             let single = Node::new(
-                                Expr::Record(vec![(field.clone(), Rc::new(v.as_ref().clone()))]),
+                                Expr::Record(vec![(field.clone(), v.clone())]),
                                 sloc.clone(),
                             );
                             return Node::new(
@@ -1165,7 +1165,7 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                             }
                             // combine keeps only that field on the right
                             let single = Node::new(
-                                Expr::Record(vec![(field.clone(), Rc::new(v.as_ref().clone()))]),
+                                Expr::Record(vec![(field.clone(), v.clone())]),
                                 sloc.clone(),
                             );
                             return Node::new(

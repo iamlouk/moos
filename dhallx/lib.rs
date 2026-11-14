@@ -695,8 +695,8 @@ fn map_ty(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
 fn map_entry(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
         Expr::RecordType(vec![
-            (Rc::from("mapKey"), Rc::new(k.as_ref().clone())),
-            (Rc::from("mapValue"), Rc::new(v.as_ref().clone())),
+            (Rc::from("mapKey"), k.clone()),
+            (Rc::from("mapValue"), v.clone()),
         ]),
         u(),
     ))
@@ -707,7 +707,7 @@ fn indexed(a: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
         Expr::RecordType(vec![
             (Rc::from("index"), Rc::new(nat().as_ref().clone())),
-            (Rc::from("value"), Rc::new(a.as_ref().clone())),
+            (Rc::from("value"), a.clone()),
         ]),
         u(),
     ))
@@ -737,16 +737,10 @@ fn list_lit(elems: Vec<Node>) -> Rc<Node> {
     ))
 }
 fn some_lit(v: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(
-        Expr::OptionalSome(Rc::new(v.as_ref().clone())),
-        u(),
-    ))
+    Rc::new(Node::new(Expr::OptionalSome(v.clone()), u()))
 }
 fn none_lit(ty: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(
-        Expr::OptionalNone(Rc::new(ty.as_ref().clone())),
-        u(),
-    ))
+    Rc::new(Node::new(Expr::OptionalNone(ty.clone()), u()))
 }
 
 fn as_natural(n: &Node) -> Option<u64> {
@@ -1140,10 +1134,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let g = &args[0];
             let succ = lambda("x", nat(), |x| {
                 Rc::new(Node::new(
-                    Expr::Add(
-                        Rc::new(x.as_ref().clone()),
-                        Rc::new(nat_lit(1).as_ref().clone()),
-                    ),
+                    Expr::Add(x.clone(), Rc::new(nat_lit(1).as_ref().clone())),
                     u(),
                 ))
             });
@@ -1276,7 +1267,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     Rc::new(Node::new(
                         Expr::ListAppend {
                             list: Rc::new(list_lit(vec![x.as_ref().clone()]).as_ref().clone()),
-                            element: Rc::new(xs.as_ref().clone()),
+                            element: xs.clone(),
                         },
                         u(),
                     ))

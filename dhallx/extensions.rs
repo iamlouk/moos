@@ -36,7 +36,7 @@ fn text_lit(s: String) -> Rc<Node> {
 
 fn list_lit(elems: Vec<Rc<Node>>) -> Rc<Node> {
     Rc::new(Node::new(
-        crate::ast::Expr::ListLiteral(elems.into_iter().map(|e| Rc::new((*e).clone())).collect()),
+        crate::ast::Expr::ListLiteral(elems.into_iter().map(|e| e.clone()).collect()),
         crate::SLoc::unknown(),
     ))
 }
