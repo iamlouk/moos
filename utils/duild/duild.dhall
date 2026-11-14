@@ -80,30 +80,6 @@ let Build = { rootEnv : Env, targets : List Target, default : List Text }
 
 let Variant = { id : Text, toolchains : Toolchains, build : Build }
 
-let listConcat
-    : ∀(a : Type) → List a → List a → List a
-    = λ(a : Type) →
-      λ(xs : List a) →
-      λ(ys : List a) →
-        List/build
-          a
-          ( λ(list : Type) →
-            λ(cons : a → list → list) →
-            λ(nil : list) →
-              List/fold
-                a
-                xs
-                list
-                (λ(x : a) → λ(rest : list) → cons x rest)
-                ( List/fold
-                    a
-                    ys
-                    list
-                    (λ(y : a) → λ(rest2 : list) → cons y rest2)
-                    nil
-                )
-          )
-
 let joinText =
       λ(xs : List Text) →
         Optional/fold
@@ -171,28 +147,28 @@ let cargoStep =
                 (List Text)
                 ( λ(f : Text) →
                   λ(r : List Text) →
-                    listConcat Text [ "--features", f ] r
+                    List/append Text [ "--features", f ] r
                 )
                 ([] : List Text)
 
         in    { exe = c.exe
               , args =
-                  listConcat
+                  List/append
                     Text
                     [ "build" ]
-                    ( listConcat
+                    ( List/append
                         Text
                         (if release then [ "--release" ] else [] : List Text)
-                        ( listConcat
+                        ( List/append
                             Text
                             ( if    c.noDefaultFeatures
                               then  [ "--no-default-features" ]
                               else  [] : List Text
                             )
-                            ( listConcat
+                            ( List/append
                                 Text
                                 featureArgs
-                                ( listConcat
+                                ( List/append
                                     Text
                                     ( Optional/fold
                                         Text
@@ -236,7 +212,6 @@ in  { Env
     , targetDefaults
     , Build
     , Variant
-    , listConcat
     , joinText
     , Cargo
     , cargoDefaults

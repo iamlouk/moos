@@ -131,7 +131,7 @@ let ccFlags
                 from
                 ([] : List Text)
 
-        in  duild.listConcat Text clangFlags gccFlags
+        in  List/append Text clangFlags gccFlags
 
 let qemuFlags
     : Toolchains → List Text

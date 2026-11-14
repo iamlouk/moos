@@ -798,6 +798,21 @@ fn none_lit(ty: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(Expr::OptionalNone(ty.clone()), u()))
 }
 
+/// Left-nested `++` chain over `pieces`. `normalize` flattens it, merges
+/// adjacent literals and turns a mixed chain into an interpolated string, so
+/// `Text/concat` and `Text/concatSep` only have to lay the pieces out.
+fn concat_chain(pieces: Vec<Rc<Node>>) -> Rc<Node> {
+    let mut it = pieces.into_iter();
+    let mut acc = match it.next() {
+        Some(p) => p,
+        None => return text_lit(String::new()),
+    };
+    for p in it {
+        acc = Rc::new(Node::new(Expr::TextConcat(acc, p), u()));
+    }
+    acc
+}
+
 fn as_natural(n: &Node) -> Option<u64> {
     match &n.expr {
         Expr::Natural(v) => Some(*v),
@@ -932,6 +947,8 @@ fn standard_builtins() -> Vec<BuiltinDef> {
         BuiltinDef::function("Text/show"),
         BuiltinDef::function("Time/show"),
         BuiltinDef::function("Text/replace"),
+        BuiltinDef::function("Text/concat"),
+        BuiltinDef::function("Text/concatSep"),
         BuiltinDef::function("showConstructor"),
         BuiltinDef::function("List/build"),
         BuiltinDef::function("List/length"),
@@ -941,6 +958,7 @@ fn standard_builtins() -> Vec<BuiltinDef> {
         BuiltinDef::function("List/reverse"),
         BuiltinDef::function("List/map"),
         BuiltinDef::function("List/fold"),
+        BuiltinDef::function("List/append"),
     ]
 }
 
@@ -1051,6 +1069,8 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
                 forall("haystack", text_t(), |_| text_t())
             })
         }),
+        "Text/concat" => arr(list(text_t()), text_t()),
+        "Text/concatSep" => arr(text_t(), arr(list(text_t()), text_t())),
         "showConstructor" => arr(text_t(), text_t()),
         "List/build" => forall("a", ty(), |a| {
             arr(
@@ -1075,6 +1095,9 @@ fn builtin_sig_code(name: &str) -> Rc<Node> {
             forall("b", ty(), |b| {
                 arr(arr(a.clone(), b.clone()), arr(list(a), list(b)))
             })
+        }),
+        "List/append" => forall("a", ty(), |a| {
+            arr(list(a.clone()), arr(list(a.clone()), list(a)))
         }),
         "List/fold" =>
         // forall a. List a -> forall c. (a -> c -> c) -> c -> c
@@ -1407,6 +1430,30 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 acc = apply_or_build(ctx, &apply_or_build(ctx, f, e), &acc);
             }
             Ok(acc)
+        }
+        "List/append" => {
+            let mut out = arg_list(args, 1)?;
+            out.extend(arg_list(args, 2)?);
+            if out.is_empty() {
+                return Ok(Rc::new(Node::new(
+                    Expr::EmptyList(list(args[0].clone())),
+                    u(),
+                )));
+            }
+            Ok(list_lit(out))
+        }
+        "Text/concat" => Ok(concat_chain(arg_list(args, 0)?)),
+        "Text/concatSep" => {
+            let sep = Rc::clone(&args[0]);
+            let elems = arg_list(args, 1)?;
+            let mut pieces = Vec::with_capacity(elems.len() * 2);
+            for (i, e) in elems.into_iter().enumerate() {
+                if i > 0 {
+                    pieces.push(Rc::clone(&sep));
+                }
+                pieces.push(e);
+            }
+            Ok(concat_chain(pieces))
         }
         "Natural/toHex" => Ok(text_lit(format!("{:x}", arg_natural(args, 0)?))),
         "Natural/fromHex" => {
@@ -1850,6 +1897,31 @@ mod tests {
                 Some(Expr::Builtin(_))
             ));
         }
+    }
+
+    #[test]
+    fn test_superset_text_and_list_builtins() {
+        // Not standard builtins: the reference only has them in the Prelude.
+        // They must reduce exactly like the Prelude definitions.
+        let ctx = crate::Context::new();
+        let norm = |src: &str| {
+            let n = crate::eval::normalize(&ctx, &Rc::new(Parser::parse_source(src).unwrap()));
+            format!("{}", n)
+        };
+        assert_eq!(norm("Text/concat [ \"a\", \"b\" ]"), "\"ab\"");
+        assert_eq!(norm("Text/concat ([] : List Text)"), "\"\"");
+        assert_eq!(norm("Text/concatSep \", \" [ \"a\", \"b\" ]"), "\"a, b\"");
+        assert_eq!(norm("Text/concatSep \", \" ([] : List Text)"), "\"\"");
+        assert_eq!(norm("List/append Natural [ 1 ] [ 2 ]"), "[1, 2]");
+        assert_eq!(
+            norm("List/append Natural ([] : List Natural) ([] : List Natural)"),
+            "[] : List Natural"
+        );
+        // A non-literal list leaves the application stuck rather than guessing
+        assert_eq!(
+            norm("\\(xs : List Natural) -> List/append Natural xs [ 1 ]"),
+            "\\xs : List Natural -> List/append Natural xs [1]"
+        );
     }
 
     #[test]

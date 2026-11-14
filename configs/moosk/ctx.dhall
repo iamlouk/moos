@@ -53,7 +53,7 @@ let shIn =
       λ(s : Text) →
         { exe = "/bin/sh", args = [ "-c", s ], dir = Some dir } : Step
 
-let append = λ(a : Type) → duild.listConcat a
+let append = λ(a : Type) → List/append a
 
 let map =
       λ(a : Type) →

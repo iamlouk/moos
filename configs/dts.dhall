@@ -6,25 +6,17 @@ let Schema = ./schema.dhall
 
 let T = ./dts-types.dhall
 
-let mapList = ../dhallx/dhall-lang/Prelude/List/map.dhall
-
-let indexedList = ../dhallx/dhall-lang/Prelude/List/indexed.dhall
-
-let concatText = ../dhallx/dhall-lang/Prelude/Text/concat.dhall
-
-let concatSepText = ../dhallx/dhall-lang/Prelude/Text/concatSep.dhall
-
 let Virtio = { base : Natural, size : Natural, irq : List Natural }
 
 let hex = λ(n : Natural) → "0x${Natural/toHex n}"
 
 let cells_hex =
       λ(cs : List Natural) →
-        "<" ++ concatSepText " " (mapList Natural Text hex cs) ++ ">"
+        "<" ++ Text/concatSep " " (List/map Natural Text hex cs) ++ ">"
 
 let irq =
       λ(cs : List Natural) →
-        "<" ++ concatSepText " " (mapList Natural Text Natural/show cs) ++ ">"
+        "<" ++ Text/concatSep " " (List/map Natural Text Natural/show cs) ++ ">"
 
 let opt_prop =
       λ(label : Text) →
@@ -73,12 +65,12 @@ let cpus_node =
                 , None = ""
                 }
                 timebase}
-            ${concatText
-                ( mapList
+            ${Text/concat
+                ( List/map
                     { index : Natural, value : T.Cpu }
                     Text
                     (cpu_node with_intc)
-                    (indexedList T.Cpu cpus)
+                    (List/indexed T.Cpu cpus)
                 )}
             };
         ''
@@ -86,13 +78,13 @@ let cpus_node =
 let riscv_intc_refs =
       λ(pairs : List Natural) →
       λ(cpus : List T.Cpu) →
-        concatText
-          ( mapList
+        Text/concat
+          ( List/map
               { index : Natural, value : T.Cpu }
               Text
               ( λ(e : { index : Natural, value : T.Cpu }) →
-                  concatText
-                    ( mapList
+                  Text/concat
+                    ( List/map
                         Natural
                         Text
                         ( λ(p : Natural) →
@@ -102,7 +94,7 @@ let riscv_intc_refs =
                         pairs
                     )
               )
-              (indexedList T.Cpu cpus)
+              (List/indexed T.Cpu cpus)
           )
 
 let render_arch =
@@ -189,8 +181,8 @@ in  λ(cfg : Schema) →
       let u = d.uart
 
       let virtio_nodes =
-            concatText
-              ( mapList
+            Text/concat
+              ( List/map
                   Virtio
                   Text
                   ( λ(v : Virtio) →
