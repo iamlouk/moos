@@ -18,17 +18,16 @@ In other aspects it shall be fairly Unix-like.
 ## Quick Start
 
 ```sh
-# Edit configs/common.mk and possibly also one of the target specific ones
-# to put in your toolchain etc.
-vim configs/common.mk
+# A variant is one dhall file: arch, archflags, drivers, device tree, the QEMU
+# invocation and the toolchains. Add your own next to the existing ones.
+ls configs/variants/
 
-# Should compile moosk for all architectures.
-make all
+# Builds every variant into build/<id>/ (dhall -> build/<id>/build.ninja,
+# ninja executes; kernel, device tree and user binaries in one go).
+# `make CONFIG=rv64-qemu build` narrows it to a single variant.
+make
 
-# Also generates stuff like a device tree blob used by the command below.
-make build/testenv
-
-# Boots the thing in QEMU.
+# Boots the thing in QEMU (builds first).
 make run-interactive-rv64
 
 # Play snake inside moosk (via 9p, the host directory in `tests/fixture` will be mounted):
