@@ -1,5 +1,13 @@
 # duild (dhall build) — consolidated design study + plan (2026-11-13, v2 after review)
 
+> STATUS: implemented (phase 5 done). The build is duild's: `make build` is
+> `duild build configs/variants/<id>.dhall` per variant and ninja executes.
+> `configs/targets/*.dhall`, `configs/mk.dhall`, `kernel/Makefile`,
+> `user/Makefile` and `lib/moosk/Makefile` are gone; the root Makefile is the
+> bootstrap (dhallx + duild), the host CLI tools, the interactive QEMU targets
+> and the test driver. This file stays as the design record — the decisions
+> below are what got built.
+
 Worktree: `scratch/duild` (branch `duild-plan`), main checkout untouched.
 Inputs: `scratch/build-system-plan.md`, `~/dev/memories/*`, `~/dev/REVIEW.md`,
 dhallx sources, current Makefiles + configs. Reviewed by a deepseek-model
