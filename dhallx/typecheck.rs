@@ -634,6 +634,14 @@ impl<'a> TypeChecker<'a> {
             // --- Optionals ---
             Expr::OptionalSome(value) => {
                 let ty = self.infer(value)?;
+                // `Γ ⊢ a : A   Γ ⊢ A : Type` — `Some ({=} with x = Bool)` has
+                // `A = { x : Type }`, which is a Kind, so it is ill-typed
+                if !matches!(self.universe_of(&ty)?, Expr::TypeType) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("Some requires a term whose type is a Type, found {}", ty),
+                    ));
+                }
                 Ok(self.optional_of(&ty, &sloc))
             }
             Expr::OptionalNone(ty) => {
@@ -1266,9 +1274,9 @@ impl<'a> TypeChecker<'a> {
             }
             PathComponent::DescendOptional => {
                 let elem = match &record_ty.expr {
-                    Expr::OptionalType(arg) => arg.as_ref().clone(),
+                    Expr::OptionalType(arg) => Rc::clone(arg),
                     Expr::App { func, arg } if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_OPTIONAL) => {
-                        arg.as_ref().clone()
+                        Rc::clone(arg)
                     }
                     other => {
                         return Err(Error::TypeError(
@@ -1277,13 +1285,25 @@ impl<'a> TypeChecker<'a> {
                         ))
                     }
                 };
-                if rest.is_empty() {
-                    // `e with ? = v` replaces the element type
-                    Ok((*self.optional_of(value_ty, sloc)).clone())
+                let new_elem = if rest.is_empty() {
+                    Rc::new(value_ty.clone())
                 } else {
-                    let new_elem = self.with_on_type(&elem, rest, value_ty, sloc)?;
-                    Ok((*self.optional_of(&new_elem, sloc)).clone())
+                    Rc::new(self.with_on_type(&elem, rest, value_ty, sloc)?)
+                };
+                // "An `Optional` update using the `with` keyword must preserve
+                // the type of the inner value" — `T₀ ≡ T₁`. The restriction
+                // exists because beta-reduction has no type information, so
+                // `None with ? = v` could not otherwise be given a type.
+                if !self.eq_types(&new_elem, &elem) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!(
+                            "with ? must preserve the Optional element type: {} vs {}",
+                            elem, new_elem
+                        ),
+                    ));
                 }
+                Ok((*self.optional_of(&elem, sloc)).clone())
             }
         }
     }
