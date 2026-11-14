@@ -32,7 +32,7 @@ let base
         , virtio_mmio = True
         , virtio_pci = False
         , vserial = True
-        , rng = True
+        , vrng = True
         , p9 = True
         , block = True
         , virtio_blk = True

@@ -79,7 +79,7 @@ let filterOn =
 
 let depOf = λ(objRel : Text) → Text/replace ".o" ".d" objRel
 
-let ClangTC = { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+let ClangTC = duild.Clang
 
 let clangOf =
       λ(tc : duild.Toolchains) →
@@ -251,6 +251,36 @@ let rustTarget = λ(ctx : Ctx) → (rustOf ctx).target
 
 let cargo = λ(ctx : Ctx) → (rustOf ctx).cargo
 
+-- A C++ object compiled with the kernel flags; `objRel` is the output path
+-- relative to the build dir, `srcRepo` the source path relative to the repo
+let cxxObj =
+      λ(ctx : Ctx) →
+      λ(shared : Shared) →
+      λ(srcRepo : Text) →
+      λ(objRel : Text) →
+            duild.targetDefaults
+          ⫽ { name = objRel
+            , deps =
+              [ dep shared.configDef
+              , dep shared.wasmHeader
+              , dep shared.fsHeader
+              ]
+            , inputs = [ srcRepo ]
+            , outputs = [ objRel ]
+            , cmd =
+              [ duild.step
+                  (cxx ctx)
+                  ( append
+                      Text
+                      (kernelFlags ctx)
+                      [ "-c", src ctx srcRepo, "-o", objRel ]
+                  )
+              ]
+            , depfile = Some (depOf objRel)
+            , restat = True
+            , compileFile = Some (src ctx srcRepo)
+            }
+
 let ccObj =
       λ(ctx : Ctx) →
       λ(shared : Shared) →
@@ -259,28 +289,7 @@ let ccObj =
 
         let objRel = "obj/" ++ Text/replace ".cc" ".o" rel
 
-        in    duild.targetDefaults
-            ⫽ { name = objRel
-              , deps =
-                [ dep shared.configDef
-                , dep shared.wasmHeader
-                , dep shared.fsHeader
-                ]
-              , inputs = [ srcRepo ]
-              , outputs = [ objRel ]
-              , cmd =
-                [ duild.step
-                    (cxx ctx)
-                    ( append
-                        Text
-                        (kernelFlags ctx)
-                        [ "-c", src ctx srcRepo, "-o", objRel ]
-                    )
-                ]
-              , depfile = Some (depOf objRel)
-              , restat = True
-              , compileFile = Some (src ctx srcRepo)
-              }
+        in  cxxObj ctx shared srcRepo objRel
 
 let asmObj =
       λ(ctx : Ctx) →
@@ -312,32 +321,7 @@ let sharedObj =
       λ(ctx : Ctx) →
       λ(shared : Shared) →
       λ(n : Text) →
-        let objRel = "obj/shared/" ++ n ++ ".o"
-
-        let srcRepo = "lib/moosk/" ++ n ++ ".cc"
-
-        in    duild.targetDefaults
-            ⫽ { name = objRel
-              , deps =
-                [ dep shared.configDef
-                , dep shared.wasmHeader
-                , dep shared.fsHeader
-                ]
-              , inputs = [ srcRepo ]
-              , outputs = [ objRel ]
-              , cmd =
-                [ duild.step
-                    (cxx ctx)
-                    ( append
-                        Text
-                        (kernelFlags ctx)
-                        [ "-c", src ctx srcRepo, "-o", objRel ]
-                    )
-                ]
-              , depfile = Some (depOf objRel)
-              , restat = True
-              , compileFile = Some (src ctx srcRepo)
-              }
+        cxxObj ctx shared ("lib/moosk/" ++ n ++ ".cc") ("obj/shared/" ++ n ++ ".o")
 
 let generated =
       λ(ctx : Ctx) →
@@ -347,15 +331,11 @@ let generated =
 
         in    duild.targetDefaults
             ⫽ { name = out
-              , inputs =
-                [ generator
-                , "configs/schema.dhall"
-                , "configs/base.dhall"
-                , "duild.dhall"
-                , variantFile
-                , duildBin
-                ]
+              , -- the generator's and the variant's transitive imports come from
+                -- the depfile `duild text` writes, not from a hand-kept list
+                inputs = [ duildBin ]
               , outputs = [ out ]
+              , depfile = Some (out ++ ".d")
               , cmd =
                 [ sh
                     (     duildCmd ctx
@@ -365,7 +345,9 @@ let generated =
                       ++  generator
                       ++  " '(./"
                       ++  variantFile
-                      ++  ").config' > "
+                      ++  ").config' --depfile "
+                      ++  out
+                      ++  ".d > "
                       ++  out
                     )
                 ]

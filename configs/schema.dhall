@@ -50,7 +50,7 @@ in  { toolchain :
         , virtio_mmio : Bool
         , virtio_pci : Bool
         , vserial : Bool
-        , rng : Bool
+        , vrng : Bool
         , p9 : Bool
         , block : Bool
         , virtio_blk : Bool

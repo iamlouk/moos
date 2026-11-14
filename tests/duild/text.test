@@ -33,3 +33,23 @@
 ; RUN: not %duild --root %S config %S/fixtures/invalid/base.dhall 2> %t.noconfig
 ; RUN: FileCheck %s --input-file %t.noconfig --check-prefix=NOCONFIG
 ; NOCONFIG: variant: missing field `config`
+
+; `--depfile` writes a ninja depfile naming every dhall file the generator and
+; its argument imported, so a generated target needs no hand-maintained `inputs`
+; list. The paths are spelled relative to the depfile's directory (ninja runs
+; from the build dir), so the whole repo can be moved.
+; RUN: rm -rf %t.dep && mkdir -p %t.dep/build/x && cp -r %S/fixtures/text/. %t.dep/
+; RUN: %duild --root %t.dep text %t.dep/gen.dhall '{ name = "moos", arch = "rv64" }' --depfile %t.dep/build/x/gen.d > %t.dep/out
+; RUN: FileCheck %s --input-file %t.dep/out --check-prefix=DEPOUT
+; DEPOUT: config moos for rv64
+; RUN: FileCheck %s --input-file %t.dep/build/x/gen.d --check-prefix=DEP
+; DEP: gen.d:
+; DEP-SAME: ../../gen.dhall
+; DEP-NOT: {{/}}
+
+; The target name is the depfile's own basename (ninja ignores it, but a wrong
+; one would be a lie), and the depfile is written even when the generator
+; imports nothing beyond itself.
+; RUN: %duild --root %t.dep text %t.dep/gen.dhall '{ name = "a", arch = "b" }' --depfile %t.dep/build/x/other.d > /dev/null
+; RUN: FileCheck %s --input-file %t.dep/build/x/other.d --check-prefix=DEPNAME
+; DEPNAME: other.d:

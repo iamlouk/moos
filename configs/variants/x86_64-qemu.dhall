@@ -73,7 +73,7 @@ let cfg
                   , virtio_mmio = False
                   , virtio_pci = True
                   , vserial = True
-                  , rng = True
+                  , vrng = True
                   , p9 = True
                   , block = True
                   , virtio_blk = True
@@ -130,8 +130,7 @@ let toolchains
         , flags = [] : List Text
         }
       , GCC =
-          None
-            { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+          None duild.Clang
       , Rust = Some
         { cargo = cfg.toolchain.rust.cargo
         , rustc = cfg.toolchain.rust.rustc

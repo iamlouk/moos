@@ -29,7 +29,7 @@ in  λ(ctx : C.Ctx) →
             , { on = d.virtio_mmio, src = "drivers/virtio/virtio_mmio.cc" }
             , { on = d.virtio_pci, src = "drivers/virtio/virtio_pci.cc" }
             , { on = d.vserial, src = "drivers/virtio/vserial.cc" }
-            , { on = d.rng, src = "drivers/virtio/vrng.cc" }
+            , { on = d.vrng, src = "drivers/virtio/vrng.cc" }
             , { on = d.p9, src = "fs/9p/9p.cc" }
             , { on = d.block, src = "drivers/block/block.cc" }
             , { on = d.virtio_blk, src = "drivers/virtio/vblk.cc" }

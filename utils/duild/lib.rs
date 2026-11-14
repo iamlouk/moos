@@ -186,6 +186,13 @@ pub fn config_json(path: &str) -> Result<String, Error> {
 /// plain dhallx cannot produce them. `arg` is a dhall expression, resolved
 /// against the repo root — e.g. `(./configs/variants/rv64-qemu.dhall).config`.
 pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
+    text_of_with_deps(generator, arg).map(|(text, _)| text)
+}
+
+/// `text_of`, plus the canonical paths of every dhall file the generator and
+/// its argument transitively imported. A generated target declares these as a
+/// ninja depfile instead of hand-maintaining its `inputs` list.
+pub fn text_of_with_deps(generator: &str, arg: &str) -> Result<(String, Vec<String>), Error> {
     let ctx = duild_context();
     let gen_src = std::fs::read_to_string(generator)
         .map_err(|e| Error::Io(format!("{}: {}", generator, e)))?;
@@ -205,7 +212,12 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
     if let Some(e) = ctx.take_eval_error() {
         return Err(Error::Dhall(e));
     }
-    dhallrs::output::to_text(&value).map_err(|e| Error::Dhall(format!("{}", e)))
+    let text = dhallrs::output::to_text(&value).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    // The generator is read directly rather than imported, so it is not in
+    // `imported_files`; its own imports are.
+    let mut deps = vec![generator.to_string()];
+    deps.extend(ctx.imported_files());
+    Ok((text, deps))
 }
 
 // -- extraction from the normalized node --

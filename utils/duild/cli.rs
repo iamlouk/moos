@@ -39,6 +39,43 @@ fn remove_dir(dir: &Path) -> Result<(), duild::Error> {
     }
 }
 
+/// Write a ninja depfile for `deps` (absolute paths) next to `path`, with the
+/// dependencies spelled relative to the depfile's directory. Ninja runs from
+/// the build dir and the depfile lives there, so the paths stay valid when the
+/// whole repo is moved.
+fn write_depfile(path: &Path, deps: &[String], root: &Path) -> Result<(), duild::Error> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default();
+    let mut out = String::new();
+    out.push_str(&name.to_string_lossy());
+    out.push(':');
+    for d in deps {
+        let rel = pathdiff(dir, &root.join(d));
+        out.push(' ');
+        out.push_str(&rel.to_string_lossy().replace(' ', "\\ "));
+    }
+    out.push('\n');
+    std::fs::write(path, out).map_err(|e| duild::Error::Io(format!("{}: {}", path.display(), e)))
+}
+
+/// `path` expressed relative to `base`, both absolute and already normalized
+fn pathdiff(base: &Path, path: &Path) -> PathBuf {
+    let mut b = base.components().peekable();
+    let mut p = path.components().peekable();
+    while b.peek().is_some() && b.peek() == p.peek() {
+        b.next();
+        p.next();
+    }
+    let mut out = PathBuf::new();
+    for _ in b {
+        out.push("..");
+    }
+    for c in p {
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Evaluate a variant dhall file and write build/<id>/build.ninja +
@@ -57,8 +94,16 @@ enum Cmd {
     /// Print the variant's target config as JSON (used by utils/dhallconf.py)
     Config { variant: PathBuf },
     /// Apply a dhall generator function to a dhall argument expression and
-    /// print the resulting Text (generated files: config.def, moos.dts)
-    Text { generator: PathBuf, arg: String },
+    /// print the resulting Text (generated files: config.def, moos.dts).
+    /// With `--depfile`, also write a ninja depfile naming every dhall file the
+    /// generator and its argument imported, so the target needs no
+    /// hand-maintained `inputs` list.
+    Text {
+        generator: PathBuf,
+        arg: String,
+        #[arg(long)]
+        depfile: Option<PathBuf>,
+    },
     /// Symlink the root compile_commands.json to the variant's file
     Compdb { variant: PathBuf },
     /// Remove build/<id>/ (or all of build/ with --all)
@@ -117,6 +162,19 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
         Cmd::Compdb { variant } => Cmd::Compdb {
             variant: absolutize(&variant)?,
         },
+        // the depfile is written after the chdir, so pin it to the caller's cwd
+        Cmd::Text {
+            generator,
+            arg,
+            depfile,
+        } => Cmd::Text {
+            generator,
+            arg,
+            depfile: match depfile {
+                Some(p) => Some(absolutize(&p)?),
+                None => None,
+            },
+        },
         other => other,
     };
     std::env::set_current_dir(&root)
@@ -160,7 +218,17 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
             Ok(out)
         }
         Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
-        Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
+        Cmd::Text {
+            generator,
+            arg,
+            depfile,
+        } => {
+            let (text, deps) = duild::text_of_with_deps(&generator.to_string_lossy(), arg)?;
+            if let Some(path) = depfile {
+                write_depfile(path, &deps, &root)?;
+            }
+            Ok(text)
+        }
         Cmd::Compdb { variant } => duild::compdb(&variant.to_string_lossy(), &root),
         Cmd::Clean { variant, all } => {
             if *all {

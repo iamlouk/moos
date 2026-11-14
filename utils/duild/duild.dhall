@@ -2,14 +2,16 @@
 -- `Map` is the dhallx core extension type (Map : Type -> Type -> Type).
 let Env = Map Text Text
 
+-- A C/C++ toolchain: the driver binaries plus the flags every invocation gets
+let Clang = { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+
+-- A Rust toolchain: `target` is the triple for cross builds ("" = host)
+let Rust = { cargo : Text, rustc : Text, target : Text }
+
 let Toolchains =
-      { clang :
-          Optional
-            { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
-      , GCC :
-          Optional
-            { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
-      , Rust : Optional { cargo : Text, rustc : Text, target : Text }
+      { clang : Optional Clang
+      , GCC : Optional Clang
+      , Rust : Optional Rust
       , QEMU : Optional { binary : Text, flags : List Text }
       , -- host LLVM: `prefix` = installed LLVM (clang/lld/llvm-*/clang-tidy/lldb),
         -- `build` = an llvm-project build tree (lit/FileCheck/not live in
@@ -202,6 +204,8 @@ let glob = duild/fs/glob
 let sources = λ(dir : Text) → glob (dir ++ "/*.cc")
 
 in  { Env
+    , Clang
+    , Rust
     , Toolchains
     , Step
     , step
