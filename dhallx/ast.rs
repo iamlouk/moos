@@ -1472,6 +1472,10 @@ pub struct Parser {
     /// A lexer error seen while advancing; surfaced instead of a misleading
     /// "found EOF" parse error
     lex_error: Option<Error>,
+    /// Location of the end-of-input token. `current` is `None` at EOF, so
+    /// without this every error at the end of a file would report
+    /// `<internal>:0:0` instead of the real position.
+    eof_sloc: SLoc,
     /// Stack of enclosing binders, innermost last. Used to link each Var
     /// use to its definition (`Var.def`) and to compute de Bruijn indices.
     binders: Vec<Rc<VarDef>>,
@@ -1499,6 +1503,7 @@ impl Parser {
             lexer: Lexer::new("<internal>", vec![]),
             current: None,
             lex_error: None,
+            eof_sloc: SLoc::unknown(),
             binders: Vec::new(),
             with_expr: false,
             at_expr_top: false,
@@ -1564,7 +1569,7 @@ impl Parser {
         self.current
             .as_ref()
             .map(|(s, _)| s.clone())
-            .unwrap_or_else(SLoc::unknown)
+            .unwrap_or_else(|| self.eof_sloc.clone())
     }
 
     /// Advance to the next token using the lexer's next() method. A lexer
@@ -1573,6 +1578,7 @@ impl Parser {
         match self.lexer.next() {
             Ok((sloc, tok)) => {
                 if tok == Tok::EndOfFile {
+                    self.eof_sloc = sloc;
                     self.current = None;
                 } else {
                     self.current = Some((sloc, tok));
@@ -1603,7 +1609,7 @@ impl Parser {
             )),
             None => Err(self.take_lex_error().unwrap_or_else(|| {
                 Error::Parse(
-                    SLoc::unknown(),
+                    self.eof_sloc.clone(),
                     format!("Expected {:?}, found EOF", expected),
                 )
             })),
@@ -2403,9 +2409,15 @@ impl Parser {
                 self.parse_import(ImportKind::Missing, sloc)
             }
 
-            _ => Err(self
-                .take_lex_error()
-                .unwrap_or_else(|| Error::Parse(sloc, format!("Unexpected token: {:?}", current)))),
+            _ => Err(self.take_lex_error().unwrap_or_else(|| {
+                Error::Parse(
+                    sloc,
+                    match current {
+                        Some(tok) => format!("Unexpected token: {:?}", tok),
+                        None => "Unexpected end of input".to_string(),
+                    },
+                )
+            })),
         }
     }
 
@@ -2538,7 +2550,7 @@ impl Parser {
             )),
             None => Err(self.take_lex_error().unwrap_or_else(|| {
                 Error::Parse(
-                    SLoc::unknown(),
+                    self.eof_sloc.clone(),
                     format!("Expected identifier in {}, found EOF", context),
                 )
             })),
