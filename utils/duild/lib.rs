@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dhallrs::ast::{Expr, Node};
+use dhallrs::ast::Expr;
 use dhallrs::{register_superset_builtins, Context};
 
 #[derive(Debug)]
@@ -190,7 +190,7 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
     let arg_node = ctx
         .parse("<arg>", arg)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
-    let term = Node::app(gen_node, arg_node, dhallrs::SLoc::unknown());
+    let term = Expr::app(gen_node, arg_node, dhallrs::SLoc::unknown());
     let term = ctx
         .resolve_imports(&term)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
@@ -205,10 +205,10 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
 
 // -- extraction from the normalized node --
 
-fn field<'n>(node: &'n Node, name: &str) -> Result<&'n Node, Error> {
+fn field<'n>(node: &'n Expr, name: &str) -> Result<&'n Expr, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::Record(fields) => fields
+    match node {
+        Expr::Record { fields, .. } => fields
             .iter()
             .find(|(k, _)| &**k == name)
             .map(|(_, v)| v.as_ref())
@@ -218,51 +218,51 @@ fn field<'n>(node: &'n Node, name: &str) -> Result<&'n Node, Error> {
 }
 
 /// Strip a type annotation (`e : T` normalizes to Annot around the value)
-fn strip_annot<'n>(node: &'n Node) -> &'n Node {
-    match &node.expr {
+fn strip_annot<'n>(node: &'n Expr) -> &'n Expr {
+    match node {
         Expr::Annot { expr, .. } => strip_annot(expr),
         _ => node,
     }
 }
 
-fn as_text(node: &Node) -> Result<String, Error> {
+fn as_text(node: &Expr) -> Result<String, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::Text(s) => Ok(s.to_string()),
+    match node {
+        Expr::Text { value: s, .. } => Ok(s.to_string()),
         _ => Err(Error::Graph(format!("expected Text, got {}", node))),
     }
 }
 
-fn as_bool(node: &Node) -> Result<bool, Error> {
+fn as_bool(node: &Expr) -> Result<bool, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::Bool(b) => Ok(*b),
+    match node {
+        Expr::Bool { value: b, .. } => Ok(*b),
         _ => Err(Error::Graph(format!("expected Bool, got {}", node))),
     }
 }
 
-fn as_list_text(node: &Node) -> Result<Vec<String>, Error> {
+fn as_list_text(node: &Expr) -> Result<Vec<String>, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::ListLiteral(elems) => elems.iter().map(|e| as_text(e)).collect(),
-        Expr::EmptyList(_) => Ok(Vec::new()),
+    match node {
+        Expr::ListLiteral { elems, .. } => elems.iter().map(|e| as_text(e)).collect(),
+        Expr::EmptyList { .. } => Ok(Vec::new()),
         _ => Err(Error::Graph(format!("expected List Text, got {}", node))),
     }
 }
 
-fn as_list_node(node: &Node) -> Result<Vec<Rc<Node>>, Error> {
+fn as_list_node(node: &Expr) -> Result<Vec<Rc<Expr>>, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::ListLiteral(elems) => Ok(elems.iter().map(|e| Rc::new((**e).clone())).collect()),
-        Expr::EmptyList(_) => Ok(Vec::new()),
+    match node {
+        Expr::ListLiteral { elems, .. } => Ok(elems.iter().map(|e| Rc::new((**e).clone())).collect()),
+        Expr::EmptyList { .. } => Ok(Vec::new()),
         _ => Err(Error::Graph(format!("expected list, got {}", node))),
     }
 }
 
-fn as_env(node: &Node) -> Result<Vec<(String, String)>, Error> {
+fn as_env(node: &Expr) -> Result<Vec<(String, String)>, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::Map(m) => Ok(m
+    match node {
+        Expr::Map { map: m, .. } => Ok(m
             .iter()
             .into_iter()
             .map(|(k, v)| {
@@ -277,11 +277,11 @@ fn as_env(node: &Node) -> Result<Vec<(String, String)>, Error> {
     }
 }
 
-fn as_optional_text(node: &Node) -> Result<Option<String>, Error> {
+fn as_optional_text(node: &Expr) -> Result<Option<String>, Error> {
     let node = strip_annot(node);
-    match &node.expr {
-        Expr::OptionalNone(_) => Ok(None),
-        Expr::OptionalSome(v) => Ok(Some(as_text(v)?)),
+    match node {
+        Expr::OptionalNone { .. } => Ok(None),
+        Expr::OptionalSome { value: v, .. } => Ok(Some(as_text(v)?)),
         _ => Err(Error::Graph(format!(
             "expected Optional Text, got {}",
             node
@@ -289,9 +289,9 @@ fn as_optional_text(node: &Node) -> Result<Option<String>, Error> {
     }
 }
 
-fn as_on_error(node: &Node) -> Result<bool, Error> {
+fn as_on_error(node: &Expr) -> Result<bool, Error> {
     let node = strip_annot(node);
-    match &node.expr {
+    match node {
         Expr::UnionLiteral { constructor, .. } => match &**constructor {
             "Stop" => Ok(true),
             "Continue" => Ok(false),
@@ -307,7 +307,7 @@ fn as_on_error(node: &Node) -> Result<bool, Error> {
     }
 }
 
-fn as_step(node: &Node) -> Result<Step, Error> {
+fn as_step(node: &Expr) -> Result<Step, Error> {
     Ok(Step {
         exe: as_text(field(node, "exe")?)?,
         args: as_list_text(field(node, "args")?)?,
@@ -315,14 +315,14 @@ fn as_step(node: &Node) -> Result<Step, Error> {
     })
 }
 
-fn as_dep(node: &Node) -> Result<Dep, Error> {
+fn as_dep(node: &Expr) -> Result<Dep, Error> {
     Ok(Dep {
         name: as_text(field(node, "name")?)?,
         outputs: as_list_text(field(node, "outputs")?)?,
     })
 }
 
-fn as_target(node: &Node) -> Result<Target, Error> {
+fn as_target(node: &Expr) -> Result<Target, Error> {
     Ok(Target {
         name: as_text(field(node, "name")?)?,
         deps: as_list_node(field(node, "deps")?)?
@@ -347,7 +347,7 @@ fn as_target(node: &Node) -> Result<Target, Error> {
     })
 }
 
-fn extract_variant(node: &Node) -> Result<Variant, Error> {
+fn extract_variant(node: &Expr) -> Result<Variant, Error> {
     let id = as_text(field(node, "id")?)?;
     let build = field(node, "build")?;
     let root_env = as_env(field(build, "rootEnv")?)?;

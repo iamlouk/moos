@@ -8,8 +8,8 @@
 
 use std::rc::Rc;
 
-use crate::ast::{Node, Parser};
-use crate::{BuiltinDef, Context, Error, GENUINE_SENTINEL};
+use crate::ast::{Expr, Parser};
+use crate::{BuiltinDef, Context, Error, SLoc, GENUINE_SENTINEL};
 
 fn genuine(msg: String) -> Error {
     Error::EvaluationError(
@@ -20,9 +20,9 @@ fn genuine(msg: String) -> Error {
 
 /// Argument extraction failure is a REFUSAL (the application stays stuck —
 /// the arg may become a literal after substitution), not a genuine error
-fn arg_text(name: &str, args: &[Rc<Node>], i: usize) -> Result<Rc<str>, Error> {
-    match &args[i].expr {
-        crate::ast::Expr::Text(s) => Ok(s.clone()),
+fn arg_text(name: &str, args: &[Rc<Expr>], i: usize) -> Result<Rc<str>, Error> {
+    match &*args[i] {
+        crate::ast::Expr::Text { value: s, .. } => Ok(s.clone()),
         _ => Err(Error::EvaluationError(
             crate::SLoc::unknown(),
             format!("{}: expected a Text literal at arg {}", name, i),
@@ -30,15 +30,18 @@ fn arg_text(name: &str, args: &[Rc<Node>], i: usize) -> Result<Rc<str>, Error> {
     }
 }
 
-fn text_lit(s: String) -> Rc<Node> {
-    Rc::new(Node::text(Rc::from(s.as_str()), crate::SLoc::unknown()))
+fn text_lit(s: String) -> Rc<Expr> {
+    Rc::new(Expr::text(Rc::from(s.as_str()), crate::SLoc::unknown()))
 }
 
-fn list_lit(elems: Vec<Rc<Node>>) -> Rc<Node> {
-    Rc::new(Node::new(
-        crate::ast::Expr::ListLiteral(elems.into_iter().map(|e| e.clone()).collect()),
-        crate::SLoc::unknown(),
-    ))
+fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
+    Rc::new(
+        crate::ast::Expr::ListLiteral {
+            elems: elems.into_iter().map(|e| e.clone()).collect(),
+            sloc: SLoc::unknown(),
+        }
+        .with_sloc(crate::SLoc::unknown()),
+    )
 }
 
 /// Glob a pattern like `kernel/arch/*/*.cc` or `kernel/**/*.cc` (`*` matches
@@ -137,7 +140,7 @@ fn wildcard_match(pat: &str, s: &str) -> bool {
     go(&p, &t)
 }
 
-fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
+fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>, Error> {
     match name {
         "duild/fs/glob" => {
             let pat = arg_text(name, args, 0)?;
@@ -152,10 +155,13 @@ fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>,
         }
         "duild/fs/exists" => {
             let path = arg_text(name, args, 0)?;
-            Ok(Rc::new(Node::new(
-                crate::ast::Expr::Bool(std::path::Path::new(path.as_ref()).exists()),
-                crate::SLoc::unknown(),
-            )))
+            Ok(Rc::new(
+                crate::ast::Expr::Bool {
+                    value: std::path::Path::new(path.as_ref()).exists(),
+                    sloc: SLoc::unknown(),
+                }
+                .with_sloc(crate::SLoc::unknown()),
+            ))
         }
         _ => Err(Error::EvaluationError(
             crate::SLoc::unknown(),
@@ -172,7 +178,7 @@ pub fn fetch_local_import(
     ctx: &Context,
     import: &crate::ast::ImportExpr,
     base: &str,
-) -> Result<Rc<Node>, Error> {
+) -> Result<Rc<Expr>, Error> {
     use crate::ast::{ImportKind, ImportMode, Parser};
     let sloc = crate::SLoc::new(base, 0, 0);
     let resolve_local_path = |base: &str, path: &str| -> String {
@@ -225,17 +231,20 @@ pub fn fetch_local_import(
                     let s = String::from_utf8(bytes).map_err(|e| {
                         Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
                     })?;
-                    Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
+                    Ok(Rc::new(Expr::text(Rc::from(s.as_str()), sloc)))
                 }
                 Some(ImportMode::Bytes) => {
                     let mut hex = String::with_capacity(bytes.len() * 2);
                     for b in &bytes {
                         hex.push_str(&format!("{:02x}", b));
                     }
-                    Ok(Rc::new(Node::new(
-                        crate::ast::Expr::Bytes(Rc::from(hex.as_str())),
-                        sloc,
-                    )))
+                    Ok(Rc::new(
+                        crate::ast::Expr::Bytes {
+                            value: Rc::from(hex.as_str()),
+                            sloc: SLoc::unknown(),
+                        }
+                        .with_sloc(sloc),
+                    ))
                 }
                 Some(ImportMode::Location) => Err(Error::Import(
                     sloc,
@@ -278,7 +287,7 @@ mod tests {
         crate::register_superset_builtins(&mut ctx);
         register_duild_extensions(&mut ctx);
         ctx.set_fetch_import(|ctx, import, base| {
-            use crate::ast::{ImportExpr, ImportKind};
+            use crate::ast::ImportKind;
             let sloc = crate::SLoc::new(base, 0, 0);
             match &import.kind {
                 ImportKind::Local(p) => {

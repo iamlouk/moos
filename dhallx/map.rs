@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::ast::Node;
+use crate::ast::Expr;
 
 /// A map key: `Text` or `Natural` only (enforced by the `Map/*` builtins)
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -19,7 +19,7 @@ pub enum MapKey {
 #[derive(Debug)]
 struct TreeNode {
     key: MapKey,
-    value: Rc<Node>,
+    value: Rc<Expr>,
     left: Option<Rc<TreeNode>>,
     right: Option<Rc<TreeNode>>,
     height: u8,
@@ -38,7 +38,7 @@ fn height(n: &Option<Rc<TreeNode>>) -> u8 {
 
 fn mk(
     key: MapKey,
-    value: Rc<Node>,
+    value: Rc<Expr>,
     left: Option<Rc<TreeNode>>,
     right: Option<Rc<TreeNode>>,
 ) -> Rc<TreeNode> {
@@ -122,7 +122,7 @@ fn rebalance(n: Rc<TreeNode>) -> Rc<TreeNode> {
 fn insert_into(
     n: &Option<Rc<TreeNode>>,
     key: MapKey,
-    value: Rc<Node>,
+    value: Rc<Expr>,
 ) -> (Option<Rc<TreeNode>>, bool) {
     match n {
         None => (Some(mk(key, value, None, None)), true),
@@ -220,7 +220,7 @@ fn delete_from(n: &Option<Rc<TreeNode>>, key: &MapKey) -> (Option<Rc<TreeNode>>,
     }
 }
 
-fn lookup_in<'a>(n: &'a Option<Rc<TreeNode>>, key: &MapKey) -> Option<&'a Rc<Node>> {
+fn lookup_in<'a>(n: &'a Option<Rc<TreeNode>>, key: &MapKey) -> Option<&'a Rc<Expr>> {
     match n {
         None => None,
         Some(t) => match key.cmp(&t.key) {
@@ -231,7 +231,7 @@ fn lookup_in<'a>(n: &'a Option<Rc<TreeNode>>, key: &MapKey) -> Option<&'a Rc<Nod
     }
 }
 
-fn collect_in(n: &Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, Rc<Node>)>) {
+fn collect_in(n: &Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, Rc<Expr>)>) {
     if let Some(t) = n {
         collect_in(&t.left, out);
         out.push((t.key.clone(), t.value.clone()));
@@ -239,7 +239,7 @@ fn collect_in(n: &Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, Rc<Node>)>) {
     }
 }
 
-fn collect_in_ref<'a>(n: &'a Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, &'a Rc<Node>)>) {
+fn collect_in_ref<'a>(n: &'a Option<Rc<TreeNode>>, out: &mut Vec<(MapKey, &'a Rc<Expr>)>) {
     if let Some(t) = n {
         collect_in_ref(&t.left, out);
         out.push((t.key.clone(), &t.value));
@@ -260,12 +260,12 @@ impl PMap {
         self.len == 0
     }
 
-    pub fn lookup(&self, key: &MapKey) -> Option<&Rc<Node>> {
+    pub fn lookup(&self, key: &MapKey) -> Option<&Rc<Expr>> {
         lookup_in(&self.root, key)
     }
 
     /// Insert or replace; returns the new map (shares subtrees with `self`)
-    pub fn insert(&self, key: MapKey, value: Rc<Node>) -> Self {
+    pub fn insert(&self, key: MapKey, value: Rc<Expr>) -> Self {
         let (root, ins) = insert_into(&self.root, key, value);
         Self {
             root,
@@ -291,21 +291,21 @@ impl PMap {
     }
 
     /// Sorted (key order) entries
-    pub fn iter(&self) -> Vec<(MapKey, Rc<Node>)> {
+    pub fn iter(&self) -> Vec<(MapKey, Rc<Expr>)> {
         let mut out = Vec::with_capacity(self.len);
         collect_in(&self.root, &mut out);
         out
     }
 
     /// Sorted (key order) entries, borrowing the values
-    pub fn iter_refs(&self) -> Vec<(MapKey, &Rc<Node>)> {
+    pub fn iter_refs(&self) -> Vec<(MapKey, &Rc<Expr>)> {
         let mut out = Vec::with_capacity(self.len);
         collect_in_ref(&self.root, &mut out);
         out
     }
 
     /// Structural equality of keys plus a value-equality predicate
-    pub fn eq_with(&self, other: &Self, veq: &dyn Fn(&Node, &Node) -> bool) -> bool {
+    pub fn eq_with(&self, other: &Self, veq: &dyn Fn(&Expr, &Expr) -> bool) -> bool {
         if self.len != other.len {
             return false;
         }
@@ -316,7 +316,7 @@ impl PMap {
     }
 }
 
-/// `Node` has no `PartialEq` (equality goes through `alpha_eq`), so map
+/// `Expr` has no `PartialEq` (equality goes through `alpha_eq`), so map
 /// equality compares values by printed form — same interning idea as
 /// `TypePool`
 impl PartialEq for PMap {
@@ -330,13 +330,13 @@ impl PartialEq for PMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::Node;
+    use crate::ast::Expr;
 
-    fn t(s: &str) -> Rc<Node> {
-        Rc::new(Node::text(Rc::from(s), crate::SLoc::unknown()))
+    fn t(s: &str) -> Rc<Expr> {
+        Rc::new(Expr::text(Rc::from(s), crate::SLoc::unknown()))
     }
 
-    fn txt(n: &Rc<Node>) -> String {
+    fn txt(n: &Rc<Expr>) -> String {
         alloc::format!("{}", n)
     }
 

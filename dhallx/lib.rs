@@ -32,7 +32,7 @@ use alloc::format;
 #[cfg(not(feature = "std"))]
 use alloc::string::ToString;
 
-use ast::{Expr, ImportExpr, ImportKind, ImportMode, Node, VarDef};
+use ast::{Expr, ImportExpr, ImportKind, ImportMode, VarDef};
 
 /// Source location information
 #[derive(Clone, PartialEq, PartialOrd, Debug)]
@@ -174,6 +174,7 @@ fn format_sloc(sloc: &SLoc) -> String {
 /// given AST form (binders shadow them).
 pub mod primitive {
     use crate::ast::Expr;
+    use crate::SLoc;
 
     pub const NATURAL: &str = "Natural";
     pub const INTEGER: &str = "Integer";
@@ -192,19 +193,46 @@ pub mod primitive {
     /// The expression a primitive `name` resolves to, if it is one.
     pub fn resolve(name: &str) -> Option<Expr> {
         Some(match name {
-            NATURAL => Expr::NaturalType,
-            INTEGER => Expr::IntegerType,
-            DOUBLE => Expr::DoubleType,
-            BOOL => Expr::BoolType,
-            TEXT => Expr::TextType,
-            BYTES => Expr::BytesType,
-            TIME => Expr::TimeType,
-            DATE => Expr::DateType,
-            TIMEZONE => Expr::TimeZoneType,
-            NAN => Expr::Double(f64::NAN),
-            TYPE => Expr::TypeType,
-            KIND => Expr::KindType,
-            SORT => Expr::SortType,
+            NATURAL => Expr::NaturalType {
+                sloc: SLoc::unknown(),
+            },
+            INTEGER => Expr::IntegerType {
+                sloc: SLoc::unknown(),
+            },
+            DOUBLE => Expr::DoubleType {
+                sloc: SLoc::unknown(),
+            },
+            BOOL => Expr::BoolType {
+                sloc: SLoc::unknown(),
+            },
+            TEXT => Expr::TextType {
+                sloc: SLoc::unknown(),
+            },
+            BYTES => Expr::BytesType {
+                sloc: SLoc::unknown(),
+            },
+            TIME => Expr::TimeType {
+                sloc: SLoc::unknown(),
+            },
+            DATE => Expr::DateType {
+                sloc: SLoc::unknown(),
+            },
+            TIMEZONE => Expr::TimeZoneType {
+                sloc: SLoc::unknown(),
+            },
+            NAN => Expr::Double {
+                value: f64::NAN,
+                sloc: SLoc::unknown(),
+            },
+            TYPE => Expr::TypeType {
+                sloc: SLoc::unknown(),
+            },
+            KIND => Expr::KindType {
+                sloc: SLoc::unknown(),
+            },
+            SORT => Expr::SortType {
+                sloc: SLoc::unknown(),
+            },
             _ => return None,
         })
     }
@@ -218,7 +246,7 @@ pub mod primitive {
 /// a canonical per-source identifier — cycle detection keys on it.
 /// Plain fn pointer (no Box/dyn): non-capturing; state goes in
 /// [`Context::embedder`].
-pub type FetchImportFn = fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Node>, Error>;
+pub type FetchImportFn = fn(&Context, &ast::ImportExpr, &str) -> Result<Rc<ast::Expr>, Error>;
 
 /// Callback: look up an environment variable for `env:` imports. Takes the
 /// [`Context`] first, like [`FetchImportFn`]; plain fn pointer.
@@ -230,7 +258,7 @@ pub type EnvLookupFn = fn(&Context, &str) -> Option<String>;
 /// fully-normalized arguments. Return `Ok(node)` to reduce, `Err` to fail
 /// loudly. `Rc<dyn Fn>` like `EvalFn` so embedders may capture state.
 pub type CustomEvalFn =
-    Rc<dyn Fn(&Context, &str, &[Rc<ast::Node>]) -> Result<Rc<ast::Node>, Error>>;
+    Rc<dyn Fn(&Context, &str, &[Rc<ast::Expr>]) -> Result<Rc<ast::Expr>, Error>>;
 
 /// The dhall context: builtin registry, type-interning pool, and the
 /// embedder-supplied import/env callbacks. Threaded explicitly through the
@@ -239,7 +267,7 @@ pub struct Context {
     builtins: BuiltinRegistry,
     /// Type interning pool: printed form -> weak Rc; dead entries purged on
     /// failed upgrade. RefCell: the crate is single-threaded (Rc throughout).
-    types: RefCell<HashMap<String, Weak<ast::Node>>>,
+    types: RefCell<HashMap<String, Weak<ast::Expr>>>,
     /// Embedder-specific state, downcast via [`Context::embedder`] by the
     /// code-dispatched custom builtin arms in `eval_builtin`. Defaults to
     /// `Rc::new(())` — the unit type is the "empty" Any. core::any::Any +
@@ -255,7 +283,7 @@ pub struct Context {
     /// Resolved imports, cached across `resolve_imports` calls of this
     /// context (`base|kind|hash|mode` -> resolved expression). RefCell: the
     /// crate is single-threaded (Rc throughout).
-    import_cache: RefCell<HashMap<String, Rc<ast::Node>>>,
+    import_cache: RefCell<HashMap<String, Rc<ast::Expr>>>,
     /// Canonical `sloc.file` of every file-backed import resolved by this
     /// context, in resolution order. Embedders that generate build files need
     /// it to declare their inputs (duild: build.ninja depends on its dhall).
@@ -302,9 +330,9 @@ impl Context {
         self.embedder.downcast_ref::<T>()
     }
 
-    /// Intern a type expression (`Rc<Node>`), returning the pooled Rc if
+    /// Intern a type expression (`Rc<Expr>`), returning the pooled Rc if
     /// available. Keyed by printed form, so equal keys imply equal structure.
-    pub fn intern_type(&self, node: Rc<ast::Node>) -> Rc<ast::Node> {
+    pub fn intern_type(&self, node: Rc<ast::Expr>) -> Rc<ast::Expr> {
         let key = format!("{}", node);
 
         // Try to read existing entry; purge it if its Rc is gone
@@ -377,7 +405,7 @@ impl Context {
     }
 
     /// The type signature of the builtin `name`, built and cached on first use.
-    pub fn builtin_type_sig(&self, name: &str) -> Option<Rc<ast::Node>> {
+    pub fn builtin_type_sig(&self, name: &str) -> Option<Rc<ast::Expr>> {
         self.builtins
             .lookup(name)
             .map(|id| self.builtins.type_sig(id))
@@ -395,8 +423,8 @@ impl Context {
     pub fn try_eval_builtin(
         &self,
         name: &str,
-        args: &[Rc<ast::Node>],
-    ) -> Result<Option<Rc<ast::Node>>, Error> {
+        args: &[Rc<ast::Expr>],
+    ) -> Result<Option<Rc<ast::Expr>>, Error> {
         // Eval fns normalize their result, which re-enters the context, so
         // dispatch without holding any mutable registry state.
         if self.builtins.lookup(name).is_none() {
@@ -427,30 +455,30 @@ impl Context {
 
     /// Lex+parse `source`, labeled `label` (file name for error messages),
     /// using this context's builtins for slashed identifiers.
-    pub fn parse(&self, label: &str, source: &str) -> Result<ast::Node, Error> {
+    pub fn parse(&self, label: &str, source: &str) -> Result<ast::Expr, Error> {
         ast::Parser::parse_with_label_ctx(label, source, self)
     }
 
     /// Resolve all imports in a parsed expression through this context's
     /// callbacks (`env:` via the env lookup, others via the fetch callback).
-    pub fn resolve_imports(&self, node: &ast::Node) -> Result<Rc<ast::Node>, Error> {
+    pub fn resolve_imports(&self, node: &ast::Expr) -> Result<Rc<ast::Expr>, Error> {
         resolve_imports(self, node)
     }
 
     /// Typecheck an import-resolved expression; returns the inferred type.
-    pub fn typecheck(&self, node: &ast::Node) -> Result<Rc<ast::Node>, Error> {
+    pub fn typecheck(&self, node: &ast::Expr) -> Result<Rc<ast::Expr>, Error> {
         typecheck::typecheck(self, node)
     }
 
     /// Normalize (fully evaluate) a typechecked expression. Returns the input
     /// allocation itself when the term is already in normal form.
-    pub fn normalize(&self, node: &Rc<ast::Node>) -> Rc<ast::Node> {
+    pub fn normalize(&self, node: &Rc<ast::Expr>) -> Rc<ast::Expr> {
         eval::normalize(self, node)
     }
 
     /// The full pipeline up to typechecking: parse `source`, resolve its
     /// imports, typecheck. Returns the resolved expression and its type.
-    pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Node>, Rc<ast::Node>), Error> {
+    pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Expr>, Rc<ast::Expr>), Error> {
         let node = self.parse(label, source)?;
         let node = self.resolve_imports(&node)?;
         let ty = self.typecheck(&node)?;
@@ -477,7 +505,7 @@ pub enum BuiltinKind {
 pub struct BuiltinDef {
     pub name: Rc<str>,
     pub kind: BuiltinKind,
-    pub sig: Option<Rc<Node>>,
+    pub sig: Option<Rc<Expr>>,
 }
 
 impl BuiltinDef {
@@ -499,7 +527,7 @@ impl BuiltinDef {
     }
 
     /// A custom embedder builtin with a pre-built static signature node
-    pub fn with_sig(name: impl Into<Rc<str>>, sig: Rc<Node>) -> Self {
+    pub fn with_sig(name: impl Into<Rc<str>>, sig: Rc<Expr>) -> Self {
         Self {
             name: name.into(),
             kind: BuiltinKind::Function,
@@ -511,7 +539,7 @@ impl BuiltinDef {
 /// Cached signature of a builtin: the type expression plus its arity
 /// (leading `forall`s), computed once on first use.
 struct SigCache {
-    sig: Rc<Node>,
+    sig: Rc<Expr>,
     arity: usize,
 }
 
@@ -581,7 +609,7 @@ impl BuiltinRegistry {
     }
 
     /// The builtin's signature and arity, built on first use and cached
-    fn sig_cache(&self, id: usize) -> (Rc<Node>, usize) {
+    fn sig_cache(&self, id: usize) -> (Rc<Expr>, usize) {
         if let Some(Some(c)) = self.types.borrow().get(id) {
             return (c.sig.clone(), c.arity);
         }
@@ -598,7 +626,7 @@ impl BuiltinRegistry {
     }
 
     /// The builtin's type signature, built on first use and cached
-    pub fn type_sig(&self, id: usize) -> Rc<Node> {
+    pub fn type_sig(&self, id: usize) -> Rc<Expr> {
         self.sig_cache(id).0
     }
 
@@ -629,8 +657,10 @@ impl BuiltinRegistry {
     /// names become their AST constants, builtins `Expr::Builtin`).
     pub fn resolve_free_name(&self, name: &str) -> Option<Expr> {
         crate::primitive::resolve(name).or_else(|| {
-            self.is_builtin_name(name)
-                .then(|| Expr::Builtin(Rc::from(name)))
+            self.is_builtin_name(name).then(|| Expr::Builtin {
+                name: Rc::from(name),
+                sloc: SLoc::unknown(),
+            })
         })
     }
 
@@ -655,10 +685,10 @@ impl BuiltinRegistry {
 }
 
 /// Count leading `forall` binders of a (type) expression
-fn forall_arity(node: &Node) -> usize {
+fn forall_arity(node: &Expr) -> usize {
     let mut n = 0;
     let mut cur = node;
-    while let Expr::Forall { body, .. } = &cur.expr {
+    while let Expr::Forall { body, .. } = &cur {
         n += 1;
         cur = body;
     }
@@ -672,183 +702,213 @@ fn u() -> SLoc {
 }
 
 /// A variable use `x`
-fn var(name: &str) -> Rc<Node> {
-    Rc::new(Node::var(Rc::from(name), u()))
+fn var(name: &str) -> Rc<Expr> {
+    Rc::new(Expr::var(Rc::from(name), u()))
 }
 
 /// `forall (name : dom) -> cod(var(name))`
-fn forall(name: &str, dom: Rc<Node>, cod: impl FnOnce(Rc<Node>) -> Rc<Node>) -> Rc<Node> {
+fn forall(name: &str, dom: Rc<Expr>, cod: impl FnOnce(Rc<Expr>) -> Rc<Expr>) -> Rc<Expr> {
     let mut binder = VarDef::new(Rc::from(name), u());
     Rc::get_mut(&mut binder).unwrap().declared_type = Some(dom);
     let body = cod(var(name));
-    Rc::new(Node::forall(binder, body.as_ref().clone(), u()))
+    Rc::new(Expr::forall(binder, body.as_ref().clone(), u()))
 }
 
 /// `dom -> cod` (arrow sugar: an anonymous forall)
-fn arr(dom: Rc<Node>, cod: Rc<Node>) -> Rc<Node> {
+fn arr(dom: Rc<Expr>, cod: Rc<Expr>) -> Rc<Expr> {
     forall("_", dom, move |_| cod)
 }
 
 /// `λ(name : dom) -> cod(var(name))`
-fn lambda(name: &str, dom: Rc<Node>, cod: impl FnOnce(Rc<Node>) -> Rc<Node>) -> Rc<Node> {
+fn lambda(name: &str, dom: Rc<Expr>, cod: impl FnOnce(Rc<Expr>) -> Rc<Expr>) -> Rc<Expr> {
     let mut binder = VarDef::new(Rc::from(name), u());
     Rc::get_mut(&mut binder).unwrap().declared_type = Some(dom);
     let body = cod(var(name));
-    Rc::new(Node::lambda(binder, body, u()))
+    Rc::new(Expr::lambda(binder, body, u()))
 }
 
 /// Function application `f x`
-fn app(f: Rc<Node>, x: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::app(f.as_ref().clone(), x.as_ref().clone(), u()))
+fn app(f: Rc<Expr>, x: Rc<Expr>) -> Rc<Expr> {
+    Rc::new(Expr::app(f.as_ref().clone(), x.as_ref().clone(), u()))
 }
 
 /// A builtin reference
-fn builtin(name: &str) -> Rc<Node> {
-    Rc::new(Node::new(Expr::Builtin(Rc::from(name)), u()))
+fn builtin(name: &str) -> Rc<Expr> {
+    Rc::new(Expr::Builtin {
+        name: Rc::from(name),
+        sloc: u(),
+    })
 }
 
 /// A type/kind constant
-fn k(expr: Expr) -> Rc<Node> {
-    Rc::new(Node::new(expr, u()))
+fn k(expr: Expr) -> Rc<Expr> {
+    Rc::new(expr.with_sloc(u()))
 }
 
-fn ty() -> Rc<Node> {
-    k(Expr::TypeType)
+fn ty() -> Rc<Expr> {
+    k(Expr::TypeType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn nat() -> Rc<Node> {
-    k(Expr::NaturalType)
+fn nat() -> Rc<Expr> {
+    k(Expr::NaturalType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn int() -> Rc<Node> {
-    k(Expr::IntegerType)
+fn int() -> Rc<Expr> {
+    k(Expr::IntegerType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn dbl() -> Rc<Node> {
-    k(Expr::DoubleType)
+fn dbl() -> Rc<Expr> {
+    k(Expr::DoubleType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn bool_t() -> Rc<Node> {
-    k(Expr::BoolType)
+fn bool_t() -> Rc<Expr> {
+    k(Expr::BoolType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn time_t() -> Rc<Node> {
-    k(Expr::TimeType)
+fn time_t() -> Rc<Expr> {
+    k(Expr::TimeType {
+        sloc: SLoc::unknown(),
+    })
 }
-fn text_t() -> Rc<Node> {
-    k(Expr::TextType)
+fn text_t() -> Rc<Expr> {
+    k(Expr::TextType {
+        sloc: SLoc::unknown(),
+    })
 }
 
 /// `List a`
-fn list(a: Rc<Node>) -> Rc<Node> {
+fn list(a: Rc<Expr>) -> Rc<Expr> {
     app(builtin("List"), a)
 }
 
 /// `Optional a`
-fn opt(a: Rc<Node>) -> Rc<Node> {
+fn opt(a: Rc<Expr>) -> Rc<Expr> {
     app(builtin("Optional"), a)
 }
 
 /// `Map k v`
-fn map_ty(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
+fn map_ty(k: Rc<Expr>, v: Rc<Expr>) -> Rc<Expr> {
     app(app(builtin("Map"), k), v)
 }
 
 /// `{ mapKey : k, mapValue : v }` (record type, the `Map/toList` entry shape)
-fn map_entry(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(
-        Expr::RecordType(vec![
+fn map_entry(k: Rc<Expr>, v: Rc<Expr>) -> Rc<Expr> {
+    Rc::new(Expr::RecordType {
+        fields: vec![
             (Rc::from("mapKey"), k.clone()),
             (Rc::from("mapValue"), v.clone()),
-        ]),
-        u(),
-    ))
+        ],
+        sloc: u(),
+    })
 }
 
 /// `{ index : Natural, value : a }` (record type)
-fn indexed(a: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(
-        Expr::RecordType(vec![
+fn indexed(a: Rc<Expr>) -> Rc<Expr> {
+    Rc::new(Expr::RecordType {
+        fields: vec![
             (Rc::from("index"), Rc::new(nat().as_ref().clone())),
             (Rc::from("value"), a.clone()),
-        ]),
-        u(),
-    ))
+        ],
+        sloc: u(),
+    })
 }
 
 // Evaluation semantics of the first-order builtins
 
-fn nat_lit(n: u64) -> Rc<Node> {
-    Rc::new(Node::natural(n, u()))
+fn nat_lit(n: u64) -> Rc<Expr> {
+    Rc::new(Expr::natural(n, u()))
 }
-fn int_lit(i: i64) -> Rc<Node> {
-    Rc::new(Node::integer(i, u()))
+fn int_lit(i: i64) -> Rc<Expr> {
+    Rc::new(Expr::integer(i, u()))
 }
-fn dbl_lit(d: f64) -> Rc<Node> {
-    Rc::new(Node::double(d, u()))
+fn dbl_lit(d: f64) -> Rc<Expr> {
+    Rc::new(Expr::double(d, u()))
 }
-fn bool_lit(b: bool) -> Rc<Node> {
-    Rc::new(Node::bool(b, u()))
+fn bool_lit(b: bool) -> Rc<Expr> {
+    Rc::new(Expr::bool(b, u()))
 }
-fn text_lit(s: String) -> Rc<Node> {
-    Rc::new(Node::text(Rc::from(s.as_str()), u()))
+fn text_lit(s: String) -> Rc<Expr> {
+    Rc::new(Expr::text(Rc::from(s.as_str()), u()))
 }
-fn list_lit(elems: Vec<Rc<Node>>) -> Rc<Node> {
-    Rc::new(Node::new(Expr::ListLiteral(elems), u()))
+fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
+    Rc::new(Expr::ListLiteral {
+        elems: elems,
+        sloc: u(),
+    })
 }
-fn some_lit(v: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(Expr::OptionalSome(v.clone()), u()))
+fn some_lit(v: Rc<Expr>) -> Rc<Expr> {
+    Rc::new(Expr::OptionalSome {
+        value: v.clone(),
+        sloc: u(),
+    })
 }
-fn none_lit(ty: Rc<Node>) -> Rc<Node> {
-    Rc::new(Node::new(Expr::OptionalNone(ty.clone()), u()))
+fn none_lit(ty: Rc<Expr>) -> Rc<Expr> {
+    Rc::new(Expr::OptionalNone {
+        elem_type: ty.clone(),
+        sloc: u(),
+    })
 }
 
 /// Left-nested `++` chain over `pieces`. `normalize` flattens it, merges
 /// adjacent literals and turns a mixed chain into an interpolated string, so
 /// `Text/concat` and `Text/concatSep` only have to lay the pieces out.
-fn concat_chain(pieces: Vec<Rc<Node>>) -> Rc<Node> {
+fn concat_chain(pieces: Vec<Rc<Expr>>) -> Rc<Expr> {
     let mut it = pieces.into_iter();
     let mut acc = match it.next() {
         Some(p) => p,
         None => return text_lit(String::new()),
     };
     for p in it {
-        acc = Rc::new(Node::new(Expr::TextConcat(acc, p), u()));
+        acc = Rc::new(Expr::TextConcat {
+            left: acc,
+            right: p,
+            sloc: u(),
+        });
     }
     acc
 }
 
-fn as_natural(n: &Node) -> Option<u64> {
-    match &n.expr {
-        Expr::Natural(v) => Some(*v),
+fn as_natural(n: &Expr) -> Option<u64> {
+    match n {
+        Expr::Natural { value: v, .. } => Some(*v),
         _ => None,
     }
 }
-fn as_integer(n: &Node) -> Option<i64> {
-    match &n.expr {
-        Expr::Integer(v) => Some(*v),
+fn as_integer(n: &Expr) -> Option<i64> {
+    match n {
+        Expr::Integer { value: v, .. } => Some(*v),
         _ => None,
     }
 }
-fn as_double(n: &Node) -> Option<f64> {
-    match &n.expr {
-        Expr::Double(v) => Some(*v),
+fn as_double(n: &Expr) -> Option<f64> {
+    match n {
+        Expr::Double { value: v, .. } => Some(*v),
         _ => None,
     }
 }
-fn as_text(n: &Node) -> Option<Rc<str>> {
-    match &n.expr {
-        Expr::Text(s) => Some(s.clone()),
+fn as_text(n: &Expr) -> Option<Rc<str>> {
+    match n {
+        Expr::Text { value: s, .. } => Some(s.clone()),
         _ => None,
     }
 }
 /// List literal elements; `[] : List T` counts as the empty list
-fn as_list(n: &Node) -> Option<Vec<Rc<Node>>> {
-    match &n.expr {
-        Expr::ListLiteral(elems) => Some(elems.clone()),
-        Expr::EmptyList(_) => Some(Vec::new()),
+fn as_list(n: &Expr) -> Option<Vec<Rc<Expr>>> {
+    match &n {
+        Expr::ListLiteral { elems, .. } => Some(elems.clone()),
+        Expr::EmptyList { elem_type: _, .. } => Some(Vec::new()),
         _ => None,
     }
 }
 
 /// Apply a lambda to an argument and normalize (beta), if `f` is a lambda.
-fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Rc<Node>> {
-    if let Expr::Lambda { binder, body } = &f.expr {
+fn apply(ctx: &crate::Context, f: &Expr, arg: &Expr) -> Option<Rc<Expr>> {
+    if let Expr::Lambda { binder, body, .. } = &f {
         let reduced = crate::eval::subst(body, &binder.name, arg);
         Some(crate::eval::normalize(ctx, &Rc::new(reduced)))
     } else {
@@ -858,11 +918,11 @@ fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Rc<Node>> {
 
 /// Apply `f` to `arg`: beta-reduce if `f` is a lambda, otherwise build the
 /// application syntactically (it may stay stuck) and normalize.
-fn apply_or_build(ctx: &crate::Context, f: &Node, arg: &Node) -> Rc<Node> {
+fn apply_or_build(ctx: &crate::Context, f: &Expr, arg: &Expr) -> Rc<Expr> {
     apply(ctx, f, arg).unwrap_or_else(|| {
         crate::eval::normalize(
             ctx,
-            &Rc::new(Node::app(f.clone(), arg.clone(), arg.sloc.clone())),
+            &Rc::new(Expr::app(f.clone(), arg.clone(), arg.sloc().clone())),
         )
     })
 }
@@ -905,7 +965,7 @@ fn show_text(s: &str) -> String {
 /// `as_*` extractor, else a "expected a ... literal" error.
 macro_rules! arg_extractor {
     ($name:ident, $as:ident, $ty:ty, $what:literal) => {
-        fn $name(args: &[Rc<Node>], i: usize) -> Result<$ty, crate::Error> {
+        fn $name(args: &[Rc<Expr>], i: usize) -> Result<$ty, crate::Error> {
             $as(&args[i]).ok_or_else(|| {
                 crate::Error::EvaluationError(
                     u(),
@@ -920,7 +980,7 @@ arg_extractor!(arg_natural, as_natural, u64, "Natural");
 arg_extractor!(arg_integer, as_integer, i64, "Integer");
 arg_extractor!(arg_double, as_double, f64, "Double");
 arg_extractor!(arg_text, as_text, Rc<str>, "Text");
-arg_extractor!(arg_list, as_list, Vec<Rc<Node>>, "list");
+arg_extractor!(arg_list, as_list, Vec<Rc<Expr>>, "list");
 
 /// The standard Dhall builtins, signatures as Rust code. Parameter names are
 /// kept distinct where the standard reuses a name (name-based de Bruijn).
@@ -964,7 +1024,7 @@ fn standard_builtins() -> Vec<BuiltinDef> {
 
 /// Type signatures of the standard builtins, as Rust code. Parameter names are
 /// kept distinct where the standard reuses a name (name-based de Bruijn).
-fn builtin_sig_code(name: &str) -> Rc<Node> {
+fn builtin_sig_code(name: &str) -> Rc<Expr> {
     match name {
         // Binder names match the dhall-lang reference outputs (`Type → Type`
         // prints with the anonymous binder `_`, `None` with `A`, ...)
@@ -1131,11 +1191,11 @@ const GENUINE_SENTINEL: &str = "builtin error";
 /// be an unreduced term that becomes a Map after further reduction), not a
 /// genuine error: well-typed programs never reach the error case, and
 /// poisoning here would fire while a lambda body is still stuck pre-beta.
-fn as_map(node: &Node) -> Result<&crate::map::PMap, Error> {
-    match &node.expr {
-        Expr::Map(m) => Ok(m),
+fn as_map(node: &Expr) -> Result<&crate::map::PMap, Error> {
+    match &node {
+        Expr::Map { map: m, .. } => Ok(m),
         _ => Err(Error::EvaluationError(
-            node.sloc.clone(),
+            node.sloc().clone(),
             format!("expected a Map value, got {}", node),
         )),
     }
@@ -1143,11 +1203,11 @@ fn as_map(node: &Node) -> Result<&crate::map::PMap, Error> {
 
 /// The key type parameter must be `Text` or `Natural`; anything else panics
 /// via a hard eval error (per the locked design decision)
-fn check_key_type(t: &Node) -> Result<(), Error> {
-    match &t.expr {
-        Expr::TextType | Expr::NaturalType => Ok(()),
+fn check_key_type(t: &Expr) -> Result<(), Error> {
+    match &t {
+        Expr::TextType { .. } | Expr::NaturalType { .. } => Ok(()),
         _ => Err(Error::EvaluationError(
-            t.sloc.clone(),
+            t.sloc().clone(),
             format!(
                 "{}: Map: unsupported key type `{}` (only Text and Natural)",
                 GENUINE_SENTINEL, t
@@ -1156,30 +1216,33 @@ fn check_key_type(t: &Node) -> Result<(), Error> {
     }
 }
 
-fn node_to_key(node: &Node) -> Result<crate::map::MapKey, Error> {
-    match &node.expr {
-        Expr::Text(s) => Ok(crate::map::MapKey::Text(s.clone())),
-        Expr::Natural(n) => Ok(crate::map::MapKey::Natural(*n)),
+fn node_to_key(node: &Expr) -> Result<crate::map::MapKey, Error> {
+    match node {
+        Expr::Text { value: s, .. } => Ok(crate::map::MapKey::Text(s.clone())),
+        Expr::Natural { value: n, .. } => Ok(crate::map::MapKey::Natural(*n)),
         // refusal, not genuine error (see as_map)
         _ => Err(Error::EvaluationError(
-            node.sloc.clone(),
+            node.sloc().clone(),
             format!("Map: key must be a Text or Natural literal, got {}", node),
         )),
     }
 }
 
-fn key_to_node(k: &crate::map::MapKey) -> Rc<Node> {
+fn key_to_node(k: &crate::map::MapKey) -> Rc<Expr> {
     Rc::new(match k {
-        crate::map::MapKey::Text(s) => Node::text(s.clone(), u()),
-        crate::map::MapKey::Natural(n) => Node::natural(*n, u()),
+        crate::map::MapKey::Text(s) => Expr::text(s.clone(), u()),
+        crate::map::MapKey::Natural(n) => Expr::natural(*n, u()),
     })
 }
 
-fn map_node(m: crate::map::PMap) -> Rc<Node> {
-    Rc::new(Node::new(Expr::Map(Rc::new(m)), u()))
+fn map_node(m: crate::map::PMap) -> Rc<Expr> {
+    Rc::new(Expr::Map {
+        map: Rc::new(m),
+        sloc: u(),
+    })
 }
 
-fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>, Error> {
+fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>, Error> {
     match name {
         "None" => Ok(none_lit(args[0].clone())),
         // `Optional/build A g` expands to `g (Optional A) (λ(x : A) → Some x) (None A)`.
@@ -1192,9 +1255,9 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             Ok(crate::eval::normalize(ctx, &term))
         }
         // `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
-        "Optional/fold" => match &args[1].expr {
-            Expr::OptionalSome(v) => Ok(apply_or_build(ctx, &args[3], v)),
-            Expr::OptionalNone(_) => Ok(args[4].clone()),
+        "Optional/fold" => match &*args[1] {
+            Expr::OptionalSome { value: v, .. } => Ok(apply_or_build(ctx, &args[3], v)),
+            Expr::OptionalNone { elem_type: _, .. } => Ok(args[4].clone()),
             _ => Err(crate::Error::EvaluationError(
                 u(),
                 "Optional/fold: expected Some or None".to_string(),
@@ -1214,10 +1277,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         "Natural/build" => {
             let g = &args[0];
             let succ = lambda("x", nat(), |x| {
-                Rc::new(Node::new(
-                    Expr::Add(x.clone(), Rc::new(nat_lit(1).as_ref().clone())),
-                    u(),
-                ))
+                Rc::new(Expr::Add {
+                    left: x.clone(),
+                    right: Rc::new(nat_lit(1).as_ref().clone()),
+                    sloc: u(),
+                })
             });
             let term = app(app(app(g.clone(), nat()), succ), nat_lit(0));
             Ok(crate::eval::normalize(ctx, &term))
@@ -1230,7 +1294,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         // `Natural/subtract x y` = `max(0, y - x)` — the first argument is the subtrahend, the second the minuend
         "Natural/subtract" => {
             // symbolic: `subtract x x` -> 0, `subtract x 0` -> 0
-            if args[0].expr == args[1].expr || matches!(&args[1].expr, Expr::Natural(0)) {
+            if *args[0] == *args[1] || matches!(&*args[1], Expr::Natural { value: 0, .. }) {
                 return Ok(nat_lit(0));
             }
             let x = arg_natural(args, 0)?;
@@ -1254,17 +1318,17 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         "Integer/negate" => Ok(int_lit(-arg_integer(args, 0)?)),
         "Double/show" => Ok(text_lit(show_double(arg_double(args, 0)?))),
         "Time/show" => {
-            match &args[0].expr {
+            match &*args[0] {
                 // the literal's raw text is already the `HH:MM:SS[.frac]` form
-                Expr::TimeLit(t) => Ok(text_lit(t.to_string())),
+                Expr::TimeLit { value: t, .. } => Ok(text_lit(t.to_string())),
                 _ => Err(crate::Error::EvaluationError(
                     u(),
                     "Time/show: expected a Time literal".to_string(),
                 )),
             }
         }
-        "Text/show" => match &args[0].expr {
-            Expr::Text(s) => Ok(text_lit(show_text(s))),
+        "Text/show" => match &*args[0] {
+            Expr::Text { value: s, .. } => Ok(text_lit(show_text(s))),
             _ => Err(crate::Error::EvaluationError(
                 u(),
                 "Text/show: expected a Text literal".to_string(),
@@ -1276,9 +1340,9 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let repl = &args[1];
             // push the replacement as interpolation parts, splicing an interpolated
             // replacement's own chunks (`"-${x}-"` inlines, not nests)
-            fn push_repl(parts: &mut Vec<crate::ast::InterpolationPart>, repl: &Rc<Node>) {
-                match &repl.expr {
-                    Expr::InterpolatedText(ps) => parts.extend(ps.iter().cloned()),
+            fn push_repl(parts: &mut Vec<crate::ast::InterpolationPart>, repl: &Rc<Expr>) {
+                match &**repl {
+                    Expr::InterpolatedText { parts: ps, .. } => parts.extend(ps.iter().cloned()),
                     _ => parts.push(crate::ast::InterpolationPart::Expr(repl.clone())),
                 }
             }
@@ -1296,7 +1360,10 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                             )));
                         }
                         push_repl(&mut parts, repl);
-                        Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
+                        Ok(Rc::new(Expr::InterpolatedText {
+                            parts: parts,
+                            sloc: u(),
+                        }))
                     }
                     None => Ok(args[2].clone()),
                 };
@@ -1321,14 +1388,17 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     }
                 }
             }
-            Ok(Rc::new(Node::new(Expr::InterpolatedText(parts), u())))
+            Ok(Rc::new(Expr::InterpolatedText {
+                parts: parts,
+                sloc: u(),
+            }))
         }
         // `showConstructor e` for a union literal / `Some` / `None`: the constructor name as text
         "showConstructor" => {
-            let name = match &args[0].expr {
+            let name = match &*args[0] {
                 Expr::UnionLiteral { constructor, .. } => constructor.clone(),
-                Expr::OptionalSome(_) => Rc::from("Some"),
-                Expr::OptionalNone(_) => Rc::from("None"),
+                Expr::OptionalSome { value: _, .. } => Rc::from("Some"),
+                Expr::OptionalNone { elem_type: _, .. } => Rc::from("None"),
                 _ => {
                     return Err(crate::Error::EvaluationError(
                         u(),
@@ -1345,19 +1415,17 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             // binder names match the standard's normal form (`a` / `as`)
             let cons = lambda("a", a.clone(), |x| {
                 lambda("as", list(a.clone()), |xs| {
-                    Rc::new(Node::new(
-                        Expr::ListAppend {
-                            list: list_lit(vec![x.clone()]),
-                            element: xs.clone(),
-                        },
-                        u(),
-                    ))
+                    Rc::new(Expr::ListAppend {
+                        list: list_lit(vec![x.clone()]),
+                        element: xs.clone(),
+                        sloc: u(),
+                    })
                 })
             });
-            let nil = Rc::new(Node::new(
-                Expr::EmptyList(Rc::new(list(a.clone()).as_ref().clone())),
-                u(),
-            ));
+            let nil = Rc::new(Expr::EmptyList {
+                elem_type: Rc::new(list(a.clone()).as_ref().clone()),
+                sloc: u(),
+            });
             let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
             Ok(crate::eval::normalize(ctx, &term))
         }
@@ -1380,22 +1448,22 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
                 // empty result keeps its type: `[] : List { index : Natural, value : a }`
-                return Ok(Rc::new(Node::new(
-                    Expr::EmptyList(Rc::new(list(indexed(args[0].clone())).as_ref().clone())),
-                    u(),
-                )));
+                return Ok(Rc::new(Expr::EmptyList {
+                    elem_type: Rc::new(list(indexed(args[0].clone())).as_ref().clone()),
+                    sloc: u(),
+                }));
             }
-            let out: Vec<Rc<Node>> = elems
+            let out: Vec<Rc<Expr>> = elems
                 .iter()
                 .enumerate()
                 .map(|(i, e)| {
-                    Rc::new(Node::new(
-                        Expr::Record(vec![
-                            (Rc::from("index"), Rc::new(Node::natural(i as u64, u()))),
+                    Rc::new(Expr::Record {
+                        fields: vec![
+                            (Rc::from("index"), Rc::new(Expr::natural(i as u64, u()))),
                             (Rc::from("value"), e.clone()),
-                        ]),
-                        u(),
-                    ))
+                        ],
+                        sloc: u(),
+                    })
                 })
                 .collect();
             Ok(list_lit(out))
@@ -1403,12 +1471,12 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         "List/reverse" => {
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
-                return Ok(Rc::new(Node::new(
-                    Expr::EmptyList(Rc::new(list(args[0].clone()).as_ref().clone())),
-                    u(),
-                )));
+                return Ok(Rc::new(Expr::EmptyList {
+                    elem_type: Rc::new(list(args[0].clone()).as_ref().clone()),
+                    sloc: u(),
+                }));
             }
-            let out: Vec<Rc<Node>> = elems.iter().rev().cloned().collect();
+            let out: Vec<Rc<Expr>> = elems.iter().rev().cloned().collect();
             Ok(list_lit(out))
         }
         "List/map" => {
@@ -1435,10 +1503,10 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let mut out = arg_list(args, 1)?;
             out.extend(arg_list(args, 2)?);
             if out.is_empty() {
-                return Ok(Rc::new(Node::new(
-                    Expr::EmptyList(list(args[0].clone())),
-                    u(),
-                )));
+                return Ok(Rc::new(Expr::EmptyList {
+                    elem_type: list(args[0].clone()),
+                    sloc: u(),
+                }));
             }
             Ok(list_lit(out))
         }
@@ -1491,7 +1559,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             match as_map(&args[2])?.lookup(&key) {
                 Some(v) => {
                     let s = some_lit(args[1].clone());
-                    Ok(Rc::new(Node::app((*s).clone(), v.as_ref().clone(), u())))
+                    Ok(Rc::new(Expr::app((*s).clone(), v.as_ref().clone(), u())))
                 }
                 None => Ok(none_lit(args[1].clone())),
             }
@@ -1502,11 +1570,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         }
         "Map/toList" => {
             check_key_type(&args[0])?;
-            let elems: Vec<Rc<Node>> = as_map(&args[2])?
+            let elems: Vec<Rc<Expr>> = as_map(&args[2])?
                 .iter()
                 .into_iter()
                 .map(|(k, v)| {
-                    Rc::new(Node::record(
+                    Rc::new(Expr::record(
                         vec![
                             (Rc::from("mapKey"), key_to_node(&k)),
                             (Rc::from("mapValue"), v.clone()),
@@ -1519,9 +1587,9 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         }
         "Map/fromList" => {
             check_key_type(&args[0])?;
-            fn field<'n>(e: &'n Node, name: &str) -> Result<&'n Node, Error> {
-                match &e.expr {
-                    Expr::Record(fields) => fields
+            fn field<'n>(e: &'n Expr, name: &str) -> Result<&'n Expr, Error> {
+                match &e {
+                    Expr::Record { fields, .. } => fields
                         .iter()
                         .find(|(k, _)| &**k == name)
                         .map(|(_, v)| &**v)
@@ -1601,13 +1669,13 @@ pub fn register_superset_builtins(ctx: &mut crate::Context) {
 
 /// Resolve all imports in `node` via `ctx`'s callbacks. Fetched once (cached
 /// per base+import), cycles are errors, `l ? r` is lazy.
-pub fn resolve_imports(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
+pub fn resolve_imports(ctx: &Context, node: &Expr) -> Result<Rc<Expr>, Error> {
     let mut c = Ctx {
         ctx,
         cache: HashMap::new(),
         stack: Vec::new(),
     };
-    // `Node::clone` is shallow (children are `Rc`), so this is one allocation
+    // `Expr::clone` is shallow (children are `Rc`), so this is one allocation
     // for the root; everything below it is shared with the caller's tree.
     c.go(&Rc::new(node.clone()))
 }
@@ -1615,7 +1683,7 @@ pub fn resolve_imports(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
 struct Ctx<'a> {
     ctx: &'a Context,
     /// `base|kind|hash|mode` -> resolved expression
-    cache: HashMap<String, Rc<Node>>,
+    cache: HashMap<String, Rc<Expr>>,
     /// file labels currently being resolved (cycle detection)
     stack: Vec<Rc<str>>,
 }
@@ -1629,11 +1697,11 @@ fn base_dir(file: &str) -> String {
 }
 
 impl Ctx<'_> {
-    fn go(&mut self, node: &Rc<Node>) -> Result<Rc<Node>, Error> {
-        let sloc = node.sloc.clone();
-        match &node.expr {
-            Expr::Import(imp) => self.resolve_one(node, imp),
-            Expr::ImportAlt { left, right } => match self.go(left) {
+    fn go(&mut self, node: &Rc<Expr>) -> Result<Rc<Expr>, Error> {
+        let sloc = node.sloc().clone();
+        match &**node {
+            Expr::Import { import: imp, .. } => self.resolve_one(node, imp),
+            Expr::ImportAlt { left, right, .. } => match self.go(left) {
                 // lazy: if `left` resolves, `right` is never fetched
                 Ok(l) => Ok(l),
                 // `?` recovers only `Error::Import`; parse errors and cycles
@@ -1641,38 +1709,35 @@ impl Ctx<'_> {
                 Err(Error::Import(..)) => self.go(right),
                 Err(e) => Err(e),
             },
-            Expr::Lambda { binder, body } => {
+            Expr::Lambda { binder, body, .. } => {
                 let b = self.remap_binder(binder)?;
                 let nb = self.go(body)?;
                 if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nb, body) {
                     return Ok(Rc::clone(node));
                 }
-                Ok(Rc::new(Node::new(
-                    Expr::Lambda {
-                        binder: b,
-                        body: nb,
-                    },
-                    sloc,
-                )))
+                Ok(Rc::new(Expr::Lambda {
+                    binder: b,
+                    body: nb,
+                    sloc: sloc,
+                }))
             }
-            Expr::Forall { binder, body } => {
+            Expr::Forall { binder, body, .. } => {
                 let b = self.remap_binder(binder)?;
                 let nb = self.go(body)?;
                 if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nb, body) {
                     return Ok(Rc::clone(node));
                 }
-                Ok(Rc::new(Node::new(
-                    Expr::Forall {
-                        binder: b,
-                        body: nb,
-                    },
-                    sloc,
-                )))
+                Ok(Rc::new(Expr::Forall {
+                    binder: b,
+                    body: nb,
+                    sloc: sloc,
+                }))
             }
             Expr::Let {
                 binder,
                 value,
                 body,
+                ..
             } => {
                 let nv = self.go(value)?;
                 let b = self.remap_binder(binder)?;
@@ -1680,14 +1745,12 @@ impl Ctx<'_> {
                 if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nv, value) && Rc::ptr_eq(&nb, body) {
                     return Ok(Rc::clone(node));
                 }
-                Ok(Rc::new(Node::new(
-                    Expr::Let {
-                        binder: b,
-                        value: nv,
-                        body: nb,
-                    },
-                    sloc,
-                )))
+                Ok(Rc::new(Expr::Let {
+                    binder: b,
+                    value: nv,
+                    body: nb,
+                    sloc: sloc,
+                }))
             }
             other => {
                 let mut err: Option<Error> = None;
@@ -1704,7 +1767,7 @@ impl Ctx<'_> {
                     return Err(e);
                 }
                 match new_expr {
-                    Some(e) => Ok(Rc::new(Node::new(e, sloc))),
+                    Some(e) => Ok(Rc::new(e.with_sloc(sloc))),
                     None => Ok(Rc::clone(node)),
                 }
             }
@@ -1712,8 +1775,8 @@ impl Ctx<'_> {
     }
 
     /// Fetch one import, then recursively resolve imports inside it
-    fn resolve_one(&mut self, node: &Rc<Node>, imp: &ImportExpr) -> Result<Rc<Node>, Error> {
-        let base = base_dir(&node.sloc.file);
+    fn resolve_one(&mut self, node: &Rc<Expr>, imp: &ImportExpr) -> Result<Rc<Expr>, Error> {
+        let base = base_dir(&node.sloc().file);
         let key = format!(
             "{}|{}|{}|{}",
             base,
@@ -1734,7 +1797,7 @@ impl Ctx<'_> {
             _ => {
                 let fetch = self.ctx.fetch_import().ok_or_else(|| {
                     Error::Import(
-                        node.sloc.clone(),
+                        node.sloc().clone(),
                         "no import fetch callback configured on the Context".to_string(),
                     )
                 })?;
@@ -1744,12 +1807,12 @@ impl Ctx<'_> {
         // File-backed imports only; per the FetchImportFn contract
         // `sloc.file` is the canonical per-source identifier.
         let file_backed = !matches!(imp.kind, ImportKind::Missing | ImportKind::Env(_));
-        let file = fetched.sloc.file.clone();
+        let file = fetched.sloc().file.clone();
         if file_backed {
             if self.stack.contains(&file) {
                 // cycles are hard errors: `?` must not recover from them
                 return Err(Error::EvaluationError(
-                    node.sloc.clone(),
+                    node.sloc().clone(),
                     format!("import cycle detected at {}", file),
                 ));
             }
@@ -1777,7 +1840,7 @@ impl Ctx<'_> {
     /// Resolve an `env:VAR` import via the context's env lookup. A plain
     /// `env:VAR` imports the variable's value as Dhall code (parsed); `as
     /// Text` imports the raw text.
-    fn fetch_env(&self, base: &str, imp: &ImportExpr, var: &Rc<str>) -> Result<Rc<Node>, Error> {
+    fn fetch_env(&self, base: &str, imp: &ImportExpr, var: &Rc<str>) -> Result<Rc<Expr>, Error> {
         let sloc = SLoc::new(base, 0, 0);
         match imp.mode {
             None => match self.ctx.env_var(var) {
@@ -1798,7 +1861,7 @@ impl Ctx<'_> {
                 )),
             },
             Some(ImportMode::Text) => match self.ctx.env_var(var) {
-                Some(v) => Ok(Rc::new(Node::text(Rc::from(v.as_str()), sloc))),
+                Some(v) => Ok(Rc::new(Expr::text(Rc::from(v.as_str()), sloc))),
                 None => Err(Error::Import(
                     sloc,
                     format!("environment variable {} is not set", var),
@@ -1822,7 +1885,7 @@ impl Ctx<'_> {
             Some(v) => Some(self.go(v)?),
             None => None,
         };
-        let same = |new: &Option<Rc<Node>>, old: &Option<Rc<Node>>| match (new, old) {
+        let same = |new: &Option<Rc<Expr>>, old: &Option<Rc<Expr>>| match (new, old) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -1865,7 +1928,7 @@ mod tests {
         let id = reg.lookup("Natural/isZero").unwrap();
         let sig = reg.type_sig(id);
         // Natural -> Bool is an anonymous forall
-        assert!(matches!(sig.expr, Expr::Forall { .. }));
+        assert!(matches!(&*sig, Expr::Forall { .. }));
         let out = format!("{}", sig);
         assert!(out.contains("forall _ : Natural -> Bool"), "got: {}", out);
     }
@@ -1894,7 +1957,7 @@ mod tests {
             let name = reg.name(id);
             assert!(matches!(
                 reg.resolve_free_name(name),
-                Some(Expr::Builtin(_))
+                Some(Expr::Builtin { name: _, .. })
             ));
         }
     }
@@ -1937,11 +2000,21 @@ mod tests {
     #[test]
     fn test_resolve_free_name() {
         let ctx = crate::Context::new();
-        assert_eq!(ctx.resolve_free_name("Natural"), Some(Expr::NaturalType));
-        assert_eq!(ctx.resolve_free_name("Type"), Some(Expr::TypeType));
+        assert_eq!(
+            ctx.resolve_free_name("Natural"),
+            Some(Expr::NaturalType {
+                sloc: SLoc::unknown()
+            })
+        );
+        assert_eq!(
+            ctx.resolve_free_name("Type"),
+            Some(Expr::TypeType {
+                sloc: SLoc::unknown()
+            })
+        );
         assert!(matches!(
             ctx.resolve_free_name("Natural/fold"),
-            Some(Expr::Builtin(_))
+            Some(Expr::Builtin { name: _, .. })
         ));
         assert_eq!(ctx.resolve_free_name("x"), None);
     }
@@ -1955,7 +2028,7 @@ mod tests {
         assert_eq!(reg.len(), before + 1);
         let id = reg.lookup("MySuperset/builtin").unwrap();
         assert_eq!(reg.name(id), "MySuperset/builtin");
-        assert!(matches!(reg.type_sig(id).expr, Expr::Forall { .. }));
+        assert!(matches!(&*reg.type_sig(id), Expr::Forall { .. }));
     }
 
     /// An embedder registers a custom builtin on its context; the type
@@ -2096,7 +2169,7 @@ mod tests {
         env: HashMap<String, &'static str>,
     }
 
-    fn test_fetch(ctx: &Context, import: &ImportExpr, base: &str) -> Result<Rc<Node>, Error> {
+    fn test_fetch(ctx: &Context, import: &ImportExpr, base: &str) -> Result<Rc<Expr>, Error> {
         let store = ctx.embedder::<TestStore>().expect("test store");
         let sloc = SLoc::unknown();
         match &import.kind {
@@ -2212,7 +2285,7 @@ pub mod output {
 
     use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
-    use crate::ast::{Expr, InterpolationPart, Node};
+    use crate::ast::{Expr, InterpolationPart};
     use crate::Error;
 
     /// A plain data value; kept separate from the AST, records keep field order.
@@ -2258,22 +2331,24 @@ pub mod output {
     }
 
     /// Extract a plain data value; anything non-data is an error.
-    pub fn node_to_value(node: &Node) -> Result<OutValue, Error> {
-        match &node.expr {
-            Expr::Natural(n) => Ok(OutValue::Natural(*n)),
-            Expr::Integer(i) => Ok(OutValue::Integer(*i)),
-            Expr::Double(d) => Ok(OutValue::Double(*d)),
-            Expr::Bool(b) => Ok(OutValue::Bool(*b)),
-            Expr::Text(s) => Ok(OutValue::Text(s.to_string())),
-            Expr::EmptyRecord => Ok(OutValue::Record(Vec::new())),
-            Expr::Record(fields) => {
+    pub fn node_to_value(node: &Expr) -> Result<OutValue, Error> {
+        match node {
+            Expr::Natural { value: n, .. } => Ok(OutValue::Natural(*n)),
+            Expr::Integer { value: i, .. } => Ok(OutValue::Integer(*i)),
+            Expr::Double { value: d, .. } => Ok(OutValue::Double(*d)),
+            Expr::Bool { value: b, .. } => Ok(OutValue::Bool(*b)),
+            Expr::Text { value: s, .. } => Ok(OutValue::Text(s.to_string())),
+            Expr::EmptyRecord { .. } => Ok(OutValue::Record(Vec::new())),
+            Expr::Record { fields, .. } => {
                 let mut out = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
                     out.push((name.to_string(), node_to_value(value)?));
                 }
                 Ok(OutValue::Record(out))
             }
-            Expr::ListLiteral(elements) => {
+            Expr::ListLiteral {
+                elems: elements, ..
+            } => {
                 let mut out = Vec::with_capacity(elements.len());
                 for element in elements {
                     out.push(node_to_value(element)?);
@@ -2281,7 +2356,7 @@ pub mod output {
                 Ok(OutValue::List(out))
             }
             // `[] : List T` is the empty list value once checked
-            Expr::EmptyList(_) => Ok(OutValue::List(Vec::new())),
+            Expr::EmptyList { elem_type: _, .. } => Ok(OutValue::List(Vec::new())),
             // union literal: `< A = v >` -> {"A": v}, bare `< A >` -> "A"
             Expr::UnionLiteral {
                 constructor, value, ..
@@ -2293,20 +2368,20 @@ pub mod output {
                 None => Ok(OutValue::Text(constructor.to_string())),
             },
             // Some x / None T: the optional wrapper is transparent in output
-            Expr::OptionalSome(value) => node_to_value(value),
-            Expr::OptionalNone(_) => Ok(OutValue::Null),
+            Expr::OptionalSome { value, .. } => node_to_value(value),
+            Expr::OptionalNone { elem_type: _, .. } => Ok(OutValue::Null),
             // Bare `None` (e.g. in `None : Optional Natural`) is also a null value
-            Expr::Builtin(name) if name.as_ref() == "None" => Ok(OutValue::Null),
+            Expr::Builtin { name, .. } if name.as_ref() == "None" => Ok(OutValue::Null),
             // Interpolated text without embedded expressions is just text;
             // with expressions it needs evaluation first
-            Expr::InterpolatedText(parts) => {
+            Expr::InterpolatedText { parts, .. } => {
                 let mut s = String::new();
                 for part in parts {
                     match part {
                         InterpolationPart::Text(t) => s.push_str(t),
                         InterpolationPart::Expr(e) => {
                             return Err(Error::Output(
-                                e.sloc.clone(),
+                                e.sloc().clone(),
                                 "cannot serialize interpolated text before evaluation".to_string(),
                             ))
                         }
@@ -2315,7 +2390,7 @@ pub mod output {
                 Ok(OutValue::Text(s))
             }
             other => Err(Error::Output(
-                node.sloc.clone(),
+                node.sloc().clone(),
                 format!("cannot serialize non-data expression: {}", expr_kind(other)),
             )),
         }
@@ -2324,29 +2399,29 @@ pub mod output {
     /// Short human-readable name of an expression kind, for error messages
     fn expr_kind(expr: &Expr) -> String {
         let name = match expr {
-            Expr::Natural(_) => "natural literal",
-            Expr::Integer(_) => "integer literal",
-            Expr::Double(_) => "double literal",
-            Expr::Bool(_) => "bool literal",
-            Expr::Text(_) => "text literal",
-            Expr::Bytes(_) => "bytes literal",
-            Expr::Map(_) => "map",
-            Expr::TimeLit(_) => "time literal",
-            Expr::DateLit(_) => "date literal",
-            Expr::TimeZoneLit(_) => "time zone literal",
-            Expr::DateTimeLit(_) => "date-time literal",
-            Expr::Var(_) => "variable",
-            Expr::Builtin(_) => "builtin",
-            Expr::NaturalType
-            | Expr::IntegerType
-            | Expr::DoubleType
-            | Expr::BoolType
-            | Expr::TextType
-            | Expr::BytesType
-            | Expr::TimeType
-            | Expr::DateType
-            | Expr::TimeZoneType => "primitive type",
-            Expr::TypeType | Expr::KindType | Expr::SortType => "universe",
+            Expr::Natural { value: _, .. } => "natural literal",
+            Expr::Integer { value: _, .. } => "integer literal",
+            Expr::Double { value: _, .. } => "double literal",
+            Expr::Bool { value: _, .. } => "bool literal",
+            Expr::Text { value: _, .. } => "text literal",
+            Expr::Bytes { value: _, .. } => "bytes literal",
+            Expr::Map { map: _, .. } => "map",
+            Expr::TimeLit { value: _, .. } => "time literal",
+            Expr::DateLit { value: _, .. } => "date literal",
+            Expr::TimeZoneLit { value: _, .. } => "time zone literal",
+            Expr::DateTimeLit { value: _, .. } => "date-time literal",
+            Expr::Var { var: _, .. } => "variable",
+            Expr::Builtin { name: _, .. } => "builtin",
+            Expr::NaturalType { .. }
+            | Expr::IntegerType { .. }
+            | Expr::DoubleType { .. }
+            | Expr::BoolType { .. }
+            | Expr::TextType { .. }
+            | Expr::BytesType { .. }
+            | Expr::TimeType { .. }
+            | Expr::DateType { .. }
+            | Expr::TimeZoneType { .. } => "primitive type",
+            Expr::TypeType { .. } | Expr::KindType { .. } | Expr::SortType { .. } => "universe",
             Expr::Lambda { .. } => "lambda",
             Expr::App { .. } => "function application",
             Expr::Let { .. } => "let expression",
@@ -2357,67 +2432,69 @@ pub mod output {
             Expr::Combine { .. } => "combine",
             Expr::Merge { .. } => "merge",
             Expr::ToMap { .. } => "toMap",
-            Expr::Record(_) | Expr::EmptyRecord => "record literal",
-            Expr::RecordType(_) => "record type",
+            Expr::Record { fields: _, .. } | Expr::EmptyRecord { .. } => "record literal",
+            Expr::RecordType { fields: _, .. } => "record type",
             Expr::FieldAccess { .. } => "field access",
             Expr::ProjectByLabels { .. } | Expr::ProjectByType { .. } => "record projection",
             Expr::FieldModification { .. } => "with expression",
-            Expr::ListLiteral(_) | Expr::EmptyList(_) => "list literal",
-            Expr::ListType(_) => "List type",
+            Expr::ListLiteral { elems: _, .. } | Expr::EmptyList { elem_type: _, .. } => {
+                "list literal"
+            }
+            Expr::ListType { elem_type: _, .. } => "List type",
             Expr::ListAppend { .. } => "list append",
-            Expr::OptionalSome(_) => "Some",
-            Expr::OptionalNone(_) => "None",
-            Expr::OptionalType(_) => "Optional type",
+            Expr::OptionalSome { value: _, .. } => "Some",
+            Expr::OptionalNone { elem_type: _, .. } => "None",
+            Expr::OptionalType { elem_type: _, .. } => "Optional type",
             Expr::UnionLiteral { .. } => "union literal",
-            Expr::UnionType(_) => "union type",
+            Expr::UnionType { alts: _, .. } => "union type",
             Expr::CombineTypes { .. } => "combineTypes",
             Expr::TypeEquiv { .. } => "type equivalence",
             Expr::Prefer { .. } => "prefer",
             Expr::TypeApp { .. } => "type application",
-            Expr::Import(_) | Expr::ImportAlt { .. } => "import",
-            Expr::And(..) => "&&",
-            Expr::Or(..) => "||",
-            Expr::Not(_) => "!",
-            Expr::Equal(..) | Expr::NotEqual(..) => "equality",
-            Expr::Less(..)
-            | Expr::LessOrEqual(..)
-            | Expr::Greater(..)
-            | Expr::GreaterOrEqual(..) => "comparison",
-            Expr::Add(..) => "+",
-            Expr::Subtract(..) => "-",
-            Expr::Multiply(..) => "*",
-            Expr::Divide(..) => "/",
-            Expr::Modulo(..) => "%",
-            Expr::TextConcat(..) => "++",
-            Expr::InterpolatedText(_) => "interpolated text",
+            Expr::Import { import: _, .. } | Expr::ImportAlt { .. } => "import",
+            Expr::And { .. } => "&&",
+            Expr::Or { .. } => "||",
+            Expr::Not { operand: _, .. } => "!",
+            Expr::Equal { .. } | Expr::NotEqual { .. } => "equality",
+            Expr::Less { .. }
+            | Expr::LessOrEqual { .. }
+            | Expr::Greater { .. }
+            | Expr::GreaterOrEqual { .. } => "comparison",
+            Expr::Add { .. } => "+",
+            Expr::Subtract { .. } => "-",
+            Expr::Multiply { .. } => "*",
+            Expr::Divide { .. } => "/",
+            Expr::Modulo { .. } => "%",
+            Expr::TextConcat { .. } => "++",
+            Expr::InterpolatedText { parts: _, .. } => "interpolated text",
         };
         name.to_string()
     }
 
     /// Serialize a node to a YAML document.
-    pub fn to_yaml(node: &Node) -> Result<String, Error> {
+    pub fn to_yaml(node: &Expr) -> Result<String, Error> {
         let value = node_to_value(node)?;
-        serde_yaml::to_string(&value).map_err(|e| Error::Output(node.sloc.clone(), e.to_string()))
+        serde_yaml::to_string(&value).map_err(|e| Error::Output(node.sloc().clone(), e.to_string()))
     }
 
     /// Serialize a node to JSON.
-    pub fn to_json(node: &Node) -> Result<String, Error> {
+    pub fn to_json(node: &Expr) -> Result<String, Error> {
         let value = node_to_value(node)?;
-        serde_json::to_string(&value).map_err(|e| Error::Output(node.sloc.clone(), e.to_string()))
+        serde_json::to_string(&value).map_err(|e| Error::Output(node.sloc().clone(), e.to_string()))
     }
 
     /// Render a `Text` value as plain text (no quotes, no escaping).
-    pub fn to_text(node: &Node) -> Result<String, Error> {
+    pub fn to_text(node: &Expr) -> Result<String, Error> {
         let bad = || {
             Error::Output(
-                node.sloc.clone(),
+                node.sloc().clone(),
                 "cannot print non-Text value with --text".to_string(),
             )
         };
-        match &node.expr {
-            Expr::Text(s) => Ok(s.to_string()),
+        match &node {
+            Expr::Text { value: s, .. } => Ok(s.to_string()),
             // already normalized: no embedded expressions remain
-            Expr::InterpolatedText(parts) => {
+            Expr::InterpolatedText { parts, .. } => {
                 let mut s = String::new();
                 for part in parts {
                     match part {
@@ -2436,7 +2513,7 @@ pub mod output {
         use super::*;
         use crate::ast::Parser;
 
-        fn parse(source: &str) -> Node {
+        fn parse(source: &str) -> Expr {
             Parser::parse_source(source).expect("parse failed")
         }
 

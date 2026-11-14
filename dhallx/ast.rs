@@ -1,4 +1,5 @@
-//! Dhall AST: nodes with source locations, the full expression enum, parser.
+//! Dhall AST: the expression enum (every variant carries its source location),
+//! the parser.
 
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -22,11 +23,11 @@ pub struct VarDef {
     pub name: Rc<str>,
     pub sloc: SLoc,
     /// Declared type: lambda/forall annotation, or a let's type annotation
-    pub declared_type: Option<Rc<Node>>,
+    pub declared_type: Option<Rc<Expr>>,
     /// Bound value (let bindings); `None` for lambda/forall binders
-    pub value: Option<Rc<Node>>,
+    pub value: Option<Rc<Expr>>,
     /// Type checker cache: the type of the variable bound here
-    pub ty: RefCell<Option<Rc<Node>>>,
+    pub ty: RefCell<Option<Rc<Expr>>>,
 }
 
 impl VarDef {
@@ -92,63 +93,121 @@ impl Display for Var {
 }
 
 /// An expression in the Dhall AST
-/// Every child is an `Rc<Node>`, so `Node::clone` is a refcount bump and
+/// Every child is an `Rc<Expr>`, so `Expr::clone` is a refcount bump and
 /// tree passes can share the subtrees they do not change.
 #[derive(Clone, Debug)]
 pub enum Expr {
-    Natural(u64),
-    Integer(i64),
-    Double(f64),
-    Bool(bool),
-    Text(Rc<str>),
+    Natural {
+        value: u64,
+        sloc: SLoc,
+    },
+    Integer {
+        value: i64,
+        sloc: SLoc,
+    },
+    Double {
+        value: f64,
+        sloc: SLoc,
+    },
+    Bool {
+        value: bool,
+        sloc: SLoc,
+    },
+    Text {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
     /// `HH:MM:SS[.frac]` time literal, raw text preserved (frac verbatim)
-    TimeLit(Rc<str>),
+    TimeLit {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
     /// `YYYY-MM-DD` date literal, raw text
-    DateLit(Rc<str>),
+    DateLit {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
     /// `±HH:MM` time zone literal, raw text (sign included)
-    TimeZoneLit(Rc<str>),
+    TimeZoneLit {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
     /// `YYYY-MM-DDTHH:MM:SS[.frac][±HH:MM]` date-time literal, raw text
-    DateTimeLit(Rc<str>),
+    DateTimeLit {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
 
     /// Variable use: bound (def points at its binder) or free
-    Var(Var),
+    Var {
+        var: Var,
+        sloc: SLoc,
+    },
     /// Builtin constant: `Natural/fold`, `List/map`, etc.
     /// Resolved against the builtin registry during type checking.
-    Builtin(Rc<str>),
+    Builtin {
+        name: Rc<str>,
+        sloc: SLoc,
+    },
 
     /// `Natural` as an expression
-    NaturalType,
-    IntegerType,
-    DoubleType,
-    BoolType,
-    TextType,
+    NaturalType {
+        sloc: SLoc,
+    },
+    IntegerType {
+        sloc: SLoc,
+    },
+    DoubleType {
+        sloc: SLoc,
+    },
+    BoolType {
+        sloc: SLoc,
+    },
+    TextType {
+        sloc: SLoc,
+    },
     /// `Bytes`
-    BytesType,
+    BytesType {
+        sloc: SLoc,
+    },
     /// `Time` as an expression
-    TimeType,
+    TimeType {
+        sloc: SLoc,
+    },
     /// `Date` as an expression
-    DateType,
+    DateType {
+        sloc: SLoc,
+    },
     /// `TimeZone` as an expression
-    TimeZoneType,
+    TimeZoneType {
+        sloc: SLoc,
+    },
     /// `Type` as an expression
-    TypeType,
+    TypeType {
+        sloc: SLoc,
+    },
     /// `Kind` as an expression
-    KindType,
+    KindType {
+        sloc: SLoc,
+    },
     /// `Sort` as an expression
-    SortType,
+    SortType {
+        sloc: SLoc,
+    },
 
     /// `λ(x : T) -> e`
     /// The annotation lives in `binder.declared_type`.
-    /// Body is Rc<Node> to allow sharing for evaluation
     Lambda {
         binder: Rc<VarDef>,
-        body: Rc<Node>, // Rc for sharing during evaluation
+        body: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `f x`
     App {
-        func: Rc<Node>,
-        arg: Rc<Node>,
+        func: Rc<Expr>,
+        arg: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `let x : T = v in e`
@@ -156,469 +215,794 @@ pub enum Expr {
     /// shared between the node and `binder.value`.
     Let {
         binder: Rc<VarDef>,
-        value: Rc<Node>,
-        body: Rc<Node>,
+        value: Rc<Expr>,
+        body: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `if c then t else e`
     If {
-        condition: Rc<Node>,
-        then_branch: Rc<Node>,
-        else_branch: Rc<Node>,
+        condition: Rc<Expr>,
+        then_branch: Rc<Expr>,
+        else_branch: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `e : t`
     Annot {
-        expr: Rc<Node>,
-        type_annotation: Rc<Node>,
+        expr: Rc<Expr>,
+        type_annotation: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `assert : e : t`
     Assert {
-        expr: Rc<Node>,
-        type_annotation: Rc<Node>,
+        expr: Rc<Expr>,
+        type_annotation: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `assert : e ≡ t`
     AssertEquiv {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `forall(x : T) -> U` (also the desugared form of `T -> U`)
     /// The annotation lives in `binder.declared_type`.
     Forall {
         binder: Rc<VarDef>,
-        body: Rc<Node>,
+        body: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `x ∧ y` (combine records)
     Combine {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `merge handlers union` or `merge handlers union : T`
     Merge {
-        handlers: Rc<Node>,
-        union: Rc<Node>,
-        annot: Option<Rc<Node>>,
+        handlers: Rc<Expr>,
+        union: Rc<Expr>,
+        annot: Option<Rc<Expr>>,
+        sloc: SLoc,
     },
 
     /// `toMap record` or `toMap record : T`
     ToMap {
-        record: Rc<Node>,
-        annot: Option<Rc<Node>>,
+        record: Rc<Expr>,
+        annot: Option<Rc<Expr>>,
+        sloc: SLoc,
     },
 
     /// `{ x = v, y = w }`
-    Record(Vec<(Rc<str>, Rc<Node>)>),
+    Record {
+        fields: Vec<(Rc<str>, Rc<Expr>)>,
+        sloc: SLoc,
+    },
     /// `{=}` - empty record literal
-    EmptyRecord,
+    EmptyRecord {
+        sloc: SLoc,
+    },
     /// `{ x : T, y : U }` - record type
-    RecordType(Vec<(Rc<str>, Rc<Node>)>),
+    RecordType {
+        fields: Vec<(Rc<str>, Rc<Expr>)>,
+        sloc: SLoc,
+    },
 
     /// `e.x`
     FieldAccess {
-        record: Rc<Node>,
+        record: Rc<Expr>,
         field: Rc<str>,
+        sloc: SLoc,
     },
 
     /// `e.{ x, y, ... }` — multi-field projection
     ProjectByLabels {
-        record: Rc<Node>,
+        record: Rc<Expr>,
         fields: Vec<Rc<str>>,
+        sloc: SLoc,
     },
 
     /// `e.(s)` — projection by (record) type
     ProjectByType {
-        record: Rc<Node>,
-        selector: Rc<Node>,
+        record: Rc<Expr>,
+        selector: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `e with k.ks… = v` (path components; `?` descends into an `Optional`)
     FieldModification {
-        record: Rc<Node>,
+        record: Rc<Expr>,
         path: Vec<PathComponent>,
-        value: Rc<Node>,
+        value: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `[1, 2, 3]`
-    ListLiteral(Vec<Rc<Node>>),
+    ListLiteral {
+        elems: Vec<Rc<Expr>>,
+        sloc: SLoc,
+    },
     /// `[] : List T`
-    EmptyList(Rc<Node>),
+    EmptyList {
+        elem_type: Rc<Expr>,
+        sloc: SLoc,
+    },
     /// `List T` as a type
-    ListType(Rc<Node>),
+    ListType {
+        elem_type: Rc<Expr>,
+        sloc: SLoc,
+    },
     /// `xs # x` (list append)
     ListAppend {
-        list: Rc<Node>,
-        element: Rc<Node>,
+        list: Rc<Expr>,
+        element: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `Some x`
-    OptionalSome(Rc<Node>),
+    OptionalSome {
+        value: Rc<Expr>,
+        sloc: SLoc,
+    },
     /// `None T` or `[] : Optional T`
-    OptionalNone(Rc<Node>),
+    OptionalNone {
+        elem_type: Rc<Expr>,
+        sloc: SLoc,
+    },
     /// `Optional T`
-    OptionalType(Rc<Node>),
+    OptionalType {
+        elem_type: Rc<Expr>,
+        sloc: SLoc,
+    },
 
     /// `<Left : T | Right : U>.Left x` — carries the full union type so the
     /// literal is typed as the whole union, not a singleton. `value: None`
     /// for a bare alternative (`<Left | Right>.Left`).
     UnionLiteral {
         constructor: Rc<str>,
-        value: Option<Rc<Node>>,
-        union_type: Rc<Node>,
+        value: Option<Rc<Expr>>,
+        union_type: Rc<Expr>,
+        sloc: SLoc,
     },
     /// `<Left : T | Right : U>` — `None` payload is a bare alternative
     /// (`<Left | Right>`)
-    UnionType(Vec<(Rc<str>, Option<Rc<Node>>)>),
+    UnionType {
+        alts: Vec<(Rc<str>, Option<Rc<Expr>>)>,
+        sloc: SLoc,
+    },
 
     /// `T ⩓ U` (combine types)
     CombineTypes {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
     /// `T ≡ U` (type equivalence)
     TypeEquiv {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
     /// `x // y` (prefer)
     Prefer {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// `List T` (desugared form)
     TypeApp {
-        tycon: Rc<Node>,
-        arg: Rc<Node>,
+        tycon: Rc<Expr>,
+        arg: Rc<Expr>,
+        sloc: SLoc,
     },
 
     /// An import: `./path`, `env:VAR`, `https://…`, `missing`, with optional
     /// `sha256:…` hash and `as Text|Bytes|Location` mode. Stays in the AST
     /// until [`Context::resolve_imports`] replaces it with the fetched
     /// expression (the lib itself never performs I/O).
-    Import(ImportExpr),
+    Import {
+        import: ImportExpr,
+        sloc: SLoc,
+    },
     /// `left ? right` — import alternative: resolve `left`, fall back to
     /// `right` on any resolution error. Handled by `resolve_imports`.
     ImportAlt {
-        left: Rc<Node>,
-        right: Rc<Node>,
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
     },
 
-    And(Rc<Node>, Rc<Node>),
-    Or(Rc<Node>, Rc<Node>),
-    Not(Rc<Node>),
+    And {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Or {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Not {
+        operand: Rc<Expr>,
+        sloc: SLoc,
+    },
 
-    Equal(Rc<Node>, Rc<Node>),
-    NotEqual(Rc<Node>, Rc<Node>),
-    Less(Rc<Node>, Rc<Node>),
-    LessOrEqual(Rc<Node>, Rc<Node>),
-    Greater(Rc<Node>, Rc<Node>),
-    GreaterOrEqual(Rc<Node>, Rc<Node>),
+    Equal {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    NotEqual {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Less {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    LessOrEqual {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Greater {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    GreaterOrEqual {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
 
-    Add(Rc<Node>, Rc<Node>),
-    Subtract(Rc<Node>, Rc<Node>),
-    Multiply(Rc<Node>, Rc<Node>),
-    Divide(Rc<Node>, Rc<Node>),
-    Modulo(Rc<Node>, Rc<Node>),
+    Add {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Subtract {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Multiply {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Divide {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
+    Modulo {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
 
-    TextConcat(Rc<Node>, Rc<Node>),
+    TextConcat {
+        left: Rc<Expr>,
+        right: Rc<Expr>,
+        sloc: SLoc,
+    },
 
     /// A string with interpolation: `"Hello ${name}"`
     /// Stored as a list of alternating text and expression parts
-    InterpolatedText(Vec<InterpolationPart>),
+    InterpolatedText {
+        parts: Vec<InterpolationPart>,
+        sloc: SLoc,
+    },
     /// `0x"..."` bytes literal; raw hex content, case preserved
-    Bytes(Rc<str>),
+    Bytes {
+        value: Rc<str>,
+        sloc: SLoc,
+    },
     /// A `Map k v` value (core extension type): a persistent ref-counted tree.
     /// Never produced by the parser, only by the `Map/*` builtins during
     /// normalization.
-    Map(Rc<crate::map::PMap>),
+    Map {
+        map: Rc<crate::map::PMap>,
+        sloc: SLoc,
+    },
 }
 
-/// Doubles compare by binary encoding (the standard's equivalence rule):
-/// `NaN ≡ NaN`, and `+0.0 ≢ -0.0` (different bit patterns). All other
-/// variants compare structurally, exactly like the former derived impl.
 impl PartialEq for Expr {
+    /// Structural equality, ignoring `sloc`: a source location is not part of
+    /// a term's identity. Doubles compare by binary encoding, per the
+    /// standard's equivalence rule (`NaN ≡ NaN`, `+0.0 ≢ -0.0`).
     fn eq(&self, other: &Self) -> bool {
-        use Expr::*;
-        macro_rules! bin {
-            ($a:expr, $b:expr, $V:ident) => {
-                matches!(($a, $b), ($V(a0, a1), $V(b0, b1)) if a0 == b0 && a1 == b1)
-            };
-        }
-        if bin!(self, other, And)
-            || bin!(self, other, Or)
-            || bin!(self, other, Equal)
-            || bin!(self, other, NotEqual)
-            || bin!(self, other, Less)
-            || bin!(self, other, LessOrEqual)
-            || bin!(self, other, Greater)
-            || bin!(self, other, GreaterOrEqual)
-            || bin!(self, other, Add)
-            || bin!(self, other, Subtract)
-            || bin!(self, other, Multiply)
-            || bin!(self, other, Divide)
-            || bin!(self, other, Modulo)
-            || bin!(self, other, TextConcat)
-        {
-            return true;
-        }
         match (self, other) {
-            (Double(a), Double(b)) => a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
-            (Natural(a), Natural(b)) => a == b,
-            (Integer(a), Integer(b)) => a == b,
-            (Bool(a), Bool(b)) => a == b,
-            (Text(a), Text(b)) => a == b,
-            (Bytes(a), Bytes(b)) => a == b,
-            (Map(a), Map(b)) => a == b,
-            (TimeLit(a), TimeLit(b)) => a == b,
-            (DateLit(a), DateLit(b)) => a == b,
-            (TimeZoneLit(a), TimeZoneLit(b)) => a == b,
-            (DateTimeLit(a), DateTimeLit(b)) => a == b,
-            (Var(a), Var(b)) => a == b,
-            (Builtin(a), Builtin(b)) => a == b,
-            (NaturalType, NaturalType)
-            | (IntegerType, IntegerType)
-            | (DoubleType, DoubleType)
-            | (BoolType, BoolType)
-            | (TextType, TextType)
-            | (BytesType, BytesType)
-            | (TimeType, TimeType)
-            | (DateType, DateType)
-            | (TimeZoneType, TimeZoneType)
-            | (TypeType, TypeType)
-            | (KindType, KindType)
-            | (SortType, SortType)
-            | (EmptyRecord, EmptyRecord) => true,
-            (
-                Lambda {
-                    binder: ab,
-                    body: ay,
-                },
-                Lambda {
-                    binder: bb,
-                    body: by,
-                },
-            ) => ab == bb && ay == by,
-            (App { func: af, arg: aa }, App { func: bf, arg: ba }) => af == bf && aa == ba,
-            (
-                Let {
-                    binder: ab,
-                    value: av,
-                    body: ay,
-                },
-                Let {
-                    binder: bb,
-                    value: bv,
-                    body: by,
-                },
-            ) => ab == bb && av == bv && ay == by,
-            (
-                If {
-                    condition: ac,
-                    then_branch: at,
-                    else_branch: ae,
-                },
-                If {
-                    condition: bc,
-                    then_branch: bt,
-                    else_branch: be,
-                },
-            ) => ac == bc && at == bt && ae == be,
-            (
-                Annot {
-                    expr: ae,
-                    type_annotation: at,
-                },
-                Annot {
-                    expr: be,
-                    type_annotation: bt,
-                },
-            ) => ae == be && at == bt,
-            (
-                Assert {
-                    expr: ae,
-                    type_annotation: at,
-                },
-                Assert {
-                    expr: be,
-                    type_annotation: bt,
-                },
-            ) => ae == be && at == bt,
-            (
-                AssertEquiv {
-                    left: al,
-                    right: ar,
-                },
-                AssertEquiv {
-                    left: bl,
-                    right: br,
-                },
-            ) => al == bl && ar == br,
-            (
-                Forall {
-                    binder: ab,
-                    body: ay,
-                },
-                Forall {
-                    binder: bb,
-                    body: by,
-                },
-            ) => ab == bb && ay == by,
-            (
-                Combine {
-                    left: al,
-                    right: ar,
-                },
-                Combine {
-                    left: bl,
-                    right: br,
-                },
-            ) => al == bl && ar == br,
-            (
-                Merge {
-                    handlers: ah,
-                    union: au,
-                    annot: aa,
-                },
-                Merge {
-                    handlers: bh,
-                    union: bu,
-                    annot: ba,
-                },
-            ) => ah == bh && au == bu && aa == ba,
-            (
-                ToMap {
-                    record: ar,
-                    annot: aa,
-                },
-                ToMap {
-                    record: br,
-                    annot: ba,
-                },
-            ) => ar == br && aa == ba,
-            (Record(a), Record(b)) => a == b,
-            (RecordType(a), RecordType(b)) => a == b,
-            (
-                FieldAccess {
-                    record: ar,
-                    field: af,
-                },
-                FieldAccess {
-                    record: br,
-                    field: bf,
-                },
-            ) => ar == br && af == bf,
-            (
-                ProjectByLabels {
-                    record: ar,
-                    fields: af,
-                },
-                ProjectByLabels {
-                    record: br,
-                    fields: bf,
-                },
-            ) => ar == br && af == bf,
-            (
-                ProjectByType {
-                    record: ar,
-                    selector: asel,
-                },
-                ProjectByType {
-                    record: br,
-                    selector: bsel,
-                },
-            ) => ar == br && asel == bsel,
-            (
-                FieldModification {
-                    record: ar,
-                    path: ap,
-                    value: av,
-                },
-                FieldModification {
-                    record: br,
-                    path: bp,
-                    value: bv,
-                },
-            ) => ar == br && ap == bp && av == bv,
-            (ListLiteral(a), ListLiteral(b)) => a == b,
-            (EmptyList(a), EmptyList(b)) => a == b,
-            (ListType(a), ListType(b)) => a == b,
-            (
-                ListAppend {
-                    list: al,
-                    element: ae,
-                },
-                ListAppend {
-                    list: bl,
-                    element: be,
-                },
-            ) => al == bl && ae == be,
-            (OptionalSome(a), OptionalSome(b)) => a == b,
-            (OptionalNone(a), OptionalNone(b)) => a == b,
-            (OptionalType(a), OptionalType(b)) => a == b,
-            (
-                UnionLiteral {
-                    constructor: ac,
-                    value: av,
-                    union_type: au,
-                },
-                UnionLiteral {
-                    constructor: bc,
-                    value: bv,
-                    union_type: bu,
-                },
-            ) => ac == bc && av == bv && au == bu,
-            (UnionType(a), UnionType(b)) => a == b,
-            (
-                CombineTypes {
-                    left: al,
-                    right: ar,
-                },
-                CombineTypes {
-                    left: bl,
-                    right: br,
-                },
-            ) => al == bl && ar == br,
-            (
-                TypeEquiv {
-                    left: al,
-                    right: ar,
-                },
-                TypeEquiv {
-                    left: bl,
-                    right: br,
-                },
-            ) => al == bl && ar == br,
-            (
-                Prefer {
-                    left: al,
-                    right: ar,
-                },
-                Prefer {
-                    left: bl,
-                    right: br,
-                },
-            ) => al == bl && ar == br,
-            (TypeApp { tycon: at, arg: aa }, TypeApp { tycon: bt, arg: ba }) => {
-                at == bt && aa == ba
+            (Expr::Natural { value: a, .. }, Expr::Natural { value: b, .. }) => a == b,
+            (Expr::Integer { value: a, .. }, Expr::Integer { value: b, .. }) => a == b,
+            (Expr::Double { value: a, .. }, Expr::Double { value: b, .. }) => {
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
             }
-            (Import(a), Import(b)) => a == b,
+            (Expr::Bool { value: a, .. }, Expr::Bool { value: b, .. }) => a == b,
+            (Expr::Text { value: a, .. }, Expr::Text { value: b, .. }) => a == b,
+            (Expr::TimeLit { value: a, .. }, Expr::TimeLit { value: b, .. }) => a == b,
+            (Expr::DateLit { value: a, .. }, Expr::DateLit { value: b, .. }) => a == b,
+            (Expr::TimeZoneLit { value: a, .. }, Expr::TimeZoneLit { value: b, .. }) => a == b,
+            (Expr::DateTimeLit { value: a, .. }, Expr::DateTimeLit { value: b, .. }) => a == b,
+            (Expr::Var { var: a, .. }, Expr::Var { var: b, .. }) => a == b,
+            (Expr::Builtin { name: a, .. }, Expr::Builtin { name: b, .. }) => a == b,
+            (Expr::NaturalType { .. }, Expr::NaturalType { .. }) => true,
+            (Expr::IntegerType { .. }, Expr::IntegerType { .. }) => true,
+            (Expr::DoubleType { .. }, Expr::DoubleType { .. }) => true,
+            (Expr::BoolType { .. }, Expr::BoolType { .. }) => true,
+            (Expr::TextType { .. }, Expr::TextType { .. }) => true,
+            (Expr::BytesType { .. }, Expr::BytesType { .. }) => true,
+            (Expr::TimeType { .. }, Expr::TimeType { .. }) => true,
+            (Expr::DateType { .. }, Expr::DateType { .. }) => true,
+            (Expr::TimeZoneType { .. }, Expr::TimeZoneType { .. }) => true,
+            (Expr::TypeType { .. }, Expr::TypeType { .. }) => true,
+            (Expr::KindType { .. }, Expr::KindType { .. }) => true,
+            (Expr::SortType { .. }, Expr::SortType { .. }) => true,
             (
-                ImportAlt {
-                    left: al,
-                    right: ar,
+                Expr::Lambda {
+                    binder: a0,
+                    body: a1,
+                    ..
                 },
-                ImportAlt {
-                    left: bl,
-                    right: br,
+                Expr::Lambda {
+                    binder: b0,
+                    body: b1,
+                    ..
                 },
-            ) => al == bl && ar == br,
-            (Not(a), Not(b)) => a == b,
-            (InterpolatedText(a), InterpolatedText(b)) => a == b,
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::App {
+                    func: a0, arg: a1, ..
+                },
+                Expr::App {
+                    func: b0, arg: b1, ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Let {
+                    binder: a0,
+                    value: a1,
+                    body: a2,
+                    ..
+                },
+                Expr::Let {
+                    binder: b0,
+                    value: b1,
+                    body: b2,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1 && a2 == b2,
+            (
+                Expr::If {
+                    condition: a0,
+                    then_branch: a1,
+                    else_branch: a2,
+                    ..
+                },
+                Expr::If {
+                    condition: b0,
+                    then_branch: b1,
+                    else_branch: b2,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1 && a2 == b2,
+            (
+                Expr::Annot {
+                    expr: a0,
+                    type_annotation: a1,
+                    ..
+                },
+                Expr::Annot {
+                    expr: b0,
+                    type_annotation: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Assert {
+                    expr: a0,
+                    type_annotation: a1,
+                    ..
+                },
+                Expr::Assert {
+                    expr: b0,
+                    type_annotation: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::AssertEquiv {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::AssertEquiv {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Forall {
+                    binder: a0,
+                    body: a1,
+                    ..
+                },
+                Expr::Forall {
+                    binder: b0,
+                    body: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Combine {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Combine {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Merge {
+                    handlers: a0,
+                    union: a1,
+                    annot: a2,
+                    ..
+                },
+                Expr::Merge {
+                    handlers: b0,
+                    union: b1,
+                    annot: b2,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1 && a2 == b2,
+            (
+                Expr::ToMap {
+                    record: a0,
+                    annot: a1,
+                    ..
+                },
+                Expr::ToMap {
+                    record: b0,
+                    annot: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (Expr::Record { fields: a, .. }, Expr::Record { fields: b, .. }) => a == b,
+            (Expr::EmptyRecord { .. }, Expr::EmptyRecord { .. }) => true,
+            (Expr::RecordType { fields: a, .. }, Expr::RecordType { fields: b, .. }) => a == b,
+            (
+                Expr::FieldAccess {
+                    record: a0,
+                    field: a1,
+                    ..
+                },
+                Expr::FieldAccess {
+                    record: b0,
+                    field: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::ProjectByLabels {
+                    record: a0,
+                    fields: a1,
+                    ..
+                },
+                Expr::ProjectByLabels {
+                    record: b0,
+                    fields: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::ProjectByType {
+                    record: a0,
+                    selector: a1,
+                    ..
+                },
+                Expr::ProjectByType {
+                    record: b0,
+                    selector: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::FieldModification {
+                    record: a0,
+                    path: a1,
+                    value: a2,
+                    ..
+                },
+                Expr::FieldModification {
+                    record: b0,
+                    path: b1,
+                    value: b2,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1 && a2 == b2,
+            (Expr::ListLiteral { elems: a, .. }, Expr::ListLiteral { elems: b, .. }) => a == b,
+            (Expr::EmptyList { elem_type: a, .. }, Expr::EmptyList { elem_type: b, .. }) => a == b,
+            (Expr::ListType { elem_type: a, .. }, Expr::ListType { elem_type: b, .. }) => a == b,
+            (
+                Expr::ListAppend {
+                    list: a0,
+                    element: a1,
+                    ..
+                },
+                Expr::ListAppend {
+                    list: b0,
+                    element: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (Expr::OptionalSome { value: a, .. }, Expr::OptionalSome { value: b, .. }) => a == b,
+            (Expr::OptionalNone { elem_type: a, .. }, Expr::OptionalNone { elem_type: b, .. }) => {
+                a == b
+            }
+            (Expr::OptionalType { elem_type: a, .. }, Expr::OptionalType { elem_type: b, .. }) => {
+                a == b
+            }
+            (
+                Expr::UnionLiteral {
+                    constructor: a0,
+                    value: a1,
+                    union_type: a2,
+                    ..
+                },
+                Expr::UnionLiteral {
+                    constructor: b0,
+                    value: b1,
+                    union_type: b2,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1 && a2 == b2,
+            (Expr::UnionType { alts: a, .. }, Expr::UnionType { alts: b, .. }) => a == b,
+            (
+                Expr::CombineTypes {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::CombineTypes {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::TypeEquiv {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::TypeEquiv {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Prefer {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Prefer {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::TypeApp {
+                    tycon: a0, arg: a1, ..
+                },
+                Expr::TypeApp {
+                    tycon: b0, arg: b1, ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (Expr::Import { import: a, .. }, Expr::Import { import: b, .. }) => a == b,
+            (
+                Expr::ImportAlt {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::ImportAlt {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::And {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::And {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Or {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Or {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (Expr::Not { operand: a, .. }, Expr::Not { operand: b, .. }) => a == b,
+            (
+                Expr::Equal {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Equal {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::NotEqual {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::NotEqual {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Less {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Less {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::LessOrEqual {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::LessOrEqual {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Greater {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Greater {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::GreaterOrEqual {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::GreaterOrEqual {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Add {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Add {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Subtract {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Subtract {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Multiply {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Multiply {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Divide {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Divide {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::Modulo {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::Modulo {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (
+                Expr::TextConcat {
+                    left: a0,
+                    right: a1,
+                    ..
+                },
+                Expr::TextConcat {
+                    left: b0,
+                    right: b1,
+                    ..
+                },
+            ) => a0 == b0 && a1 == b1,
+            (Expr::InterpolatedText { parts: a, .. }, Expr::InterpolatedText { parts: b, .. }) => {
+                a == b
+            }
+            (Expr::Bytes { value: a, .. }, Expr::Bytes { value: b, .. }) => a == b,
+            (Expr::Map { map: a, .. }, Expr::Map { map: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -697,7 +1081,7 @@ pub enum InterpolationPart {
     /// Plain text
     Text(Rc<str>),
     /// Embedded expression: `${expr}`
-    Expr(Rc<Node>), // Rc for potential sharing
+    Expr(Rc<Expr>), // Rc for potential sharing
 }
 
 /// Strip the common indentation of a `''...''` literal per the standard:
@@ -845,54 +1229,54 @@ impl Display for InterpolationPart {
 fn postfix_operand_needs_parens(expr: &Expr) -> bool {
     !matches!(
         expr,
-        Expr::Natural(_)
-            | Expr::Integer(_)
-            | Expr::Double(_)
-            | Expr::Bool(_)
-            | Expr::Text(_)
-            | Expr::Bytes(_)
-            | Expr::Map(_)
-            | Expr::TimeLit(_)
-            | Expr::DateLit(_)
-            | Expr::TimeZoneLit(_)
-            | Expr::DateTimeLit(_)
-            | Expr::Var(_)
-            | Expr::Builtin(_)
-            | Expr::NaturalType
-            | Expr::IntegerType
-            | Expr::DoubleType
-            | Expr::BoolType
-            | Expr::TextType
-            | Expr::BytesType
-            | Expr::TimeType
-            | Expr::DateType
-            | Expr::TimeZoneType
-            | Expr::TypeType
-            | Expr::KindType
-            | Expr::SortType
+        Expr::Natural { value: _, .. }
+            | Expr::Integer { value: _, .. }
+            | Expr::Double { value: _, .. }
+            | Expr::Bool { value: _, .. }
+            | Expr::Text { value: _, .. }
+            | Expr::Bytes { value: _, .. }
+            | Expr::Map { map: _, .. }
+            | Expr::TimeLit { value: _, .. }
+            | Expr::DateLit { value: _, .. }
+            | Expr::TimeZoneLit { value: _, .. }
+            | Expr::DateTimeLit { value: _, .. }
+            | Expr::Var { var: _, .. }
+            | Expr::Builtin { name: _, .. }
+            | Expr::NaturalType { .. }
+            | Expr::IntegerType { .. }
+            | Expr::DoubleType { .. }
+            | Expr::BoolType { .. }
+            | Expr::TextType { .. }
+            | Expr::BytesType { .. }
+            | Expr::TimeType { .. }
+            | Expr::DateType { .. }
+            | Expr::TimeZoneType { .. }
+            | Expr::TypeType { .. }
+            | Expr::KindType { .. }
+            | Expr::SortType { .. }
             | Expr::App { .. }
             | Expr::FieldAccess { .. }
             | Expr::ProjectByLabels { .. }
             | Expr::ProjectByType { .. }
-            | Expr::Record(_)
-            | Expr::EmptyRecord
-            | Expr::RecordType(_)
-            | Expr::ListLiteral(_)
-            | Expr::EmptyList(_)
-            | Expr::ListType(_)
-            | Expr::OptionalType(_)
-            | Expr::UnionType(_)
+            | Expr::Record { fields: _, .. }
+            | Expr::EmptyRecord { .. }
+            | Expr::RecordType { fields: _, .. }
+            | Expr::ListLiteral { elems: _, .. }
+            | Expr::EmptyList { elem_type: _, .. }
+            | Expr::ListType { elem_type: _, .. }
+            | Expr::OptionalType { elem_type: _, .. }
+            | Expr::UnionType { alts: _, .. }
             | Expr::UnionLiteral { .. }
-            | Expr::OptionalSome(_)
-            | Expr::OptionalNone(_)
-            | Expr::InterpolatedText(_)
-            | Expr::Import(_)
+            | Expr::OptionalSome { value: _, .. }
+            | Expr::OptionalNone { elem_type: _, .. }
+            | Expr::InterpolatedText { parts: _, .. }
+            | Expr::Import { import: _, .. }
     )
 }
 
 /// Render a postfix operand, parenthesizing it when needed
-fn fmt_postfix_operand(expr: &Node, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    if postfix_operand_needs_parens(&expr.expr) {
+fn fmt_postfix_operand(expr: &Expr, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    if postfix_operand_needs_parens(&expr) {
         write!(f, "({})", expr)
     } else {
         write!(f, "{}", expr)
@@ -903,9 +1287,9 @@ impl Display for Expr {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             // Literals
-            Expr::Natural(n) => write!(f, "{}", n),
-            Expr::Integer(n) => write!(f, "{}", n),
-            Expr::Double(n) => {
+            Expr::Natural { value: n, .. } => write!(f, "{}", n),
+            Expr::Integer { value: n, .. } => write!(f, "{}", n),
+            Expr::Double { value: n, .. } => {
                 // Infinities print as the re-parseable Dhall literals
                 // `+Infinity`/`-Infinity` (Rust's `inf`/`-inf` are not);
                 // NaN prints as `NaN` via the `{}` arm below.
@@ -919,9 +1303,9 @@ impl Display for Expr {
                     write!(f, "{}", n)
                 }
             }
-            Expr::Bool(b) => write!(f, "{}", if *b { "True" } else { "False" }),
-            Expr::Bytes(h) => write!(f, "0x\"{}\"", h),
-            Expr::Map(m) => {
+            Expr::Bool { value: b, .. } => write!(f, "{}", if *b { "True" } else { "False" }),
+            Expr::Bytes { value: h, .. } => write!(f, "0x\"{}\"", h),
+            Expr::Map { map: m, .. } => {
                 write!(f, "<map ")?;
                 for (i, (k, v)) in m.iter().iter().enumerate() {
                     if i > 0 {
@@ -935,32 +1319,32 @@ impl Display for Expr {
                 }
                 write!(f, ">")
             }
-            Expr::Text(s) => write!(f, "\"{}\"", s),
-            Expr::TimeLit(t) => write!(f, "{}", t),
-            Expr::DateLit(d) => write!(f, "{}", d),
-            Expr::TimeZoneLit(z) => write!(f, "{}", z),
-            Expr::DateTimeLit(dt) => write!(f, "{}", dt),
+            Expr::Text { value: s, .. } => write!(f, "\"{}\"", s),
+            Expr::TimeLit { value: t, .. } => write!(f, "{}", t),
+            Expr::DateLit { value: d, .. } => write!(f, "{}", d),
+            Expr::TimeZoneLit { value: z, .. } => write!(f, "{}", z),
+            Expr::DateTimeLit { value: dt, .. } => write!(f, "{}", dt),
 
             // Variables
-            Expr::Var(var) => write!(f, "{}", var),
-            Expr::Builtin(name) => write!(f, "{}", name),
+            Expr::Var { var, .. } => write!(f, "{}", var),
+            Expr::Builtin { name, .. } => write!(f, "{}", name),
 
             // Primitive types
-            Expr::NaturalType => write!(f, "Natural"),
-            Expr::IntegerType => write!(f, "Integer"),
-            Expr::DoubleType => write!(f, "Double"),
-            Expr::BoolType => write!(f, "Bool"),
-            Expr::BytesType => write!(f, "Bytes"),
-            Expr::TextType => write!(f, "Text"),
-            Expr::TimeType => write!(f, "Time"),
-            Expr::DateType => write!(f, "Date"),
-            Expr::TimeZoneType => write!(f, "TimeZone"),
-            Expr::TypeType => write!(f, "Type"),
-            Expr::KindType => write!(f, "Kind"),
-            Expr::SortType => write!(f, "Sort"),
+            Expr::NaturalType { .. } => write!(f, "Natural"),
+            Expr::IntegerType { .. } => write!(f, "Integer"),
+            Expr::DoubleType { .. } => write!(f, "Double"),
+            Expr::BoolType { .. } => write!(f, "Bool"),
+            Expr::BytesType { .. } => write!(f, "Bytes"),
+            Expr::TextType { .. } => write!(f, "Text"),
+            Expr::TimeType { .. } => write!(f, "Time"),
+            Expr::DateType { .. } => write!(f, "Date"),
+            Expr::TimeZoneType { .. } => write!(f, "TimeZone"),
+            Expr::TypeType { .. } => write!(f, "Type"),
+            Expr::KindType { .. } => write!(f, "Kind"),
+            Expr::SortType { .. } => write!(f, "Sort"),
 
             // Lambda
-            Expr::Lambda { binder, body } => {
+            Expr::Lambda { binder, body, .. } => {
                 write!(f, "\\{}", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
                     write!(f, " : {}", ty)?;
@@ -969,7 +1353,7 @@ impl Display for Expr {
             }
 
             // Application - need parens for precedence
-            Expr::App { func, arg } => {
+            Expr::App { func, arg, .. } => {
                 fmt_postfix_operand(func, f)?;
                 write!(f, " {}", arg)
             }
@@ -979,6 +1363,7 @@ impl Display for Expr {
                 binder,
                 value,
                 body,
+                ..
             } => {
                 write!(f, "let {} = ", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
@@ -994,6 +1379,7 @@ impl Display for Expr {
                 condition,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 write!(
                     f,
@@ -1006,21 +1392,23 @@ impl Display for Expr {
             Expr::Annot {
                 expr,
                 type_annotation,
+                ..
             } => {
                 write!(f, "({} : {})", expr, type_annotation)
             }
             Expr::Assert {
                 expr,
                 type_annotation,
+                ..
             } => {
                 write!(f, "assert : {} : {}", expr, type_annotation)
             }
-            Expr::AssertEquiv { left, right } => {
+            Expr::AssertEquiv { left, right, .. } => {
                 write!(f, "assert : {} ≡ {}", left, right)
             }
 
             // Forall
-            Expr::Forall { binder, body } => {
+            Expr::Forall { binder, body, .. } => {
                 write!(f, "forall {}", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
                     write!(f, " : {}", ty)?;
@@ -1029,7 +1417,7 @@ impl Display for Expr {
             }
 
             // Combine
-            Expr::Combine { left, right } => {
+            Expr::Combine { left, right, .. } => {
                 write!(f, "{} ∧ {}", left, right)
             }
 
@@ -1038,6 +1426,7 @@ impl Display for Expr {
                 handlers,
                 union,
                 annot,
+                ..
             } => {
                 write!(f, "merge {} {}", handlers, union)?;
                 if let Some(ty) = annot {
@@ -1047,7 +1436,7 @@ impl Display for Expr {
             }
 
             // toMap
-            Expr::ToMap { record, annot } => {
+            Expr::ToMap { record, annot, .. } => {
                 write!(f, "toMap {}", record)?;
                 if let Some(ty) = annot {
                     write!(f, " : {}", ty)?;
@@ -1058,7 +1447,7 @@ impl Display for Expr {
             // Records. A field whose value is a record literal is printed in
             // dotted form (`b.c = 10`) when the record has more than one
             // field — matching the reference pretty-printer's output.
-            Expr::Record(fields) => {
+            Expr::Record { fields, .. } => {
                 write!(f, "{{ ")?;
                 for (i, (name, value)) in fields.iter().enumerate() {
                     if i > 0 {
@@ -1072,8 +1461,8 @@ impl Display for Expr {
                 }
                 write!(f, " }}")
             }
-            Expr::EmptyRecord => write!(f, "{{=}}"),
-            Expr::RecordType(fields) => {
+            Expr::EmptyRecord { .. } => write!(f, "{{=}}"),
+            Expr::RecordType { fields, .. } => {
                 if fields.is_empty() {
                     return write!(f, "{{}}");
                 }
@@ -1088,13 +1477,13 @@ impl Display for Expr {
             }
 
             // Field access
-            Expr::FieldAccess { record, field } => {
+            Expr::FieldAccess { record, field, .. } => {
                 fmt_postfix_operand(record, f)?;
                 write!(f, ".{}", field)
             }
 
             // Projections
-            Expr::ProjectByLabels { record, fields } => {
+            Expr::ProjectByLabels { record, fields, .. } => {
                 fmt_postfix_operand(record, f)?;
                 write!(f, ".{{ ")?;
                 for (i, field) in fields.iter().enumerate() {
@@ -1105,7 +1494,9 @@ impl Display for Expr {
                 }
                 write!(f, " }}")
             }
-            Expr::ProjectByType { record, selector } => {
+            Expr::ProjectByType {
+                record, selector, ..
+            } => {
                 fmt_postfix_operand(record, f)?;
                 write!(f, ".({})", selector)
             }
@@ -1115,6 +1506,7 @@ impl Display for Expr {
                 record,
                 path,
                 value,
+                ..
             } => {
                 write!(f, "{} with ", record)?;
                 for (i, c) in path.iter().enumerate() {
@@ -1127,7 +1519,9 @@ impl Display for Expr {
             }
 
             // Lists
-            Expr::ListLiteral(elements) => {
+            Expr::ListLiteral {
+                elems: elements, ..
+            } => {
                 write!(f, "[")?;
                 for (i, elem) in elements.iter().enumerate() {
                     if i > 0 {
@@ -1137,28 +1531,29 @@ impl Display for Expr {
                 }
                 write!(f, "]")
             }
-            Expr::EmptyList(ty) => match &ty.expr {
+            Expr::EmptyList { elem_type: ty, .. } => match &**ty {
                 // normalized form unwraps to the element type; a raw parsed
                 // annotation (`List T`) is printed as-is, hence the doubled
                 // `List` in parser output — matches the reference impl
-                Expr::ListType(e) => write!(f, "[] : List {}", e),
+                Expr::ListType { elem_type: e, .. } => write!(f, "[] : List {}", e),
                 _ => write!(f, "[] : List {}", ty),
             },
-            Expr::ListType(ty) => write!(f, "List {}", ty),
-            Expr::ListAppend { list, element } => {
+            Expr::ListType { elem_type: ty, .. } => write!(f, "List {}", ty),
+            Expr::ListAppend { list, element, .. } => {
                 write!(f, "{} ⫽ {}", list, element)
             }
 
             // Optional
-            Expr::OptionalSome(value) => write!(f, "Some {}", value),
-            Expr::OptionalNone(ty) => write!(f, "None {}", ty),
-            Expr::OptionalType(ty) => write!(f, "Optional {}", ty),
+            Expr::OptionalSome { value, .. } => write!(f, "Some {}", value),
+            Expr::OptionalNone { elem_type: ty, .. } => write!(f, "None {}", ty),
+            Expr::OptionalType { elem_type: ty, .. } => write!(f, "Optional {}", ty),
 
             // Union
             Expr::UnionLiteral {
                 constructor,
                 value,
                 union_type,
+                ..
             } => {
                 write!(f, "{}.{}", union_type, constructor)?;
                 if let Some(v) = value {
@@ -1166,7 +1561,7 @@ impl Display for Expr {
                 }
                 Ok(())
             }
-            Expr::UnionType(variants) => {
+            Expr::UnionType { alts: variants, .. } => {
                 write!(f, "<")?;
                 for (i, (name, ty)) in variants.iter().enumerate() {
                     if i > 0 {
@@ -1181,18 +1576,18 @@ impl Display for Expr {
             }
 
             // Type operators
-            Expr::CombineTypes { left, right } => {
+            Expr::CombineTypes { left, right, .. } => {
                 write!(f, "{} ⩓ {}", left, right)
             }
-            Expr::TypeEquiv { left, right } => {
+            Expr::TypeEquiv { left, right, .. } => {
                 write!(f, "{} ≡ {}", left, right)
             }
-            Expr::TypeApp { tycon, arg } => {
+            Expr::TypeApp { tycon, arg, .. } => {
                 write!(f, "{} {}", tycon, arg)
             }
 
             // Imports
-            Expr::Import(imp) => {
+            Expr::Import { import: imp, .. } => {
                 write!(f, "{}", imp.kind)?;
                 if let Some(hash) = &imp.hash {
                     write!(f, " sha256:{}", hash)?;
@@ -1202,33 +1597,33 @@ impl Display for Expr {
                 }
                 Ok(())
             }
-            Expr::ImportAlt { left, right } => write!(f, "{} ? {}", left, right),
+            Expr::ImportAlt { left, right, .. } => write!(f, "{} ? {}", left, right),
 
             // Boolean operators
-            Expr::And(left, right) => write!(f, "{} && {}", left, right),
-            Expr::Or(left, right) => write!(f, "{} || {}", left, right),
-            Expr::Not(operand) => write!(f, "!{}", operand),
+            Expr::And { left, right, .. } => write!(f, "{} && {}", left, right),
+            Expr::Or { left, right, .. } => write!(f, "{} || {}", left, right),
+            Expr::Not { operand, .. } => write!(f, "!{}", operand),
 
             // Comparison
-            Expr::Equal(left, right) => write!(f, "{} == {}", left, right),
-            Expr::NotEqual(left, right) => write!(f, "{} != {}", left, right),
-            Expr::Less(left, right) => write!(f, "{} < {}", left, right),
-            Expr::LessOrEqual(left, right) => write!(f, "{} <= {}", left, right),
-            Expr::Greater(left, right) => write!(f, "{} > {}", left, right),
-            Expr::GreaterOrEqual(left, right) => write!(f, "{} >= {}", left, right),
+            Expr::Equal { left, right, .. } => write!(f, "{} == {}", left, right),
+            Expr::NotEqual { left, right, .. } => write!(f, "{} != {}", left, right),
+            Expr::Less { left, right, .. } => write!(f, "{} < {}", left, right),
+            Expr::LessOrEqual { left, right, .. } => write!(f, "{} <= {}", left, right),
+            Expr::Greater { left, right, .. } => write!(f, "{} > {}", left, right),
+            Expr::GreaterOrEqual { left, right, .. } => write!(f, "{} >= {}", left, right),
 
             // Arithmetic
-            Expr::Add(left, right) => write!(f, "{} + {}", left, right),
-            Expr::Subtract(left, right) => write!(f, "{} - {}", left, right),
-            Expr::Multiply(left, right) => write!(f, "{} * {}", left, right),
-            Expr::Divide(left, right) => write!(f, "{} / {}", left, right),
-            Expr::Modulo(left, right) => write!(f, "{} % {}", left, right),
+            Expr::Add { left, right, .. } => write!(f, "{} + {}", left, right),
+            Expr::Subtract { left, right, .. } => write!(f, "{} - {}", left, right),
+            Expr::Multiply { left, right, .. } => write!(f, "{} * {}", left, right),
+            Expr::Divide { left, right, .. } => write!(f, "{} / {}", left, right),
+            Expr::Modulo { left, right, .. } => write!(f, "{} % {}", left, right),
 
             // Text
-            Expr::TextConcat(left, right) => write!(f, "{} ++ {}", left, right),
+            Expr::TextConcat { left, right, .. } => write!(f, "{} ++ {}", left, right),
 
             // String interpolation
-            Expr::InterpolatedText(parts) => {
+            Expr::InterpolatedText { parts, .. } => {
                 write!(f, "\"")?;
                 for part in parts {
                     write!(f, "{}", part)?;
@@ -1237,205 +1632,415 @@ impl Display for Expr {
             }
 
             // Prefer
-            Expr::Prefer { left, right } => write!(f, "{} // {}", left, right),
+            Expr::Prefer { left, right, .. } => write!(f, "{} // {}", left, right),
         }
     }
 }
 
-/// A node in the Dhall AST: `sloc` and `expr`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Node {
-    pub sloc: SLoc,
-    pub expr: Expr,
-}
+impl Expr {
+    /// The source location of this expression.
+    pub fn sloc(&self) -> SLoc {
+        match self {
+            Expr::Natural { sloc, .. }
+            | Expr::Integer { sloc, .. }
+            | Expr::Double { sloc, .. }
+            | Expr::Bool { sloc, .. }
+            | Expr::Text { sloc, .. }
+            | Expr::TimeLit { sloc, .. }
+            | Expr::DateLit { sloc, .. }
+            | Expr::TimeZoneLit { sloc, .. }
+            | Expr::DateTimeLit { sloc, .. }
+            | Expr::Var { sloc, .. }
+            | Expr::Builtin { sloc, .. }
+            | Expr::NaturalType { sloc }
+            | Expr::IntegerType { sloc }
+            | Expr::DoubleType { sloc }
+            | Expr::BoolType { sloc }
+            | Expr::TextType { sloc }
+            | Expr::BytesType { sloc }
+            | Expr::TimeType { sloc }
+            | Expr::DateType { sloc }
+            | Expr::TimeZoneType { sloc }
+            | Expr::TypeType { sloc }
+            | Expr::KindType { sloc }
+            | Expr::SortType { sloc }
+            | Expr::Lambda { sloc, .. }
+            | Expr::App { sloc, .. }
+            | Expr::Let { sloc, .. }
+            | Expr::If { sloc, .. }
+            | Expr::Annot { sloc, .. }
+            | Expr::Assert { sloc, .. }
+            | Expr::AssertEquiv { sloc, .. }
+            | Expr::Forall { sloc, .. }
+            | Expr::Combine { sloc, .. }
+            | Expr::Merge { sloc, .. }
+            | Expr::ToMap { sloc, .. }
+            | Expr::Record { sloc, .. }
+            | Expr::EmptyRecord { sloc }
+            | Expr::RecordType { sloc, .. }
+            | Expr::FieldAccess { sloc, .. }
+            | Expr::ProjectByLabels { sloc, .. }
+            | Expr::ProjectByType { sloc, .. }
+            | Expr::FieldModification { sloc, .. }
+            | Expr::ListLiteral { sloc, .. }
+            | Expr::EmptyList { sloc, .. }
+            | Expr::ListType { sloc, .. }
+            | Expr::ListAppend { sloc, .. }
+            | Expr::OptionalSome { sloc, .. }
+            | Expr::OptionalNone { sloc, .. }
+            | Expr::OptionalType { sloc, .. }
+            | Expr::UnionLiteral { sloc, .. }
+            | Expr::UnionType { sloc, .. }
+            | Expr::CombineTypes { sloc, .. }
+            | Expr::TypeEquiv { sloc, .. }
+            | Expr::Prefer { sloc, .. }
+            | Expr::TypeApp { sloc, .. }
+            | Expr::Import { sloc, .. }
+            | Expr::ImportAlt { sloc, .. }
+            | Expr::And { sloc, .. }
+            | Expr::Or { sloc, .. }
+            | Expr::Not { sloc, .. }
+            | Expr::Equal { sloc, .. }
+            | Expr::NotEqual { sloc, .. }
+            | Expr::Less { sloc, .. }
+            | Expr::LessOrEqual { sloc, .. }
+            | Expr::Greater { sloc, .. }
+            | Expr::GreaterOrEqual { sloc, .. }
+            | Expr::Add { sloc, .. }
+            | Expr::Subtract { sloc, .. }
+            | Expr::Multiply { sloc, .. }
+            | Expr::Divide { sloc, .. }
+            | Expr::Modulo { sloc, .. }
+            | Expr::TextConcat { sloc, .. }
+            | Expr::InterpolatedText { sloc, .. }
+            | Expr::Bytes { sloc, .. }
+            | Expr::Map { sloc, .. } => sloc.clone(),
+        }
+    }
 
-impl Node {
-    /// Create a new node
-    pub fn new(expr: Expr, sloc: SLoc) -> Self {
-        Self { sloc, expr }
+    /// Rebuild this expression with a different source location, moving every
+    /// payload field across unchanged.
+    pub fn with_sloc(self, sloc: SLoc) -> Self {
+        match self {
+            Expr::Natural { value, .. } => Expr::Natural { value, sloc },
+            Expr::Integer { value, .. } => Expr::Integer { value, sloc },
+            Expr::Double { value, .. } => Expr::Double { value, sloc },
+            Expr::Bool { value, .. } => Expr::Bool { value, sloc },
+            Expr::Text { value, .. } => Expr::Text { value, sloc },
+            Expr::TimeLit { value, .. } => Expr::TimeLit { value, sloc },
+            Expr::DateLit { value, .. } => Expr::DateLit { value, sloc },
+            Expr::TimeZoneLit { value, .. } => Expr::TimeZoneLit { value, sloc },
+            Expr::DateTimeLit { value, .. } => Expr::DateTimeLit { value, sloc },
+            Expr::Var { var, .. } => Expr::Var { var, sloc },
+            Expr::Builtin { name, .. } => Expr::Builtin { name, sloc },
+            Expr::NaturalType { .. } => Expr::NaturalType { sloc },
+            Expr::IntegerType { .. } => Expr::IntegerType { sloc },
+            Expr::DoubleType { .. } => Expr::DoubleType { sloc },
+            Expr::BoolType { .. } => Expr::BoolType { sloc },
+            Expr::TextType { .. } => Expr::TextType { sloc },
+            Expr::BytesType { .. } => Expr::BytesType { sloc },
+            Expr::TimeType { .. } => Expr::TimeType { sloc },
+            Expr::DateType { .. } => Expr::DateType { sloc },
+            Expr::TimeZoneType { .. } => Expr::TimeZoneType { sloc },
+            Expr::TypeType { .. } => Expr::TypeType { sloc },
+            Expr::KindType { .. } => Expr::KindType { sloc },
+            Expr::SortType { .. } => Expr::SortType { sloc },
+            Expr::Lambda { binder, body, .. } => Expr::Lambda { binder, body, sloc },
+            Expr::App { func, arg, .. } => Expr::App { func, arg, sloc },
+            Expr::Let {
+                binder,
+                value,
+                body,
+                ..
+            } => Expr::Let {
+                binder,
+                value,
+                body,
+                sloc,
+            },
+            Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => Expr::If {
+                condition,
+                then_branch,
+                else_branch,
+                sloc,
+            },
+            Expr::Annot {
+                expr,
+                type_annotation,
+                ..
+            } => Expr::Annot {
+                expr,
+                type_annotation,
+                sloc,
+            },
+            Expr::Assert {
+                expr,
+                type_annotation,
+                ..
+            } => Expr::Assert {
+                expr,
+                type_annotation,
+                sloc,
+            },
+            Expr::AssertEquiv { left, right, .. } => Expr::AssertEquiv { left, right, sloc },
+            Expr::Forall { binder, body, .. } => Expr::Forall { binder, body, sloc },
+            Expr::Combine { left, right, .. } => Expr::Combine { left, right, sloc },
+            Expr::Merge {
+                handlers,
+                union,
+                annot,
+                ..
+            } => Expr::Merge {
+                handlers,
+                union,
+                annot,
+                sloc,
+            },
+            Expr::ToMap { record, annot, .. } => Expr::ToMap {
+                record,
+                annot,
+                sloc,
+            },
+            Expr::Record { fields, .. } => Expr::Record { fields, sloc },
+            Expr::EmptyRecord { .. } => Expr::EmptyRecord { sloc },
+            Expr::RecordType { fields, .. } => Expr::RecordType { fields, sloc },
+            Expr::FieldAccess { record, field, .. } => Expr::FieldAccess {
+                record,
+                field,
+                sloc,
+            },
+            Expr::ProjectByLabels { record, fields, .. } => Expr::ProjectByLabels {
+                record,
+                fields,
+                sloc,
+            },
+            Expr::ProjectByType {
+                record, selector, ..
+            } => Expr::ProjectByType {
+                record,
+                selector,
+                sloc,
+            },
+            Expr::FieldModification {
+                record,
+                path,
+                value,
+                ..
+            } => Expr::FieldModification {
+                record,
+                path,
+                value,
+                sloc,
+            },
+            Expr::ListLiteral { elems, .. } => Expr::ListLiteral { elems, sloc },
+            Expr::EmptyList { elem_type, .. } => Expr::EmptyList { elem_type, sloc },
+            Expr::ListType { elem_type, .. } => Expr::ListType { elem_type, sloc },
+            Expr::ListAppend { list, element, .. } => Expr::ListAppend {
+                list,
+                element,
+                sloc,
+            },
+            Expr::OptionalSome { value, .. } => Expr::OptionalSome { value, sloc },
+            Expr::OptionalNone { elem_type, .. } => Expr::OptionalNone { elem_type, sloc },
+            Expr::OptionalType { elem_type, .. } => Expr::OptionalType { elem_type, sloc },
+            Expr::UnionLiteral {
+                constructor,
+                value,
+                union_type,
+                ..
+            } => Expr::UnionLiteral {
+                constructor,
+                value,
+                union_type,
+                sloc,
+            },
+            Expr::UnionType { alts, .. } => Expr::UnionType { alts, sloc },
+            Expr::CombineTypes { left, right, .. } => Expr::CombineTypes { left, right, sloc },
+            Expr::TypeEquiv { left, right, .. } => Expr::TypeEquiv { left, right, sloc },
+            Expr::Prefer { left, right, .. } => Expr::Prefer { left, right, sloc },
+            Expr::TypeApp { tycon, arg, .. } => Expr::TypeApp { tycon, arg, sloc },
+            Expr::Import { import, .. } => Expr::Import { import, sloc },
+            Expr::ImportAlt { left, right, .. } => Expr::ImportAlt { left, right, sloc },
+            Expr::And { left, right, .. } => Expr::And { left, right, sloc },
+            Expr::Or { left, right, .. } => Expr::Or { left, right, sloc },
+            Expr::Not { operand, .. } => Expr::Not { operand, sloc },
+            Expr::Equal { left, right, .. } => Expr::Equal { left, right, sloc },
+            Expr::NotEqual { left, right, .. } => Expr::NotEqual { left, right, sloc },
+            Expr::Less { left, right, .. } => Expr::Less { left, right, sloc },
+            Expr::LessOrEqual { left, right, .. } => Expr::LessOrEqual { left, right, sloc },
+            Expr::Greater { left, right, .. } => Expr::Greater { left, right, sloc },
+            Expr::GreaterOrEqual { left, right, .. } => Expr::GreaterOrEqual { left, right, sloc },
+            Expr::Add { left, right, .. } => Expr::Add { left, right, sloc },
+            Expr::Subtract { left, right, .. } => Expr::Subtract { left, right, sloc },
+            Expr::Multiply { left, right, .. } => Expr::Multiply { left, right, sloc },
+            Expr::Divide { left, right, .. } => Expr::Divide { left, right, sloc },
+            Expr::Modulo { left, right, .. } => Expr::Modulo { left, right, sloc },
+            Expr::TextConcat { left, right, .. } => Expr::TextConcat { left, right, sloc },
+            Expr::InterpolatedText { parts, .. } => Expr::InterpolatedText { parts, sloc },
+            Expr::Bytes { value, .. } => Expr::Bytes { value, sloc },
+            Expr::Map { map, .. } => Expr::Map { map, sloc },
+        }
     }
 
     pub fn natural(value: u64, sloc: SLoc) -> Self {
-        Self::new(Expr::Natural(value), sloc)
+        Expr::Natural { value, sloc }
     }
 
     pub fn integer(value: i64, sloc: SLoc) -> Self {
-        Self::new(Expr::Integer(value), sloc)
+        Expr::Integer { value, sloc }
     }
 
     pub fn double(value: f64, sloc: SLoc) -> Self {
-        Self::new(Expr::Double(value), sloc)
+        Expr::Double { value, sloc }
     }
 
     pub fn bool(value: bool, sloc: SLoc) -> Self {
-        Self::new(Expr::Bool(value), sloc)
+        Expr::Bool { value, sloc }
     }
 
     pub fn text(value: Rc<str>, sloc: SLoc) -> Self {
-        Self::new(Expr::Text(value), sloc)
+        Expr::Text { value, sloc }
     }
 
     /// A free variable (no binder); bound variables are built by the parser
     /// with a proper `Var` including its def link.
     pub fn var(name: Rc<str>, sloc: SLoc) -> Self {
-        Self::new(Expr::Var(Var::free(name)), sloc)
+        Expr::Var {
+            var: Var::free(name),
+            sloc,
+        }
     }
 
     /// A lambda; the annotation (if any) lives in `binder.declared_type`
-    pub fn lambda(binder: Rc<VarDef>, body: Rc<Node>, sloc: SLoc) -> Self {
-        Self::new(Expr::Lambda { binder, body }, sloc)
+    pub fn lambda(binder: Rc<VarDef>, body: Rc<Expr>, sloc: SLoc) -> Self {
+        Expr::Lambda { binder, body, sloc }
     }
 
-    pub fn app(func: Node, arg: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::App {
-                func: Rc::new(func),
-                arg: Rc::new(arg),
-            },
+    pub fn app(func: Expr, arg: Expr, sloc: SLoc) -> Self {
+        Expr::App {
+            func: Rc::new(func),
+            arg: Rc::new(arg),
             sloc,
-        )
+        }
     }
 
     /// A let binding; the annotation (if any) lives in `binder.declared_type`,
     /// the bound value is shared with `binder.value`.
-    pub fn let_binding(binder: Rc<VarDef>, value: Rc<Node>, body: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::Let {
-                binder,
-                value,
-                body: Rc::new(body),
-            },
+    pub fn let_binding(binder: Rc<VarDef>, value: Rc<Expr>, body: Expr, sloc: SLoc) -> Self {
+        Expr::Let {
+            binder,
+            value,
+            body: Rc::new(body),
             sloc,
-        )
+        }
     }
 
-    pub fn if_then_else(condition: Node, then_branch: Node, else_branch: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::If {
-                condition: Rc::new(condition),
-                then_branch: Rc::new(then_branch),
-                else_branch: Rc::new(else_branch),
-            },
+    pub fn if_then_else(condition: Expr, then_branch: Expr, else_branch: Expr, sloc: SLoc) -> Self {
+        Expr::If {
+            condition: Rc::new(condition),
+            then_branch: Rc::new(then_branch),
+            else_branch: Rc::new(else_branch),
             sloc,
-        )
+        }
     }
 
-    pub fn annot(expr: Node, type_annotation: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::Annot {
-                expr: Rc::new(expr),
-                type_annotation: Rc::new(type_annotation),
-            },
+    pub fn annot(expr: Expr, type_annotation: Expr, sloc: SLoc) -> Self {
+        Expr::Annot {
+            expr: Rc::new(expr),
+            type_annotation: Rc::new(type_annotation),
             sloc,
-        )
+        }
     }
 
-    pub fn combine(left: Node, right: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::Combine {
-                left: Rc::new(left),
-                right: Rc::new(right),
-            },
+    pub fn combine(left: Expr, right: Expr, sloc: SLoc) -> Self {
+        Expr::Combine {
+            left: Rc::new(left),
+            right: Rc::new(right),
             sloc,
-        )
+        }
     }
 
-    pub fn record(fields: Vec<(Rc<str>, Rc<Node>)>, sloc: SLoc) -> Self {
-        Self::new(Expr::Record(fields), sloc)
+    pub fn record(fields: Vec<(Rc<str>, Rc<Expr>)>, sloc: SLoc) -> Self {
+        Expr::Record { fields, sloc }
     }
 
-    pub fn field_access(record: Node, field: Rc<str>, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::FieldAccess {
-                record: Rc::new(record),
-                field,
-            },
+    pub fn field_access(record: Expr, field: Rc<str>, sloc: SLoc) -> Self {
+        Expr::FieldAccess {
+            record: Rc::new(record),
+            field,
             sloc,
-        )
+        }
     }
 
     /// `record with path = value`
     pub fn field_modification(
-        record: Node,
+        record: Expr,
         path: Vec<PathComponent>,
-        value: Node,
+        value: Expr,
         sloc: SLoc,
     ) -> Self {
-        Self::new(
-            Expr::FieldModification {
-                record: Rc::new(record),
-                path,
-                value: Rc::new(value),
-            },
+        Expr::FieldModification {
+            record: Rc::new(record),
+            path,
+            value: Rc::new(value),
             sloc,
-        )
+        }
     }
 
     /// A forall; the annotation (if any) lives in `binder.declared_type`
-    pub fn forall(binder: Rc<VarDef>, body: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::Forall {
-                binder,
-                body: Rc::new(body),
-            },
+    pub fn forall(binder: Rc<VarDef>, body: Expr, sloc: SLoc) -> Self {
+        Expr::Forall {
+            binder,
+            body: Rc::new(body),
             sloc,
-        )
+        }
     }
 
     pub fn import(import: ImportExpr, sloc: SLoc) -> Self {
-        Self::new(Expr::Import(import), sloc)
+        Expr::Import { import, sloc }
     }
 
-    pub fn import_alt(left: Node, right: Node, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::ImportAlt {
-                left: Rc::new(left),
-                right: Rc::new(right),
-            },
+    pub fn import_alt(left: Expr, right: Expr, sloc: SLoc) -> Self {
+        Expr::ImportAlt {
+            left: Rc::new(left),
+            right: Rc::new(right),
             sloc,
-        )
+        }
     }
 
-    pub fn binary_op(op: BinaryOp, left: Node, right: Node, sloc: SLoc) -> Self {
+    pub fn binary_op(op: BinaryOp, left: Expr, right: Expr, sloc: SLoc) -> Self {
+        let (left, right) = (Rc::new(left), Rc::new(right));
         match op {
-            BinaryOp::And => Self::new(Expr::And(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Or => Self::new(Expr::Or(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Equal => Self::new(Expr::Equal(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::NotEqual => Self::new(Expr::NotEqual(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Less => Self::new(Expr::Less(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::LessOrEqual => {
-                Self::new(Expr::LessOrEqual(Rc::new(left), Rc::new(right)), sloc)
-            }
-            BinaryOp::Greater => Self::new(Expr::Greater(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::GreaterOrEqual => {
-                Self::new(Expr::GreaterOrEqual(Rc::new(left), Rc::new(right)), sloc)
-            }
-            BinaryOp::Add => Self::new(Expr::Add(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Subtract => Self::new(Expr::Subtract(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Multiply => Self::new(Expr::Multiply(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Divide => Self::new(Expr::Divide(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Modulo => Self::new(Expr::Modulo(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Concat => Self::new(Expr::TextConcat(Rc::new(left), Rc::new(right)), sloc),
-            BinaryOp::Prefer => Self::new(
-                Expr::Prefer {
-                    left: Rc::new(left),
-                    right: Rc::new(right),
-                },
+            BinaryOp::And => Expr::And { left, right, sloc },
+            BinaryOp::Or => Expr::Or { left, right, sloc },
+            BinaryOp::Equal => Expr::Equal { left, right, sloc },
+            BinaryOp::NotEqual => Expr::NotEqual { left, right, sloc },
+            BinaryOp::Less => Expr::Less { left, right, sloc },
+            BinaryOp::LessOrEqual => Expr::LessOrEqual { left, right, sloc },
+            BinaryOp::Greater => Expr::Greater { left, right, sloc },
+            BinaryOp::GreaterOrEqual => Expr::GreaterOrEqual { left, right, sloc },
+            BinaryOp::Add => Expr::Add { left, right, sloc },
+            BinaryOp::Subtract => Expr::Subtract { left, right, sloc },
+            BinaryOp::Multiply => Expr::Multiply { left, right, sloc },
+            BinaryOp::Divide => Expr::Divide { left, right, sloc },
+            BinaryOp::Modulo => Expr::Modulo { left, right, sloc },
+            BinaryOp::Concat => Expr::TextConcat { left, right, sloc },
+            BinaryOp::Prefer => Expr::Prefer { left, right, sloc },
+        }
+    }
+
+    pub fn unary_op(op: UnaryOp, operand: Expr, sloc: SLoc) -> Self {
+        match op {
+            UnaryOp::Not => Expr::Not {
+                operand: Rc::new(operand),
                 sloc,
-            ),
+            },
         }
-    }
-
-    pub fn unary_op(op: UnaryOp, operand: Node, sloc: SLoc) -> Self {
-        match op {
-            UnaryOp::Not => Self::new(Expr::Not(Rc::new(operand)), sloc),
-        }
-    }
-}
-
-impl Display for Node {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.expr)
     }
 }
 
@@ -1647,7 +2252,7 @@ impl Parser {
     /// Parse a whole input and require that it is fully consumed. Without
     /// this, trailing tokens are silently dropped: `Natural )` would parse as
     /// `Natural`, and `a // b with x = 1` would parse as `a // b`.
-    fn do_parse_file(&mut self) -> Result<Node, Error> {
+    fn do_parse_file(&mut self) -> Result<Expr, Error> {
         let expr = self.do_parse_expr()?;
         if let Some(tok) = self.current_cloned() {
             return Err(Error::Parse(
@@ -1658,7 +2263,7 @@ impl Parser {
         Ok(expr)
     }
 
-    fn do_parse_expr(&mut self) -> Result<Node, Error> {
+    fn do_parse_expr(&mut self) -> Result<Expr, Error> {
         // A sub-expression is a fresh `expression`, so the `with_expr` flag of
         // the enclosing one must not leak in or out: `(a with x = 1) : T` is
         // fine, `a with x = 1 : T` is not.
@@ -1671,7 +2276,7 @@ impl Parser {
     }
 
     /// Parse expressions with lowest precedence (let, if, forall)
-    fn parse_expr_lowest(&mut self) -> Result<Node, Error> {
+    fn parse_expr_lowest(&mut self) -> Result<Expr, Error> {
         // Check for let expression
         if self.current() == Some(&Tok::Let) {
             return self.parse_let();
@@ -1707,8 +2312,8 @@ impl Parser {
         // but tighter than the `:` annotation (resolved by resolve_imports)
         if self.consume(Tok::ImportAlt) {
             let right = self.parse_expr_lowest()?;
-            let sloc = expr.sloc.clone();
-            expr = Node::import_alt(expr, right, sloc);
+            let sloc = expr.sloc().clone();
+            expr = Expr::import_alt(expr, right, sloc);
         }
 
         // Type annotation binds loosest of all: `e : T` wraps the whole
@@ -1716,8 +2321,8 @@ impl Parser {
         // Right-associative/nestable via recursion.
         if self.consume(Tok::Colon) {
             let ty = self.do_parse_expr()?;
-            let sloc = expr.sloc.clone();
-            return Ok(Node::annot(expr, ty, sloc));
+            let sloc = expr.sloc().clone();
+            return Ok(Expr::annot(expr, ty, sloc));
         }
 
         Ok(expr)
@@ -1736,17 +2341,17 @@ impl Parser {
     ///
     /// Also handles the arrow-type sugar: `A -> B` desugars to an anonymous
     /// forall `∀(_ : A) -> B`, right-associatively.
-    fn parse_expr_arrow(&mut self) -> Result<Node, Error> {
+    fn parse_expr_arrow(&mut self) -> Result<Expr, Error> {
         let expr = self.parse_expr_type_ops()?;
 
         if self.consume(Tok::Arrow) {
-            let mut binder = VarDef::new(Rc::from("_"), expr.sloc.clone());
+            let mut binder = VarDef::new(Rc::from("_"), expr.sloc().clone());
             Rc::get_mut(&mut binder).unwrap().declared_type = Some(Rc::new(expr));
             self.push_binder(binder.clone());
             let body = self.parse_expr_arrow()?;
             self.pop_binder();
             let sloc = binder.sloc.clone();
-            return Ok(Node::forall(binder, body, sloc));
+            return Ok(Expr::forall(binder, body, sloc));
         }
 
         Ok(expr)
@@ -1754,7 +2359,7 @@ impl Parser {
 
     /// Parse type-level operators: combine (∧), equivalence (≡), combineTypes (⩓)
     /// These have the same precedence and are left-associative
-    fn parse_expr_type_ops(&mut self) -> Result<Node, Error> {
+    fn parse_expr_type_ops(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_prefer()?;
 
         loop {
@@ -1762,32 +2367,28 @@ impl Parser {
                 Some(Tok::Combine) => {
                     self.advance();
                     let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::combine(expr, right, sloc);
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::combine(expr, right, sloc);
                 }
                 Some(Tok::Equiv) => {
                     self.advance();
                     let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::new(
-                        Expr::TypeEquiv {
-                            left: Rc::new(expr),
-                            right: Rc::new(right),
-                        },
-                        sloc,
-                    );
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::TypeEquiv {
+                        left: Rc::new(expr),
+                        right: Rc::new(right),
+                        sloc: sloc,
+                    };
                 }
                 Some(Tok::CombineTypes) => {
                     self.advance();
                     let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::new(
-                        Expr::CombineTypes {
-                            left: Rc::new(expr),
-                            right: Rc::new(right),
-                        },
-                        sloc,
-                    );
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::CombineTypes {
+                        left: Rc::new(expr),
+                        right: Rc::new(right),
+                        sloc: sloc,
+                    };
                 }
                 _ => break,
             }
@@ -1797,7 +2398,7 @@ impl Parser {
     }
 
     /// Parse prefer and logical operators: prefer (//), OR (||), AND (&&)
-    fn parse_expr_prefer(&mut self) -> Result<Node, Error> {
+    fn parse_expr_prefer(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_comparison()?;
 
         loop {
@@ -1805,26 +2406,24 @@ impl Parser {
                 Some(Tok::Prefer) => {
                     self.advance();
                     let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::new(
-                        Expr::Prefer {
-                            left: Rc::new(expr),
-                            right: Rc::new(right),
-                        },
-                        sloc,
-                    );
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::Prefer {
+                        left: Rc::new(expr),
+                        right: Rc::new(right),
+                        sloc: sloc,
+                    };
                 }
                 Some(Tok::LogicalOr) => {
                     self.advance();
                     let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::binary_op(BinaryOp::Or, expr, right, sloc);
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::binary_op(BinaryOp::Or, expr, right, sloc);
                 }
                 Some(Tok::LogicalAnd) => {
                     self.advance();
                     let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::binary_op(BinaryOp::And, expr, right, sloc);
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::binary_op(BinaryOp::And, expr, right, sloc);
                 }
                 _ => break,
             }
@@ -1834,7 +2433,7 @@ impl Parser {
     }
 
     /// Parse concatenation expressions
-    fn parse_expr_concat(&mut self) -> Result<Node, Error> {
+    fn parse_expr_concat(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_add()?;
 
         loop {
@@ -1842,20 +2441,18 @@ impl Parser {
                 Some(Tok::Concat) => {
                     self.advance();
                     let right = self.parse_expr_add()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::binary_op(BinaryOp::Concat, expr, right, sloc);
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::binary_op(BinaryOp::Concat, expr, right, sloc);
                 }
                 Some(Tok::ListAppend) => {
                     self.advance();
                     let right = self.parse_expr_add()?;
-                    let sloc = expr.sloc.clone();
-                    expr = Node::new(
-                        Expr::ListAppend {
-                            list: Rc::new(expr),
-                            element: Rc::new(right),
-                        },
-                        sloc,
-                    );
+                    let sloc = expr.sloc().clone();
+                    expr = Expr::ListAppend {
+                        list: Rc::new(expr),
+                        element: Rc::new(right),
+                        sloc: sloc,
+                    };
                 }
                 _ => break,
             }
@@ -1865,7 +2462,7 @@ impl Parser {
     }
 
     /// Parse comparison expressions: ==, !=, <, <=, >, >=
-    fn parse_expr_comparison(&mut self) -> Result<Node, Error> {
+    fn parse_expr_comparison(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_concat()?;
 
         loop {
@@ -1882,8 +2479,8 @@ impl Parser {
             if let Some(binary_op) = op {
                 self.advance();
                 let right = self.parse_expr_concat()?;
-                let sloc = expr.sloc.clone();
-                expr = Node::binary_op(binary_op, expr, right, sloc);
+                let sloc = expr.sloc().clone();
+                expr = Expr::binary_op(binary_op, expr, right, sloc);
             } else {
                 break;
             }
@@ -1894,7 +2491,7 @@ impl Parser {
 
     /// Parse arithmetic expressions: addition, subtraction, multiplication, division, modulo
     /// These are left-associative with multiplication having higher precedence than addition
-    fn parse_expr_add(&mut self) -> Result<Node, Error> {
+    fn parse_expr_add(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_mult()?;
 
         // Handle addition and subtraction
@@ -1911,15 +2508,15 @@ impl Parser {
                 _ => break,
             };
             let right = self.parse_expr_mult()?;
-            let sloc = expr.sloc.clone();
-            expr = Node::binary_op(op, expr, right, sloc);
+            let sloc = expr.sloc().clone();
+            expr = Expr::binary_op(op, expr, right, sloc);
         }
 
         Ok(expr)
     }
 
     /// Parse multiplicative expressions: multiplication, division, modulo
-    fn parse_expr_mult(&mut self) -> Result<Node, Error> {
+    fn parse_expr_mult(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_unary()?;
 
         // Handle multiplication, division, modulo
@@ -1940,19 +2537,19 @@ impl Parser {
                 _ => break,
             };
             let right = self.parse_expr_unary()?;
-            let sloc = expr.sloc.clone();
-            expr = Node::binary_op(op, expr, right, sloc);
+            let sloc = expr.sloc().clone();
+            expr = Expr::binary_op(op, expr, right, sloc);
         }
 
         Ok(expr)
     }
 
     /// Parse unary expressions
-    fn parse_expr_unary(&mut self) -> Result<Node, Error> {
+    fn parse_expr_unary(&mut self) -> Result<Expr, Error> {
         if self.consume(Tok::LogicalNot) {
             let sloc = self.sloc();
             let operand = self.parse_expr_unary()?;
-            return Ok(Node::unary_op(UnaryOp::Not, operand, sloc));
+            return Ok(Expr::unary_op(UnaryOp::Not, operand, sloc));
         }
 
         self.parse_expr_postfix()
@@ -1961,10 +2558,10 @@ impl Parser {
     /// Parse a select expression: a primary followed by field accesses /
     /// projections only (no application). This is the operand level of
     /// `merge`/`toMap`, so `merge h cfg.a` is `merge h (cfg.a)`.
-    fn parse_expr_select(&mut self) -> Result<Node, Error> {
+    fn parse_expr_select(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_primary()?;
         while self.consume(Tok::Dot) {
-            let sloc = expr.sloc.clone();
+            let sloc = expr.sloc().clone();
             expr = self.parse_dot_suffix(expr, sloc)?;
         }
         Ok(expr)
@@ -1972,7 +2569,7 @@ impl Parser {
 
     /// Parse one `.`-suffix onto `expr`: a field access (`.x`), a multi-field
     /// projection (`.{ x, y }`) or a projection by type (`.(s)`)
-    fn parse_dot_suffix(&mut self, expr: Node, sloc: SLoc) -> Result<Node, Error> {
+    fn parse_dot_suffix(&mut self, expr: Expr, sloc: SLoc) -> Result<Expr, Error> {
         match self.current() {
             Some(Tok::LBrace) => {
                 self.advance();
@@ -1985,35 +2582,31 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RBrace)?;
-                Ok(Node::new(
-                    Expr::ProjectByLabels {
-                        record: Rc::new(expr),
-                        fields,
-                    },
-                    sloc,
-                ))
+                Ok(Expr::ProjectByLabels {
+                    record: Rc::new(expr),
+                    fields,
+                    sloc: sloc,
+                })
             }
             Some(Tok::LParen) => {
                 self.advance();
                 let selector = self.do_parse_expr()?;
                 self.expect(Tok::RParen)?;
-                Ok(Node::new(
-                    Expr::ProjectByType {
-                        record: Rc::new(expr),
-                        selector: Rc::new(selector),
-                    },
-                    sloc,
-                ))
+                Ok(Expr::ProjectByType {
+                    record: Rc::new(expr),
+                    selector: Rc::new(selector),
+                    sloc: sloc,
+                })
             }
             _ => {
                 let field = self.expect_label("field name")?;
-                Ok(Node::field_access(expr, field, sloc))
+                Ok(Expr::field_access(expr, field, sloc))
             }
         }
     }
 
     /// Parse postfix expressions (application, `with`, annotations, etc.)
-    fn parse_expr_postfix(&mut self) -> Result<Node, Error> {
+    fn parse_expr_postfix(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_completion()?;
 
         // `with` clauses. The grammar's `with-expression` is
@@ -2029,8 +2622,8 @@ impl Parser {
                 }
                 self.expect(Tok::Assign)?;
                 let value = self.parse_expr_type_ops()?;
-                let sloc = expr.sloc.clone();
-                expr = Node::field_modification(expr, path, value, sloc);
+                let sloc = expr.sloc().clone();
+                expr = Expr::field_modification(expr, path, value, sloc);
             }
             self.with_expr = true;
             return Ok(expr);
@@ -2041,8 +2634,8 @@ impl Parser {
         // `f (x.y)`, not `(f x).y`
         while self.is_expr_primary() {
             let arg = self.parse_expr_completion()?;
-            let sloc = expr.sloc.clone();
-            expr = Node::app(expr, arg, sloc);
+            let sloc = expr.sloc().clone();
+            expr = Expr::app(expr, arg, sloc);
         }
 
         Ok(expr)
@@ -2050,23 +2643,21 @@ impl Parser {
 
     /// Parse a completion expression: `T::r` desugars to
     /// `(T.default ⫽ r) : T.Type`, per the standard.
-    fn parse_expr_completion(&mut self) -> Result<Node, Error> {
+    fn parse_expr_completion(&mut self) -> Result<Expr, Error> {
         let expr = self.parse_expr_select()?;
         if !self.consume(Tok::DoubleColon) {
             return Ok(expr);
         }
-        let sloc = expr.sloc.clone();
+        let sloc = expr.sloc().clone();
         let right = self.parse_expr_select()?;
-        let default = Node::field_access(expr.clone(), Rc::from("default"), sloc.clone());
-        let ty = Node::field_access(expr, Rc::from("Type"), sloc.clone());
-        Ok(Node::annot(
-            Node::new(
-                Expr::Prefer {
-                    left: Rc::new(default),
-                    right: Rc::new(right),
-                },
-                sloc.clone(),
-            ),
+        let default = Expr::field_access(expr.clone(), Rc::from("default"), sloc.clone());
+        let ty = Expr::field_access(expr, Rc::from("Type"), sloc.clone());
+        Ok(Expr::annot(
+            Expr::Prefer {
+                left: Rc::new(default),
+                right: Rc::new(right),
+                sloc: sloc.clone(),
+            },
             ty,
             sloc,
         ))
@@ -2111,7 +2702,7 @@ impl Parser {
 
     /// Build an import node from its kind, then attach postfix modifiers:
     /// `sha256:…` hash and `as Text|Bytes|Location` mode.
-    fn parse_import(&mut self, kind: ImportKind, sloc: SLoc) -> Result<Node, Error> {
+    fn parse_import(&mut self, kind: ImportKind, sloc: SLoc) -> Result<Expr, Error> {
         let mut import = ImportExpr {
             kind,
             hash: None,
@@ -2145,11 +2736,11 @@ impl Parser {
                 _ => break,
             }
         }
-        Ok(Node::import(import, sloc))
+        Ok(Expr::import(import, sloc))
     }
 
     /// Parse primary expressions (literals, variables, parenthesized, etc.)
-    fn parse_expr_primary(&mut self) -> Result<Node, Error> {
+    fn parse_expr_primary(&mut self) -> Result<Expr, Error> {
         let sloc = self.sloc();
         let current = self.current_cloned();
 
@@ -2160,15 +2751,15 @@ impl Parser {
             match &next {
                 Some(Tok::NaturalLit(n)) => {
                     self.advance();
-                    return Ok(Node::integer(-(*n as i64), sloc));
+                    return Ok(Expr::integer(-(*n as i64), sloc));
                 }
                 Some(Tok::IntegerLit(n)) => {
                     self.advance();
-                    return Ok(Node::integer(-n, sloc));
+                    return Ok(Expr::integer(-n, sloc));
                 }
                 Some(Tok::DoubleLit(n)) => {
                     self.advance();
-                    return Ok(Node::double(-n, sloc));
+                    return Ok(Expr::double(-n, sloc));
                 }
                 _ => {
                     // Not a negative literal, put the minus back and continue
@@ -2184,39 +2775,54 @@ impl Parser {
         match &current {
             Some(Tok::NaturalLit(n)) => {
                 self.advance();
-                Ok(Node::natural(*n, sloc))
+                Ok(Expr::natural(*n, sloc))
             }
             Some(Tok::IntegerLit(n)) => {
                 self.advance();
-                Ok(Node::integer(*n, sloc))
+                Ok(Expr::integer(*n, sloc))
             }
             Some(Tok::BytesLit(h)) => {
                 self.advance();
-                Ok(Node::new(Expr::Bytes(h.clone()), sloc))
+                Ok(Expr::Bytes {
+                    value: h.clone(),
+                    sloc: sloc,
+                })
             }
             Some(Tok::DoubleLit(n)) => {
                 self.advance();
-                Ok(Node::double(*n, sloc))
+                Ok(Expr::double(*n, sloc))
             }
             Some(Tok::BoolLit(b)) => {
                 self.advance();
-                Ok(Node::bool(*b, sloc))
+                Ok(Expr::bool(*b, sloc))
             }
             Some(Tok::TimeLit(t)) => {
                 self.advance();
-                Ok(Node::new(Expr::TimeLit(t.clone()), sloc))
+                Ok(Expr::TimeLit {
+                    value: t.clone(),
+                    sloc: sloc,
+                })
             }
             Some(Tok::DateLit(d)) => {
                 self.advance();
-                Ok(Node::new(Expr::DateLit(d.clone()), sloc))
+                Ok(Expr::DateLit {
+                    value: d.clone(),
+                    sloc: sloc,
+                })
             }
             Some(Tok::TimeZoneLit(z)) => {
                 self.advance();
-                Ok(Node::new(Expr::TimeZoneLit(z.clone()), sloc))
+                Ok(Expr::TimeZoneLit {
+                    value: z.clone(),
+                    sloc: sloc,
+                })
             }
             Some(Tok::DateTimeLit(dt)) => {
                 self.advance();
-                Ok(Node::new(Expr::DateTimeLit(dt.clone()), sloc))
+                Ok(Expr::DateTimeLit {
+                    value: dt.clone(),
+                    sloc: sloc,
+                })
             }
             Some(Tok::TimeTzLit(raw)) => {
                 // `HH:MM:SS[.frac]±HH:MM` desugars to the record
@@ -2232,15 +2838,21 @@ impl Parser {
                     })?;
                 let time = Rc::from(&raw[..split]);
                 let tz = Rc::from(&raw[split..]);
-                Ok(Node::record(
+                Ok(Expr::record(
                     alloc::vec![
                         (
                             Rc::from("time"),
-                            Rc::new(Node::new(Expr::TimeLit(time), sloc.clone()))
+                            Rc::new(Expr::TimeLit {
+                                value: time,
+                                sloc: sloc.clone()
+                            })
                         ),
                         (
                             Rc::from("timeZone"),
-                            Rc::new(Node::new(Expr::TimeZoneLit(tz), sloc.clone()))
+                            Rc::new(Expr::TimeZoneLit {
+                                value: tz,
+                                sloc: sloc.clone()
+                            })
                         ),
                     ],
                     sloc,
@@ -2285,7 +2897,10 @@ impl Parser {
                     if multiline {
                         parts = strip_multiline_indent(parts);
                     }
-                    Ok(Node::new(Expr::InterpolatedText(parts), sloc))
+                    Ok(Expr::InterpolatedText {
+                        parts: parts,
+                        sloc: sloc,
+                    })
                 } else {
                     // Plain string: the single text chunk
                     match parts.pop() {
@@ -2302,9 +2917,9 @@ impl Parser {
                                         InterpolationPart::Expr(_) => unreachable!(),
                                     }
                                 }
-                                Ok(Node::text(Rc::from(out.as_str()), sloc))
+                                Ok(Expr::text(Rc::from(out.as_str()), sloc))
                             } else {
-                                Ok(Node::text(s, sloc))
+                                Ok(Expr::text(s, sloc))
                             }
                         }
                         _ => unreachable!("plain string always has one text chunk"),
@@ -2313,11 +2928,11 @@ impl Parser {
             }
             Some(Tok::True) => {
                 self.advance();
-                Ok(Node::bool(true, sloc))
+                Ok(Expr::bool(true, sloc))
             }
             Some(Tok::False) => {
                 self.advance();
-                Ok(Node::bool(false, sloc))
+                Ok(Expr::bool(false, sloc))
             }
             Some(Tok::Id(name)) => {
                 self.advance();
@@ -2339,16 +2954,19 @@ impl Parser {
                 } else {
                     0
                 };
-                Ok(Node::new(
-                    Expr::Var(self.make_var_indexed(name.clone(), index)),
-                    sloc,
-                ))
+                Ok(Expr::Var {
+                    var: self.make_var_indexed(name.clone(), index),
+                    sloc: sloc,
+                })
             }
             Some(Tok::Some) => {
                 self.advance();
                 // import-expression argument: `Some x.y` is `Some (x.y)`
                 let value = self.parse_expr_completion()?;
-                Ok(Node::new(Expr::OptionalSome(Rc::new(value)), sloc))
+                Ok(Expr::OptionalSome {
+                    value: Rc::new(value),
+                    sloc: sloc,
+                })
             }
             Some(Tok::None) => {
                 self.advance();
@@ -2357,9 +2975,15 @@ impl Parser {
                 // `forall (a : Type) -> Optional a` (e.g. in `None : Optional T`)
                 if self.is_expr_primary() {
                     let ty = self.parse_expr_completion()?;
-                    Ok(Node::new(Expr::OptionalNone(Rc::new(ty)), sloc))
+                    Ok(Expr::OptionalNone {
+                        elem_type: Rc::new(ty),
+                        sloc: sloc,
+                    })
                 } else {
-                    Ok(Node::new(Expr::Builtin(Rc::from("None")), sloc))
+                    Ok(Expr::Builtin {
+                        name: Rc::from("None"),
+                        sloc: sloc,
+                    })
                 }
             }
             Some(Tok::Merge) => {
@@ -2373,14 +2997,12 @@ impl Parser {
                 } else {
                     None
                 };
-                Ok(Node::new(
-                    Expr::Merge {
-                        handlers: Rc::new(handlers),
-                        union: Rc::new(union),
-                        annot,
-                    },
-                    sloc,
-                ))
+                Ok(Expr::Merge {
+                    handlers: Rc::new(handlers),
+                    union: Rc::new(union),
+                    annot,
+                    sloc: sloc,
+                })
             }
             Some(Tok::ToMap) => {
                 self.advance();
@@ -2390,13 +3012,11 @@ impl Parser {
                 } else {
                     None
                 };
-                Ok(Node::new(
-                    Expr::ToMap {
-                        record: Rc::new(record),
-                        annot,
-                    },
-                    sloc,
-                ))
+                Ok(Expr::ToMap {
+                    record: Rc::new(record),
+                    annot,
+                    sloc: sloc,
+                })
             }
             Some(Tok::LParen) => {
                 self.advance();
@@ -2455,7 +3075,7 @@ impl Parser {
     /// Inside parens the annotation is parsed as a full expression (arrows
     /// allowed); without parens it stops below arrow precedence so the
     /// lambda's own `->` is not swallowed by `A -> B` type sugar.
-    fn parse_lambda_common(&mut self, sloc: SLoc) -> Result<Node, Error> {
+    fn parse_lambda_common(&mut self, sloc: SLoc) -> Result<Expr, Error> {
         let has_paren = self.consume(Tok::LParen);
         let (param_sloc, param) = self.expect_id_at("lambda parameter")?;
         let mut binder = VarDef::new(param, param_sloc);
@@ -2477,11 +3097,11 @@ impl Parser {
         self.push_binder(binder.clone());
         let body = Rc::new(self.do_parse_expr()?);
         self.pop_binder();
-        Ok(Node::lambda(binder, body, sloc))
+        Ok(Expr::lambda(binder, body, sloc))
     }
 
     /// Parse a let expression: `let x : T = v in e` or `let x = v in e`
-    fn parse_let(&mut self) -> Result<Node, Error> {
+    fn parse_let(&mut self) -> Result<Expr, Error> {
         let sloc = self.sloc();
         self.expect(Tok::Let)?;
 
@@ -2510,37 +3130,36 @@ impl Parser {
         };
         self.pop_binder();
 
-        Ok(Node::let_binding(binder, value, body, sloc))
+        Ok(Expr::let_binding(binder, value, body, sloc))
     }
 
     /// Parse an assert expression: `assert : e : t` or `assert : a ≡ b`
-    fn parse_assert(&mut self) -> Result<Node, Error> {
+    fn parse_assert(&mut self) -> Result<Expr, Error> {
         let sloc = self.sloc();
         self.expect(Tok::Assert)?;
         self.expect(Tok::Colon)?;
         let expr = self.do_parse_expr()?;
-        match expr.expr {
+        match expr {
             Expr::Annot {
                 expr: inner,
                 type_annotation,
-            } => Ok(Node::new(
-                Expr::Assert {
-                    expr: inner,
-                    type_annotation,
-                },
-                sloc,
-            )),
-            Expr::TypeEquiv { left, right } => {
-                Ok(Node::new(Expr::AssertEquiv { left, right }, sloc))
-            }
+                ..
+            } => Ok(Expr::Assert {
+                expr: inner,
+                type_annotation,
+                sloc: sloc,
+            }),
+            Expr::TypeEquiv { left, right, .. } => Ok(Expr::AssertEquiv {
+                left,
+                right,
+                sloc: sloc,
+            }),
             // `assert : T` asserts `T ≡ T`
-            other => Ok(Node::new(
-                Expr::AssertEquiv {
-                    left: Rc::new(Node::new(other.clone(), sloc.clone())),
-                    right: Rc::new(Node::new(other, sloc.clone())),
-                },
-                sloc,
-            )),
+            other => Ok(Expr::AssertEquiv {
+                left: Rc::new(other.clone().with_sloc(sloc.clone())),
+                right: Rc::new(other.with_sloc(sloc.clone())),
+                sloc: sloc,
+            }),
         }
     }
 
@@ -2587,7 +3206,7 @@ impl Parser {
     }
 
     /// Parse an if expression: `if c then t else e`
-    fn parse_if(&mut self) -> Result<Node, Error> {
+    fn parse_if(&mut self) -> Result<Expr, Error> {
         let sloc = self.sloc();
         self.expect(Tok::If)?;
         let condition = self.do_parse_expr()?;
@@ -2595,7 +3214,7 @@ impl Parser {
         let then_branch = self.do_parse_expr()?;
         self.expect(Tok::Else)?;
         let else_branch = self.do_parse_expr()?;
-        Ok(Node::if_then_else(
+        Ok(Expr::if_then_else(
             condition,
             then_branch,
             else_branch,
@@ -2604,7 +3223,7 @@ impl Parser {
     }
 
     /// Parse a forall expression: `forall x : T -> U`
-    fn parse_forall(&mut self) -> Result<Node, Error> {
+    fn parse_forall(&mut self) -> Result<Expr, Error> {
         let sloc = self.sloc();
         self.expect(Tok::Forall)?;
 
@@ -2634,20 +3253,26 @@ impl Parser {
         self.push_binder(binder.clone());
         let body = self.do_parse_expr()?;
         self.pop_binder();
-        Ok(Node::forall(binder, body, sloc))
+        Ok(Expr::forall(binder, body, sloc))
     }
 
     /// Parse a list: `[1, 2, 3]` or `[] : List T`
-    fn parse_list(&mut self, sloc: SLoc) -> Result<Node, Error> {
+    fn parse_list(&mut self, sloc: SLoc) -> Result<Expr, Error> {
         if self.consume(Tok::RBracket) {
             // Empty list - check for type annotation
             if self.consume(Tok::Colon) {
                 let ty = self.do_parse_expr()?;
-                Ok(Node::new(Expr::EmptyList(Rc::new(ty)), sloc.clone()))
+                Ok(Expr::EmptyList {
+                    elem_type: Rc::new(ty),
+                    sloc: sloc.clone(),
+                })
             } else {
                 // Empty list without type - use unchecked
-                let type_node = Node::new(Expr::TypeType, sloc.clone());
-                Ok(Node::new(Expr::EmptyList(Rc::new(type_node)), sloc))
+                let type_node = Expr::TypeType { sloc: sloc.clone() };
+                Ok(Expr::EmptyList {
+                    elem_type: Rc::new(type_node),
+                    sloc: sloc,
+                })
             }
         } else {
             let mut elements = Vec::new();
@@ -2662,10 +3287,10 @@ impl Parser {
                 }
             }
             self.expect(Tok::RBracket)?;
-            Ok(Node::new(
-                Expr::ListLiteral(elements.into_iter().map(Rc::new).collect()),
-                sloc,
-            ))
+            Ok(Expr::ListLiteral {
+                elems: elements.into_iter().map(Rc::new).collect(),
+                sloc: sloc,
+            })
         }
     }
 
@@ -2674,22 +3299,25 @@ impl Parser {
     ///
     /// The distinction is purely syntactic: `=` after a field name means a
     /// literal field, `:` means a type field. Mixing them is an error.
-    fn parse_record_or_type(&mut self, sloc: SLoc) -> Result<Node, Error> {
+    fn parse_record_or_type(&mut self, sloc: SLoc) -> Result<Expr, Error> {
         self.consume(Tok::Comma); // leading comma: `{ , x = 1 }` / `{ , = }`
 
         // `{=}` - empty record literal (optionally with commas: `{=,}` / `{ , =, }`)
         if self.consume(Tok::Assign) {
             self.consume(Tok::Comma);
             self.expect(Tok::RBrace)?;
-            return Ok(Node::new(Expr::EmptyRecord, sloc));
+            return Ok(Expr::EmptyRecord { sloc: sloc });
         }
 
         // `{}` - empty record type
         if self.consume(Tok::RBrace) {
-            return Ok(Node::new(Expr::RecordType(Vec::new()), sloc));
+            return Ok(Expr::RecordType {
+                fields: Vec::new(),
+                sloc: sloc,
+            });
         }
 
-        let mut fields: Vec<(Rc<str>, Rc<Node>)> = Vec::new();
+        let mut fields: Vec<(Rc<str>, Rc<Expr>)> = Vec::new();
         let mut is_type = None; // Some(true) for record type, Some(false) for literal
 
         loop {
@@ -2751,7 +3379,10 @@ impl Parser {
                 let var = self.make_var(path[0].clone());
                 fields.push((
                     path[0].clone(),
-                    Rc::new(Node::new(Expr::Var(var), sloc.clone())),
+                    Rc::new(Expr::Var {
+                        var: var,
+                        sloc: sloc.clone(),
+                    }),
                 ));
             }
 
@@ -2763,8 +3394,14 @@ impl Parser {
         self.expect(Tok::RBrace)?;
 
         match is_type {
-            Some(true) => Ok(Node::new(Expr::RecordType(fields), sloc)),
-            _ => Ok(Node::new(Expr::Record(fields), sloc)),
+            Some(true) => Ok(Expr::RecordType {
+                fields: fields,
+                sloc: sloc,
+            }),
+            _ => Ok(Expr::Record {
+                fields: fields,
+                sloc: sloc,
+            }),
         }
     }
 
@@ -2774,11 +3411,11 @@ impl Parser {
     /// `<...>.Con` parses as field selection on the union type (the
     /// dhall-standard encoding); the payload is supplied by ordinary
     /// application of the constructor.
-    fn parse_union(&mut self, sloc: SLoc) -> Result<Node, Error> {
-        let mut variants: Vec<(Rc<str>, Option<Rc<Node>>)> = Vec::new();
+    fn parse_union(&mut self, sloc: SLoc) -> Result<Expr, Error> {
+        let mut variants: Vec<(Rc<str>, Option<Rc<Expr>>)> = Vec::new();
         // `< A = v >` — a union LITERAL: exactly one alternative carries a
         // value with `=`
-        let mut literal: Option<(Rc<str>, Rc<Node>)> = None;
+        let mut literal: Option<(Rc<str>, Rc<Expr>)> = None;
 
         self.consume(Tok::VBar); // leading delimiter
                                  // Alternatives are parsed at parse_expr_concat level so the closing
@@ -2801,28 +3438,33 @@ impl Parser {
         self.expect(Tok::Greater)?;
 
         if let Some((constructor, value)) = literal {
-            return Ok(Node::new(
-                Expr::UnionLiteral {
-                    constructor,
-                    value: Some(value),
-                    union_type: Rc::new(Node::new(Expr::UnionType(variants), sloc.clone())),
-                },
-                sloc,
-            ));
+            return Ok(Expr::UnionLiteral {
+                constructor,
+                value: Some(value),
+                union_type: Rc::new(
+                    Expr::UnionType {
+                        alts: variants,
+                        sloc: SLoc::unknown(),
+                    }
+                    .with_sloc(sloc.clone()),
+                ),
+                sloc: sloc,
+            });
         }
 
-        let union_type = Node::new(Expr::UnionType(variants), sloc.clone());
+        let union_type = Expr::UnionType {
+            alts: variants,
+            sloc: sloc.clone(),
+        };
 
         // `<...>.Con` — field access on the union type yields the constructor
         if self.consume(Tok::Dot) {
             let constructor = self.expect_label("union constructor")?;
-            Ok(Node::new(
-                Expr::FieldAccess {
-                    record: Rc::new(union_type),
-                    field: constructor,
-                },
-                sloc,
-            ))
+            Ok(Expr::FieldAccess {
+                record: Rc::new(union_type),
+                field: constructor,
+                sloc: sloc,
+            })
         } else {
             Ok(union_type)
         }
@@ -2831,12 +3473,12 @@ impl Parser {
 
 /// Render `name = value` in dotted form (`name.a.b = v`) when `value` is a
 /// nested single-field record chain.
-fn dotted_field(name: &Rc<str>, value: &Node) -> String {
+fn dotted_field(name: &Rc<str>, value: &Expr) -> String {
     let mut prefix = (*name).to_string();
     let mut cur = value;
     loop {
-        match &cur.expr {
-            Expr::Record(fields) if fields.len() == 1 => {
+        match &cur {
+            Expr::Record { fields, .. } if fields.len() == 1 => {
                 let (k, v) = &fields[0];
                 prefix.push('.');
                 prefix.push_str(k);
@@ -2852,14 +3494,17 @@ fn dotted_field(name: &Rc<str>, value: &Node) -> String {
 /// Wrap `value` in nested single-field records for a dotted path tail:
 /// `nest_dotted([y, z], v)` = `{ y = { z = v } }` (or record types when
 /// `is_type`). An empty path returns `value` unchanged.
-fn nest_dotted(path: &[Rc<str>], value: Node, sloc: &SLoc, is_type: bool) -> Node {
+fn nest_dotted(path: &[Rc<str>], value: Expr, sloc: &SLoc, is_type: bool) -> Expr {
     let mut node = value;
     for label in path.iter().rev() {
         let fields = vec![(label.clone(), Rc::new(node))];
         node = if is_type {
-            Node::new(Expr::RecordType(fields), sloc.clone())
+            Expr::RecordType {
+                fields: fields,
+                sloc: sloc.clone(),
+            }
         } else {
-            Node::record(fields, sloc.clone())
+            Expr::record(fields, sloc.clone())
         };
     }
     node
@@ -2867,19 +3512,19 @@ fn nest_dotted(path: &[Rc<str>], value: Node, sloc: &SLoc, is_type: bool) -> Nod
 
 impl Parser {
     /// Parse a Dhall expression from a token stream (for testing)
-    pub fn parse_expr_from_tokens(tokens: Vec<(SLoc, Tok)>) -> Result<Node, Error> {
+    pub fn parse_expr_from_tokens(tokens: Vec<(SLoc, Tok)>) -> Result<Expr, Error> {
         let mut parser = Parser::from_tokens(tokens);
         parser.do_parse_file()
     }
 
     /// Parse a Dhall expression from a source string
-    pub fn parse_source(source: &str) -> Result<Node, Error> {
+    pub fn parse_source(source: &str) -> Result<Expr, Error> {
         Self::parse_with_label("<source>", source)
     }
 
     /// Parse a Dhall expression from a string, reporting errors against `label`
     /// (a file path under std, any label in nostd)
-    pub fn parse_with_label(label: &str, source: &str) -> Result<Node, Error> {
+    pub fn parse_with_label(label: &str, source: &str) -> Result<Expr, Error> {
         let buf = source.as_bytes().to_vec();
         let lexer = Lexer::new(label, buf);
         let mut parser = Parser::from_lexer(lexer);
@@ -2888,7 +3533,7 @@ impl Parser {
 
     /// Parse a Dhall expression from a source string, using `ctx`'s builtins
     /// for slashed-identifier lexing (custom builtins with `/` in their name)
-    pub fn parse_source_with_ctx(source: &str, ctx: &crate::Context) -> Result<Node, Error> {
+    pub fn parse_source_with_ctx(source: &str, ctx: &crate::Context) -> Result<Expr, Error> {
         Self::parse_with_label_ctx("<source>", source, ctx)
     }
 
@@ -2898,7 +3543,7 @@ impl Parser {
         label: &str,
         source: &str,
         ctx: &crate::Context,
-    ) -> Result<Node, Error> {
+    ) -> Result<Expr, Error> {
         let buf = source.as_bytes().to_vec();
         let lexer = Lexer::new(label, buf).with_context(ctx);
         let mut parser = Parser::from_lexer(lexer);
@@ -2906,7 +3551,7 @@ impl Parser {
     }
 
     /// Parse a Dhall expression from a token stream (convenience method)
-    pub fn parse_expr(tokens: Vec<(SLoc, Tok)>) -> Result<Node, Error> {
+    pub fn parse_expr(tokens: Vec<(SLoc, Tok)>) -> Result<Expr, Error> {
         Parser::parse_expr_from_tokens(tokens)
     }
 }
@@ -2919,8 +3564,8 @@ mod tests {
     fn test_type_interning() {
         let ctx = crate::Context::new();
         let sloc = SLoc::unknown();
-        let ty1 = ctx.intern_type(Rc::new(Node::new(Expr::NaturalType, sloc.clone())));
-        let ty2 = ctx.intern_type(Rc::new(Node::new(Expr::NaturalType, sloc)));
+        let ty1 = ctx.intern_type(Rc::new(Expr::NaturalType { sloc: sloc.clone() }));
+        let ty2 = ctx.intern_type(Rc::new(Expr::NaturalType { sloc: sloc }));
 
         // Same type should return same Rc
         assert!(Rc::ptr_eq(&ty1, &ty2));
@@ -2929,32 +3574,32 @@ mod tests {
     #[test]
     fn test_node_creation() {
         let sloc = SLoc::unknown();
-        let node = Node::natural(42, sloc.clone());
+        let node = Expr::natural(42, sloc.clone());
 
-        assert!(matches!(node.expr, Expr::Natural(42)));
-        assert_eq!(node.sloc.file, sloc.file);
+        assert!(matches!(node, Expr::Natural { value: 42, .. }));
+        assert_eq!(node.sloc().file, sloc.file);
     }
 
     #[test]
     fn test_lambda_node() {
         let sloc = SLoc::unknown();
         let binder = VarDef::new(Rc::from("x"), sloc.clone());
-        let body = Rc::new(Node::var(Rc::from("x"), sloc.clone()));
-        let lambda = Node::lambda(binder.clone(), body.clone(), sloc.clone());
+        let body = Rc::new(Expr::var(Rc::from("x"), sloc.clone()));
+        let lambda = Expr::lambda(binder.clone(), body.clone(), sloc.clone());
 
-        match &lambda.expr {
+        match &lambda {
             Expr::Lambda { binder: b, .. } => assert_eq!(b.name.as_ref(), "x"),
             _ => panic!("Expected Lambda"),
         }
 
         // Body should be shared (Rc)
-        let lambda2 = Node::lambda(binder, body.clone(), sloc);
-        assert!(Rc::ptr_eq(lambda.expr.body(), lambda2.expr.body()));
+        let lambda2 = Expr::lambda(binder, body.clone(), sloc);
+        assert!(Rc::ptr_eq(lambda.body(), lambda2.body()));
     }
 
     // Helper for pattern matching in tests
     impl Expr {
-        fn body(&self) -> &Rc<Node> {
+        fn body(&self) -> &Rc<Expr> {
             match self {
                 Expr::Lambda { body, .. } => body,
                 _ => panic!("Not a lambda"),
@@ -2962,7 +3607,7 @@ mod tests {
         }
     }
 
-    fn lex_and_parse(source: &str) -> Result<Node, Error> {
+    fn lex_and_parse(source: &str) -> Result<Expr, Error> {
         use crate::lex::Lexer;
 
         let buf = source.as_bytes().to_vec();
@@ -2975,14 +3620,14 @@ mod tests {
     #[test]
     fn test_parse_natural() {
         let node = lex_and_parse("42").unwrap();
-        assert!(matches!(node.expr, Expr::Natural(42)));
+        assert!(matches!(node, Expr::Natural { value: 42, .. }));
         assert_eq!(format!("{}", node), "42");
     }
 
     #[test]
     fn test_parse_negative_integer() {
         let node = lex_and_parse("-5").unwrap();
-        assert!(matches!(node.expr, Expr::Integer(-5)));
+        assert!(matches!(node, Expr::Integer { value: -5, .. }));
         assert_eq!(format!("{}", node), "-5");
     }
 
@@ -2990,26 +3635,26 @@ mod tests {
     fn test_parse_double() {
         let node = lex_and_parse("3.14").unwrap();
         let expected: f64 = "3.14".parse().unwrap();
-        assert!(matches!(node.expr, Expr::Double(n) if (n - expected).abs() < 0.001));
+        assert!(matches!(node, Expr::Double { value: n, .. } if (n - expected).abs() < 0.001));
         assert_eq!(format!("{}", node), "3.14");
     }
 
     #[test]
     fn test_parse_bool() {
         let node = lex_and_parse("True").unwrap();
-        assert!(matches!(node.expr, Expr::Bool(true)));
+        assert!(matches!(node, Expr::Bool { value: true, .. }));
         assert_eq!(format!("{}", node), "True");
 
         let node = lex_and_parse("False").unwrap();
-        assert!(matches!(node.expr, Expr::Bool(false)));
+        assert!(matches!(node, Expr::Bool { value: false, .. }));
         assert_eq!(format!("{}", node), "False");
     }
 
     #[test]
     fn test_parse_string() {
         let node = lex_and_parse("\"hello\"").unwrap();
-        match &node.expr {
-            Expr::Text(s) => assert_eq!(s.as_ref(), "hello"),
+        match &node {
+            Expr::Text { value: s, .. } => assert_eq!(s.as_ref(), "hello"),
             _ => panic!("Expected Text"),
         }
         assert_eq!(format!("{}", node), "\"hello\"");
@@ -3018,8 +3663,8 @@ mod tests {
     #[test]
     fn test_parse_variable() {
         let node = lex_and_parse("x").unwrap();
-        match &node.expr {
-            Expr::Var(var) => {
+        match &node {
+            Expr::Var { var, .. } => {
                 assert_eq!(var.name.as_ref(), "x");
                 // Free variable: no def link
                 assert!(var.def.is_none());
@@ -3033,14 +3678,14 @@ mod tests {
     #[test]
     fn test_parse_application() {
         let node = lex_and_parse("f x").unwrap();
-        match &node.expr {
-            Expr::App { func, arg } => {
-                match &func.expr {
-                    Expr::Var(f) => assert_eq!(f.name.as_ref(), "f"),
+        match &node {
+            Expr::App { func, arg, .. } => {
+                match &**func {
+                    Expr::Var { var: f, .. } => assert_eq!(f.name.as_ref(), "f"),
                     _ => panic!("Expected Var"),
                 }
-                match &arg.expr {
-                    Expr::Var(x) => assert_eq!(x.name.as_ref(), "x"),
+                match &**arg {
+                    Expr::Var { var: x, .. } => assert_eq!(x.name.as_ref(), "x"),
                     _ => panic!("Expected Var"),
                 }
             }
@@ -3052,7 +3697,7 @@ mod tests {
     #[test]
     fn test_parse_lambda_simple() {
         let node = lex_and_parse("λx -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_none());
@@ -3065,7 +3710,7 @@ mod tests {
     #[test]
     fn test_parse_lambda_with_type() {
         let node = lex_and_parse("λx : Natural -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_some());
@@ -3079,7 +3724,7 @@ mod tests {
     #[test]
     fn test_parse_ascii_lambda_simple() {
         let node = lex_and_parse("\\x -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_none());
@@ -3092,7 +3737,7 @@ mod tests {
     #[test]
     fn test_parse_ascii_lambda_with_parens() {
         let node = lex_and_parse("\\(x) -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_none());
@@ -3105,7 +3750,7 @@ mod tests {
     #[test]
     fn test_parse_ascii_lambda_with_type() {
         let node = lex_and_parse("\\x : Natural -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_some());
@@ -3119,13 +3764,13 @@ mod tests {
     #[test]
     fn test_parse_union_type() {
         let node = lex_and_parse("<Left : Natural | Right : Text>").unwrap();
-        match &node.expr {
-            Expr::UnionType(variants) => {
+        match &node {
+            Expr::UnionType { alts: variants, .. } => {
                 assert_eq!(variants.len(), 2);
                 assert_eq!(variants[0].0.as_ref(), "Left");
                 assert_eq!(variants[1].0.as_ref(), "Right");
             }
-            _ => panic!("Expected UnionType, got: {:?}", node.expr),
+            _ => panic!("Expected UnionType, got: {:?}", node),
         }
         let output = format!("{}", node);
         assert!(output.contains("Left") && output.contains("Right") && output.contains("|"));
@@ -3135,18 +3780,18 @@ mod tests {
     fn test_parse_union_literal() {
         // `.Ctor` is field access on the union type; the payload is applied
         let node = lex_and_parse("<Left : Natural | Right : Text>.Left 42").unwrap();
-        match &node.expr {
-            Expr::App { func, arg } => {
-                match &func.expr {
-                    Expr::FieldAccess { record, field } => {
+        match &node {
+            Expr::App { func, arg, .. } => {
+                match &**func {
+                    Expr::FieldAccess { record, field, .. } => {
                         assert_eq!(field.as_ref(), "Left");
-                        assert!(matches!(record.expr, Expr::UnionType(_)));
+                        assert!(matches!(&**record, Expr::UnionType { alts: _, .. }));
                     }
-                    _ => panic!("Expected FieldAccess, got: {:?}", func.expr),
+                    _ => panic!("Expected FieldAccess, got: {:?}", func),
                 }
-                assert!(matches!(arg.expr, Expr::Natural(42)));
+                assert!(matches!(&**arg, Expr::Natural { value: 42, .. }));
             }
-            _ => panic!("Expected App, got: {:?}", node.expr),
+            _ => panic!("Expected App, got: {:?}", node),
         }
         let output = format!("{}", node);
         assert!(output.contains("Left") && output.contains("42"));
@@ -3156,26 +3801,26 @@ mod tests {
     fn test_parse_union_bare_and_delims() {
         // bare alternatives, leading/trailing delimiters, empty union
         let node = lex_and_parse("< | x | y : Natural | >").unwrap();
-        match &node.expr {
-            Expr::UnionType(variants) => {
+        match &node {
+            Expr::UnionType { alts: variants, .. } => {
                 assert_eq!(variants.len(), 2);
                 assert!(variants[0].1.is_none(), "x should be bare");
                 assert!(variants[1].1.is_some(), "y should have a payload");
             }
-            _ => panic!("Expected UnionType, got: {:?}", node.expr),
+            _ => panic!("Expected UnionType, got: {:?}", node),
         }
         assert!(matches!(
-            lex_and_parse("< >").unwrap().expr,
-            Expr::UnionType(ref v) if v.is_empty()
+            lex_and_parse("< >").unwrap(),
+            Expr::UnionType { alts: ref v, .. } if v.is_empty()
         ));
         assert!(matches!(
-            lex_and_parse("< | >").unwrap().expr,
-            Expr::UnionType(ref v) if v.is_empty()
+            lex_and_parse("< | >").unwrap(),
+            Expr::UnionType { alts: ref v, .. } if v.is_empty()
         ));
         // bare union literal: `< a >.a` is field access, no application
         let node = lex_and_parse("< a >.a").unwrap();
         assert!(matches!(
-            node.expr,
+            node,
             Expr::FieldAccess { ref field, .. } if field.as_ref() == "a"
         ));
     }
@@ -3183,29 +3828,29 @@ mod tests {
     #[test]
     fn test_parse_interpolation() {
         let node = lex_and_parse("\"hello ${name}!\"").unwrap();
-        match &node.expr {
-            Expr::InterpolatedText(parts) => {
+        match &node {
+            Expr::InterpolatedText { parts, .. } => {
                 assert_eq!(parts.len(), 3);
                 assert!(matches!(&parts[0], InterpolationPart::Text(t) if t.as_ref() == "hello "));
                 assert!(matches!(&parts[1], InterpolationPart::Expr(_)));
                 assert!(matches!(&parts[2], InterpolationPart::Text(t) if t.as_ref() == "!"));
             }
-            _ => panic!("Expected InterpolatedText, got: {:?}", node.expr),
+            _ => panic!("Expected InterpolatedText, got: {:?}", node),
         }
         // plain string still parses as Text
         assert!(matches!(
-            lex_and_parse("\"plain\"").unwrap().expr,
-            Expr::Text(_)
+            lex_and_parse("\"plain\"").unwrap(),
+            Expr::Text { value: _, .. }
         ));
         // interpolation at the very start (no leading chunk)
         let node = lex_and_parse("\"${x}\"").unwrap();
-        assert!(matches!(node.expr, Expr::InterpolatedText(_)));
+        assert!(matches!(node, Expr::InterpolatedText { parts: _, .. }));
     }
 
     #[test]
     fn test_parse_let() {
         let node = lex_and_parse("let x = 1 in x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Let { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
             }
@@ -3218,14 +3863,14 @@ mod tests {
     #[test]
     fn test_parse_if() {
         let node = lex_and_parse("if True then 1 else 2").unwrap();
-        assert!(matches!(node.expr, Expr::If { .. }));
+        assert!(matches!(node, Expr::If { .. }));
         assert_eq!(format!("{}", node), "if True then 1 else 2");
     }
 
     #[test]
     fn test_parse_parentheses() {
         let node = lex_and_parse("(42)").unwrap();
-        assert!(matches!(node.expr, Expr::Natural(42)));
+        assert!(matches!(node, Expr::Natural { value: 42, .. }));
         assert_eq!(format!("{}", node), "42");
     }
 
@@ -3233,10 +3878,10 @@ mod tests {
     fn test_parse_arithmetic() {
         let node = lex_and_parse("1 + 2 * 3").unwrap();
         // Multiplication has higher precedence
-        match &node.expr {
-            Expr::Add(left, right) => {
-                assert!(matches!(left.expr, Expr::Natural(1)));
-                assert!(matches!(right.expr, Expr::Multiply(..)));
+        match &node {
+            Expr::Add { left, right, .. } => {
+                assert!(matches!(&**left, Expr::Natural { value: 1, .. }));
+                assert!(matches!(&**right, Expr::Multiply { .. }));
             }
             _ => panic!("Expected Add"),
         }
@@ -3246,8 +3891,8 @@ mod tests {
     #[test]
     fn test_parse_record() {
         let node = lex_and_parse("{ x = 1, y = 2 }").unwrap();
-        match &node.expr {
-            Expr::Record(ref fields) => assert_eq!(fields.len(), 2),
+        match &node {
+            Expr::Record { ref fields, .. } => assert_eq!(fields.len(), 2),
             _ => panic!("Expected Record"),
         }
         let output = format!("{}", node);
@@ -3257,10 +3902,10 @@ mod tests {
     #[test]
     fn test_parse_field_access() {
         let node = lex_and_parse("r.x").unwrap();
-        match &node.expr {
-            Expr::FieldAccess { record, field } => {
-                match &record.expr {
-                    Expr::Var(var) => assert_eq!(var.name.as_ref(), "r"),
+        match &node {
+            Expr::FieldAccess { record, field, .. } => {
+                match &**record {
+                    Expr::Var { var, .. } => assert_eq!(var.name.as_ref(), "r"),
                     _ => panic!("Expected Var"),
                 }
                 assert_eq!(field.as_ref(), "x");
@@ -3273,8 +3918,11 @@ mod tests {
     #[test]
     fn test_parse_list() {
         let node = lex_and_parse("[1, 2, 3]").unwrap();
-        match &node.expr {
-            Expr::ListLiteral(ref elements) => assert_eq!(elements.len(), 3),
+        match &node {
+            Expr::ListLiteral {
+                elems: ref elements,
+                ..
+            } => assert_eq!(elements.len(), 3),
             _ => panic!("Expected ListLiteral"),
         }
         assert_eq!(format!("{}", node), "[1, 2, 3]");
@@ -3283,7 +3931,7 @@ mod tests {
     #[test]
     fn test_parse_combine() {
         let node = lex_and_parse("a ∧ b").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Combine { .. } => {}
             _ => panic!("Expected Combine"),
         }
@@ -3294,7 +3942,7 @@ mod tests {
     fn test_parse_annot() {
         // x : Natural
         let node = lex_and_parse("x : Natural").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Annot { .. } => {}
             _ => panic!("Expected Annot"),
         }
@@ -3306,7 +3954,7 @@ mod tests {
     #[test]
     fn test_parse_forall() {
         let node = lex_and_parse("∀(x : Natural) -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Forall { .. } => {}
             _ => panic!("Expected Forall"),
         }
@@ -3318,7 +3966,7 @@ mod tests {
     fn test_parse_complex() {
         // Test a more complex expression
         let node = lex_and_parse("λx -> let y = x + 1 in y * 2").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda { .. } => {}
             _ => panic!("Expected Lambda"),
         }
@@ -3329,10 +3977,10 @@ mod tests {
     #[test]
     fn test_var_def_linking() {
         let node = lex_and_parse("λ(x : Natural) -> x").unwrap();
-        match &node.expr {
-            Expr::Lambda { binder, body } => {
-                match &body.expr {
-                    Expr::Var(var) => {
+        match &node {
+            Expr::Lambda { binder, body, .. } => {
+                match &**body {
+                    Expr::Var { var, .. } => {
                         assert_eq!(var.name.as_ref(), "x");
                         assert_eq!(var.index, 0);
                         // The var links straight to its binder
@@ -3349,16 +3997,18 @@ mod tests {
     #[test]
     fn test_var_shadowing_links_nearest_binder() {
         let node = lex_and_parse("λ(x : Natural) -> λ(x : Text) -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Lambda {
                 binder: outer,
                 body,
-            } => match &body.expr {
+                ..
+            } => match &**body {
                 Expr::Lambda {
                     binder: inner,
                     body,
-                } => match &body.expr {
-                    Expr::Var(var) => {
+                    ..
+                } => match &**body {
+                    Expr::Var { var, .. } => {
                         // Inner x refers to the inner binder, not the outer one
                         assert!(Rc::ptr_eq(var.def.as_ref().unwrap(), inner));
                         assert!(!Rc::ptr_eq(var.def.as_ref().unwrap(), outer));
@@ -3374,15 +4024,15 @@ mod tests {
     #[test]
     fn test_let_var_links_to_value() {
         let node = lex_and_parse("let x = 1 in x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Let { binder, value, .. } => {
                 match &binder.value {
                     Some(v) => assert!(Rc::ptr_eq(v, value)),
                     None => panic!("Binder should share the let value"),
                 }
-                match &node.expr {
-                    Expr::Let { body, .. } => match &body.expr {
-                        Expr::Var(var) => {
+                match &node {
+                    Expr::Let { body, .. } => match &**body {
+                        Expr::Var { var, .. } => {
                             assert!(Rc::ptr_eq(var.def.as_ref().unwrap(), binder));
                         }
                         _ => panic!("Expected Var in let body"),
@@ -3397,12 +4047,12 @@ mod tests {
     #[test]
     fn test_parse_some() {
         let node = lex_and_parse("Some 1").unwrap();
-        match &node.expr {
-            Expr::OptionalSome(v) => match &v.expr {
-                Expr::Natural(1) => {}
+        match &node {
+            Expr::OptionalSome { value: v, .. } => match &**v {
+                Expr::Natural { value: 1, .. } => {}
                 _ => panic!("Expected Natural(1)"),
             },
-            _ => panic!("Expected OptionalSome, got: {:?}", node.expr),
+            _ => panic!("Expected OptionalSome, got: {:?}", node),
         }
         assert_eq!(format!("{}", node), "Some 1");
     }
@@ -3411,29 +4061,30 @@ mod tests {
     fn test_parse_none() {
         // None applied to a type
         let node = lex_and_parse("None Natural").unwrap();
-        assert!(matches!(&node.expr, Expr::OptionalNone(_)));
+        assert!(matches!(&node, Expr::OptionalNone { elem_type: _, .. }));
 
         // Bare None: kept as a builtin constant for the type checker
         let node = lex_and_parse("None").unwrap();
-        match &node.expr {
-            Expr::Builtin(name) => assert_eq!(name.as_ref(), "None"),
-            _ => panic!("Expected Builtin(None), got: {:?}", node.expr),
+        match &node {
+            Expr::Builtin { name, .. } => assert_eq!(name.as_ref(), "None"),
+            _ => panic!("Expected Builtin(None), got: {:?}", node),
         }
     }
 
     #[test]
     fn test_parse_merge_keyword() {
         let node = lex_and_parse("merge { Left = f } x : Natural").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Merge {
                 handlers: _,
                 union: _,
                 annot: Some(_),
+                ..
             } => {}
-            _ => panic!("Expected Merge with annotation, got: {:?}", node.expr),
+            _ => panic!("Expected Merge with annotation, got: {:?}", node),
         }
         let node = lex_and_parse("merge { Left = f } x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Merge { annot: None, .. } => {}
             _ => panic!("Expected Merge without annotation"),
         }
@@ -3442,21 +4093,21 @@ mod tests {
     #[test]
     fn test_parse_assert() {
         let node = lex_and_parse("assert : 1 + 1 : Natural").unwrap();
-        assert!(matches!(node.expr, Expr::Assert { .. }));
+        assert!(matches!(node, Expr::Assert { .. }));
 
         let node = lex_and_parse("assert : 1 + 1 ≡ 2").unwrap();
-        assert!(matches!(node.expr, Expr::AssertEquiv { .. }));
+        assert!(matches!(node, Expr::AssertEquiv { .. }));
     }
 
     #[test]
     fn test_parse_tomap() {
         let node = lex_and_parse("toMap r").unwrap();
-        match &node.expr {
+        match &node {
             Expr::ToMap { annot: None, .. } => {}
-            _ => panic!("Expected ToMap, got: {:?}", node.expr),
+            _ => panic!("Expected ToMap, got: {:?}", node),
         }
         let node = lex_and_parse("toMap r : List Natural").unwrap();
-        match &node.expr {
+        match &node {
             Expr::ToMap { annot: Some(_), .. } => {}
             _ => panic!("Expected ToMap with annotation"),
         }
@@ -3465,23 +4116,23 @@ mod tests {
     #[test]
     fn test_parse_with() {
         let node = lex_and_parse("r with x = 1").unwrap();
-        match &node.expr {
+        match &node {
             Expr::FieldModification { path, .. } => {
                 assert_eq!(path.len(), 1);
                 assert_eq!(path[0], PathComponent::Label(Rc::from("x")));
             }
-            _ => panic!("Expected FieldModification, got: {:?}", node.expr),
+            _ => panic!("Expected FieldModification, got: {:?}", node),
         }
         // dotted path and chained with stay left-associative
         let node = lex_and_parse("r with a.b = 1 with c = 2").unwrap();
-        match &node.expr {
+        match &node {
             Expr::FieldModification { path, record, .. } => {
                 assert_eq!(path.len(), 1);
                 assert!(
-                    matches!(&record.expr, Expr::FieldModification { path, .. } if path.len() == 2)
+                    matches!(&**record, Expr::FieldModification { path, .. } if path.len() == 2)
                 );
             }
-            _ => panic!("Expected chained FieldModification, got: {:?}", node.expr),
+            _ => panic!("Expected chained FieldModification, got: {:?}", node),
         }
     }
 
@@ -3489,20 +4140,20 @@ mod tests {
     fn test_arrow_type_sugar() {
         // `Natural -> Natural` desugars to an anonymous forall
         let node = lex_and_parse("Natural -> Natural").unwrap();
-        match &node.expr {
-            Expr::Forall { binder, body } => {
+        match &node {
+            Expr::Forall { binder, body, .. } => {
                 assert_eq!(binder.name.as_ref(), "_");
                 assert!(binder.declared_type.is_some());
-                assert!(matches!(body.expr, Expr::Var(_)));
+                assert!(matches!(&**body, Expr::Var { var: _, .. }));
             }
-            _ => panic!("Expected Forall from arrow sugar, got: {:?}", node.expr),
+            _ => panic!("Expected Forall from arrow sugar, got: {:?}", node),
         }
 
         // Right-associative: Natural -> Natural -> Natural = Natural -> (Natural -> Natural)
         let node = lex_and_parse("Natural -> Natural -> Natural").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Forall { body, .. } => {
-                assert!(matches!(body.expr, Expr::Forall { .. }));
+                assert!(matches!(&**body, Expr::Forall { .. }));
             }
             _ => panic!("Expected right-nested Forall"),
         }
@@ -3511,12 +4162,12 @@ mod tests {
     #[test]
     fn test_forall_ascii_keyword() {
         let node = lex_and_parse("forall(x : Natural) -> x").unwrap();
-        match &node.expr {
+        match &node {
             Expr::Forall { binder, .. } => {
                 assert_eq!(binder.name.as_ref(), "x");
                 assert!(binder.declared_type.is_some());
             }
-            _ => panic!("Expected Forall, got: {:?}", node.expr),
+            _ => panic!("Expected Forall, got: {:?}", node),
         }
     }
 }
