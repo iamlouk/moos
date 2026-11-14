@@ -1737,6 +1737,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     f = apply_arg(ctx, f, a, &sloc);
                 }
             }
+            if same_spine(&f, node) {
+                return Rc::clone(node);
+            }
             f
         }
 
@@ -2001,6 +2004,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 _ => {
                     let mut sorted = fields.clone();
                     sorted.sort();
+                    if sorted.len() > 1 && Rc::ptr_eq(&r, record) && sorted == *fields {
+                        return Rc::clone(node);
+                    }
                     match sorted.len() {
                         0 => Rc::new(Expr::EmptyRecord { sloc: sloc }),
                         1 => Rc::new(Expr::FieldAccess {
@@ -2036,11 +2042,16 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         }),
                     )
                 }
-                _ => Rc::new(Expr::ProjectByType {
-                    record: r,
-                    selector: s,
-                    sloc: sloc,
-                }),
+                _ => {
+                    if Rc::ptr_eq(&r, record) && Rc::ptr_eq(&s, selector) {
+                        return Rc::clone(node);
+                    }
+                    Rc::new(Expr::ProjectByType {
+                        record: r,
+                        selector: s,
+                        sloc: sloc,
+                    })
+                }
             }
         }
 
@@ -2087,11 +2098,22 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             };
             match reduced {
                 Some(n) => n,
-                None => Rc::new(Expr::ToMap {
-                    record: r,
-                    annot: annot.as_ref().map(|a| normalize(ctx, a)),
-                    sloc: sloc,
-                }),
+                None => {
+                    let na = annot.as_ref().map(|a| normalize(ctx, a));
+                    let annot_same = match (&na, annot) {
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if Rc::ptr_eq(&r, record) && annot_same {
+                        return Rc::clone(node);
+                    }
+                    Rc::new(Expr::ToMap {
+                        record: r,
+                        annot: na,
+                        sloc: sloc,
+                    })
+                }
             }
         }
 
@@ -2106,12 +2128,23 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             let u = normalize(ctx, union);
             match merge_values(ctx, &h, &u) {
                 Some(v) => v,
-                None => Rc::new(Expr::Merge {
-                    handlers: h,
-                    union: u,
-                    annot: annot.as_ref().map(|a| normalize(ctx, a)),
-                    sloc: sloc,
-                }),
+                None => {
+                    let na = annot.as_ref().map(|a| normalize(ctx, a));
+                    let annot_same = match (&na, annot) {
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if Rc::ptr_eq(&h, handlers) && Rc::ptr_eq(&u, union) && annot_same {
+                        return Rc::clone(node);
+                    }
+                    Rc::new(Expr::Merge {
+                        handlers: h,
+                        union: u,
+                        annot: na,
+                        sloc: sloc,
+                    })
+                }
             }
         }
 
@@ -2128,26 +2161,28 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     }
                     InterpolationPart::Expr(e) => {
                         let n = normalize(ctx, e);
-                        match &*n {
+                        if let Expr::Text { value: s, .. } = &*n {
                             // a chunk that normalizes to a text literal merges
-                            Expr::Text { value: s, .. } => {
-                                push_part(&mut out, InterpolationPart::Text(s.clone()))
-                            }
+                            push_part(&mut out, InterpolationPart::Text(s.clone()));
+                        } else if let Expr::InterpolatedText { parts: ps, .. } = &*n {
                             // a chunk that is itself interpolated splices its parts
-                            Expr::InterpolatedText { parts: ps, .. } => {
-                                for q in ps {
-                                    push_part(&mut out, q.clone());
-                                }
+                            for q in ps {
+                                push_part(&mut out, q.clone());
                             }
-                            other => push_part(
-                                &mut out,
-                                InterpolationPart::Expr(Rc::new(
-                                    other.clone().with_sloc(sloc.clone()),
-                                )),
-                            ),
+                        } else {
+                            push_part(&mut out, InterpolationPart::Expr(n));
                         }
                     }
                 }
+            }
+            let unchanged = out.len() == parts.len()
+                && out.iter().zip(parts).all(|(a, b)| match (a, b) {
+                    (InterpolationPart::Text(x), InterpolationPart::Text(y)) => x == y,
+                    (InterpolationPart::Expr(x), InterpolationPart::Expr(y)) => Rc::ptr_eq(x, y),
+                    _ => false,
+                });
+            if unchanged {
+                return Rc::clone(node);
             }
             match out.len() {
                 0 => Rc::new(Expr::Text {
@@ -2199,12 +2234,20 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 {
                     c
                 }
-                _ => Rc::new(Expr::If {
-                    condition: c,
-                    then_branch: t,
-                    else_branch: e,
-                    sloc: sloc,
-                }),
+                _ => {
+                    if Rc::ptr_eq(&c, condition)
+                        && Rc::ptr_eq(&t, then_branch)
+                        && Rc::ptr_eq(&e, else_branch)
+                    {
+                        return Rc::clone(node);
+                    }
+                    Rc::new(Expr::If {
+                        condition: c,
+                        then_branch: t,
+                        else_branch: e,
+                        sloc: sloc,
+                    })
+                }
             }
         }
 
@@ -2212,10 +2255,13 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
         Expr::Annot { expr, .. } => normalize(ctx, expr),
 
         // `[] : List T` keeps its (normalized) annotation (standard normal form)
-        Expr::EmptyList { elem_type: t, .. } => Rc::new(Expr::EmptyList {
-            elem_type: normalize(ctx, t),
-            sloc: sloc,
-        }),
+        Expr::EmptyList { elem_type: t, .. } => stuck1(
+            node,
+            t,
+            normalize(ctx, t),
+            |elem_type, sloc| Expr::EmptyList { elem_type, sloc },
+            sloc,
+        ),
 
         // `with` on a record literal: replace/add the field, recursing into
         // nested paths; `?` descends into an `Optional`; else stuck
@@ -2229,6 +2275,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             let r = normalize(ctx, record);
             let v = normalize(ctx, value);
             let stuck = || {
+                if Rc::ptr_eq(&r, record) && Rc::ptr_eq(&v, value) {
+                    return Rc::clone(node);
+                }
                 Rc::new(Expr::FieldModification {
                     record: Rc::clone(&r),
                     path: path.clone(),
@@ -2323,11 +2372,15 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         sloc: sloc,
                     }),
                 ),
-                None => Rc::new(Expr::Combine {
-                    left: l,
-                    right: r,
-                    sloc: sloc,
-                }),
+                None => stuck(
+                    node,
+                    left,
+                    right,
+                    l,
+                    r,
+                    |left, right, sloc| Expr::Combine { left, right, sloc },
+                    sloc,
+                ),
             }
         }
 
@@ -2347,11 +2400,15 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         sloc: sloc,
                     }),
                 ),
-                None => Rc::new(Expr::CombineTypes {
-                    left: l,
-                    right: r,
-                    sloc: sloc,
-                }),
+                None => stuck(
+                    node,
+                    left,
+                    right,
+                    l,
+                    r,
+                    |left, right, sloc| Expr::CombineTypes { left, right, sloc },
+                    sloc,
+                ),
             }
         }
 
@@ -2451,19 +2508,21 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 // left one (`x ⫽ x` -> `x`). Both sides are already normal, so
                 // alpha-equivalence is the whole test.
                 None if alpha_eq(&l, &r) => l,
-                None => Rc::new(Expr::Prefer {
-                    left: l,
-                    right: r,
-                    sloc: sloc,
-                }),
+                None => stuck(
+                    node,
+                    left,
+                    right,
+                    l,
+                    r,
+                    |left, right, sloc| Expr::Prefer { left, right, sloc },
+                    sloc,
+                ),
             }
         }
 
         // Text concatenation: flatten the chain, normalize pieces, merge
         // adjacent literals (`"s" ++ "b" ++ x` -> `"sb" ++ x`; `"" ++ x` -> `x`)
-        Expr::TextConcat {
-            left: _, right: _, ..
-        } => {
+        Expr::TextConcat { left, right, .. } => {
             let mut pieces: Vec<Rc<Expr>> = Vec::new();
             let mut stack: Vec<&Rc<Expr>> = vec![node];
             while let Some(n) = stack.pop() {
@@ -2526,6 +2585,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     })
                 }
             };
+            if out.len() == 2 && Rc::ptr_eq(&out[0], left) && Rc::ptr_eq(&out[1], right) {
+                return Rc::clone(node);
+            }
             for p in &out[1..] {
                 acc = Rc::new(Expr::TextConcat {
                     left: acc,
@@ -2562,11 +2624,19 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         sloc: sloc,
                     })
                 }
-                _ => Rc::new(Expr::ListAppend {
-                    list: l,
-                    element: r,
-                    sloc: sloc,
-                }),
+                _ => stuck(
+                    node,
+                    list,
+                    element,
+                    l,
+                    r,
+                    |list, element, sloc| Expr::ListAppend {
+                        list,
+                        element,
+                        sloc,
+                    },
+                    sloc,
+                ),
             }
         }
 
@@ -2574,9 +2644,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
         Expr::Add {
             left: a, right: b, ..
         } => {
-            let a = normalize(ctx, a);
-            let b = normalize(ctx, b);
-            match (&*a, &*b) {
+            let na = normalize(ctx, a);
+            let nb = normalize(ctx, b);
+            match (&*na, &*nb) {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.checked_add(*y).unwrap_or(u64::MAX),
@@ -2584,21 +2654,25 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     })
                 }
                 // `0 + x` / `x + 0` -> x
-                (Expr::Natural { value: 0, .. }, _) => b,
-                (_, Expr::Natural { value: 0, .. }) => a,
-                _ => Rc::new(Expr::Add {
-                    left: a,
-                    right: b,
-                    sloc: sloc,
-                }),
+                (Expr::Natural { value: 0, .. }, _) => nb,
+                (_, Expr::Natural { value: 0, .. }) => na,
+                _ => stuck(
+                    node,
+                    a,
+                    b,
+                    na,
+                    nb,
+                    |left, right, sloc| Expr::Add { left, right, sloc },
+                    sloc,
+                ),
             }
         }
         Expr::Subtract {
             left: a, right: b, ..
         } => {
-            let a = normalize(ctx, a);
-            let b = normalize(ctx, b);
-            match (&*a, &*b) {
+            let na = normalize(ctx, a);
+            let nb = normalize(ctx, b);
+            match (&*na, &*nb) {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.saturating_sub(*y),
@@ -2606,20 +2680,24 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     })
                 }
                 // `x - 0` -> x
-                (_, Expr::Natural { value: 0, .. }) => a,
-                _ => Rc::new(Expr::Subtract {
-                    left: a,
-                    right: b,
-                    sloc: sloc,
-                }),
+                (_, Expr::Natural { value: 0, .. }) => na,
+                _ => stuck(
+                    node,
+                    a,
+                    b,
+                    na,
+                    nb,
+                    |left, right, sloc| Expr::Subtract { left, right, sloc },
+                    sloc,
+                ),
             }
         }
         Expr::Multiply {
             left: a, right: b, ..
         } => {
-            let a = normalize(ctx, a);
-            let b = normalize(ctx, b);
-            match (&*a, &*b) {
+            let na = normalize(ctx, a);
+            let nb = normalize(ctx, b);
+            match (&*na, &*nb) {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.checked_mul(*y).unwrap_or(u64::MAX),
@@ -2633,33 +2711,50 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         sloc: sloc,
                     })
                 }
-                (Expr::Natural { value: 1, .. }, _) => b,
-                (_, Expr::Natural { value: 1, .. }) => a,
-                _ => Rc::new(Expr::Multiply {
-                    left: a,
-                    right: b,
-                    sloc: sloc,
-                }),
+                (Expr::Natural { value: 1, .. }, _) => nb,
+                (_, Expr::Natural { value: 1, .. }) => na,
+                _ => stuck(
+                    node,
+                    a,
+                    b,
+                    na,
+                    nb,
+                    |left, right, sloc| Expr::Multiply { left, right, sloc },
+                    sloc,
+                ),
             }
         }
         // Division by zero has no value: the node stays stuck rather than
         // reducing to a wrong answer
         Expr::Divide {
             left: a, right: b, ..
-        } => nat_binop(ctx, a, b, sloc, u64::checked_div, |left, right, sloc| {
-            Expr::Divide { left, right, sloc }
-        }),
+        } => nat_binop(
+            ctx,
+            node,
+            a,
+            b,
+            sloc,
+            u64::checked_div,
+            |left, right, sloc| Expr::Divide { left, right, sloc },
+        ),
         Expr::Modulo {
             left: a, right: b, ..
-        } => nat_binop(ctx, a, b, sloc, u64::checked_rem, |left, right, sloc| {
-            Expr::Modulo { left, right, sloc }
-        }),
+        } => nat_binop(
+            ctx,
+            node,
+            a,
+            b,
+            sloc,
+            u64::checked_rem,
+            |left, right, sloc| Expr::Modulo { left, right, sloc },
+        ),
 
         // Natural comparisons reduce on two literals, else stay stuck
         Expr::Less {
             left: a, right: b, ..
         } => nat_cmp(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2670,6 +2765,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             left: a, right: b, ..
         } => nat_cmp(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2680,6 +2776,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             left: a, right: b, ..
         } => nat_cmp(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2690,6 +2787,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             left: a, right: b, ..
         } => nat_cmp(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2703,6 +2801,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             left: a, right: b, ..
         } => bool_binop(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2714,6 +2813,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             left: a, right: b, ..
         } => bool_binop(
             ctx,
+            node,
             a,
             b,
             sloc,
@@ -2721,31 +2821,38 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             |x, y| x || y,
             |left, right, sloc| Expr::Or { left, right, sloc },
         ),
-        Expr::Not { operand: a, .. } => {
-            let a = normalize(ctx, a);
+        Expr::Not { operand: orig, .. } => {
+            let a = normalize(ctx, orig);
             match &*a {
                 Expr::Bool { value: x, .. } => Rc::new(Expr::Bool {
                     value: !x,
                     sloc: sloc,
                 }),
                 Expr::Not { operand: inner, .. } => inner.clone(),
-                _ => Rc::new(Expr::Not {
-                    operand: a,
-                    sloc: sloc,
-                }),
+                _ => stuck1(
+                    node,
+                    orig,
+                    a,
+                    |operand, sloc| Expr::Not { operand, sloc },
+                    sloc,
+                ),
             }
         }
         Expr::Equal {
-            left: a, right: b, ..
+            left: la,
+            right: lb,
+            ..
         }
         | Expr::NotEqual {
-            left: a, right: b, ..
+            left: la,
+            right: lb,
+            ..
         } => {
-            let a = normalize(ctx, a);
-            let b = normalize(ctx, b);
+            let a = normalize(ctx, la);
+            let b = normalize(ctx, lb);
             let negate = matches!(&**node, Expr::NotEqual { .. });
             let rebuild = |a: Rc<Expr>, b: Rc<Expr>, sloc: SLoc| {
-                Rc::new(if negate {
+                if negate {
                     Expr::NotEqual {
                         left: a,
                         right: b,
@@ -2757,7 +2864,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         right: b,
                         sloc,
                     }
-                })
+                }
             };
             // Equality reduces on identical literals of the basic scalar types
             let lit_eq = match (&*a, &*b) {
@@ -2806,7 +2913,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     return project(v, a, sloc);
                 }
             }
-            rebuild(a, b, sloc)
+            stuck(node, la, lb, a, b, rebuild, sloc)
         }
 
         // Binders: normalize annotations; a body containing `fix` stays
@@ -2882,41 +2989,108 @@ fn could_be_record(n: &Expr) -> bool {
 /// `op` returns `None` for an undefined result (`x / 0`), which stays stuck.
 fn nat_binop(
     ctx: &Context,
+    node: &Rc<Expr>,
     a: &Rc<Expr>,
     b: &Rc<Expr>,
     sloc: SLoc,
     op: fn(u64, u64) -> Option<u64>,
     rebuild: impl Fn(Rc<Expr>, Rc<Expr>, SLoc) -> Expr,
 ) -> Rc<Expr> {
-    let a = normalize(ctx, a);
-    let b = normalize(ctx, b);
-    if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*a, &*b) {
+    let na = normalize(ctx, a);
+    let nb = normalize(ctx, b);
+    if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*na, &*nb) {
         if let Some(value) = op(*x, *y) {
             return Rc::new(Expr::Natural { value, sloc: sloc });
         }
     }
-    Rc::new(rebuild(a, b, sloc))
+    stuck(node, a, b, na, nb, rebuild, sloc)
+}
+
+/// The "stay stuck" tail shared by every operator arm: rebuild the node, or
+/// hand back the input allocation when neither operand moved.
+///
+/// Without this an already-normal tree is reallocated on every pass, and
+/// because the parent's `map_children` then sees a changed child the rebuild
+/// cascades to the root — so a stuck spine costs a full tree copy per pass.
+fn stuck(
+    node: &Rc<Expr>,
+    a: &Rc<Expr>,
+    b: &Rc<Expr>,
+    na: Rc<Expr>,
+    nb: Rc<Expr>,
+    rebuild: impl Fn(Rc<Expr>, Rc<Expr>, SLoc) -> Expr,
+    sloc: SLoc,
+) -> Rc<Expr> {
+    if Rc::ptr_eq(&na, a) && Rc::ptr_eq(&nb, b) {
+        Rc::clone(node)
+    } else {
+        Rc::new(rebuild(na, nb, sloc))
+    }
+}
+
+/// True when `a` and `b` are the same application spine, node for node.
+///
+/// The `App` arm rebuilds its spine one `App` at a time, so a stuck
+/// application would otherwise be reallocated on every pass.
+fn same_spine(a: &Rc<Expr>, b: &Rc<Expr>) -> bool {
+    let mut a = a;
+    let mut b = b;
+    loop {
+        match (&**a, &**b) {
+            (
+                Expr::App {
+                    func: af, arg: aa, ..
+                },
+                Expr::App {
+                    func: bf, arg: ba, ..
+                },
+            ) => {
+                if !Rc::ptr_eq(aa, ba) {
+                    return false;
+                }
+                a = af;
+                b = bf;
+            }
+            _ => return Rc::ptr_eq(a, b),
+        }
+    }
+}
+
+/// `stuck` for the single-child arms.
+fn stuck1(
+    node: &Rc<Expr>,
+    orig: &Rc<Expr>,
+    new: Rc<Expr>,
+    rebuild: impl FnOnce(Rc<Expr>, SLoc) -> Expr,
+    sloc: SLoc,
+) -> Rc<Expr> {
+    if Rc::ptr_eq(&new, orig) {
+        Rc::clone(node)
+    } else {
+        Rc::new(rebuild(new, sloc))
+    }
 }
 
 /// Normalize a binary natural comparison: `Bool` on two literals, else stuck
 /// with normalized operands.
 fn nat_cmp(
     ctx: &Context,
+    node: &Rc<Expr>,
     a: &Rc<Expr>,
     b: &Rc<Expr>,
     sloc: SLoc,
     op: fn(u64, u64) -> bool,
     rebuild: impl Fn(Rc<Expr>, Rc<Expr>, SLoc) -> Expr,
 ) -> Rc<Expr> {
-    let a = normalize(ctx, a);
-    let b = normalize(ctx, b);
-    if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*a, &*b) {
+    let na = normalize(ctx, a);
+    let nb = normalize(ctx, b);
+    if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*na, &*nb) {
         return Rc::new(Expr::Bool {
             value: op(*x, *y),
             sloc: sloc,
         });
     }
-    Rc::new(rebuild(a, b, sloc))
+    stuck(node, a, b, na, nb, rebuild, sloc)
 }
 
 /// Normalize a binary boolean operator. `absorbing` is the value that wins
@@ -2924,6 +3098,7 @@ fn nat_cmp(
 /// identity, which projects the other operand when that could be a `Bool`.
 fn bool_binop(
     ctx: &Context,
+    node: &Rc<Expr>,
     a: &Rc<Expr>,
     b: &Rc<Expr>,
     sloc: SLoc,
@@ -2931,35 +3106,35 @@ fn bool_binop(
     op: fn(bool, bool) -> bool,
     rebuild: impl Fn(Rc<Expr>, Rc<Expr>, SLoc) -> Expr,
 ) -> Rc<Expr> {
-    let a = normalize(ctx, a);
-    let b = normalize(ctx, b);
+    let na = normalize(ctx, a);
+    let nb = normalize(ctx, b);
     let lit = |n: &Expr| match n {
         Expr::Bool { value, .. } => Some(*value),
         _ => None,
     };
-    if let (Some(x), Some(y)) = (lit(&a), lit(&b)) {
+    if let (Some(x), Some(y)) = (lit(&na), lit(&nb)) {
         return Rc::new(Expr::Bool {
             value: op(x, y),
             sloc: sloc,
         });
     }
-    if lit(&a) == Some(absorbing) || lit(&b) == Some(absorbing) {
+    if lit(&na) == Some(absorbing) || lit(&nb) == Some(absorbing) {
         return Rc::new(Expr::Bool {
             value: absorbing,
             sloc: sloc,
         });
     }
     let identity = !absorbing;
-    if lit(&a) == Some(identity) && could_be_bool(&b) {
-        return b;
+    if lit(&na) == Some(identity) && could_be_bool(&nb) {
+        return nb;
     }
-    if lit(&b) == Some(identity) && could_be_bool(&a) {
-        return a;
+    if lit(&nb) == Some(identity) && could_be_bool(&na) {
+        return na;
     }
-    if a == b {
-        return a;
+    if na == nb {
+        return na;
     }
-    Rc::new(rebuild(a, b, sloc))
+    stuck(node, a, b, na, nb, rebuild, sloc)
 }
 
 // Record operations
@@ -4007,6 +4182,75 @@ mod tests {
         assert!(alpha_eq(&parse("1.5"), &parse("1.5")));
     }
 
+    /// The normalizer's central performance contract: normalizing an
+    /// already-normal tree must hand back the same allocation, so a pass that
+    /// changes nothing allocates nothing. `map_children` documents this; the
+    /// arms that have their own logic have to honour it too.
+    #[test]
+    fn normalizing_a_normal_tree_shares_it() {
+        let mut ctx = Context::new();
+        crate::register_superset_builtins(&mut ctx);
+        let cases = [
+            // leaves and containers
+            "1",
+            "\"t\"",
+            "{ a = 1 }",
+            "{ a : Natural }",
+            "< A : Natural | B >",
+            "[ 1, 2 ]",
+            "[] : List Natural",
+            "Some 1",
+            "None Natural",
+            "\\(x : Natural) -> x",
+            "forall (x : Type) -> x",
+            // stuck applications and operators
+            "f x",
+            "f x y",
+            "x + 1",
+            "x - 1",
+            "x * 1",
+            "x / 1",
+            "x % 1",
+            "x ++ \"t\"",
+            "x # [ 1 ]",
+            "x == y",
+            "x != y",
+            "x < y",
+            "x <= y",
+            "x > y",
+            "x >= y",
+            "x && y",
+            "x || y",
+            "x /\\ y",
+            "x //\\\\ y",
+            "x // y",
+            "x ? y",
+            "x with a = 1",
+            "x.(y)",
+            "x.{ a }",
+            "x.({ a : Natural })",
+            "merge h u",
+            "toMap r",
+            "assert : x === y",
+            "x : T",
+            "if c then 1 else 2",
+            "!x",
+            "\"a${x}b\"",
+        ];
+        let rebuilt: Vec<&str> = cases
+            .into_iter()
+            .filter(|src| {
+                let once = normalize(&ctx, &parse(src));
+                !Rc::ptr_eq(&once, &normalize(&ctx, &once))
+            })
+            .collect();
+        assert!(
+            rebuilt.is_empty(),
+            "rebuilt on the second pass: {:?}",
+            rebuilt
+        );
+    }
+
     #[test]
     fn alpha_eq_agrees_with_alpha_normalize() {
         // The direct walker must decide exactly what comparing the
@@ -4273,24 +4517,27 @@ mod tests {
     #[test]
     fn nat_binop_leaves_undefined_results_stuck() {
         let ctx = Context::new();
-        let out = nat_binop(
-            &ctx,
-            &parse("7"),
-            &parse("2"),
-            SLoc::unknown(),
-            u64::checked_div,
-            |left, right, sloc| Expr::Divide { left, right, sloc },
-        );
-        assert_eq!(format!("{}", out), "3");
-        let out = nat_binop(
-            &ctx,
-            &parse("7"),
-            &parse("0"),
-            SLoc::unknown(),
-            u64::checked_div,
-            |left, right, sloc| Expr::Divide { left, right, sloc },
-        );
-        assert_eq!(format!("{}", out), "7 / 0");
+        let div = |l: &str, r: &str| {
+            let node = Rc::new(Expr::Divide {
+                left: parse(l),
+                right: parse(r),
+                sloc: SLoc::unknown(),
+            });
+            let Expr::Divide { left, right, .. } = &*node else {
+                unreachable!()
+            };
+            nat_binop(
+                &ctx,
+                &node,
+                left,
+                right,
+                SLoc::unknown(),
+                u64::checked_div,
+                |left, right, sloc| Expr::Divide { left, right, sloc },
+            )
+        };
+        assert_eq!(format!("{}", div("7", "2")), "3");
+        assert_eq!(format!("{}", div("7", "0")), "7 / 0");
     }
 
     #[test]
