@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::vec;
 
 use crate::ast::{Expr, Node, Var, VarDef};
-use crate::eval::{judgmental_eq, normalize, subst};
+use crate::eval::{alpha_eq, judgmental_eq, normalize, subst};
 use crate::Context;
 use crate::{Error, SLoc};
 
@@ -54,6 +54,10 @@ pub struct TypeChecker<'a> {
     /// Memoized alias resolutions, keyed by binder identity, so resolving
     /// `Var` -> def.value is O(1) after the first time
     alias_cache: core::cell::RefCell<std::collections::HashMap<usize, Rc<Node>>>,
+    /// Normalized builtin signatures, keyed by builtin name: a signature is a
+    /// constant, so it is normalized once per check rather than once per
+    /// occurrence of the builtin.
+    builtin_cache: core::cell::RefCell<std::collections::HashMap<String, Rc<Node>>>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -61,6 +65,7 @@ impl<'a> TypeChecker<'a> {
         Self {
             ctx,
             alias_cache: core::cell::RefCell::new(std::collections::HashMap::new()),
+            builtin_cache: core::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -462,12 +467,13 @@ impl<'a> TypeChecker<'a> {
                 // (the record itself normalizes to a UnionType, of type Type)
                 let union_type_expr: Option<Node> = match &record_ty.expr {
                     Expr::UnionType(_) => Some(record_ty.clone()),
-                    _ => match &normalize(self.ctx, &self.resolve_aliases(record)).expr {
-                        Expr::UnionType(_) => {
-                            Some(normalize(self.ctx, &self.resolve_aliases(record)))
+                    _ => {
+                        let record_n = normalize(self.ctx, &self.resolve_aliases(record));
+                        match &record_n.expr {
+                            Expr::UnionType(_) => Some(record_n),
+                            _ => None,
                         }
-                        _ => None,
-                    },
+                    }
                 };
                 if let Some(union_ty) = union_type_expr {
                     let variants = match &union_ty.expr {
@@ -1019,11 +1025,18 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn builtin_type(&self, name: &str, sloc: &SLoc) -> Result<Rc<Node>, Error> {
+        if let Some(cached) = self.builtin_cache.borrow().get(name) {
+            return Ok(cached.clone());
+        }
         let sig = self
             .ctx
             .builtin_type_sig(name)
             .ok_or_else(|| Error::TypeError(sloc.clone(), format!("unknown builtin: {}", name)))?;
-        Ok(Rc::new(normalize(self.ctx, &sig)))
+        let ty = Rc::new(normalize(self.ctx, &sig));
+        self.builtin_cache
+            .borrow_mut()
+            .insert(name.to_string(), ty.clone());
+        Ok(ty)
     }
 
     /// Check that a node is a type (its type is a universe), return the universe
@@ -1127,8 +1140,9 @@ impl<'a> TypeChecker<'a> {
 
     /// Judgmental equality with let-alias resolution on both sides
     fn eq_types(&self, a: &Node, b: &Node) -> bool {
-        judgmental_eq(
-            self.ctx,
+        // both sides are normalized here, so alpha-equivalence is the whole
+        // test: `judgmental_eq` would normalize them a second time
+        alpha_eq(
             &normalize(self.ctx, &self.resolve_aliases(a)),
             &normalize(self.ctx, &self.resolve_aliases(b)),
         )
@@ -1138,12 +1152,18 @@ impl<'a> TypeChecker<'a> {
     fn is_subtype(&self, sub: &Node, sup: &Node) -> bool {
         let s = normalize(self.ctx, &self.resolve_aliases(sub));
         let p = normalize(self.ctx, &self.resolve_aliases(sup));
+        self.subtype_of(&s, &p)
+    }
+
+    /// `is_subtype` on two already-normal types: the recursive cases stay
+    /// inside the normalized trees, so nothing here needs normalizing again.
+    fn subtype_of(&self, s: &Node, p: &Node) -> bool {
         match (&s.expr, &p.expr) {
             (Expr::UnionType(sv), Expr::UnionType(pv)) => {
                 sv.iter()
                     .all(|(k, sp)| match pv.iter().find(|(k2, _)| k2 == k) {
                         Some((_, pp)) => match (sp, pp) {
-                            (Some(a), Some(b)) => judgmental_eq(self.ctx, a, b),
+                            (Some(a), Some(b)) => alpha_eq(a, b),
                             (None, None) => true,
                             _ => false,
                         },
@@ -1155,11 +1175,11 @@ impl<'a> TypeChecker<'a> {
             (Expr::RecordType(sf), Expr::RecordType(pf)) => {
                 sf.iter()
                     .all(|(k, sv)| match pf.iter().find(|(k2, _)| k2 == k) {
-                        Some((_, pv)) => self.is_subtype(sv, pv),
+                        Some((_, pv)) => self.subtype_of(sv, pv),
                         None => false,
                     })
             }
-            _ => judgmental_eq(self.ctx, &s, &p),
+            _ => alpha_eq(s, p),
         }
     }
 
