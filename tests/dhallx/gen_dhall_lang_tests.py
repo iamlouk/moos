@@ -160,20 +160,54 @@ def pairs(subdir):
                 yield fn[:-7], os.path.join(d, fn), os.path.join(d, b)
 
 
+def pairs_recursive(subdir):
+    """Every A/B pair under `tests/<subdir>`, recursively, as
+    `(name, a, b, sub)`.
+
+    Walking only the top level left most of the suite unrun: `normalization`
+    has `haskell-tutorial/`, `regression/`, `simple/` and `simplifications/`
+    beside `unit/`, and `type-inference` has `prelude/` (the whole Prelude,
+    which imports the in-tree `Prelude/` directory), `regression/`, `simple/`
+    and `unit/time/`. Those are where the `/\`, `Infinity`, `0b` and
+    URL/`env:` gaps hid.
+
+    `name` is qualified by the relative directory so the test file name is
+    unique; `unit` keeps its bare names for stability, and `/` becomes `-`
+    because it would otherwise be a path separator."""
+    root = os.path.join(DHALL_LANG, "tests", subdir)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, root)
+        sub_dir = "" if rel == "." else rel.replace(os.sep, "/")
+        sub = subdir + ("/" + sub_dir if sub_dir else "")
+        for fn in sorted(filenames):
+            if not fn.endswith("A.dhall"):
+                continue
+            b = fn[:-7] + "B.dhall"
+            if not os.path.exists(os.path.join(dirpath, b)):
+                continue
+            name = fn[:-7]
+            if sub_dir == "":
+                name = "top-" + name
+            elif sub_dir != "unit":
+                name = sub_dir.replace("/", "-") + "-" + name
+            yield name, os.path.join(dirpath, fn), os.path.join(dirpath, b), sub
+
+
 def skipped(name, sub, path):
     """True when the test relies on a not-planned feature."""
     return sub.startswith("normalization") and name in SKIP_NORMALIZATION
 
 
 def gen_normalization():
-    sub = "normalization/success/unit"
     stats = {"pass": 0, "xfail": 0, "mismatch": 0}
-    for name, a, b in pairs(sub):
+    for name, a, b, sub in pairs_recursive("normalization/success"):
         if skipped(name, sub, a):
             continue
         rc_a, out_a = run_dhall(a, "--normalize")
         rc_b, out_b = run_dhall(b, "--normalize")
-        run = "%%dhall --normalize %%lang/tests/%s/%sA.dhall | FileCheck --match-full-lines %%s" % (sub, name)
+        run = "%%dhall --normalize %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (
+            sub, os.path.basename(a))
         if rc_a != 0:
             stats["xfail" if emit("normalization", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
@@ -192,14 +226,14 @@ def gen_normalization():
 
 
 def gen_type_inference():
-    sub = "type-inference/success/unit"
     stats = {"pass": 0, "xfail": 0, "mismatch": 0}
-    for name, a, b in pairs(sub):
+    for name, a, b, sub in pairs_recursive("type-inference/success"):
         if skipped(name, sub, a):
             continue
         rc_a, out_a = run_dhall(a, "--check")
         rc_b, out_b = run_dhall(b, "--normalize")
-        run = "%%dhall --check %%lang/tests/%s/%sA.dhall | FileCheck --match-full-lines %%s" % (sub, name)
+        run = "%%dhall --check %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (
+            sub, os.path.basename(a))
         if rc_a != 0:
             stats["xfail" if emit("type-inference", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
