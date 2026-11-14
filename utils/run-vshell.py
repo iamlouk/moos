@@ -107,7 +107,7 @@ plog = tempfile.NamedTemporaryFile(prefix="moosk-port.", delete=False).name
 
 cmd = (
     [env["qemu"]]
-    + env["qemuflags"].split()
+    + env["qemuflags"]
     + extra
     + share_flags(ARCH, share)
     + [

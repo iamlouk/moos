@@ -15,7 +15,7 @@ in  { id = "smoke-release"
                 { name = "app"
                 , inputs = [ "src/main.cc" ]
                 , outputs = [ "app" ]
-                , cmd = [ { exe = "cc", args = [ "-o", "app", "../../src/main.cc" ] } ]
+                , cmd = [ duild.step "cc" [ "-o", "app", "../../src/main.cc" ] ]
                 , env = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]
                 , description = Some "link app"
                 , compileFile = Some "src/main.cc"
@@ -25,8 +25,8 @@ in  { id = "smoke-release"
                 , deps = [ "app" ]
                 , outputs = [ "check.stamp" ]
                 , cmd =
-                    [ { exe = "./app", args = [] : List Text }
-                    , { exe = "touch", args = [ "check.stamp" ] }
+                    [ duild.step "./app" ([] : List Text)
+                    , duild.step "touch" [ "check.stamp" ]
                     ]
                 }
             ]

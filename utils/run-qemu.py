@@ -33,7 +33,7 @@ arch = argv[0]
 env = load_env(arch)
 extra, share = parse_args(argv[1:])
 
-cmd = [env["qemu"]] + env["qemuflags"].split() + extra + share_flags(arch, share)
+cmd = [env["qemu"]] + env["qemuflags"] + extra + share_flags(arch, share)
 
 # bytes blocks: one per input line, paced after a short boot delay
 lines = [l.encode() + b"\n" for l in sys.stdin.read().splitlines()]

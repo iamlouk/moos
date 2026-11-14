@@ -7,7 +7,8 @@
 ; CHECK: command = env WHO='duild' 'cc' '-o' 'app' '../../src/main.cc'
 ; CHECK: description = link app
 ; CHECK: rule r_check
-; CHECK: command = env WHO='duild' './app' && 'touch' 'check.stamp'
+; the env prefix is per step: `env A=B cmd1 && cmd2` would only set it for cmd1
+; CHECK: command = env WHO='duild' './app' && env WHO='duild' 'touch' 'check.stamp'
 ; CHECK: build all: phony check
 ; CHECK: build app: r_app ../../src/main.cc
 ; CHECK: build check.stamp: r_check

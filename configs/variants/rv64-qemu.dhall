@@ -20,21 +20,37 @@ let cfg : Schema =
                     base.toolchain
                   //  { rust = base.toolchain.rust // { target = "riscv64gc-unknown-none-elf" } }
                 , archflags =
-                    "--target=riscv64-unknown-elf -march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs -mabi=lp64d -mcmodel=medany -ffixed-x4"
-                    -- -ffixed-x4: x4/tp holds &cpus[cpu] (per-cpu, asm-visible);
-                    -- without it the compiler treats tp as a normal register
-                    -- and this_cpu() reads garbage (the SMP wedges)
-                , ldarchflags = "-m elf64lriscv --no-relax"
+                    [ "--target=riscv64-unknown-elf"
+                    , "-march=rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
+                    , "-mabi=lp64d"
+                    , "-mcmodel=medany"
+                    , -- x4/tp holds &cpus[cpu] (per-cpu, asm-visible); without it
+                      -- the compiler treats tp as a normal register and
+                      -- this_cpu() reads garbage (the SMP wedges)
+                      "-ffixed-x4"
+                    ]
+                , ldarchflags = [ "-m", "elf64lriscv", "--no-relax" ]
                 , qemu =
                   { binary = "qemu-system-riscv64"
                   , mem = "128M"
                   , smp = 4
                   , -- modern virtio-mmio (v2) transports: the drivers negotiate VERSION_1
                     flags =
-                      "-machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device,xres=640,yres=480 -device virtio-keyboard-device -kernel \$(BUILD)/moosk"
+                      [ "-machine", "virt"
+                      , "-cpu", "rv64,zba=true,zbb=true,zbc=true,zbs=true"
+                      , "-nographic"
+                      , "-global", "virtio-mmio.force-legacy=off"
+                      , "-device", "virtio-rng-device"
+                      , "-device", "virtio-gpu-device,xres=640,yres=480"
+                      , "-device", "virtio-keyboard-device"
+                      ]
+                  , kernelArgs = [ "-kernel", "\$(BUILD)/moosk" ]
                   , -- interactive second shell: virtconsole on a host TCP socket (telnet it)
-                    vserialflags = Some
-                      "-chardev socket,id=vs0,host=127.0.0.1,port=4545,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
+                    vserialflags =
+                      [ "-chardev", "socket,id=vs0,host=127.0.0.1,port=4545,server=on,wait=off"
+                      , "-device", "virtio-serial-device"
+                      , "-device", "virtconsole,chardev=vs0"
+                      ]
                   }
                 , drivers =
                   { uart_ns16550a = True

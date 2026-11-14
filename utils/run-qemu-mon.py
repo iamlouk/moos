@@ -100,7 +100,7 @@ def main(argv):
     env = qemu_util.load_env(arch)
     cmd = (
         [env["qemu"]]
-        + env["qemuflags"].split()
+        + env["qemuflags"]
         + extra_qemu
         + qemu_util.share_flags(arch, share)
         + ["-monitor", f"unix:{mon_sock},server=on,wait=off"]

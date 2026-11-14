@@ -21,16 +21,31 @@ let cfg : Schema =
                     base.toolchain
                   //  { rust = base.toolchain.rust // { target = "aarch64-unknown-none" } }
                 , archflags =
-                    "--target=aarch64-unknown-elf -march=armv8-a+fp -mstrict-align"
-                , ldarchflags = "-m aarch64elf"
+                    [ "--target=aarch64-unknown-elf"
+                    , "-march=armv8-a+fp"
+                    , "-mstrict-align"
+                    ]
+                , ldarchflags = [ "-m", "aarch64elf" ]
                 , qemu =
                   { binary = "qemu-system-aarch64"
                   , mem = "128M"
                   , smp = 4
                   , flags =
-                      "-accel hvf -machine virt,gic-version=3,virtio-mmio-transports=10 -cpu host -smp 4 -m 128M -nographic -global virtio-mmio.force-legacy=off -device virtio-rng-device -device virtio-gpu-device,xres=640,yres=480 -device virtio-keyboard-device -kernel \$(BUILD)/moosk"
-                  , vserialflags = Some
-                      "-chardev socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off -device virtio-serial-device -device virtconsole,chardev=vs0"
+                      [ "-accel", "hvf"
+                      , "-machine", "virt,gic-version=3,virtio-mmio-transports=10"
+                      , "-cpu", "host"
+                      , "-nographic"
+                      , "-global", "virtio-mmio.force-legacy=off"
+                      , "-device", "virtio-rng-device"
+                      , "-device", "virtio-gpu-device,xres=640,yres=480"
+                      , "-device", "virtio-keyboard-device"
+                      ]
+                  , kernelArgs = [ "-kernel", "\$(BUILD)/moosk" ]
+                  , vserialflags =
+                      [ "-chardev", "socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off"
+                      , "-device", "virtio-serial-device"
+                      , "-device", "virtconsole,chardev=vs0"
+                      ]
                   }
                 , drivers =
                   { uart_ns16550a = False

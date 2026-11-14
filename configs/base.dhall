@@ -12,14 +12,15 @@ let base
           }
       , build = { opt = "O2", debug = True }
       , arch = "unset"
-      , archflags = ""
-      , ldarchflags = ""
+      , archflags = [] : List Text
+      , ldarchflags = [] : List Text
       , qemu =
         { binary = "qemu"
         , mem = "128M"
         , smp = 1
-        , flags = ""
-        , vserialflags = None Text
+        , flags = [] : List Text
+        , kernelArgs = [] : List Text
+        , vserialflags = [] : List Text
         }
       , drivers =
         { uart_ns16550a = True

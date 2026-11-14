@@ -6,7 +6,6 @@ let C = ../../configs/moosk/ctx.dhall
 let Target = C.Target
 let append = C.append
 let map = C.map
-let join = C.join
 
 in  λ(ctx : C.Ctx) →
       let names = [ "string", "userio", "alloc", "provider", "printf", "new" ]
@@ -18,10 +17,9 @@ in  λ(ctx : C.Ctx) →
               , inputs = [ "lib/moosk/" ++ n ++ ".cc" ]
               , outputs = [ "lib/" ++ n ++ ".o" ]
               , cmd =
-                  [ C.sh
-                      ( "cd " ++ ctx.root ++ "/lib/moosk && " ++ C.cxx ctx ++ " " ++ C.libFlags ctx
-                        ++ " -c " ++ n ++ ".cc -o " ++ ctx.b ++ "/lib/" ++ n ++ ".o"
-                      )
+                  [ C.stepIn (ctx.root ++ "/lib/moosk") (C.cxx ctx)
+                      (C.append Text (C.libFlags ctx)
+                        [ "-c", n ++ ".cc", "-o", ctx.b ++ "/lib/" ++ n ++ ".o" ])
                   ]
               , compileFile = Some (n ++ ".cc")
               }
@@ -34,10 +32,9 @@ in  λ(ctx : C.Ctx) →
             , deps = map Target Text (λ(t : Target) → t.name) objs
             , outputs = [ "lib/libmoosk.a" ]
             , cmd =
-                [ C.sh
-                    ( "cd " ++ ctx.root ++ "/lib/moosk && " ++ C.ar ctx ++ " rcs " ++ ctx.b ++ "/lib/libmoosk.a"
-                      ++ join (map Text Text (λ(n : Text) → ctx.b ++ "/lib/" ++ n ++ ".o") names)
-                    )
+                [ C.stepIn (ctx.root ++ "/lib/moosk") (C.ar ctx)
+                    (C.append Text [ "rcs", ctx.b ++ "/lib/libmoosk.a" ]
+                      (map Text Text (λ(n : Text) → ctx.b ++ "/lib/" ++ n ++ ".o") names))
                 ]
             }
 

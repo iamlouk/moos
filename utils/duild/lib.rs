@@ -31,6 +31,10 @@ impl std::error::Error for Error {}
 pub struct Step {
     pub exe: String,
     pub args: Vec<String>,
+    /// Working directory for this step, repo-root-relative or absolute. Ninja
+    /// runs every command from build/<id>/, so a step that needs another cwd
+    /// renders as `cd <dir> && <argv>`.
+    pub dir: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,11 +52,19 @@ pub struct Target {
     pub pool: Option<String>,
     pub description: Option<String>,
     pub compile_file: Option<String>,
+    /// Run target: no outputs, console pool, always re-runs (snake, run, gdb)
+    pub interactive: bool,
 }
 
 impl Target {
+    /// A run target: rendered as a console-pool edge whose output is never
+    /// created, so ninja re-runs it every time it is asked for.
+    pub fn run_target(&self) -> bool {
+        self.interactive
+    }
+
     pub fn phony(&self) -> bool {
-        self.outputs.is_empty()
+        self.outputs.is_empty() && !self.interactive
     }
 }
 
@@ -76,6 +88,13 @@ pub fn duild_context() -> Context {
 
 /// Load + evaluate a variant dhall file into a validated Variant graph
 pub fn load_variant(path: &str) -> Result<Variant, Error> {
+    load_variant_with_inputs(path).map(|(v, _)| v)
+}
+
+/// Like `load_variant`, plus the canonical paths of every dhall file the
+/// variant transitively imported — the inputs of the build.ninja
+/// regeneration edge.
+pub fn load_variant_with_inputs(path: &str) -> Result<(Variant, Vec<String>), Error> {
     let timing = std::env::var("DUILD_TIMING").is_ok();
     let t0 = std::time::Instant::now();
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
@@ -112,7 +131,7 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
     if timing {
         eprintln!("total: {:?}", t0.elapsed());
     }
-    Ok(v)
+    Ok((v, ctx.imported_files()))
 }
 
 /// Evaluate a variant file and return its `config` record as JSON. The build
@@ -273,6 +292,7 @@ fn as_step(node: &Node) -> Result<Step, Error> {
     Ok(Step {
         exe: as_text(field(node, "exe")?)?,
         args: as_list_text(field(node, "args")?)?,
+        dir: as_optional_text(field(node, "dir")?)?,
     })
 }
 
@@ -294,6 +314,7 @@ fn as_target(node: &Node) -> Result<Target, Error> {
         pool: as_optional_text(field(node, "pool")?)?,
         description: as_optional_text(field(node, "description")?)?,
         compile_file: as_optional_text(field(node, "compileFile")?)?,
+        interactive: as_bool(field(node, "interactive")?)?,
     })
 }
 
@@ -328,6 +349,12 @@ fn validate(v: &Variant) -> Result<(), Error> {
             if !outputs.insert(o) {
                 return Err(Error::Graph(format!("duplicate output `{}`", o)));
             }
+        }
+        if t.interactive && (!t.outputs.is_empty() || t.cmd.is_empty()) {
+            return Err(Error::Graph(format!(
+                "target `{}`: interactive targets take no outputs and need a cmd",
+                t.name
+            )));
         }
     }
     for t in &v.targets {
@@ -378,14 +405,36 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Render one step as a shell command word sequence
-fn render_step(s: &Step) -> String {
+/// Ninja expands `$` in a command line, so a literal one (a shell variable
+/// reference, say) has to be doubled.
+fn ninja_escape(s: &str) -> String {
+    s.replace('$', "$$")
+}
+
+/// Render a step's argv as a shell command word sequence
+fn render_argv(s: &Step) -> String {
     let mut out = sh_quote(&s.exe);
     for a in &s.args {
         out.push(' ');
         out.push_str(&sh_quote(a));
     }
     out
+}
+
+/// Render one step: `cd <dir> && ` when it has a dir, then the env prefix and
+/// the argv. The `cd` has to come first — `env ... cd <dir>` would run `cd` as
+/// a program and leave the shell where it was.
+fn render_step_with(s: &Step, env_prefix: &str) -> String {
+    let argv = format!("{}{}", env_prefix, render_argv(s));
+    match &s.dir {
+        Some(dir) => format!("cd {} && {}", sh_quote(dir), argv),
+        None => argv,
+    }
+}
+
+/// Render one step without an env prefix
+fn render_step(s: &Step) -> String {
+    render_step_with(s, "")
 }
 
 /// Effective env of a target: rootEnv with the target's own env merged over
@@ -404,24 +453,23 @@ fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
 /// are already relative to build/<id>/ (inputs spelled ../../path, outputs
 /// bare). Stop joins with &&, Continue with ;
 fn render_cmd_env(v: &Variant, t: &Target, with_env: bool) -> String {
-    let steps: Vec<String> = t.cmd.iter().map(render_step).collect();
-    let sep = if t.on_error_stop { " && " } else { " ; " };
-    let mut cmd = steps.join(sep);
     let env = if with_env {
         effective_env(v, t)
     } else {
         Vec::new()
     };
+    let mut prefix = String::new();
     if !env.is_empty() {
-        let mut prefix = String::from("env");
+        prefix.push_str("env");
         for (k, val) in &env {
             prefix.push(' ');
             prefix.push_str(&format!("{}={}", k, sh_quote(val)));
         }
         prefix.push(' ');
-        cmd = format!("{}{}", prefix, cmd);
     }
-    cmd
+    let steps: Vec<String> = t.cmd.iter().map(|s| render_step_with(s, &prefix)).collect();
+    let sep = if t.on_error_stop { " && " } else { " ; " };
+    steps.join(sep)
 }
 
 fn render_cmd(v: &Variant, t: &Target) -> String {
@@ -465,9 +513,62 @@ fn rule_name(name: &str, used: &mut std::collections::HashSet<String>) -> String
 /// Render build.ninja for the variant. Paths inside are relative to
 /// build/<id>/ (ninja runs with -C build/<id>); repo-root-relative inputs are
 /// rewritten with ../../
-pub fn render_ninja(v: &Variant) -> String {
+/// A path as ninja sees it (cwd = build/<id>/): repo files get the `../../`
+/// prefix, anything outside the repo stays absolute.
+fn ninja_path(repo_root: &Path, p: &str) -> String {
+    match Path::new(p).strip_prefix(repo_root) {
+        Ok(rel) => format!("../../{}", rel.display()),
+        Err(_) => p.to_string(),
+    }
+}
+
+/// The cmake-style regeneration edge: build.ninja depends on every dhall file
+/// the variant imported, so a bare `ninja` re-renders instead of building from
+/// a stale graph. `generator = 1` marks it as the manifest's own rule (ninja
+/// reloads after running it and keeps it out of `all`/`clean`); `restat = 1`
+/// keeps an unchanged manifest from triggering a full rebuild.
+fn render_regen_edge(out: &mut String, regen: &Regen) {
+    let duild = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "duild".to_string());
+    out.push_str("rule rerender\n");
+    out.push_str(&format!(
+        "  command = {}\n",
+        ninja_escape(&format!(
+            "{} --root {} render {}",
+            sh_quote(&duild),
+            sh_quote(&regen.repo_root.display().to_string()),
+            sh_quote(regen.variant),
+        )),
+    ));
+    out.push_str("  description = re-render build.ninja (dhall changed)\n");
+    out.push_str("  generator = 1\n");
+    out.push_str("  restat = 1\n\n");
+    let inputs: Vec<String> = regen
+        .inputs
+        .iter()
+        .map(|i| ninja_path(regen.repo_root, i))
+        .collect();
+    out.push_str("build build.ninja: rerender");
+    for i in &inputs {
+        out.push(' ');
+        out.push_str(i);
+    }
+    out.push_str("\n\n");
+}
+
+/// What the build.ninja regeneration edge needs: the variant file, every
+/// dhall file it imported, and the repo root (for relative paths).
+pub struct Regen<'a> {
+    pub variant: &'a str,
+    pub inputs: &'a [String],
+    pub repo_root: &'a Path,
+}
+
+pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
     let mut out = String::new();
     out.push_str("# generated by duild — do not edit\n\n");
+    render_regen_edge(&mut out, regen);
     let up = "../../"; // build/<id>/ -> repo root
                        // ninja rule names are limited to [A-Za-z0-9_.-]; target names are paths
     let mut used = std::collections::HashSet::new();
@@ -482,9 +583,14 @@ pub fn render_ninja(v: &Variant) -> String {
             continue;
         }
         out.push_str(&format!("rule {}\n", rules[t.name.as_str()]));
-        out.push_str(&format!("  command = {}\n", render_cmd(v, t)));
+        out.push_str(&format!("  command = {}\n", ninja_escape(&render_cmd(v, t))));
         if let Some(d) = &t.description {
             out.push_str(&format!("  description = {}\n", d));
+        }
+        if t.interactive {
+            // the console pool hands the terminal straight to the child: an
+            // interactive guest needs stdin/stdout, not ninja's buffering
+            out.push_str("  pool = console\n");
         }
         out.push('\n');
     }
@@ -493,7 +599,13 @@ pub fn render_ninja(v: &Variant) -> String {
             out.push_str(&format!("build {}: phony {}\n", t.name, t.deps.join(" ")));
             continue;
         }
-        let outs: Vec<String> = t.outputs.iter().map(|o| o.clone()).collect();
+        // a run target's edge is named after the target and never creates the
+        // file, so ninja re-runs it every time it is requested
+        let outs: Vec<String> = if t.interactive {
+            vec![t.name.clone()]
+        } else {
+            t.outputs.iter().map(|o| o.clone()).collect()
+        };
         let mut deps: Vec<String> = t.deps.clone();
         deps.extend(t.inputs.iter().map(|i| repo_path(up, i)));
         let impls: Vec<String> = t.implicit_inputs.iter().map(|i| repo_path(up, i)).collect();
@@ -527,41 +639,32 @@ pub fn render_ninja(v: &Variant) -> String {
     out
 }
 
-/// If the target's cmd is a single `/bin/sh -c <recipe>` step, return the
-/// recipe; if the recipe starts with `cd <dir> && `, split off the dir
-/// (resolved against build/<id>/ to a repo-root-relative path) and the rest.
-fn unwrap_sh_c(t: &Target, variant_id: &str) -> Option<(Option<String>, String)> {
-    if t.cmd.len() != 1
-        || t.cmd[0].exe != "/bin/sh"
-        || t.cmd[0].args.len() != 2
-        || t.cmd[0].args[0] != "-c"
-    {
-        return None;
-    }
-    let inner = t.cmd[0].args[1].clone();
-    if let Some(rest) = inner.strip_prefix("cd ") {
-        if let Some((dir, rest)) = rest.split_once(" && ") {
-            let mut segs: Vec<&str> = vec!["build", variant_id];
-            for s in dir.split('/') {
-                match s {
-                    "." | "" => {}
-                    ".." => {
-                        if segs.len() > 1 {
-                            segs.pop();
-                        }
-                    }
-                    other => segs.push(other),
-                }
-            }
-            let rel = if segs[0] == "build" {
-                segs[1..].join("/")
-            } else {
-                segs.join("/")
-            };
-            return Some((Some(rel), rest.to_string()));
+/// The compile_commands.json entry for a target: `directory` is the step's own
+/// working directory (recipes run from the source dir so DWARF comp_dir and
+/// source spelling match the legacy Makefiles) and `command` is its argv.
+/// A step without a `dir` runs from build/<id>/ with repo-root-relative args,
+/// so its command is rewritten to be repo-root-relative instead.
+fn compile_entry(t: &Target, repo_root: &Path, variant_id: &str) -> (PathBuf, String) {
+    let step = &t.cmd[0];
+    let Some(dir) = &step.dir else {
+        // strip the ../../ prefix from input args, prefix bare outputs with
+        // build/<id>/, and drop the env prefix (consumers like tidy-run.py
+        // split `command` on whitespace and expect argv0)
+        let mut cmd = render_argv(step);
+        cmd = cmd.replace("'../../", "'");
+        for o in &t.outputs {
+            let needle = sh_quote(o);
+            let repl = sh_quote(&format!("build/{}/{}", variant_id, o));
+            cmd = cmd.replace(&needle, &repl);
         }
-    }
-    Some((None, inner))
+        return (repo_root.to_path_buf(), cmd);
+    };
+    let dir = if Path::new(dir).is_absolute() {
+        PathBuf::from(dir)
+    } else {
+        repo_root.join(dir)
+    };
+    (dir, render_argv(step))
 }
 
 /// Per-variant compile_commands.json entries (targets with compileFile set).
@@ -581,31 +684,9 @@ pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, 
                 t.name
             )));
         }
-        if let Some((cwd, inner)) = unwrap_sh_c(t, &v.id) {
-            let dir = match &cwd {
-                Some(d) => repo_root.join(d),
-                None => repo_root.to_path_buf(),
-            };
-            entries.push(serde_json::json!({
-                "directory": dir.to_string_lossy(),
-                "command": inner,
-                "file": file,
-                "output": format!("build/{}/{}", v.id, t.outputs[0]),
-            }));
-            continue;
-        }
-        // repo-root-relative: strip the ../../ prefix from input args, prefix
-        // bare outputs with build/<id>/, and drop the env prefix (consumers
-        // like tidy-run.py split `command` on whitespace and expect argv0)
-        let mut cmd = render_cmd_env(v, t, false);
-        cmd = cmd.replace("'../../", "'");
-        for o in &t.outputs {
-            let needle = sh_quote(o);
-            let repl = sh_quote(&format!("build/{}/{}", v.id, o));
-            cmd = cmd.replace(&needle, &repl);
-        }
+        let (dir, cmd) = compile_entry(t, repo_root, &v.id);
         entries.push(serde_json::json!({
-            "directory": repo_root.to_string_lossy(),
+            "directory": dir.to_string_lossy(),
             "command": cmd,
             "file": file,
             "output": format!("build/{}/{}", v.id, t.outputs[0]),
@@ -630,9 +711,16 @@ pub fn write_if_changed(path: &Path, content: &str) -> Result<(), Error> {
 
 /// Render a variant into build/<id>/: build.ninja + compile_commands.json
 pub fn render(variant_path: &str, repo_root: &Path) -> Result<Variant, Error> {
-    let v = load_variant(variant_path)?;
+    let (v, mut inputs) = load_variant_with_inputs(variant_path)?;
+    // the variant file itself is the root source, not one of its imports
+    inputs.insert(0, variant_path.to_string());
     let dir = repo_root.join("build").join(&v.id);
-    write_if_changed(&dir.join("build.ninja"), &render_ninja(&v))?;
+    let ninja = render_ninja(&v, &Regen {
+        variant: variant_path,
+        inputs: &inputs,
+        repo_root,
+    });
+    write_if_changed(&dir.join("build.ninja"), &ninja)?;
     let cc = render_compile_commands(&v, repo_root)?;
     write_if_changed(&dir.join("compile_commands.json"), &format!("{}\n", cc))?;
     Ok(v)
@@ -642,39 +730,23 @@ pub fn build_dir(repo_root: &Path, v: &Variant) -> PathBuf {
     repo_root.join("build").join(&v.id)
 }
 
-/// Concatenate the per-variant compile_commands.json entries into the root
-/// compile_commands.json (clangd reads it from the repo root). One entry per
-/// file: the first variant listed wins for shared sources.
-pub fn compdb(variant_paths: &[String], repo_root: &Path) -> Result<String, Error> {
-    let mut entries: Vec<serde_json::Value> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for path in variant_paths {
-        let v = render(path, repo_root)?;
-        let file = build_dir(repo_root, &v).join("compile_commands.json");
-        let text = std::fs::read_to_string(&file)
-            .map_err(|e| Error::Io(format!("{}: {}", file.display(), e)))?;
-        let parsed: Vec<serde_json::Value> = serde_json::from_str(&text)
-            .map_err(|e| Error::Io(format!("{}: {}", file.display(), e)))?;
-        for e in parsed {
-            let key = e
-                .get("file")
-                .and_then(|f| f.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if seen.insert(key) {
-                entries.push(e);
-            }
-        }
+/// Point the root compile_commands.json at a variant's file: a relative
+/// symlink, so clangd finds it from the repo root and it never goes stale
+/// (duild rewrites build/<id>/compile_commands.json on every render).
+pub fn compdb(variant_path: &str, repo_root: &Path) -> Result<String, Error> {
+    let v = render(variant_path, repo_root)?;
+    let target = PathBuf::from("build")
+        .join(&v.id)
+        .join("compile_commands.json");
+    let link = repo_root.join("compile_commands.json");
+    // replace whatever is there: an old symlink, or a regular file left behind
+    // by the previous concatenating implementation
+    if std::fs::symlink_metadata(&link).is_ok() {
+        std::fs::remove_file(&link).map_err(|e| Error::Io(format!("{}: {}", link.display(), e)))?;
     }
-    let out = serde_json::to_string_pretty(&entries).map_err(|e| Error::Io(format!("{}", e)))?;
-    write_if_changed(
-        &repo_root.join("compile_commands.json"),
-        &format!("{}\n", out),
-    )?;
-    Ok(format!(
-        "wrote compile_commands.json ({} entries)",
-        entries.len()
-    ))
+    std::os::unix::fs::symlink(&target, &link)
+        .map_err(|e| Error::Io(format!("{}: {}", link.display(), e)))?;
+    Ok(format!("compile_commands.json -> {}", target.display()))
 }
 
 #[cfg(test)]
@@ -697,6 +769,7 @@ mod tests {
                     inputs: vec!["main.cc".to_string()],
                     outputs: vec!["app".to_string()],
                     cmd: vec![Step {
+                        dir: None,
                         exe: "clang++".to_string(),
                         args: vec![
                             "-o".to_string(),
@@ -715,6 +788,7 @@ mod tests {
                     inputs: vec!["main.cc".to_string()],
                     outputs: vec!["main.o".to_string()],
                     cmd: vec![Step {
+                        dir: None,
                         exe: "clang++".to_string(),
                         args: vec![
                             "-c".to_string(),
@@ -755,7 +829,7 @@ mod tests {
     #[test]
     fn render_ninja_shape() {
         let v = fixture_variant();
-        let n = render_ninja(&v);
+        let n = render_ninja(&v, &Regen { variant: "v.dhall", inputs: &[], repo_root: Path::new("/r") });
         // rootEnv ROOT=1 merged under the target's own env (child wins)
         assert!(n.contains("rule r_app\n  command = env ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
         assert!(n.contains("build app: r_app obj ../../main.cc\n"));
@@ -777,25 +851,62 @@ mod tests {
     }
 
     #[test]
-    fn compile_commands_unwraps_sh_c() {
+    fn compile_commands_uses_step_dir() {
         let mut v = fixture_variant();
-        let mut t = v.targets[1].clone(); // app: make it a sh -c recipe
+        let mut t = v.targets[1].clone(); // app: give it a working directory
         t.cmd = vec![Step {
-            exe: "/bin/sh".to_string(),
+            exe: "/opt/llvm/bin/clang".to_string(),
             args: vec![
                 "-c".to_string(),
-                "cd ../../kernel && /opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app"
-                    .to_string(),
+                "main.cc".to_string(),
+                "-o".to_string(),
+                "/repo/build/test-release/app".to_string(),
             ],
+            dir: Some("/repo/kernel".to_string()),
         }];
         v.targets[1] = t;
         let root = Path::new("/repo");
         let cc = render_compile_commands(&v, root).unwrap();
         assert!(cc.contains("\"directory\": \"/repo/kernel\""));
         assert!(cc.contains(
-            "\"command\": \"/opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app\""
+            "\"command\": \"'/opt/llvm/bin/clang' '-c' 'main.cc' '-o' '/repo/build/test-release/app'\""
         ));
         assert!(cc.contains("\"file\": \"main.cc\""));
+    }
+
+    #[test]
+    fn compile_commands_resolves_relative_step_dir() {
+        let mut v = fixture_variant();
+        let mut t = v.targets[1].clone();
+        t.cmd = vec![Step {
+            exe: "clang".to_string(),
+            args: vec!["-c".to_string(), "main.cc".to_string()],
+            dir: Some("kernel".to_string()),
+        }];
+        v.targets[1] = t;
+        let cc = render_compile_commands(&v, Path::new("/repo")).unwrap();
+        assert!(cc.contains("\"directory\": \"/repo/kernel\""));
+    }
+
+    #[test]
+    fn render_step_prefixes_cd_for_dir() {
+        let s = Step {
+            exe: "clang".to_string(),
+            args: vec!["-c".to_string(), "a.cc".to_string()],
+            dir: Some("/repo/kernel".to_string()),
+        };
+        assert_eq!(render_step(&s), "cd '/repo/kernel' && 'clang' '-c' 'a.cc'");
+        let s = Step {
+            dir: None,
+            ..s
+        };
+        assert_eq!(render_step(&s), "'clang' '-c' 'a.cc'");
+    }
+
+    #[test]
+    fn ninja_escape_doubles_dollars() {
+        assert_eq!(ninja_escape("exec \"${QEMU:-qemu}\""), "exec \"$${QEMU:-qemu}\"");
+        assert_eq!(ninja_escape("plain"), "plain");
     }
 
     #[test]

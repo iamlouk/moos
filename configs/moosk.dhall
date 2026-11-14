@@ -22,7 +22,6 @@ let tcLib = ../utils/duild/toolchains.dhall
 let Schema = ./schema.dhall
 let C = ./moosk/ctx.dhall
 
-let Step = duild.Step
 let Target = duild.Target
 let append = C.append
 
@@ -62,9 +61,8 @@ let mkBuild : Args -> duild.Build =
                 , deps = [ "moos.dts" ]
                 , outputs = [ "moos.dtb" ]
                 , cmd =
-                    [ { exe = C.dtc ctx
-                      , args = [ "-I", "dts", "-O", "dtb", "-o", "moos.dtb", "moos.dts" ]
-                      } : Step
+                    [ duild.step (C.dtc ctx)
+                        [ "-I", "dts", "-O", "dtb", "-o", "moos.dtb", "moos.dts" ]
                     ]
                 }
 
@@ -75,6 +73,7 @@ let mkBuild : Args -> duild.Build =
               , ../user/duild.dhall
               , ../wasm/duild.dhall
               , ../lib/fs/duild.dhall
+              , ./moosk/run.dhall
               ]
         let dirTargets =
               List/fold (C.Ctx -> { targets : List Target }) dirs (List Target)

@@ -22,20 +22,37 @@ let cfg : Schema =
                     base.toolchain
                   //  { rust = base.toolchain.rust // { target = "x86_64-unknown-none" } }
                 , archflags =
-                    "--target=x86_64-unknown-elf -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -msoft-float"
-                    -- soft-float C: the kernel stack is not 16-byte aligned on
-                    -- every path, so SSE spills would fault; the Rust wasm staticlib
-                    -- uses SSE2 on its own (trap path fxsave/fxrstors XMM state)
-                , ldarchflags = "-m elf_x86_64"
+                    [ "--target=x86_64-unknown-elf"
+                    , "-mno-red-zone"
+                    , "-mno-sse"
+                    , "-mno-sse2"
+                    , "-mno-mmx"
+                    , -- soft-float C: the kernel stack is not 16-byte aligned on
+                      -- every path, so SSE spills would fault; the Rust wasm
+                      -- staticlib uses SSE2 on its own (trap path
+                      -- fxsave/fxrstors XMM state)
+                      "-msoft-float"
+                    ]
+                , ldarchflags = [ "-m", "elf_x86_64" ]
                 , qemu =
                   { binary = "qemu-system-x86_64"
                   , mem = "128M"
                   , smp = 1
+                  , flags =
+                      [ "-machine", "pc"
+                      , "-nographic"
+                      , "-device", "virtio-rng-pci,disable-legacy=on"
+                      ]
                   , -- -kernel takes the FLAT image (moosk.bin); the dtb is passed via fw_cfg.
-                    flags =
-                      "-machine pc -smp 1 -m 128M -nographic -device virtio-rng-pci,disable-legacy=on -kernel \$(BUILD)/moosk.bin -fw_cfg name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
-                  , vserialflags = Some
-                      "-chardev socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off -device virtio-serial-pci,disable-legacy=on -device virtconsole,chardev=vs0"
+                    kernelArgs =
+                      [ "-kernel", "\$(BUILD)/moosk.bin"
+                      , "-fw_cfg", "name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
+                      ]
+                  , vserialflags =
+                      [ "-chardev", "socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off"
+                      , "-device", "virtio-serial-pci,disable-legacy=on"
+                      , "-device", "virtconsole,chardev=vs0"
+                      ]
                   }
                 , drivers =
                   { uart_ns16550a = False

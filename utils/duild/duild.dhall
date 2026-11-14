@@ -17,7 +17,19 @@ let Toolchains =
 let Step =
       { exe : Text
       , args : List Text
+      , -- working directory for this step (repo-root-relative or absolute);
+        -- ninja runs everything from build/<id>/, so a step that needs another
+        -- cwd renders as `cd <dir> && <argv>`
+        dir : Optional Text
       }
+
+-- one argv step, run from build/<id>/
+let step = λ(exe : Text) → λ(args : List Text) → { exe = exe, args = args, dir = None Text } : Step
+
+-- one argv step, run from `dir`
+let stepIn =
+      λ(dir : Text) → λ(exe : Text) → λ(args : List Text) →
+        { exe = exe, args = args, dir = Some dir } : Step
 
 let Target =
       { name : Text
@@ -33,6 +45,8 @@ let Target =
       , pool : Optional Text
       , description : Optional Text
       , compileFile : Optional Text      -- when set: emit a compile_commands.json entry
+      , interactive : Bool               -- run target: no outputs, console pool,
+                                         -- always re-runs (snake, run, gdb)
       }
 
 -- Merge over this to get defaults for every optional-ish field:
@@ -51,6 +65,7 @@ let targetDefaults : Target =
       , pool = None Text
       , description = None Text
       , compileFile = None Text
+      , interactive = False
       }
 
 let Build =
@@ -76,4 +91,4 @@ let listConcat : forall (a : Type) -> List a -> List a -> List a =
 let glob = duild/fs/glob
 let sources = λ(dir : Text) → glob (dir ++ "/*.cc")
 
-in  { Env, Toolchains, Step, Target, targetDefaults, Build, Variant, listConcat, glob, sources }
+in  { Env, Toolchains, Step, step, stepIn, Target, targetDefaults, Build, Variant, listConcat, glob, sources }

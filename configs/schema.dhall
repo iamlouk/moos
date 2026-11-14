@@ -28,14 +28,22 @@ in  { toolchain :
         }
     , build : { opt : Text, debug : Bool }
     , arch : Text
-    , archflags : Text
-    , ldarchflags : Text
+    , archflags : List Text
+    , ldarchflags : List Text
     , qemu :
         { binary : Text
         , mem : Text
         , smp : Natural
-        , flags : Text
-        , vserialflags : Optional Text
+        , -- machine/device flags, one argv element each; -smp and -m are
+          -- rendered from the fields above, and the image arguments live in
+          -- kernelArgs so the interactive targets can vary them
+          flags : List Text
+        , -- the arguments that point QEMU at the built image; `$(BUILD)` is
+          -- substituted with the variant's build dir by duild and left alone
+          -- by make (which expands it itself)
+          kernelArgs : List Text
+        , -- the interactive second shell (virtconsole on a host socket)
+          vserialflags : List Text
         }
     , -- fine-grained, per-driver link switches (each maps to specific sources)
       drivers :

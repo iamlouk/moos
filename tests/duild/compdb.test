@@ -1,0 +1,22 @@
+; The root compile_commands.json is a relative symlink to the focused
+; variant's file, so clangd finds it from the repo root and it never goes
+; stale (duild rewrites build/<id>/compile_commands.json on every render).
+; RUN: mkdir -p %S/Output/compdb && cp -r %S/fixtures/smoke %S/Output/compdb/smoke
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/compdb/smoke/variant.dhall
+; RUN: %duild --root %S/Output/compdb/smoke compdb %S/Output/compdb/smoke/variant.dhall
+; RUN: test -L %S/Output/compdb/smoke/compile_commands.json
+; RUN: readlink %S/Output/compdb/smoke/compile_commands.json | FileCheck %s --check-prefix=LINK
+; RUN: FileCheck %s --input-file %S/Output/compdb/smoke/compile_commands.json --check-prefix=CC
+
+; LINK: build/smoke-release/compile_commands.json
+; CC: "file": "src/main.cc"
+
+; Re-running replaces the link instead of failing on an existing one.
+; RUN: %duild --root %S/Output/compdb/smoke compdb %S/Output/compdb/smoke/variant.dhall
+; RUN: test -L %S/Output/compdb/smoke/compile_commands.json
+
+; A regular file left behind by an older duild is replaced too.
+; RUN: rm %S/Output/compdb/smoke/compile_commands.json
+; RUN: touch %S/Output/compdb/smoke/compile_commands.json
+; RUN: %duild --root %S/Output/compdb/smoke compdb %S/Output/compdb/smoke/variant.dhall
+; RUN: test -L %S/Output/compdb/smoke/compile_commands.json

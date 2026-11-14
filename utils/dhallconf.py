@@ -45,12 +45,19 @@ def build_dir(name):
     return os.path.join(ROOT, "build", name)
 
 
-def expand(cfg, name, s):
+def expand(name, s):
     return s.replace("$(BUILD)", build_dir(name))
 
 
 def qemuflags(name, cfg):
-    return expand(cfg, name, cfg["qemu"]["flags"])
+    """The variant's QEMU argv: machine/device flags, then -smp/-m from the
+    schema fields, then the image arguments (`$(BUILD)` expanded)."""
+    q = cfg["qemu"]
+    return (
+        list(q["flags"])
+        + ["-smp", str(q["smp"]), "-m", q["mem"]]
+        + [expand(name, a) for a in q["kernelArgs"]]
+    )
 
 
 def dtb_path(name):
@@ -68,11 +75,13 @@ def load_arch(arch):
 
 def load_env(arch):
     """The old testenv.json line, now straight from Dhall:
-    {"arch", "qemu", "qemuflags", "dtb"} for the runner scripts."""
+    {"arch", "qemu", "qemuflags", "vserialflags", "dtb"} for the runner
+    scripts. `qemuflags` and `vserialflags` are argv lists, not strings."""
     name, cfg = load_arch(arch)
     return {
         "arch": arch,
         "qemu": cfg["qemu"]["binary"],
         "qemuflags": qemuflags(name, cfg),
+        "vserialflags": list(cfg["qemu"]["vserialflags"]),
         "dtb": dtb_path(name),
     }

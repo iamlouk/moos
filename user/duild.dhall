@@ -16,10 +16,9 @@ in  λ(ctx : C.Ctx) →
             , inputs = [ "user/crt0.S" ]
             , outputs = [ "user/crt0.o" ]
             , cmd =
-                [ C.sh
-                    ( "cd " ++ ctx.root ++ "/user && " ++ C.cc ctx ++ " " ++ ctx.cfg.archflags
-                      ++ " -c crt0.S -o " ++ ctx.b ++ "/user/crt0.o"
-                    )
+                [ C.stepIn (ctx.root ++ "/user") (C.cc ctx)
+                    (C.append Text ctx.cfg.archflags
+                      [ "-c", "crt0.S", "-o", ctx.b ++ "/user/crt0.o" ])
                 ]
             }
 
@@ -39,12 +38,16 @@ in  λ(ctx : C.Ctx) →
                   , inputs = [ "user/" ++ src, "user/user.ld" ]
                   , outputs = [ outRel ]
                   , cmd =
-                      [ C.sh
-                          ( "cd " ++ ctx.root ++ "/user && " ++ C.cxx ctx ++ " " ++ C.userFlags ctx
-                            ++ " -c " ++ src ++ " -o " ++ ctx.b ++ "/user/" ++ app ++ ".o"
-                            ++ " && " ++ C.ld ctx ++ " " ++ ctx.cfg.ldarchflags ++ " -Tuser.ld -o " ++ ctx.b ++ "/" ++ outRel
-                            ++ " " ++ ctx.b ++ "/user/" ++ app ++ ".o " ++ ctx.b ++ "/user/crt0.o " ++ ctx.b ++ "/lib/libmoosk.a"
-                          )
+                      [ C.stepIn (ctx.root ++ "/user") (C.cxx ctx)
+                          (C.append Text (C.userFlags ctx)
+                            [ "-c", src, "-o", ctx.b ++ "/user/" ++ app ++ ".o" ])
+                      , C.stepIn (ctx.root ++ "/user") (C.ld ctx)
+                          (C.append Text ctx.cfg.ldarchflags
+                            [ "-Tuser.ld", "-o", ctx.b ++ "/" ++ outRel
+                            , ctx.b ++ "/user/" ++ app ++ ".o"
+                            , ctx.b ++ "/user/crt0.o"
+                            , ctx.b ++ "/lib/libmoosk.a"
+                            ])
                       ]
                   , compileFile = Some src
                   }
@@ -58,11 +61,11 @@ in  λ(ctx : C.Ctx) →
                   , deps = [ "user/" ++ app ++ ".elf" ]
                   , outputs = [ dest ]
                   , cmd =
-                      [ C.sh
-                          ( "mkdir -p " ++ ctx.root ++ "/tests/fixture/bin/" ++ arch
-                            ++ " && ln -f " ++ ctx.b ++ "/user/" ++ app ++ ".elf "
-                            ++ ctx.root ++ "/tests/fixture/bin/" ++ arch ++ "/" ++ app
-                          )
+                      [ C.step "mkdir" [ "-p", ctx.root ++ "/tests/fixture/bin/" ++ arch ]
+                      , C.step "ln"
+                          [ "-f", ctx.b ++ "/user/" ++ app ++ ".elf"
+                          , ctx.root ++ "/tests/fixture/bin/" ++ arch ++ "/" ++ app
+                          ]
                       ]
                   }
 
@@ -74,12 +77,11 @@ in  λ(ctx : C.Ctx) →
             , inputs = [ "user/snake-wasm/snake-wasm.cc" ]
             , outputs = [ "snake-wasm.wasm" ]
             , cmd =
-                [ C.sh
-                    ( "cd " ++ ctx.root ++ "/user && " ++ C.cxx ctx
-                      ++ " --target=wasm32-unknown-unknown -O2 -g -nostdlib"
-                      ++ " -Wl,--no-entry -Wl,--export=_start -o " ++ ctx.b ++ "/snake-wasm.wasm"
-                      ++ " snake-wasm/snake-wasm.cc"
-                    )
+                [ C.stepIn (ctx.root ++ "/user") (C.cxx ctx)
+                    [ "--target=wasm32-unknown-unknown", "-O2", "-g", "-nostdlib"
+                    , "-Wl,--no-entry", "-Wl,--export=_start"
+                    , "-o", ctx.b ++ "/snake-wasm.wasm", "snake-wasm/snake-wasm.cc"
+                    ]
                 ]
             }
       let snakeWasmLink =
@@ -89,10 +91,11 @@ in  λ(ctx : C.Ctx) →
                 , deps = [ "snake-wasm.wasm" ]
                 , outputs = [ dest ]
                 , cmd =
-                    [ C.sh
-                        ( "mkdir -p " ++ ctx.root ++ "/tests/fixture/bin"
-                          ++ " && ln -f " ++ ctx.b ++ "/snake-wasm.wasm " ++ ctx.root ++ "/tests/fixture/bin/snake-wasm.wasm"
-                        )
+                    [ C.step "mkdir" [ "-p", ctx.root ++ "/tests/fixture/bin" ]
+                    , C.step "ln"
+                        [ "-f", ctx.b ++ "/snake-wasm.wasm"
+                        , ctx.root ++ "/tests/fixture/bin/snake-wasm.wasm"
+                        ]
                     ]
                 }
 
