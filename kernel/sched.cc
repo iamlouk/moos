@@ -179,6 +179,25 @@ static void note_switch(moosk::strref where, per_cpu *pc, struct task *prev,
   r->seq++;
 }
 
+/* Detach every switch-log entry that still observes t's name, so a dead
+ * task's name allocation is not kept alive by a debug facility. Called
+ * with sched_lock held (note_switch writes the entries there); the
+ * detached weak counts are released by the CALLER after unlocking, because
+ * release_weak can free and free takes the buddy lock. `out` must have
+ * room for 2 * SMP_MAX_CPUS entries and is expected to be default
+ * constructed: untouched slots stay empty and release nothing. */
+static void sw_log_forget_locked(struct task *t,
+                                 moosk::weakref<moosk::string> *out)
+    MOOSK_REQUIRES(sched_lock) {
+  unsigned n = 0;
+  for (unsigned c = 0; c < SMP_MAX_CPUS; c++) {
+    if (sw_log[c].prev.a == t->name.a)
+      out[n++] = moosk::move(sw_log[c].prev);
+    if (sw_log[c].next.a == t->name.a)
+      out[n++] = moosk::move(sw_log[c].next);
+  }
+}
+
 /* THE one place a context switch happens. Validates the incoming snapshot,
  * records it, then switches. saved == NULL for the boot/secondary context,
  * which has no task to mark.
@@ -568,7 +587,8 @@ void task_trampoline(void) {
  * never happen under sched_lock (irq-inversion wedge, see task_new) —
  * the caller chains the unlinked tasks onto *freelist and frees them
  * after the lock, still with irqs off. */
-static void reap_dead_locked(struct task **freelist)
+static void reap_dead_locked(struct task **freelist,
+                             moosk::weakref<moosk::string> *gone)
     MOOSK_REQUIRES(sched_lock) {
   struct task **pp = &dead;
   while (*pp) {
@@ -591,6 +611,12 @@ static void reap_dead_locked(struct task **freelist)
       if (tasks_all_tail == t)
         tasks_all_tail = p;
     }
+    /* the switch log observes task names weakly, so it must not keep this
+     * task's name allocation alive either. Detach the entries here, where
+     * sched_lock is already held (note_switch writes them under it); the
+     * caller releases the weak counts after the lock, because release_weak
+     * can free and free takes the buddy lock. */
+    sw_log_forget_locked(t, gone);
     /* chain onto the freelist via ->next (t is off every list now) */
     t->next = *freelist;
     *freelist = t;
@@ -598,14 +624,21 @@ static void reap_dead_locked(struct task **freelist)
 }
 
 /* free reaped tasks; caller must NOT hold sched_lock (buddy lock) */
-static void free_tasks(struct task *freelist) MOOSK_NO_TSA;
-static void free_tasks(struct task *freelist) {
+static void free_tasks(struct task *freelist,
+                       moosk::weakref<moosk::string> *gone) MOOSK_NO_TSA;
+static void free_tasks(struct task *freelist,
+                       moosk::weakref<moosk::string> *gone) {
   while (freelist) {
     struct task *t = freelist;
     freelist = t->next;
     free(t->stack);
     delete t;
   }
+  /* Release the switch-log weak counts detached by reap_dead_locked. AFTER
+   * the tasks are gone: release_weak can free, and free takes the buddy
+   * lock, which must never happen under sched_lock. */
+  for (unsigned i = 0; i < 2 * SMP_MAX_CPUS; i++)
+    gone[i].release();
 }
 
 /* user task first entry: the switch frame sits right below userframe */
@@ -996,11 +1029,12 @@ void sched_yield(void) {
   if (cur)
     cur->run_ticks = 0; /* yielding = progress, not a stall */
   struct task *freelist = NULL;
+  moosk::weakref<moosk::string> gone[2 * SMP_MAX_CPUS];
   {
     sched_guard g;
-    reap_dead_locked(&freelist);
+    reap_dead_locked(&freelist, gone);
   }
-  free_tasks(freelist);
+  free_tasks(freelist, gone);
   reschedule();
   hal::hal_irq_enable();
 }
@@ -1026,10 +1060,11 @@ void sched_tick(void) {
   struct task *prev = pc->current;
   struct task *next = prev;
   struct task *freelist = NULL;
+  moosk::weakref<moosk::string> gone[2 * SMP_MAX_CPUS];
   {
     sched_guard g;
     ticks++;
-    reap_dead_locked(&freelist);
+    reap_dead_locked(&freelist, gone);
 
 #if MOOSK_DEBUG
     /* stall watchdog (see STALL_TICKS): a non-idle task that has run
@@ -1068,7 +1103,8 @@ void sched_tick(void) {
       next = pick_next_locked();
     }
   }
-  free_tasks(freelist); /* buddy lock: AFTER sched_lock (irqs still off) */
+  /* buddy lock: AFTER sched_lock (irqs still off) */
+  free_tasks(freelist, gone);
   if (next != prev) {
     if (prev->bkl_held)
       bkl_release();
