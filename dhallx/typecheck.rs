@@ -15,7 +15,7 @@ use alloc::vec;
 use hashbrown::HashMap;
 
 use crate::ast::{Expr, Node, Var, VarDef};
-use crate::eval::{alpha_eq, judgmental_eq, normalize, subst};
+use crate::eval::{alpha_eq, judgmental_eq, normalize, shift, subst};
 use crate::Context;
 use crate::{Error, SLoc};
 
@@ -504,14 +504,17 @@ impl<'a> TypeChecker<'a> {
                         // the union type itself
                         Some((_, None)) => Ok(union_ty),
                         // Constructor: payload -> union; the binder is named
-                        // after the alternative, as in the standard
+                        // after the alternative, as in the standard. The body
+                        // sits under that binder, so a free occurrence of the
+                        // same name in the union type has to shift out of its
+                        // way: `< t : t >.t` is `forall (t : t) -> < t : t@1 >`.
                         Some((_, Some(payload))) => {
                             let mut binder = VarDef::new(field.clone(), sloc.clone());
                             Rc::get_mut(&mut binder).unwrap().declared_type = Some(payload.clone());
                             Ok(t(
                                 Expr::Forall {
                                     binder,
-                                    body: union_ty,
+                                    body: Rc::new(shift(&union_ty, 1, field)),
                                 },
                                 &sloc,
                             ))
