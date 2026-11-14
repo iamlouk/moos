@@ -881,17 +881,16 @@ fn contains_fix_app(ctx: &Context, node: &Node) -> bool {
     if !ctx.builtins().has_fix() {
         return false;
     }
-    // Is `node` an application spine headed by `fix`? (has_fix is true, so a
-    // free `fix` var resolves to the builtin.)
-    fn is_fix_spine(mut cur: &Node) -> bool {
-        while let Expr::App { func, .. } = &cur.expr {
-            cur = func;
-        }
-        matches!(&cur.expr, Expr::Builtin(name) if &**name == "fix")
-            || matches!(&cur.expr, Expr::Var(v) if v.def.is_none() && &*v.name == "fix")
+    // A `fix`-headed application is just a `fix` in the tree: the head of a
+    // spine is itself a node, so walking the spine from every node (quadratic
+    // in spine length) finds nothing the plain walk does not. `has_fix` is
+    // true, so a free `fix` var resolves to the builtin.
+    fn is_fix_head(node: &Node) -> bool {
+        matches!(&node.expr, Expr::Builtin(name) if &**name == "fix")
+            || matches!(&node.expr, Expr::Var(v) if v.def.is_none() && &*v.name == "fix")
     }
     fn go(node: &Node) -> bool {
-        is_fix_spine(node) || any_child(&node.expr, &mut go)
+        is_fix_head(node) || any_child(&node.expr, &mut go)
     }
     go(node)
 }
