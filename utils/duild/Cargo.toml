@@ -20,3 +20,9 @@ serde_json = "1"
 [features]
 default = ["std"]
 std = []
+
+# Debug/dev builds are optimized: -O0 makes the dhall evaluator, the wasm
+# interpreter and the test suites several times slower, and the extra debug
+# info is still there. Release stays the default for anything shipped.
+[profile.dev]
+opt-level = 1

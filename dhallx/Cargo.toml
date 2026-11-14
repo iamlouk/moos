@@ -33,3 +33,9 @@ clap = { version = "4.6.7", features = ["derive"], optional = true }
 [dev-dependencies]
 tempfile = "3"
 walkdir = "2"
+
+# Debug/dev builds are optimized: -O0 makes the dhall evaluator, the wasm
+# interpreter and the test suites several times slower, and the extra debug
+# info is still there. Release stays the default for anything shipped.
+[profile.dev]
+opt-level = 1
