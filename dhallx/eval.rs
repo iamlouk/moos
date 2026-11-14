@@ -547,6 +547,13 @@ pub fn relink(node: &Node) -> Node {
         let sloc = node.sloc.clone();
         match &node.expr {
             Expr::Var(v) => {
+                // Only re-link vars that already had a def (stale after a
+                // tree-rebuilding pass). A var that was FREE must stay free:
+                // imported expressions keep their free vars unbound so the
+                // importer's binders never capture them.
+                if v.def.is_none() {
+                    return node.clone();
+                }
                 let mut same = 0;
                 for b in binders.iter().rev() {
                     if b.name == v.name {
@@ -567,22 +574,25 @@ pub fn relink(node: &Node) -> Node {
                 node.clone()
             }
             Expr::Lambda { binder, body } => {
+                // the binder's annotation is in scope of the OUTER binders
+                let b = Rc::new(rebuild_binder(binder, |t| go(t, binders)));
                 let mut bs = binders.to_vec();
-                bs.push(binder.clone());
+                bs.push(b.clone());
                 Node::new(
                     Expr::Lambda {
-                        binder: binder.clone(),
+                        binder: b.clone(),
                         body: Rc::new(go(body, &bs)),
                     },
                     sloc,
                 )
             }
             Expr::Forall { binder, body } => {
+                let b = Rc::new(rebuild_binder(binder, |t| go(t, binders)));
                 let mut bs = binders.to_vec();
-                bs.push(binder.clone());
+                bs.push(b.clone());
                 Node::new(
                     Expr::Forall {
-                        binder: binder.clone(),
+                        binder: b.clone(),
                         body: Box::new(go(body, &bs)),
                     },
                     sloc,
@@ -593,13 +603,15 @@ pub fn relink(node: &Node) -> Node {
                 value,
                 body,
             } => {
-                // the let binder is in scope in the body only
+                // the let binder is in scope in the body only; its annotation
+                // sees the outer binders
+                let b = Rc::new(rebuild_binder(binder, |t| go(t, binders)));
                 let v2 = Rc::new(go(value, binders));
                 let mut bs = binders.to_vec();
-                bs.push(binder.clone());
+                bs.push(b.clone());
                 Node::new(
                     Expr::Let {
-                        binder: binder.clone(),
+                        binder: b.clone(),
                         value: v2,
                         body: Box::new(go(body, &bs)),
                     },
@@ -891,6 +903,9 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             value,
             body,
         } => {
+            if std::env::var("DUILD_TIMING").is_ok() {
+                eprintln!("normalize let {} at {:?}", binder.name, node.sloc);
+            }
             if subst_inserts(body, &binder.name) {
                 let value = normalize(ctx, value);
                 let reduced = subst(body, &binder.name, &value);
@@ -2069,7 +2084,7 @@ impl Var {
 
 /// Rebuild a binder with a mapped declared type (and for lets, the shared
 /// value), producing a fresh `VarDef`.
-fn rebuild_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
+pub(crate) fn rebuild_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
     remap_binder(binder, binder.name.clone(), binder.sloc.clone(), f)
 }
 

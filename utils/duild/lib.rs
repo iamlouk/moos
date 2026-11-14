@@ -76,17 +76,27 @@ pub fn duild_context() -> Context {
 
 /// Load + evaluate a variant dhall file into a validated Variant graph
 pub fn load_variant(path: &str) -> Result<Variant, Error> {
+    let timing = std::env::var("DUILD_TIMING").is_ok();
+    let t0 = std::time::Instant::now();
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
     let ctx = duild_context();
     let node = ctx.parse(path, &src).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing { eprintln!("parse: {:?}", t0.elapsed()); }
+    let t1 = std::time::Instant::now();
     let node = ctx.resolve_imports(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing { eprintln!("resolve: {:?}", t1.elapsed()); }
+    let t2 = std::time::Instant::now();
     ctx.typecheck(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing { eprintln!("typecheck: {:?}", t2.elapsed()); }
+    let t3 = std::time::Instant::now();
     let value = ctx.normalize(&node);
+    if timing { eprintln!("normalize: {:?}", t3.elapsed()); }
     if let Some(e) = ctx.take_eval_error() {
         return Err(Error::Dhall(e));
     }
     let v = extract_variant(&value)?;
     validate(&v)?;
+    if timing { eprintln!("total: {:?}", t0.elapsed()); }
     Ok(v)
 }
 

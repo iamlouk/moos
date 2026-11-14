@@ -51,11 +51,14 @@ fn cmax(a: &Expr, b: &Expr) -> Expr {
 
 pub struct TypeChecker<'a> {
     ctx: &'a Context,
+    /// Memoized alias resolutions, keyed by binder identity, so resolving
+    /// `Var` -> def.value is O(1) after the first time
+    alias_cache: core::cell::RefCell<std::collections::HashMap<usize, Rc<Node>>>,
 }
 
 impl<'a> TypeChecker<'a> {
     pub fn new(ctx: &'a Context) -> Self {
-        Self { ctx }
+        Self { ctx, alias_cache: core::cell::RefCell::new(std::collections::HashMap::new()) }
     }
 
     /// Type check a node, returning its (pooled) type.
@@ -130,7 +133,7 @@ impl<'a> TypeChecker<'a> {
                     .as_ref()
                     .ok_or_else(|| missing_annotation("lambda", &sloc))?;
                 self.check_is_type(annot)?;
-                let annot_n = Rc::new(normalize(self.ctx, annot));
+                let annot_n = Rc::new(normalize(self.ctx, &self.resolve_aliases(annot)));
                 *binder.ty.borrow_mut() = Some(annot_n.clone());
                 let body_ty = self.infer(body)?;
                 let binder2 = Rc::new(VarDef {
@@ -194,10 +197,7 @@ impl<'a> TypeChecker<'a> {
                                     format!("type mismatch: expected {}, found {}", dom, arg_ty),
                                 ));
                             }
-                            func_ty = Rc::new(crate::eval::relink(&normalize(
-                                self.ctx,
-                                &subst(body, &binder.name, arg),
-                            )));
+                            func_ty = Rc::new(crate::eval::relink(&subst(body, &binder.name, arg)));
                         }
                         other => {
                             return Err(Error::TypeError(
@@ -230,12 +230,14 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
                 *binder.ty.borrow_mut() = Some(value_ty.clone());
-                // Lets are transparent: check the body with the value inlined.
+                // Lets are transparent: infer the body in place. Var.def
+                // pointers (fixed by the relink in `typecheck`) resolve to this
+                // binder, whose ty we just cached — substituting the value into
+                // the body instead would make every later pass re-walk all
+                // occurrences and blow up quadratically in let depth.
                 // No normalize before infer: evaluating first would collapse
                 // e.g. record projections and lose the selector's type.
-                // TODO: repeated use duplicates the value per occurrence
-                let body_n = crate::eval::relink(&crate::eval::subst(body, &binder.name, value));
-                self.infer(&body_n)
+                self.infer(body)
             }
 
             // --- If ---
@@ -254,7 +256,7 @@ impl<'a> TypeChecker<'a> {
                 }
                 let then_ty = self.infer(then_branch)?;
                 let else_ty = self.infer(else_branch)?;
-                if !judgmental_eq(self.ctx, &then_ty, &else_ty) {
+                if !self.eq_types(&then_ty, &else_ty) {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
@@ -294,7 +296,8 @@ impl<'a> TypeChecker<'a> {
                         ),
                     ));
                 }
-                Ok(Rc::new(normalize(self.ctx, type_annotation)))
+                // resolve let-aliases so `1 : T` has type `Natural`, not `T`
+                Ok(Rc::new(normalize(self.ctx, &self.resolve_aliases(type_annotation))))
             }
 
             // --- Forall ---
@@ -419,7 +422,9 @@ impl<'a> TypeChecker<'a> {
             // --- Field access ---
             Expr::FieldAccess { record, field } => {
                 let record_ty = self.infer(record)?;
-                let record_ty = normalize(self.ctx, &record_ty);
+                // resolve let-aliases so `clang.cc` works when `clang`'s type
+                // is an alias like `ClangTC`
+                let record_ty = normalize(self.ctx, &self.resolve_aliases(&record_ty));
                 // Field selection on a union TYPE yields the constructor
                 // (the record itself normalizes to a UnionType, of type Type)
                 let union_type_expr: Option<Node> = match &record_ty.expr {
@@ -537,7 +542,7 @@ impl<'a> TypeChecker<'a> {
                 let elem_ty = self.infer(first)?;
                 for e in &elements[1..] {
                     let et = self.infer(e)?;
-                    if !judgmental_eq(self.ctx, &et, &elem_ty) {
+                    if !self.eq_types(&et, &elem_ty) {
                         return Err(Error::TypeError(
                             e.sloc.clone(),
                             format!("list elements have different types: {} vs {}", elem_ty, et),
@@ -547,7 +552,7 @@ impl<'a> TypeChecker<'a> {
                 Ok(self.list_of(&elem_ty, &sloc))
             }
             Expr::EmptyList(annot) => {
-                let annot_n = normalize(self.ctx, annot);
+                let annot_n = normalize(self.ctx, &self.resolve_aliases(annot));
                 match &annot_n.expr {
                     Expr::ListType(_) => Ok(Rc::new(annot_n)),
                     Expr::App { func, .. } if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_LIST) => {
@@ -1013,10 +1018,76 @@ impl<'a> TypeChecker<'a> {
         Ok(kind)
     }
 
+    /// Resolve `Var` nodes whose binder carries a let value (`let T = Natural
+    /// in 1 : T`) to that value, so subtype checks see through aliases
+    fn resolve_aliases(&self, node: &Node) -> Node {
+        fn go<'a>(tc: &'a TypeChecker, node: &Node) -> Node {
+            if let Expr::Var(v) = &node.expr {
+                if let Some(def) = &v.def {
+                    if let Some(val) = &def.value {
+                        // binder.value may still hold unresolved imports
+                        // (the parser sets it before resolve_imports runs);
+                        // resolve, then substitute transitively and normalize
+                        // so field projections on the value actually fire.
+                        // Memoized per binder: the value subtree can be large.
+                        let key = Rc::as_ptr(def) as usize;
+                        if let Some(cached) = tc.alias_cache.borrow().get(&key) {
+                            return (**cached).clone();
+                        }
+                        let resolved = tc.ctx.resolve_imports(val).unwrap_or_else(|_| val.clone());
+                        let r = normalize(tc.ctx, &go(tc, &normalize(tc.ctx, &resolved)));
+                        tc.alias_cache.borrow_mut().insert(key, Rc::new(r.clone()));
+                        return r;
+                    }
+                }
+            }
+            match &node.expr {
+                // map_children requires callers to rebuild binders; recurse
+                // into binder bodies directly instead
+                Expr::Lambda { binder, body } => {
+                    let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
+                    Node::new(
+                        Expr::Lambda { binder: Rc::new(b), body: Rc::new(go(tc, body)) },
+                        node.sloc.clone(),
+                    )
+                }
+                Expr::Forall { binder, body } => {
+                    let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
+                    Node::new(
+                        Expr::Forall { binder: Rc::new(b), body: Box::new(go(tc, body)) },
+                        node.sloc.clone(),
+                    )
+                }
+                Expr::Let { binder, value, body } => {
+                    let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
+                    Node::new(
+                        Expr::Let {
+                            binder: Rc::new(b),
+                            value: Rc::new(go(tc, value)),
+                            body: Box::new(go(tc, body)),
+                        },
+                        node.sloc.clone(),
+                    )
+                }
+                _ => Node::new(crate::eval::map_children(&node.expr, &mut |c| go(tc, c)), node.sloc.clone()),
+            }
+        }
+        go(self, node)
+    }
+
+    /// Judgmental equality with let-alias resolution on both sides
+    fn eq_types(&self, a: &Node, b: &Node) -> bool {
+        judgmental_eq(
+            self.ctx,
+            &normalize(self.ctx, &self.resolve_aliases(a)),
+            &normalize(self.ctx, &self.resolve_aliases(b)),
+        )
+    }
+
     /// Subtype check with union width subtyping: `< A : T >` <: `< A : T | B : U >`
     fn is_subtype(&self, sub: &Node, sup: &Node) -> bool {
-        let s = normalize(self.ctx, sub);
-        let p = normalize(self.ctx, sup);
+        let s = normalize(self.ctx, &self.resolve_aliases(sub));
+        let p = normalize(self.ctx, &self.resolve_aliases(sup));
         match (&s.expr, &p.expr) {
             (Expr::UnionType(sv), Expr::UnionType(pv)) => sv.iter().all(|(k, sp)| {
                 match pv.iter().find(|(k2, _)| k2 == k) {
@@ -1036,7 +1107,7 @@ impl<'a> TypeChecker<'a> {
                     None => false,
                 }
             }),
-            _ => judgmental_eq(self.ctx, sub, sup),
+            _ => judgmental_eq(self.ctx, &s, &p),
         }
     }
 
@@ -1225,7 +1296,12 @@ fn func_ty_expr(expr: &Expr) -> String {
 /// [`TypeChecker::check`] on a parsed node. This free function checks a
 /// source string directly.
 pub fn typecheck(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
-    TypeChecker::new(ctx).check(node)
+    // Re-link Var.def pointers once up front so the Let arm can infer the
+    // body in place (def-based variable lookup) instead of substituting the
+    // let value into the body — substitution duplicates the body per nested
+    // let and makes typechecking quadratic in let depth.
+    let node = crate::eval::relink(node);
+    TypeChecker::new(ctx).check(&node)
 }
 
 #[cfg(test)]
