@@ -1,7 +1,6 @@
 //! Type synthesis (annotations make unification unnecessary). Equality is
 //! judgmental: normalize both sides, compare up to alpha. `Type : Kind : Sort`.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
@@ -101,20 +100,20 @@ impl<'a> TypeChecker<'a> {
                     .char_indices()
                     .skip(10) // past `YYYY-MM-DD`
                     .any(|(_, c)| c == '+' || c == '-');
-                let mut fields: Vec<(Rc<str>, Box<Node>)> = vec![
+                let mut fields: Vec<(Rc<str>, Rc<Node>)> = vec![
                     (
                         Rc::from("date"),
-                        Box::new(Node::new(Expr::DateType, sloc.clone())),
+                        Rc::new(Node::new(Expr::DateType, sloc.clone())),
                     ),
                     (
                         Rc::from("time"),
-                        Box::new(Node::new(Expr::TimeType, sloc.clone())),
+                        Rc::new(Node::new(Expr::TimeType, sloc.clone())),
                     ),
                 ];
                 if has_tz {
                     fields.push((
                         Rc::from("timeZone"),
-                        Box::new(Node::new(Expr::TimeZoneType, sloc.clone())),
+                        Rc::new(Node::new(Expr::TimeZoneType, sloc.clone())),
                     ));
                 }
                 Ok(t(Expr::RecordType(fields), &sloc))
@@ -160,7 +159,7 @@ impl<'a> TypeChecker<'a> {
                 Ok(t(
                     Expr::Forall {
                         binder: binder2,
-                        body: Box::new((*body_ty).clone()),
+                        body: Rc::new((*body_ty).clone()),
                     },
                     &sloc,
                 ))
@@ -354,7 +353,7 @@ impl<'a> TypeChecker<'a> {
 
             // --- Records ---
             Expr::Record(fields) => {
-                let mut out: Vec<(Rc<str>, Box<Node>)> = Vec::with_capacity(fields.len());
+                let mut out: Vec<(Rc<str>, Rc<Node>)> = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
                     let vt = (*self.infer(value)?).clone();
                     match out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()) {
@@ -365,14 +364,14 @@ impl<'a> TypeChecker<'a> {
                                 &Node::new(
                                     Expr::Combine {
                                         left: entry.1.clone(),
-                                        right: Box::new(vt),
+                                        right: Rc::new(vt),
                                     },
                                     sloc.clone(),
                                 ),
                             );
-                            *entry.1 = combined;
+                            entry.1 = Rc::new(combined);
                         }
-                        None => out.push((name.clone(), Box::new(vt))),
+                        None => out.push((name.clone(), Rc::new(vt))),
                     }
                 }
                 Ok(t(Expr::RecordType(out), &sloc))
@@ -445,7 +444,7 @@ impl<'a> TypeChecker<'a> {
                             .iter_mut()
                             .find(|(k, _)| k.as_ref() == name.as_ref())
                             .unwrap();
-                        entry.1 = Some(Box::new((*vt).clone()));
+                        entry.1 = Some(Rc::new((*vt).clone()));
                         Ok(t(Expr::UnionType(out), &sloc))
                     }
                     (None, Some((_, None))) => Ok(Rc::new(ut)),
@@ -493,7 +492,7 @@ impl<'a> TypeChecker<'a> {
                             Ok(t(
                                 Expr::Forall {
                                     binder,
-                                    body: Box::new(union_ty),
+                                    body: Rc::new(union_ty),
                                 },
                                 &sloc,
                             ))
@@ -525,7 +524,7 @@ impl<'a> TypeChecker<'a> {
                 let record_ty = normalize(self.ctx, &record_ty);
                 match &record_ty.expr {
                     Expr::RecordType(rfields) => {
-                        let mut out: Vec<(Rc<str>, Box<Node>)> = Vec::new();
+                        let mut out: Vec<(Rc<str>, Rc<Node>)> = Vec::new();
                         for f in fields {
                             match rfields.iter().find(|(k, _)| k == f) {
                                 Some((_, ty)) => out.push((f.clone(), ty.clone())),
@@ -720,12 +719,12 @@ impl<'a> TypeChecker<'a> {
                 let union_ty = normalize(self.ctx, &self.resolve_aliases(&union_ty));
                 // `Optional a` merges like the union `< None | Some : a >`
                 let opt_variants;
-                let variants: &[(Rc<str>, Option<Box<Node>>)] = match &union_ty.expr {
+                let variants: &[(Rc<str>, Option<Rc<Node>>)] = match &union_ty.expr {
                     Expr::UnionType(variants) => variants,
                     Expr::OptionalType(a) => {
                         opt_variants = vec![
                             (Rc::from(BUILTIN_NONE), None),
-                            (Rc::from("Some"), Some(Box::new(a.as_ref().clone()))),
+                            (Rc::from("Some"), Some(Rc::new(a.as_ref().clone()))),
                         ];
                         &opt_variants
                     }
@@ -884,9 +883,9 @@ impl<'a> TypeChecker<'a> {
                     Expr::RecordType(vec![
                         (
                             Rc::from(MAP_KEY_FIELD),
-                            Box::new(Node::new(Expr::TextType, SLoc::unknown())),
+                            Rc::new(Node::new(Expr::TextType, SLoc::unknown())),
                         ),
-                        (Rc::from(MAP_VALUE_FIELD), Box::new((*value_ty).clone())),
+                        (Rc::from(MAP_VALUE_FIELD), Rc::new((*value_ty).clone())),
                     ]),
                     &sloc,
                 );
@@ -1060,7 +1059,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Kind of a record type: the cmax of its field kinds
-    fn kind_of_record_fields(&self, fields: &[(Rc<str>, Box<Node>)]) -> Result<Expr, Error> {
+    fn kind_of_record_fields(&self, fields: &[(Rc<str>, Rc<Node>)]) -> Result<Expr, Error> {
         let mut kind = Expr::TypeType;
         for (_, ty) in fields {
             kind = cmax(&kind, &self.universe_of(ty)?);
@@ -1109,7 +1108,7 @@ impl<'a> TypeChecker<'a> {
                     Node::new(
                         Expr::Forall {
                             binder: Rc::new(b),
-                            body: Box::new(go(tc, body)),
+                            body: Rc::new(go(tc, body)),
                         },
                         node.sloc.clone(),
                     )
@@ -1124,7 +1123,7 @@ impl<'a> TypeChecker<'a> {
                         Expr::Let {
                             binder: Rc::new(b),
                             value: Rc::new(go(tc, value)),
-                            body: Box::new(go(tc, body)),
+                            body: Rc::new(go(tc, body)),
                         },
                         node.sloc.clone(),
                     )
@@ -1211,12 +1210,12 @@ impl<'a> TypeChecker<'a> {
                 match fields.iter_mut().find(|(k, _)| k == field) {
                     // Existing field: `with` replaces its type (like `//`)
                     Some(entry) if rest.is_empty() => {
-                        *entry.1 = (*value_ty).clone();
+                        entry.1 = Rc::new(value_ty.clone());
                     }
                     Some(entry) => {
                         let inner_ty = normalize(self.ctx, entry.1.as_ref());
                         let new_inner = self.with_on_type(&inner_ty, rest, value_ty, sloc)?;
-                        *entry.1 = new_inner;
+                        entry.1 = Rc::new(new_inner);
                     }
                     None => {
                         let base = if rest.is_empty() {
@@ -1230,7 +1229,7 @@ impl<'a> TypeChecker<'a> {
                                 sloc,
                             )?
                         };
-                        fields.push((field.clone(), Box::new(base)));
+                        fields.push((field.clone(), Rc::new(base)));
                         fields.sort_by(|a, b| a.0.cmp(&b.0));
                     }
                 }
@@ -1263,11 +1262,11 @@ impl<'a> TypeChecker<'a> {
     fn list_of(&self, elem: &Node, sloc: &SLoc) -> Rc<Node> {
         t(
             Expr::App {
-                func: Box::new(Node::new(
+                func: Rc::new(Node::new(
                     Expr::Builtin(Rc::from(BUILTIN_LIST)),
                     SLoc::unknown(),
                 )),
-                arg: Box::new(elem.clone()),
+                arg: Rc::new(elem.clone()),
             },
             sloc,
         )
@@ -1276,11 +1275,11 @@ impl<'a> TypeChecker<'a> {
     fn optional_of(&self, elem: &Node, sloc: &SLoc) -> Rc<Node> {
         t(
             Expr::App {
-                func: Box::new(Node::new(
+                func: Rc::new(Node::new(
                     Expr::Builtin(Rc::from(BUILTIN_OPTIONAL)),
                     SLoc::unknown(),
                 )),
-                arg: Box::new(elem.clone()),
+                arg: Rc::new(elem.clone()),
             },
             sloc,
         )
@@ -1337,7 +1336,7 @@ fn list_elem(list_ty: &Node) -> Option<Rc<Node>> {
 }
 
 /// Fields of a record type, if `n` is one
-fn record_type_fields(n: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+fn record_type_fields(n: &Node) -> Option<Vec<(Rc<str>, Rc<Node>)>> {
     match &n.expr {
         Expr::RecordType(f) => Some(f.clone()),
         _ => None,
@@ -1345,23 +1344,23 @@ fn record_type_fields(n: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
 }
 
 /// Combine two record types recursively (used by `∧` and `⩓` on types)
-fn combine_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+fn combine_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Rc<Node>)>> {
     crate::eval::merge_fields(
         record_type_fields(a)?,
         record_type_fields(b)?,
         &mut |av, bv| {
             combine_record_types(av, bv)
-                .map(|m| Box::new(Node::new(Expr::RecordType(m), SLoc::unknown())))
+                .map(|m| Rc::new(Node::new(Expr::RecordType(m), SLoc::unknown())))
         },
     )
 }
 
 /// Right-biased shallow merge of two record types (`//`)
-fn prefer_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Box<Node>)>> {
+fn prefer_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Rc<Node>)>> {
     crate::eval::merge_fields(
         record_type_fields(a)?,
         record_type_fields(b)?,
-        &mut |_, bv| Some(Box::new(bv.clone())),
+        &mut |_, bv| Some(Rc::new(bv.clone())),
     )
 }
 

@@ -185,7 +185,7 @@ pub struct Context {
     types: RefCell<HashMap<String, Weak<ast::Node>>>,
     /// Embedder-specific state, downcast via [`Context::embedder`] by the
     /// code-dispatched custom builtin arms in `eval_builtin`. Defaults to
-    /// `Box::new(())` — the unit type is the "empty" Any. core::any::Any +
+    /// `Rc::new(())` — the unit type is the "empty" Any. core::any::Any +
     /// alloc work in nostd.
     pub embedder: Box<dyn Any>,
     fetch_import: Option<FetchImportFn>,
@@ -695,8 +695,8 @@ fn map_ty(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
 fn map_entry(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
         Expr::RecordType(vec![
-            (Rc::from("mapKey"), Box::new(k.as_ref().clone())),
-            (Rc::from("mapValue"), Box::new(v.as_ref().clone())),
+            (Rc::from("mapKey"), Rc::new(k.as_ref().clone())),
+            (Rc::from("mapValue"), Rc::new(v.as_ref().clone())),
         ]),
         u(),
     ))
@@ -706,8 +706,8 @@ fn map_entry(k: Rc<Node>, v: Rc<Node>) -> Rc<Node> {
 fn indexed(a: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
         Expr::RecordType(vec![
-            (Rc::from("index"), Box::new(nat().as_ref().clone())),
-            (Rc::from("value"), Box::new(a.as_ref().clone())),
+            (Rc::from("index"), Rc::new(nat().as_ref().clone())),
+            (Rc::from("value"), Rc::new(a.as_ref().clone())),
         ]),
         u(),
     ))
@@ -732,19 +732,19 @@ fn text_lit(s: String) -> Rc<Node> {
 }
 fn list_lit(elems: Vec<Node>) -> Rc<Node> {
     Rc::new(Node::new(
-        Expr::ListLiteral(elems.into_iter().map(Box::new).collect()),
+        Expr::ListLiteral(elems.into_iter().map(Rc::new).collect()),
         u(),
     ))
 }
 fn some_lit(v: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
-        Expr::OptionalSome(Box::new(v.as_ref().clone())),
+        Expr::OptionalSome(Rc::new(v.as_ref().clone())),
         u(),
     ))
 }
 fn none_lit(ty: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(
-        Expr::OptionalNone(Box::new(ty.as_ref().clone())),
+        Expr::OptionalNone(Rc::new(ty.as_ref().clone())),
         u(),
     ))
 }
@@ -1141,8 +1141,8 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let succ = lambda("x", nat(), |x| {
                 Rc::new(Node::new(
                     Expr::Add(
-                        Box::new(x.as_ref().clone()),
-                        Box::new(nat_lit(1).as_ref().clone()),
+                        Rc::new(x.as_ref().clone()),
+                        Rc::new(nat_lit(1).as_ref().clone()),
                     ),
                     u(),
                 ))
@@ -1275,15 +1275,15 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 lambda("as", list(a.clone()), |xs| {
                     Rc::new(Node::new(
                         Expr::ListAppend {
-                            list: Box::new(list_lit(vec![x.as_ref().clone()]).as_ref().clone()),
-                            element: Box::new(xs.as_ref().clone()),
+                            list: Rc::new(list_lit(vec![x.as_ref().clone()]).as_ref().clone()),
+                            element: Rc::new(xs.as_ref().clone()),
                         },
                         u(),
                     ))
                 })
             });
             let nil = Rc::new(Node::new(
-                Expr::EmptyList(Box::new(list(a.clone()).as_ref().clone())),
+                Expr::EmptyList(Rc::new(list(a.clone()).as_ref().clone())),
                 u(),
             ));
             let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
@@ -1309,7 +1309,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             if elems.is_empty() {
                 // empty result keeps its type: `[] : List { index : Natural, value : a }`
                 return Ok(Rc::new(Node::new(
-                    Expr::EmptyList(Box::new(list(indexed(args[0].clone())).as_ref().clone())),
+                    Expr::EmptyList(Rc::new(list(indexed(args[0].clone())).as_ref().clone())),
                     u(),
                 )));
             }
@@ -1319,8 +1319,8 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 .map(|(i, e)| {
                     Node::new(
                         Expr::Record(vec![
-                            (Rc::from("index"), Box::new(Node::natural(i as u64, u()))),
-                            (Rc::from("value"), Box::new(e.clone())),
+                            (Rc::from("index"), Rc::new(Node::natural(i as u64, u()))),
+                            (Rc::from("value"), Rc::new(e.clone())),
                         ]),
                         u(),
                     )
@@ -1332,7 +1332,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
                 return Ok(Rc::new(Node::new(
-                    Expr::EmptyList(Box::new(list(args[0].clone()).as_ref().clone())),
+                    Expr::EmptyList(Rc::new(list(args[0].clone()).as_ref().clone())),
                     u(),
                 )));
             }
@@ -1550,7 +1550,7 @@ impl Ctx<'_> {
             }
             Expr::Forall { binder, body } => {
                 let binder = self.remap_binder(binder)?;
-                let body = Box::new(self.go(body)?.as_ref().clone());
+                let body = Rc::new(self.go(body)?.as_ref().clone());
                 Ok(Rc::new(Node::new(Expr::Forall { binder, body }, sloc)))
             }
             Expr::Let {
@@ -1561,7 +1561,7 @@ impl Ctx<'_> {
                 let value = self.go(value)?;
                 let mut binder = self.remap_binder(binder)?;
                 Rc::get_mut(&mut binder).unwrap().value = Some(value.clone());
-                let body = Box::new(self.go(body)?.as_ref().clone());
+                let body = Rc::new(self.go(body)?.as_ref().clone());
                 Ok(Rc::new(Node::new(
                     Expr::Let {
                         binder,

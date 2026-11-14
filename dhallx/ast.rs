@@ -1,6 +1,5 @@
 //! Dhall AST: nodes with source locations, the full expression enum, parser.
 
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec;
@@ -93,7 +92,8 @@ impl Display for Var {
 }
 
 /// An expression in the Dhall AST
-/// Most children are Box<Node>; lambda bodies are Rc<Node> for sharing.
+/// Every child is an `Rc<Node>`, so `Node::clone` is a refcount bump and
+/// tree passes can share the subtrees they do not change.
 #[derive(Clone, Debug)]
 pub enum Expr {
     Natural(u64),
@@ -147,8 +147,8 @@ pub enum Expr {
 
     /// `f x`
     App {
-        func: Box<Node>,
-        arg: Box<Node>,
+        func: Rc<Node>,
+        arg: Rc<Node>,
     },
 
     /// `let x : T = v in e`
@@ -157,143 +157,143 @@ pub enum Expr {
     Let {
         binder: Rc<VarDef>,
         value: Rc<Node>,
-        body: Box<Node>,
+        body: Rc<Node>,
     },
 
     /// `if c then t else e`
     If {
-        condition: Box<Node>,
-        then_branch: Box<Node>,
-        else_branch: Box<Node>,
+        condition: Rc<Node>,
+        then_branch: Rc<Node>,
+        else_branch: Rc<Node>,
     },
 
     /// `e : t`
     Annot {
-        expr: Box<Node>,
-        type_annotation: Box<Node>,
+        expr: Rc<Node>,
+        type_annotation: Rc<Node>,
     },
 
     /// `assert : e : t`
     Assert {
-        expr: Box<Node>,
-        type_annotation: Box<Node>,
+        expr: Rc<Node>,
+        type_annotation: Rc<Node>,
     },
 
     /// `assert : e ≡ t`
     AssertEquiv {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
 
     /// `forall(x : T) -> U` (also the desugared form of `T -> U`)
     /// The annotation lives in `binder.declared_type`.
     Forall {
         binder: Rc<VarDef>,
-        body: Box<Node>,
+        body: Rc<Node>,
     },
 
     /// `x ∧ y` (combine records)
     Combine {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
 
     /// `merge handlers union` or `merge handlers union : T`
     Merge {
-        handlers: Box<Node>,
-        union: Box<Node>,
-        annot: Option<Box<Node>>,
+        handlers: Rc<Node>,
+        union: Rc<Node>,
+        annot: Option<Rc<Node>>,
     },
 
     /// `toMap record` or `toMap record : T`
     ToMap {
-        record: Box<Node>,
-        annot: Option<Box<Node>>,
+        record: Rc<Node>,
+        annot: Option<Rc<Node>>,
     },
 
     /// `{ x = v, y = w }`
-    Record(Vec<(Rc<str>, Box<Node>)>),
+    Record(Vec<(Rc<str>, Rc<Node>)>),
     /// `{=}` - empty record literal
     EmptyRecord,
     /// `{ x : T, y : U }` - record type
-    RecordType(Vec<(Rc<str>, Box<Node>)>),
+    RecordType(Vec<(Rc<str>, Rc<Node>)>),
 
     /// `e.x`
     FieldAccess {
-        record: Box<Node>,
+        record: Rc<Node>,
         field: Rc<str>,
     },
 
     /// `e.{ x, y, ... }` — multi-field projection
     ProjectByLabels {
-        record: Box<Node>,
+        record: Rc<Node>,
         fields: Vec<Rc<str>>,
     },
 
     /// `e.(s)` — projection by (record) type
     ProjectByType {
-        record: Box<Node>,
-        selector: Box<Node>,
+        record: Rc<Node>,
+        selector: Rc<Node>,
     },
 
     /// `e with k.ks… = v` (path components; `?` descends into an `Optional`)
     FieldModification {
-        record: Box<Node>,
+        record: Rc<Node>,
         path: Vec<PathComponent>,
-        value: Box<Node>,
+        value: Rc<Node>,
     },
 
     /// `[1, 2, 3]`
-    ListLiteral(Vec<Box<Node>>),
+    ListLiteral(Vec<Rc<Node>>),
     /// `[] : List T`
-    EmptyList(Box<Node>),
+    EmptyList(Rc<Node>),
     /// `List T` as a type
-    ListType(Box<Node>),
+    ListType(Rc<Node>),
     /// `xs # x` (list append)
     ListAppend {
-        list: Box<Node>,
-        element: Box<Node>,
+        list: Rc<Node>,
+        element: Rc<Node>,
     },
 
     /// `Some x`
-    OptionalSome(Box<Node>),
+    OptionalSome(Rc<Node>),
     /// `None T` or `[] : Optional T`
-    OptionalNone(Box<Node>),
+    OptionalNone(Rc<Node>),
     /// `Optional T`
-    OptionalType(Box<Node>),
+    OptionalType(Rc<Node>),
 
     /// `<Left : T | Right : U>.Left x` — carries the full union type so the
     /// literal is typed as the whole union, not a singleton. `value: None`
     /// for a bare alternative (`<Left | Right>.Left`).
     UnionLiteral {
         constructor: Rc<str>,
-        value: Option<Box<Node>>,
-        union_type: Box<Node>,
+        value: Option<Rc<Node>>,
+        union_type: Rc<Node>,
     },
     /// `<Left : T | Right : U>` — `None` payload is a bare alternative
     /// (`<Left | Right>`)
-    UnionType(Vec<(Rc<str>, Option<Box<Node>>)>),
+    UnionType(Vec<(Rc<str>, Option<Rc<Node>>)>),
 
     /// `T ⩓ U` (combine types)
     CombineTypes {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
     /// `T ≡ U` (type equivalence)
     TypeEquiv {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
     /// `x // y` (prefer)
     Prefer {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
 
     /// `List T` (desugared form)
     TypeApp {
-        tycon: Box<Node>,
-        arg: Box<Node>,
+        tycon: Rc<Node>,
+        arg: Rc<Node>,
     },
 
     /// An import: `./path`, `env:VAR`, `https://…`, `missing`, with optional
@@ -304,28 +304,28 @@ pub enum Expr {
     /// `left ? right` — import alternative: resolve `left`, fall back to
     /// `right` on any resolution error. Handled by `resolve_imports`.
     ImportAlt {
-        left: Box<Node>,
-        right: Box<Node>,
+        left: Rc<Node>,
+        right: Rc<Node>,
     },
 
-    And(Box<Node>, Box<Node>),
-    Or(Box<Node>, Box<Node>),
-    Not(Box<Node>),
+    And(Rc<Node>, Rc<Node>),
+    Or(Rc<Node>, Rc<Node>),
+    Not(Rc<Node>),
 
-    Equal(Box<Node>, Box<Node>),
-    NotEqual(Box<Node>, Box<Node>),
-    Less(Box<Node>, Box<Node>),
-    LessOrEqual(Box<Node>, Box<Node>),
-    Greater(Box<Node>, Box<Node>),
-    GreaterOrEqual(Box<Node>, Box<Node>),
+    Equal(Rc<Node>, Rc<Node>),
+    NotEqual(Rc<Node>, Rc<Node>),
+    Less(Rc<Node>, Rc<Node>),
+    LessOrEqual(Rc<Node>, Rc<Node>),
+    Greater(Rc<Node>, Rc<Node>),
+    GreaterOrEqual(Rc<Node>, Rc<Node>),
 
-    Add(Box<Node>, Box<Node>),
-    Subtract(Box<Node>, Box<Node>),
-    Multiply(Box<Node>, Box<Node>),
-    Divide(Box<Node>, Box<Node>),
-    Modulo(Box<Node>, Box<Node>),
+    Add(Rc<Node>, Rc<Node>),
+    Subtract(Rc<Node>, Rc<Node>),
+    Multiply(Rc<Node>, Rc<Node>),
+    Divide(Rc<Node>, Rc<Node>),
+    Modulo(Rc<Node>, Rc<Node>),
 
-    TextConcat(Box<Node>, Box<Node>),
+    TextConcat(Rc<Node>, Rc<Node>),
 
     /// A string with interpolation: `"Hello ${name}"`
     /// Stored as a list of alternating text and expression parts
@@ -1322,8 +1322,8 @@ impl Node {
     pub fn app(func: Node, arg: Node, sloc: SLoc) -> Self {
         Self::new(
             Expr::App {
-                func: Box::new(func),
-                arg: Box::new(arg),
+                func: Rc::new(func),
+                arg: Rc::new(arg),
             },
             sloc,
         )
@@ -1336,7 +1336,7 @@ impl Node {
             Expr::Let {
                 binder,
                 value,
-                body: Box::new(body),
+                body: Rc::new(body),
             },
             sloc,
         )
@@ -1345,9 +1345,9 @@ impl Node {
     pub fn if_then_else(condition: Node, then_branch: Node, else_branch: Node, sloc: SLoc) -> Self {
         Self::new(
             Expr::If {
-                condition: Box::new(condition),
-                then_branch: Box::new(then_branch),
-                else_branch: Box::new(else_branch),
+                condition: Rc::new(condition),
+                then_branch: Rc::new(then_branch),
+                else_branch: Rc::new(else_branch),
             },
             sloc,
         )
@@ -1356,8 +1356,8 @@ impl Node {
     pub fn annot(expr: Node, type_annotation: Node, sloc: SLoc) -> Self {
         Self::new(
             Expr::Annot {
-                expr: Box::new(expr),
-                type_annotation: Box::new(type_annotation),
+                expr: Rc::new(expr),
+                type_annotation: Rc::new(type_annotation),
             },
             sloc,
         )
@@ -1366,8 +1366,8 @@ impl Node {
     pub fn combine(left: Node, right: Node, sloc: SLoc) -> Self {
         Self::new(
             Expr::Combine {
-                left: Box::new(left),
-                right: Box::new(right),
+                left: Rc::new(left),
+                right: Rc::new(right),
             },
             sloc,
         )
@@ -1375,7 +1375,7 @@ impl Node {
 
     pub fn record(fields: Vec<(Rc<str>, Node)>, sloc: SLoc) -> Self {
         Self::new(
-            Expr::Record(fields.into_iter().map(|(k, v)| (k, Box::new(v))).collect()),
+            Expr::Record(fields.into_iter().map(|(k, v)| (k, Rc::new(v))).collect()),
             sloc,
         )
     }
@@ -1383,7 +1383,7 @@ impl Node {
     pub fn field_access(record: Node, field: Rc<str>, sloc: SLoc) -> Self {
         Self::new(
             Expr::FieldAccess {
-                record: Box::new(record),
+                record: Rc::new(record),
                 field,
             },
             sloc,
@@ -1399,9 +1399,9 @@ impl Node {
     ) -> Self {
         Self::new(
             Expr::FieldModification {
-                record: Box::new(record),
+                record: Rc::new(record),
                 path,
-                value: Box::new(value),
+                value: Rc::new(value),
             },
             sloc,
         )
@@ -1412,7 +1412,7 @@ impl Node {
         Self::new(
             Expr::Forall {
                 binder,
-                body: Box::new(body),
+                body: Rc::new(body),
             },
             sloc,
         )
@@ -1425,8 +1425,8 @@ impl Node {
     pub fn import_alt(left: Node, right: Node, sloc: SLoc) -> Self {
         Self::new(
             Expr::ImportAlt {
-                left: Box::new(left),
-                right: Box::new(right),
+                left: Rc::new(left),
+                right: Rc::new(right),
             },
             sloc,
         )
@@ -1434,28 +1434,28 @@ impl Node {
 
     pub fn binary_op(op: BinaryOp, left: Node, right: Node, sloc: SLoc) -> Self {
         match op {
-            BinaryOp::And => Self::new(Expr::And(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Or => Self::new(Expr::Or(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Equal => Self::new(Expr::Equal(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::NotEqual => Self::new(Expr::NotEqual(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Less => Self::new(Expr::Less(Box::new(left), Box::new(right)), sloc),
+            BinaryOp::And => Self::new(Expr::And(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Or => Self::new(Expr::Or(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Equal => Self::new(Expr::Equal(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::NotEqual => Self::new(Expr::NotEqual(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Less => Self::new(Expr::Less(Rc::new(left), Rc::new(right)), sloc),
             BinaryOp::LessOrEqual => {
-                Self::new(Expr::LessOrEqual(Box::new(left), Box::new(right)), sloc)
+                Self::new(Expr::LessOrEqual(Rc::new(left), Rc::new(right)), sloc)
             }
-            BinaryOp::Greater => Self::new(Expr::Greater(Box::new(left), Box::new(right)), sloc),
+            BinaryOp::Greater => Self::new(Expr::Greater(Rc::new(left), Rc::new(right)), sloc),
             BinaryOp::GreaterOrEqual => {
-                Self::new(Expr::GreaterOrEqual(Box::new(left), Box::new(right)), sloc)
+                Self::new(Expr::GreaterOrEqual(Rc::new(left), Rc::new(right)), sloc)
             }
-            BinaryOp::Add => Self::new(Expr::Add(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Subtract => Self::new(Expr::Subtract(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Multiply => Self::new(Expr::Multiply(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Divide => Self::new(Expr::Divide(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Modulo => Self::new(Expr::Modulo(Box::new(left), Box::new(right)), sloc),
-            BinaryOp::Concat => Self::new(Expr::TextConcat(Box::new(left), Box::new(right)), sloc),
+            BinaryOp::Add => Self::new(Expr::Add(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Subtract => Self::new(Expr::Subtract(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Multiply => Self::new(Expr::Multiply(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Divide => Self::new(Expr::Divide(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Modulo => Self::new(Expr::Modulo(Rc::new(left), Rc::new(right)), sloc),
+            BinaryOp::Concat => Self::new(Expr::TextConcat(Rc::new(left), Rc::new(right)), sloc),
             BinaryOp::Prefer => Self::new(
                 Expr::Prefer {
-                    left: Box::new(left),
-                    right: Box::new(right),
+                    left: Rc::new(left),
+                    right: Rc::new(right),
                 },
                 sloc,
             ),
@@ -1464,7 +1464,7 @@ impl Node {
 
     pub fn unary_op(op: UnaryOp, operand: Node, sloc: SLoc) -> Self {
         match op {
-            UnaryOp::Not => Self::new(Expr::Not(Box::new(operand)), sloc),
+            UnaryOp::Not => Self::new(Expr::Not(Rc::new(operand)), sloc),
         }
     }
 }
@@ -1766,8 +1766,8 @@ impl Parser {
                     let sloc = expr.sloc.clone();
                     expr = Node::new(
                         Expr::TypeEquiv {
-                            left: Box::new(expr),
-                            right: Box::new(right),
+                            left: Rc::new(expr),
+                            right: Rc::new(right),
                         },
                         sloc,
                     );
@@ -1778,8 +1778,8 @@ impl Parser {
                     let sloc = expr.sloc.clone();
                     expr = Node::new(
                         Expr::CombineTypes {
-                            left: Box::new(expr),
-                            right: Box::new(right),
+                            left: Rc::new(expr),
+                            right: Rc::new(right),
                         },
                         sloc,
                     );
@@ -1803,8 +1803,8 @@ impl Parser {
                     let sloc = expr.sloc.clone();
                     expr = Node::new(
                         Expr::Prefer {
-                            left: Box::new(expr),
-                            right: Box::new(right),
+                            left: Rc::new(expr),
+                            right: Rc::new(right),
                         },
                         sloc,
                     );
@@ -1846,8 +1846,8 @@ impl Parser {
                     let sloc = expr.sloc.clone();
                     expr = Node::new(
                         Expr::ListAppend {
-                            list: Box::new(expr),
-                            element: Box::new(right),
+                            list: Rc::new(expr),
+                            element: Rc::new(right),
                         },
                         sloc,
                     );
@@ -1982,7 +1982,7 @@ impl Parser {
                 self.expect(Tok::RBrace)?;
                 Ok(Node::new(
                     Expr::ProjectByLabels {
-                        record: Box::new(expr),
+                        record: Rc::new(expr),
                         fields,
                     },
                     sloc,
@@ -1994,8 +1994,8 @@ impl Parser {
                 self.expect(Tok::RParen)?;
                 Ok(Node::new(
                     Expr::ProjectByType {
-                        record: Box::new(expr),
-                        selector: Box::new(selector),
+                        record: Rc::new(expr),
+                        selector: Rc::new(selector),
                     },
                     sloc,
                 ))
@@ -2288,7 +2288,7 @@ impl Parser {
                 self.advance();
                 // select-level argument: `Some x.y` is `Some (x.y)`
                 let value = self.parse_expr_select()?;
-                Ok(Node::new(Expr::OptionalSome(Box::new(value)), sloc))
+                Ok(Node::new(Expr::OptionalSome(Rc::new(value)), sloc))
             }
             Some(Tok::None) => {
                 self.advance();
@@ -2297,7 +2297,7 @@ impl Parser {
                 // `forall (a : Type) -> Optional a` (e.g. in `None : Optional T`)
                 if self.is_expr_primary() {
                     let ty = self.parse_expr_select()?;
-                    Ok(Node::new(Expr::OptionalNone(Box::new(ty)), sloc))
+                    Ok(Node::new(Expr::OptionalNone(Rc::new(ty)), sloc))
                 } else {
                     Ok(Node::new(Expr::Builtin(Rc::from("None")), sloc))
                 }
@@ -2309,14 +2309,14 @@ impl Parser {
                 let handlers = self.parse_expr_select()?;
                 let union = self.parse_expr_select()?;
                 let annot = if self.consume(Tok::Colon) {
-                    Some(Box::new(self.do_parse_expr()?))
+                    Some(Rc::new(self.do_parse_expr()?))
                 } else {
                     None
                 };
                 Ok(Node::new(
                     Expr::Merge {
-                        handlers: Box::new(handlers),
-                        union: Box::new(union),
+                        handlers: Rc::new(handlers),
+                        union: Rc::new(union),
                         annot,
                     },
                     sloc,
@@ -2326,13 +2326,13 @@ impl Parser {
                 self.advance();
                 let record = self.parse_expr_select()?;
                 let annot = if self.consume(Tok::Colon) {
-                    Some(Box::new(self.do_parse_expr()?))
+                    Some(Rc::new(self.do_parse_expr()?))
                 } else {
                     None
                 };
                 Ok(Node::new(
                     Expr::ToMap {
-                        record: Box::new(record),
+                        record: Rc::new(record),
                         annot,
                     },
                     sloc,
@@ -2470,8 +2470,8 @@ impl Parser {
             // `assert : T` asserts `T ≡ T`
             other => Ok(Node::new(
                 Expr::AssertEquiv {
-                    left: Box::new(Node::new(other.clone(), sloc.clone())),
-                    right: Box::new(Node::new(other, sloc.clone())),
+                    left: Rc::new(Node::new(other.clone(), sloc.clone())),
+                    right: Rc::new(Node::new(other, sloc.clone())),
                 },
                 sloc,
             )),
@@ -2577,11 +2577,11 @@ impl Parser {
             // Empty list - check for type annotation
             if self.consume(Tok::Colon) {
                 let ty = self.do_parse_expr()?;
-                Ok(Node::new(Expr::EmptyList(Box::new(ty)), sloc.clone()))
+                Ok(Node::new(Expr::EmptyList(Rc::new(ty)), sloc.clone()))
             } else {
                 // Empty list without type - use unchecked
                 let type_node = Node::new(Expr::TypeType, sloc.clone());
-                Ok(Node::new(Expr::EmptyList(Box::new(type_node)), sloc))
+                Ok(Node::new(Expr::EmptyList(Rc::new(type_node)), sloc))
             }
         } else {
             let mut elements = Vec::new();
@@ -2597,7 +2597,7 @@ impl Parser {
             }
             self.expect(Tok::RBracket)?;
             Ok(Node::new(
-                Expr::ListLiteral(elements.into_iter().map(Box::new).collect()),
+                Expr::ListLiteral(elements.into_iter().map(Rc::new).collect()),
                 sloc,
             ))
         }
@@ -2623,7 +2623,7 @@ impl Parser {
             return Ok(Node::new(Expr::RecordType(Vec::new()), sloc));
         }
 
-        let mut fields: Vec<(Rc<str>, Box<Node>)> = Vec::new();
+        let mut fields: Vec<(Rc<str>, Rc<Node>)> = Vec::new();
         let mut is_type = None; // Some(true) for record type, Some(false) for literal
 
         loop {
@@ -2650,7 +2650,7 @@ impl Parser {
                 }
                 let ty = self.do_parse_expr()?;
                 let wrapped = nest_dotted(&path[1..], ty, &sloc, true);
-                fields.push((path[0].clone(), Box::new(wrapped)));
+                fields.push((path[0].clone(), Rc::new(wrapped)));
             } else if self.consume(Tok::Assign) {
                 match is_type {
                     Some(true) => {
@@ -2664,7 +2664,7 @@ impl Parser {
                 }
                 let value = self.do_parse_expr()?;
                 let wrapped = nest_dotted(&path[1..], value, &sloc, false);
-                fields.push((path[0].clone(), Box::new(wrapped)));
+                fields.push((path[0].clone(), Rc::new(wrapped)));
             } else {
                 // Punned field: `{ x }` is sugar for `{ x = x }` (literals only)
                 if path.len() > 1 {
@@ -2685,7 +2685,7 @@ impl Parser {
                 let var = self.make_var(path[0].clone());
                 fields.push((
                     path[0].clone(),
-                    Box::new(Node::new(Expr::Var(var), sloc.clone())),
+                    Rc::new(Node::new(Expr::Var(var), sloc.clone())),
                 ));
             }
 
@@ -2709,10 +2709,10 @@ impl Parser {
     /// dhall-standard encoding); the payload is supplied by ordinary
     /// application of the constructor.
     fn parse_union(&mut self, sloc: SLoc) -> Result<Node, Error> {
-        let mut variants: Vec<(Rc<str>, Option<Box<Node>>)> = Vec::new();
+        let mut variants: Vec<(Rc<str>, Option<Rc<Node>>)> = Vec::new();
         // `< A = v >` — a union LITERAL: exactly one alternative carries a
         // value with `=`
-        let mut literal: Option<(Rc<str>, Box<Node>)> = None;
+        let mut literal: Option<(Rc<str>, Rc<Node>)> = None;
 
         self.consume(Tok::VBar); // leading delimiter
                                  // Alternatives are parsed at parse_expr_concat level so the closing
@@ -2720,11 +2720,11 @@ impl Parser {
         while !matches!(self.current(), Some(Tok::Greater)) {
             let name = self.expect_label("union alternative name")?;
             if self.consume(Tok::Assign) {
-                let value = Box::new(self.parse_expr_concat()?);
+                let value = Rc::new(self.parse_expr_concat()?);
                 literal = Some((name.clone(), value));
                 variants.push((name, None));
             } else if self.consume(Tok::Colon) {
-                variants.push((name, Some(Box::new(self.parse_expr_concat()?))));
+                variants.push((name, Some(Rc::new(self.parse_expr_concat()?))));
             } else {
                 variants.push((name, None)); // bare alternative
             }
@@ -2739,7 +2739,7 @@ impl Parser {
                 Expr::UnionLiteral {
                     constructor,
                     value: Some(value),
-                    union_type: Box::new(Node::new(Expr::UnionType(variants), sloc.clone())),
+                    union_type: Rc::new(Node::new(Expr::UnionType(variants), sloc.clone())),
                 },
                 sloc,
             ));
@@ -2752,7 +2752,7 @@ impl Parser {
             let constructor = self.expect_label("union constructor")?;
             Ok(Node::new(
                 Expr::FieldAccess {
-                    record: Box::new(union_type),
+                    record: Rc::new(union_type),
                     field: constructor,
                 },
                 sloc,
@@ -2792,7 +2792,7 @@ fn nest_dotted(path: &[Rc<str>], value: Node, sloc: &SLoc, is_type: bool) -> Nod
         let fields = vec![(label.clone(), node)];
         node = if is_type {
             Node::new(
-                Expr::RecordType(fields.into_iter().map(|(k, v)| (k, Box::new(v))).collect()),
+                Expr::RecordType(fields.into_iter().map(|(k, v)| (k, Rc::new(v))).collect()),
                 sloc.clone(),
             )
         } else {
