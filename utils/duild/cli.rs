@@ -43,6 +43,10 @@ enum Cmd {
     List {
         variant: PathBuf,
     },
+    /// Print the variant's target config as JSON (used by utils/dhallconf.py)
+    Config {
+        variant: PathBuf,
+    },
     /// Remove build/<id>/ (or all of build/ with --all)
     Clean {
         variant: Option<PathBuf>,
@@ -65,6 +69,7 @@ fn main() -> ExitCode {
             Cmd::Render { variant } => Cmd::Render { variant: absolutize(&variant) },
             Cmd::Build { variant, targets } => Cmd::Build { variant: absolutize(&variant), targets },
             Cmd::List { variant } => Cmd::List { variant: absolutize(&variant) },
+            Cmd::Config { variant } => Cmd::Config { variant: absolutize(&variant) },
             other => other,
         },
     };
@@ -102,6 +107,7 @@ fn main() -> ExitCode {
             }
             Ok(out)
         }
+        Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
         Cmd::Clean { variant, all } => {
             if *all {
                 let dir = root.join("build");

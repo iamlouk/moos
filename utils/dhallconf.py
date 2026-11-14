@@ -2,8 +2,10 @@
 """Shared Dhall config loading for utils/ scripts — dhall-first, no JSON.
 
 Every consumer (qemu-util.py, run-qemu.py, run-vshell.py, lit.cfg.py, tests)
-loads the target configs straight from configs/targets/<target>.dhall via
-the in-tree dhallx binary (`make dhallx`, build/dhallx/debug/dhall).
+loads the target configs from configs/variants/<variant>.dhall via the duild
+binary (`make duild`, build/duild/release/duild), which evaluates the variant
+file and prints its `config` record as JSON. duild is used rather than plain
+dhallx because the variant files use the `duild/*` builtins.
 `$(BUILD)` inside dhall strings is expanded to the target's build dir.
 """
 import glob
@@ -13,8 +15,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIGS = os.path.join(ROOT, "configs", "targets")
-DHALLX = os.path.join(ROOT, "build", "dhallx", "debug", "dhall")
+CONFIGS = os.path.join(ROOT, "configs", "variants")
+DUILD = os.path.join(ROOT, "build", "duild", "release", "duild")
 
 
 def target_names():
@@ -26,16 +28,16 @@ def target_names():
 
 
 def load_target(name):
-    """Evaluate configs/targets/<name>.dhall (type-checked against
-    schema.dhall) via `dhallx --json`."""
-    if not os.path.exists(DHALLX):
-        sys.exit(f"dhallconf: {DHALLX} not found — run `make dhallx` first")
+    """Evaluate configs/variants/<name>.dhall (type-checked against
+    schema.dhall) and return its `config` record via `duild config`."""
+    if not os.path.exists(DUILD):
+        sys.exit(f"dhallconf: {DUILD} not found — run `make duild` first")
     r = subprocess.run(
-        [DHALLX, "--json", os.path.join(CONFIGS, name + ".dhall")],
+        [DUILD, "--root", ROOT, "config", os.path.join(CONFIGS, name + ".dhall")],
         capture_output=True, text=True,
     )
     if r.returncode != 0:
-        sys.exit(f"dhallconf: dhallx failed on {name}: {r.stderr}")
+        sys.exit(f"dhallconf: duild failed on {name}: {r.stderr}")
     return json.loads(r.stdout)
 
 
@@ -61,7 +63,7 @@ def load_arch(arch):
         cfg = load_target(n)
         if cfg["arch"] == arch:
             return n, cfg
-    sys.exit(f"dhallconf: no target with arch '{arch}' in configs/")
+    sys.exit(f"dhallconf: no variant with arch '{arch}' in configs/variants/")
 
 
 def load_env(arch):

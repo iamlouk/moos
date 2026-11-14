@@ -2,7 +2,7 @@
 -- legacy configs/targets path and the test runners) + toolchains + the duild
 -- build graph. Variant id = build dir name (build/rv64-qemu/).
 let duild = ../../utils/duild/duild.dhall
-let moosk = ./lib.dhall
+let moosk = ../moosk.dhall
 let Schema = ../schema.dhall
 
 let cfg : Schema = ../targets/rv64-qemu.dhall

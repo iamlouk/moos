@@ -100,6 +100,23 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
     Ok(v)
 }
 
+/// Evaluate a variant file and return its `config` record as JSON. The build
+/// graph is never normalized, so this is cheap; `utils/dhallconf.py` uses it
+/// to read the target config without depending on the duild build schema.
+pub fn config_json(path: &str) -> Result<String, Error> {
+    let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
+    let ctx = duild_context();
+    let node = ctx.parse(path, &src).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let node = ctx.resolve_imports(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    ctx.typecheck(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let value = ctx.normalize(&node);
+    if let Some(e) = ctx.take_eval_error() {
+        return Err(Error::Dhall(e));
+    }
+    let cfg = field(&value, "config")?;
+    dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))
+}
+
 // -- extraction from the normalized node --
 
 fn field<'n>(node: &'n Node, name: &str) -> Result<&'n Node, Error> {

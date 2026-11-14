@@ -1,4 +1,4 @@
--- configs/variants/lib.dhall — moosk-specific duild build-graph library.
+-- configs/moosk.dhall — moosk-specific duild build-graph library.
 -- Project-agnostic schemas live in utils/duild/*.dhall; this file turns a
 -- moosk target config (configs/schema.dhall) + toolchains into the duild
 -- Build graph (one ninja edge per file).
@@ -11,9 +11,9 @@
 -- inputs are repo-root-relative (renderer prefixes ../../), outputs are
 -- build-dir-relative.
 
-let duild = ../../utils/duild/duild.dhall
-let tcLib = ../../utils/duild/toolchains.dhall
-let Schema = ../schema.dhall
+let duild = ../utils/duild/duild.dhall
+let tcLib = ../utils/duild/toolchains.dhall
+let Schema = ./schema.dhall
 
 let Env = duild.Env
 let Step = duild.Step
