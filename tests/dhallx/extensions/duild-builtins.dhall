@@ -1,0 +1,17 @@
+-- The `duild/*` builtins are only registered by the duild binary, so the build
+-- configs cannot be typechecked with a plain `dhall --check`. `--builtins=duild`
+-- registers them on the CLI, which is what an editor needs to check a
+-- duild.dhall without running a build.
+--
+-- The root duild.dhall is the real exercise: it imports configs/moosk/ctx.dhall,
+-- which calls `duild/fs/glob`, so a successful typecheck proves the builtins are
+-- registered AND usable.
+-- RUN: %dhall --check --builtins=duild %S/../../../duild.dhall | FileCheck %s
+-- CHECK: mkBuild :
+-- RUN: not %dhall --check %S/../../../duild.dhall 2>&1 | FileCheck %s --check-prefix=NOFLAG
+-- NOFLAG: unbound variable: duild
+-- RUN: not %dhall --check --builtins=nope %s 2>&1 | FileCheck %s --check-prefix=UNKNOWN
+-- UNKNOWN: unknown --builtins set `nope`
+-- RUN: %dhall --check --builtins=duild < %s | FileCheck %s --check-prefix=USABLE
+-- USABLE: List Text
+duild/fs/glob "configs/variants/*.dhall"

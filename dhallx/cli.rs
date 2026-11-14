@@ -37,6 +37,12 @@ struct Cli {
     #[arg(long)]
     json: bool,
 
+    /// Register an extension builtin set: `duild` adds the `duild/*` builtins
+    /// (duild/fs/glob, duild/fs/read, duild/fs/exists) so the build configs can
+    /// be typechecked outside the duild binary
+    #[arg(long, value_name = "SET")]
+    builtins: Option<String>,
+
     /// Input file (reads stdin if omitted)
     file: Option<PathBuf>,
 }
@@ -47,6 +53,14 @@ fn main() -> ExitCode {
     // Standard builtins + superset extensions + the I/O callbacks
     let mut ctx = Context::new();
     register_superset_builtins(&mut ctx);
+    match cli.builtins.as_deref() {
+        None => {}
+        Some("duild") => dhallrs::extensions::register_duild_extensions(&mut ctx),
+        Some(other) => {
+            eprintln!("unknown --builtins set `{}` (known: duild)", other);
+            return ExitCode::FAILURE;
+        }
+    }
     ctx.set_env_lookup(|_ctx: &Context, name: &str| std::env::var(name).ok());
     ctx.set_fetch_import(dhallrs::extensions::fetch_local_import);
 
