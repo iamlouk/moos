@@ -1,17 +1,22 @@
 # moos — minimal OS, RV64G + AArch64 + x86_64
 #
 # dev loop:
-#   make                    build + dtb + test ALL targets in TARGETS
-#   make CONFIG=aarch64-qemu run    single-target focus
-#   make test               build ALL targets + test deps, then lit + cargo suites
-#   make test CONFIG=rv64-qemu      test one target only
+#   make                            build ALL variants in VARIANTS
+#   make CONFIG=aarch64-qemu run    single-variant focus
+#   make test                       build ALL variants + test deps, then lit + cargo suites
+#   make test CONFIG=rv64-qemu      test one variant only
+#
+# The build itself is duild (utils/duild): configs/variants/<id>.dhall renders
+# build/<id>/build.ninja and ninja executes it. This Makefile is the bootstrap
+# (dhallx + duild), the host CLI tools, the interactive QEMU targets and the
+# test driver.
 CONFIG ?= rv64-qemu
-# targets = every configs/targets/<name>.dhall
-TARGETS ?= $(basename $(notdir $(wildcard configs/targets/*.dhall)))
+# variants = every configs/variants/<name>.dhall
+VARIANTS ?= $(basename $(notdir $(wildcard configs/variants/*.dhall)))
 
-# focus a single target when CONFIG is given on the command line
+# focus a single variant when CONFIG is given on the command line
 ifeq ($(origin CONFIG),command line)
-TARGETS := $(CONFIG)
+VARIANTS := $(CONFIG)
 endif
 
 BUILD := $(CURDIR)/build/$(CONFIG)
@@ -22,13 +27,13 @@ BUILD := $(CURDIR)/build/$(CONFIG)
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 
-# host LLVM toolchain (not part of the per-target dhall configs — this is a
+# host LLVM toolchain (not part of the per-variant dhall configs — this is a
 # property of the build host, overridable from the environment)
 LLVM_PREFIX ?= /opt/homebrew/opt/llvm
 LLVM_BUILD ?= $(abspath $(CURDIR)/../llvm-project/build/rel+deb)
+LLVM_BINDIR := $(LLVM_PREFIX)/bin
 
-# dhallx — the in-tree Dhall implementation (dhallx/), built with cargo into
-# build/dhallx; replaces the external `dhall` binary everywhere
+# ---- bootstrap: dhallx (in-tree Dhall) + duild (the build system) ----
 DHALLX_DIR := $(CURDIR)/build/dhallx
 DHALLX := $(DHALLX_DIR)/debug/dhall
 DHALLX_SRC := $(wildcard dhallx/*.rs) dhallx/Cargo.toml dhallx/Cargo.lock
@@ -37,9 +42,16 @@ dhallx: $(DHALLX)
 $(DHALLX): $(DHALLX_SRC)
 	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo build --manifest-path dhallx/Cargo.toml
 
-# per-target make vars: $(BUILD)/config.mk is GENERATED from the dhall
-# config by `dhallx --text` (see configs/mk.dhall; make re-execs after
-# rebuilding an included makefile)
+DUILD_DIR := $(CURDIR)/build/duild
+DUILD := $(DUILD_DIR)/release/duild
+DUILD_SRC := $(wildcard utils/duild/*.rs) utils/duild/Cargo.toml \
+             utils/duild/Cargo.lock $(wildcard utils/duild/*.dhall) $(DHALLX_SRC)
+
+duild: $(DUILD)
+$(DUILD): $(DUILD_SRC)
+	CARGO_TARGET_DIR=$(DUILD_DIR) cargo build --release --manifest-path utils/duild/Cargo.toml
+
+DUILD_RUN := $(DUILD) --root $(CURDIR)
 
 # stock Homebrew QEMU on macOS 26+ has an all-black cocoa window (main GCD
 # queue never drains under [NSApp run]); ~/dev/qemu build-cocoa carries the
@@ -56,19 +68,33 @@ ifneq ($(wildcard $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 QEMU ?= $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 endif
 
-include $(BUILD)/config.mk
-$(BUILD)/config.mk: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/mk.dhall $(DHALLX)
+# per-variant QEMU invocation (QEMU/QEMUFLAGS/VSERIALFLAGS) for the
+# interactive targets below; generated from the same dhall config duild
+# builds from (configs/run.dhall). make re-execs after rebuilding it.
+include $(BUILD)/run.mk
+$(BUILD)/run.mk: configs/run.dhall configs/variants/$(CONFIG).dhall $(DUILD)
 	@mkdir -p $(BUILD)
-	printf './configs/mk.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
+	$(DUILD_RUN) text configs/run.dhall '(./configs/variants/$(CONFIG).dhall).config' > $@
 
-# generated kernel config macros from the same dhall config (`dhallx --text`)
-$(BUILD)/config.def: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/def.dhall $(DHALLX)
-	@mkdir -p $(BUILD)
-	printf './configs/def.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
+# ---- build (duild) ----
+# every variant builds into build/<id>/; `all` = kernel + dtb + user binaries
+all: build
 
+build: $(addprefix build-,$(VARIANTS))
+build-%: duild
+	$(DUILD_RUN) build configs/variants/$*.dhall
+
+dtb: $(addprefix dtb-,$(VARIANTS))
+dtb-%: duild
+	$(DUILD_RUN) build configs/variants/$*.dhall dtb
+
+user: $(addprefix user-,$(VARIANTS))
+user-%: duild
+	$(DUILD_RUN) build configs/variants/$*.dhall user
+
+# ---- host CLI tools (variant-independent, cargo) ----
 # wasm — the nostd Rust wasm engine (wasm/ crate), built with cargo into
 # build/wasm; the host CLI tool is build/wasm/debug/moos-wasm.
-# CARGO/RUSTC/RUST_TARGET come from the generated config.mk (dhall toolchain.rust).
 WASM_DIR := $(CURDIR)/build/wasm
 WASM_BIN := $(WASM_DIR)/debug/moos-wasm
 WASM_SRC := $(wildcard wasm/*.rs wasm/arch/*.rs) wasm/Cargo.toml \
@@ -76,45 +102,7 @@ WASM_SRC := $(wildcard wasm/*.rs wasm/arch/*.rs) wasm/Cargo.toml \
 
 wasm: $(WASM_BIN)
 $(WASM_BIN): $(WASM_SRC)
-	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) build --manifest-path wasm/Cargo.toml
-
-# kernel C API header, generated by cbindgen from wasm/kernel.rs
-CBINDGEN ?= cbindgen
-wasm-header: $(WASM_DIR)/wasm.h
-$(WASM_DIR)/wasm.h: wasm/kernel.rs wasm/Cargo.toml wasm/cbindgen.toml
-	@mkdir -p $(WASM_DIR)
-	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(WASM_DIR)/wasm.h
-
-# wasm staticlib for the kernel: nostd + panic=abort build of the same crate
-# into the per-target build dir, plus the cbindgen header next to it.
-# RUST_TARGET comes from the dhall config (toolchain.rust.target).
-# x86_64-unknown-none defaults to soft-float, which LLVM cannot lower
-# (fptosi.sat); the kernel's x86_64 QEMU target has SSE, so enable it.
-WASM_KERNEL_DIR := $(BUILD)/wasm-kernel
-WASM_KERNEL_A := $(WASM_KERNEL_DIR)/libmoos_wasm.a
-ifeq ($(ARCH),x86_64)
-WASM_KERNEL_RUSTFLAGS := -C panic=abort -C target-feature=+sse,+sse2,-soft-float
-else
-WASM_KERNEL_RUSTFLAGS := -C panic=abort
-endif
-
-wasm-kernel: $(WASM_KERNEL_A) $(BUILD)/wasm.h
-$(WASM_KERNEL_A): $(WASM_SRC)
-	CARGO_TARGET_DIR=$(WASM_KERNEL_DIR) RUSTFLAGS='$(WASM_KERNEL_RUSTFLAGS)' \
-	  $(CARGO) build --release --no-default-features --features kernel \
-	  --target $(RUST_TARGET) --manifest-path wasm/Cargo.toml
-	cp $(WASM_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_wasm.a $@
-# post-process: freestanding kernel has no stdarg.h/stdlib.h, and the C++
-# consumer needs the declarations wrapped in extern "C"
-$(BUILD)/wasm.h: wasm/kernel.rs wasm/Cargo.toml wasm/cbindgen.toml
-	@mkdir -p $(BUILD)
-	cd wasm && $(CBINDGEN) --config cbindgen.toml --crate moos-wasm --output $(BUILD)/wasm.h.tmp
-	sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d' \
-	    -e 's|^#include <stdint.h>|#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif|' \
-	    $(BUILD)/wasm.h.tmp > $(BUILD)/wasm.h
-	printf '#ifdef __cplusplus\n}\n#endif\n' >> $(BUILD)/wasm.h
-	rm $(BUILD)/wasm.h.tmp
-
+	CARGO_TARGET_DIR=$(WASM_DIR) cargo build --manifest-path wasm/Cargo.toml
 
 # fs — the generic nostd Rust FS crate (lib/fs, fat32 now, ext2 later),
 # built with cargo into build/fs; the host CLI tool is build/fs/debug/moos-fs
@@ -126,105 +114,17 @@ FS_SRC := $(wildcard lib/fs/*.rs lib/fs/fat32/*.rs) lib/fs/Cargo.toml \
 
 fs: $(FS_BIN)
 $(FS_BIN): $(FS_SRC)
-	CARGO_TARGET_DIR=$(FS_DIR) $(CARGO) build --manifest-path lib/fs/Cargo.toml
+	CARGO_TARGET_DIR=$(FS_DIR) cargo build --manifest-path lib/fs/Cargo.toml
 
-# fs staticlib for the kernel: nostd + panic=abort build of the same crate
-# (feature `kernel`: block-device ops-table bridge + C API in lib/fs/kernel.rs),
-# plus the cbindgen header next to it — mirrors wasm-kernel above.
-FS_KERNEL_DIR := $(BUILD)/fs-kernel
-FS_KERNEL_A := $(FS_KERNEL_DIR)/libmoos_fs.a
-ifeq ($(ARCH),x86_64)
-FS_KERNEL_RUSTFLAGS := -C panic=abort -C target-feature=+sse,+sse2,-soft-float
-else
-FS_KERNEL_RUSTFLAGS := -C panic=abort
-endif
-
-fs-kernel: $(FS_KERNEL_A) $(BUILD)/fs.h
-$(FS_KERNEL_A): $(FS_SRC)
-	CARGO_TARGET_DIR=$(FS_KERNEL_DIR) RUSTFLAGS='$(FS_KERNEL_RUSTFLAGS)' \
-	  $(CARGO) build --release --no-default-features --features kernel \
-	  --target $(RUST_TARGET) --manifest-path lib/fs/Cargo.toml
-	cp $(FS_KERNEL_DIR)/$(RUST_TARGET)/release/libmoos_fs.a $@
-# weaken the allocator/panic shim symbols: the kernel links several Rust
-# staticlibs (wasm + fs), each with its own #[global_allocator]/panic handler;
-# wasm's (first on the link line) must win, so fs's become weak
-	$(OBJCOPY) \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc12___rust_alloc \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_dealloc \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_realloc \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc19___rust_alloc_zeroed \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc26___rust_alloc_error_handler \
-	  --weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc17rust_begin_unwind $@
-# post-process like wasm.h: freestanding kernel has no stdarg.h/stdlib.h,
-# and the C++ consumer needs extern "C"
-$(BUILD)/fs.h: lib/fs/kernel.rs lib/fs/Cargo.toml lib/fs/cbindgen.toml
-	@mkdir -p $(BUILD)
-	cd lib/fs && $(CBINDGEN) --config cbindgen.toml --crate moos-fs --output $(BUILD)/fs.h.tmp
-	sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d' \
-	    -e 's|^#include <stdint.h>|#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif|' \
-	    $(BUILD)/fs.h.tmp > $(BUILD)/fs.h
-	printf '#ifdef __cplusplus\n}\n#endif\n' >> $(BUILD)/fs.h
-	rm $(BUILD)/fs.h.tmp
-
-
-KERNELARGS := CC='$(CC)' CXX='$(CXX)' LD='$(LD)' OBJCOPY='$(OBJCOPY)' OBJDUMP='$(OBJDUMP)' \
-              READELF='$(READELF)' SIZE='$(SIZE)' NM='$(NM)' STRIP='$(STRIP)' \
-              ARCH='$(ARCH)' ARCHFLAGS='$(ARCHFLAGS)' \
-              LDARCHFLAGS='$(LDARCHFLAGS)' MOOSK_DEBUG='$(MOOSK_DEBUG)' \
-              COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)' \
-              CONFIG='$(CONFIG)' \
-              BUILD='$(BUILD)' \
-              SRC_EXTRA='$(SRC_EXTRA)' \
-              DHALLX='$(DHALLX)'
-
-all: $(addprefix all-,$(TARGETS))
-
-all-%:
-	$(MAKE) CONFIG=$* build
-
-# guest user-space: lib/moosk support library + user/ programs
-user: $(addprefix user-,$(TARGETS))
-
-user-%:
-	$(MAKE) CONFIG=$* user-build
-
-user-build:
-	$(MAKE) -C lib/moosk all CC='$(CC)' CXX='$(CXX)' AR='$(AR)' ARCHFLAGS='$(ARCHFLAGS)' \
-	  BUILD='$(BUILD)' \
-	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
-	$(MAKE) -C user all CC='$(CC)' CXX='$(CXX)' LD='$(LD)' ARCH='$(ARCH)' \
-	  ARCHFLAGS='$(ARCHFLAGS)' \
-	  LDARCHFLAGS='$(LDARCHFLAGS)' BUILD='$(BUILD)' \
-	  COMMON_CXXFLAGS='$(COMMON_CXXFLAGS)'
-
-build: wasm-kernel fs-kernel
-	$(MAKE) -C kernel $(KERNELARGS)
-
-# boot dtb: the dts is GENERATED from the dhall config (configs/dts.dhall),
-# then compiled with Linux's dtc
-$(BUILD)/moos.dts: configs/targets/$(CONFIG).dhall configs/base.dhall configs/schema.dhall configs/dts.dhall $(DHALLX)
-	@mkdir -p $(dir $@)
-	printf './configs/dts.dhall ./configs/targets/$(CONFIG).dhall\n' | $(DHALLX) --text > $@
-
-$(BUILD)/moos.dtb: $(BUILD)/moos.dts
-	@mkdir -p $(dir $@)
-	$(DTC) -I dts -O dtb -o $@ $<
-
-dtb: $(BUILD)/moos.dtb
-
-dtb-all: $(addprefix dtb-,$(TARGETS))
-
-dtb-%:
-	$(MAKE) CONFIG=$* dtb
-
-# interactive boot: second shell telnets to localhost:4545 (rv64) / 4546 (arm64)
+# ---- interactive boot ----
+# second shell telnets to localhost:4545 (rv64) / 4546 (arm64) / 4547 (x86_64)
 run: build
 	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
 
 # interactive boot WITH the test dtb + the 9p share carrying the
-# userspace bins (make user-build links them into tests/fixture/bin/<arch>/):
+# userspace bins (duild links them into tests/fixture/bin/<arch>/):
 #   make run-interactive-rv64      -> ls, cat hello.txt, run /bin/rv64/tests
-run-interactive: build dtb user-build
+run-interactive: build
 	$(QEMU) $(QEMUFLAGS) -dtb $(BUILD)/moos.dtb \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
@@ -233,7 +133,6 @@ run-interactive-rv64:
 	$(MAKE) CONFIG=rv64-qemu run-interactive
 run-interactive-aarch64:
 	$(MAKE) CONFIG=aarch64-qemu run-interactive
-
 run-interactive-x86_64:
 	$(MAKE) CONFIG=x86_64-qemu run-interactive
 
@@ -249,7 +148,7 @@ run-interactive-x86_64:
 snake:
 	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
 
-snake-aarch64: build dtb user-build
+snake-aarch64: build
 	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
@@ -267,7 +166,7 @@ snake-aarch64: build dtb user-build
 snake-vnc:
 	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
 
-snake-vnc-aarch64: build dtb user-build
+snake-vnc-aarch64: build
 	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
@@ -284,21 +183,39 @@ snake-vnc-aarch64: build dtb user-build
 snake-curses:
 	$(MAKE) CONFIG=aarch64-qemu snake-curses-aarch64
 
-snake-curses-aarch64: build dtb user-build
+snake-curses-aarch64: build
 	$(QEMU) $(subst -nographic,-display curses -serial file:$(BUILD)/snake-serial.log,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
 	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
 	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
 	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
 	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off
 
-# compile_commands.json for clangd etc: compiledb(1) parses a make
-# dry run (-n -B: never executes, every command printed). compiledb
-# keeps ONE entry per file, last seen wins — arm64 runs first so the
-# rv64 flags (the primary target) win the shared sources.
-# (bear's preload does not survive Apple's signed make on macOS.)
-compile-commands:
-	compiledb -n make -B all-aarch64-qemu user-aarch64-qemu \
-	  all-rv64-qemu user-rv64-qemu
+# terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
+# terminal 2: make lldb
+gdb: build
+	$(QEMU) $(QEMUFLAGS) -s -S
+
+lldb:
+	$(LLVM_BINDIR)/lldb $(BUILD)/moosk -o 'gdb-remote localhost:1234'
+
+# ---- inspection ----
+size: build
+	$(LLVM_BINDIR)/llvm-size $(BUILD)/moosk
+
+disasm: build
+	$(LLVM_BINDIR)/llvm-objdump -d --no-show-raw-insn $(BUILD)/moosk
+
+headers: build
+	$(LLVM_BINDIR)/llvm-readelf -hl $(BUILD)/moosk
+
+symbols: build
+	$(LLVM_BINDIR)/llvm-nm $(BUILD)/moosk
+
+# clang static analyzer over the kernel sources (malloc checker picks up the
+# ownership_* attrs in moosk/attrs.h); flags come from the variant's
+# compile_commands.json, so this analyzes exactly what duild compiles
+analyze: build
+	python3 utils/analyze-run.py build/$(CONFIG)/compile_commands.json $(LLVM_BINDIR)/clang
 
 # clang-tidy over everything in compile_commands.json (kernel + user).
 # One invocation PER FILE (utils/tidy-run.py also rewrites each entry's
@@ -312,19 +229,14 @@ TIDY_PLUGIN := $(CURDIR)/build/tidy-plugin/mooskid-tidy.so
 tidy-plugin: $(TIDY_PLUGIN)
 $(TIDY_PLUGIN): utils/clang-tidy-mooskid/mooskid-tidy.cc
 	$(MAKE) -C utils/clang-tidy-mooskid OUT=$(CURDIR)/build/tidy-plugin LLVM_PREFIX=$(LLVM_PREFIX)
-tidy: tidy-plugin compile-commands
-	python3 utils/tidy-run.py compile_commands.json $(TIDY) $(TIDY_PLUGIN)
+tidy: tidy-plugin build
+	python3 utils/tidy-run.py build/$(CONFIG)/compile_commands.json $(TIDY) $(TIDY_PLUGIN)
 
-# terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
-# terminal 2: make lldb
-gdb: build
-	$(QEMU) $(QEMUFLAGS) -s -S
-
-lldb:
-	$(LLDB) $(BUILD)/moosk -o 'gdb-remote localhost:1234'
-
-size disasm headers symbols: build
-	$(MAKE) -C kernel $(KERNELARGS) $@
+# clangd etc: duild writes build/<id>/compile_commands.json per variant; the
+# root file is the concatenation of all of them (one entry per file, the
+# first variant in VARIANTS wins for shared sources)
+compile-commands: duild
+	$(DUILD_RUN) compdb $(addprefix configs/variants/,$(addsuffix .dhall,$(VARIANTS)))
 
 # fat32 test fixture images: GENERATED (not committed) by the fs CLI's
 # hidden mkfs/write/mkdir helpers; tests/fat32 lit tests consume them.
@@ -344,8 +256,8 @@ tests/ext2/fixtures/basic.img: $(FS_BIN) | tests/ext2/fixtures
 	$(FS_BIN) write $@ /docs/a.txt aaaa
 
 # ---- test harness ----
-# lit.cfg.py + utils/ runners load configs/*.dhall directly via dhallx
-# (utils/dhallconf.py shells out to the dhallx binary, see `make dhallx`)
+# lit.cfg.py + utils/ runners load configs/variants/*.dhall via duild
+# (utils/dhallconf.py shells out to `duild config`, see `make duild`)
 
 # user binaries land in tests/fixture/bin/<arch>/ (served by the 9p share)
 # all lit/FileCheck tests live under tests/ (per-area subdirs); the host-CLI
@@ -360,69 +272,35 @@ LIT_TEST_COUNT = $$(($(LIT) --show-tests tests/ 2>/dev/null || true) | grep -c '
 
 # make test runs three phases, each with a banner; a failure in any phase
 # aborts immediately (fail fast — a build error never reaches the test run):
-#   1. build ALL targets/configs + test deps (sub-make, see test-build)
+#   1. build ALL variants + test deps (sub-make, see test-build)
 #   2. the whole lit/FileCheck suite, per-test PASS/FAIL via $(LIT_FLAGS)
 #   3. the cargo unit suites of the Rust crates (--lib only: their lit
 #      suites already ran in phase 2)
 test:
-	@echo '== building configs: dhallx wasm fs fs-fixtures + kernels/dtbs/user bins for all TARGETS =='
+	@echo '== building variants: $(VARIANTS) + host tools + fixtures =='
 	$(MAKE) --no-print-directory test-build
 	@echo "== lit suite ($(LIT_TEST_COUNT) tests) =="
 	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) \
-	  MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) MOOS_HOST_CXX=$(HOST_CXX) \
+	  DUILD_BIN=$(DUILD) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) \
 	  $(LIT) $(LIT_FLAGS) tests/
-	@echo '== cargo suites (wasm dhallx fs, --lib) =='
-	CARGO_TARGET_DIR=$(WASM_DIR) $(CARGO) test --lib --manifest-path wasm/Cargo.toml
-	CARGO_TARGET_DIR=$(DHALLX_DIR) $(CARGO) test --lib --manifest-path dhallx/Cargo.toml
-	CARGO_TARGET_DIR=$(FS_DIR) $(CARGO) test --lib --manifest-path lib/fs/Cargo.toml
-	@echo "== make test PASSED: lit $(LIT_TEST_COUNT) tests + cargo wasm/dhallx/fs =="
+	@echo '== cargo suites (wasm dhallx fs duild, --lib) =='
+	CARGO_TARGET_DIR=$(WASM_DIR) cargo test --lib --manifest-path wasm/Cargo.toml
+	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo test --lib --manifest-path dhallx/Cargo.toml
+	CARGO_TARGET_DIR=$(FS_DIR) cargo test --lib --manifest-path lib/fs/Cargo.toml
+	CARGO_TARGET_DIR=$(DUILD_DIR) cargo test --lib --manifest-path utils/duild/Cargo.toml
+	@echo "== make test PASSED: lit $(LIT_TEST_COUNT) tests + cargo wasm/dhallx/fs/duild =="
 
-# everything phases 2-3 of `make test` need, built for EVERY config in
-# TARGETS (not just the default CONFIG): dhallx, the host CLI tools, the
-# fs fixture images, per-target kernels, device trees and user binaries
-test-build: dhallx wasm fs fs-fixtures $(addprefix all-,$(TARGETS)) $(addprefix dtb-,$(TARGETS)) user
+# everything phases 2-3 of `make test` need, built for EVERY variant in
+# VARIANTS (not just the default CONFIG): dhallx, duild, the host CLI tools,
+# the fs fixture images, and per-variant kernels, device trees and user bins
+test-build: dhallx duild wasm fs fs-fixtures $(addprefix build-,$(VARIANTS))
 
-analyze:
-	$(MAKE) -C kernel analyze $(KERNELARGS)
+fmt:
+	find kernel lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
+		xargs $(LLVM_BINDIR)/clang-format -i
 
-# Every hand-written C/C++ file in the tree. deps/ is vendored and stays
-# untouched; build/ is generated.
-FMT_DIRS := kernel lib user utils/clang-tidy-mooskid
-# Rust crates that are ours (dhallx/dhall-lang is a submodule, wasm/wasi and
-# wasm/wasmspec are submodules too — cargo fmt only walks the crate's own
-# module tree, so they are safe).
-FMT_CRATES := dhallx wasm lib/fs
-
-fmt: fmt-cxx fmt-rust
-fmt-check: fmt-check-cxx fmt-check-rust
-
-fmt-cxx:
-	@test -x $(CLANG_FORMAT) || \
-		{ echo "fmt-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
-	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
-		xargs -0 $(CLANG_FORMAT) -i
-
-fmt-check-cxx:
-	@test -x $(CLANG_FORMAT) || \
-		{ echo "fmt-check-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
-	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
-		xargs -0 $(CLANG_FORMAT) --dry-run --Werror
-
-fmt-rust:
-	@for c in $(FMT_CRATES); do \
-		echo "  fmt $$c"; \
-		(cd $$c && $(CARGO) fmt) || exit 1; \
-	done
-
-fmt-check-rust:
-	@for c in $(FMT_CRATES); do \
-		echo "  fmt-check $$c"; \
-		(cd $$c && $(CARGO) fmt --check) || exit 1; \
-	done
-
-# TODO: The default clean target should, like the default all target, clean everything.
-clean:
-	$(MAKE) -C kernel BUILD='$(BUILD)' clean
+clean: duild
+	$(DUILD_RUN) clean configs/variants/$(CONFIG).dhall
 
 clean-all:
 	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures $(CURDIR)/tests/ext2/fixtures
@@ -437,9 +315,9 @@ loc:
 		--compact \
 		--sort code
 
-.PHONY: all user build dtb dtb-all run run-interactive run-interactive-rv64 \
+.PHONY: all build dtb user run run-interactive run-interactive-rv64 \
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
           snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
-          compile-commands analyze \
-          tidy tidy-plugin gdb lldb size disasm headers symbols test test-build fmt clean clean-all loc \
-          dhallx wasm wasm-header fs fs-kernel fs-fixtures
+          compile-commands analyze tidy tidy-plugin gdb lldb size disasm \
+          headers symbols test test-build fmt clean clean-all loc \
+          dhallx duild wasm fs fs-fixtures
