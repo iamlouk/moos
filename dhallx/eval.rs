@@ -12,6 +12,8 @@ use alloc::format;
 #[cfg(not(feature = "std"))]
 use alloc::string::ToString;
 
+use hashbrown::HashMap;
+
 use crate::ast::{Expr, InterpolationPart, Node, Var, VarDef};
 use crate::Context;
 use crate::SLoc;
@@ -62,35 +64,6 @@ pub fn free_in(node: &Node, name: &str) -> bool {
         }
     }
     go(node, name, 0)
-}
-
-/// Would `subst(node, name, value)` insert `value` anywhere? (An occurrence
-/// `V(name, 0)` not under a same-name binder.)
-fn subst_inserts(node: &Node, name: &str) -> bool {
-    fn go(node: &Node, name: &str) -> bool {
-        match &node.expr {
-            Expr::Var(v) => v.name.as_ref() == name && v.index == 0,
-            Expr::Lambda { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            Expr::Forall { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            Expr::Let {
-                binder,
-                value,
-                body,
-            } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || go(value, name)
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            other => children(other).any(|c| go(c, name)),
-        }
-    }
-    go(node, name)
 }
 
 /// Iterate over a node's direct children
@@ -534,6 +507,207 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
     go(node, name, value, &free)
 }
 
+// Let-chain inlining
+
+/// A `let` binding ready to be inlined: its value is normalized and already
+/// substituted for the bindings that precede it in the chain.
+struct LetBinding {
+    name: Rc<str>,
+    value: Node,
+    /// Names free in `value`: a binder with one of these names between an
+    /// occurrence and the binding site needs `value` shifted.
+    free: Vec<Rc<str>>,
+}
+
+/// Positions in a `let` chain of each binder name, outermost first.
+fn chain_index(names: &[Rc<str>]) -> HashMap<Rc<str>, Vec<usize>> {
+    let mut index: HashMap<Rc<str>, Vec<usize>> = HashMap::new();
+    for (i, name) in names.iter().enumerate() {
+        index.entry(name.clone()).or_default().push(i);
+    }
+    index
+}
+
+/// Which of the chain binders does `node` reference? One scope-aware pass, so
+/// the laziness check costs one traversal for the whole chain instead of one
+/// per binding.
+fn used_bindings(node: &Node, index: &HashMap<Rc<str>, Vec<usize>>, used: &mut [bool]) {
+    fn go(
+        node: &Node,
+        index: &HashMap<Rc<str>, Vec<usize>>,
+        pushed: &mut Vec<Rc<str>>,
+        used: &mut [bool],
+    ) {
+        match &node.expr {
+            Expr::Var(v) => {
+                if let Some(positions) = index.get(&v.name) {
+                    let shadow = pushed.iter().filter(|n| **n == v.name).count();
+                    if v.index >= shadow && v.index < shadow + positions.len() {
+                        used[positions[positions.len() - 1 - (v.index - shadow)]] = true;
+                    }
+                }
+            }
+            Expr::Lambda { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, pushed, used);
+                }
+                pushed.push(binder.name.clone());
+                go(body, index, pushed, used);
+                pushed.pop();
+            }
+            Expr::Forall { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, pushed, used);
+                }
+                pushed.push(binder.name.clone());
+                go(body, index, pushed, used);
+                pushed.pop();
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, pushed, used);
+                }
+                go(value, index, pushed, used);
+                pushed.push(binder.name.clone());
+                go(body, index, pushed, used);
+                pushed.pop();
+            }
+            other => {
+                for c in children(other) {
+                    go(c, index, pushed, used);
+                }
+            }
+        }
+    }
+    go(node, index, &mut Vec::new(), used);
+}
+
+/// Inline a whole chain of `let` bindings in one traversal.
+///
+/// `bindings` is the chain, outermost first, with each value already
+/// normalized and already substituted for the bindings before it. This is
+/// equivalent to calling `subst` once per binding from the innermost out, but
+/// repeated substitution copies the body once per binding — quadratic in the
+/// length of a `let` chain.
+fn subst_many(node: &Node, bindings: &[LetBinding]) -> Node {
+    let index = chain_index(&bindings.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+    go_many(node, bindings, &index, &mut Vec::new())
+}
+
+fn go_many(
+    node: &Node,
+    bindings: &[LetBinding],
+    index: &HashMap<Rc<str>, Vec<usize>>,
+    pushed: &mut Vec<Rc<str>>,
+) -> Node {
+    let sloc = node.sloc.clone();
+    match &node.expr {
+        Expr::Var(v) => {
+            let positions = index.get(&v.name);
+            let count = positions.map_or(0, |p| p.len());
+            // same-name binders pushed while walking the body shadow the chain
+            let shadow = pushed.iter().filter(|n| **n == v.name).count();
+            if v.index < shadow {
+                // bound by a binder we pushed: nothing is removed between the
+                // occurrence and it, so the index is unchanged
+                node.clone()
+            } else if v.index < shadow + count {
+                let pos = positions.unwrap()[count - 1 - (v.index - shadow)];
+                let b = &bindings[pos];
+                let mut value = b.value.clone();
+                for m in &b.free {
+                    let mut d = pushed.iter().filter(|n| *n == m).count();
+                    if let Some(ps) = index.get(m) {
+                        d += ps.iter().filter(|&&p| p > pos).count();
+                    }
+                    if d > 0 {
+                        value = shift(&value, d, m);
+                    }
+                }
+                value
+            } else if count == 0 {
+                node.clone()
+            } else {
+                // free, or bound above the chain: the chain binders of this
+                // name are gone, so the index drops by their count
+                Node::new(
+                    Var {
+                        name: v.name.clone(),
+                        index: v.index - count,
+                        def: v.def.clone(),
+                    }
+                    .into_expr(),
+                    sloc,
+                )
+            }
+        }
+        Expr::Lambda { binder, body } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            Node::new(
+                Expr::Lambda {
+                    binder: Rc::new(rebind(binder, declared)),
+                    body: Rc::new(body),
+                },
+                sloc,
+            )
+        }
+        Expr::Forall { binder, body } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            Node::new(
+                Expr::Forall {
+                    binder: Rc::new(rebind(binder, declared)),
+                    body: Box::new(body),
+                },
+                sloc,
+            )
+        }
+        Expr::Let {
+            binder,
+            value,
+            body,
+        } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            let value = Rc::new(go_many(value, bindings, index, pushed));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            let mut b = rebind(binder, declared);
+            b.value = Some(value.clone());
+            Node::new(
+                Expr::Let {
+                    binder: Rc::new(b),
+                    value,
+                    body: Box::new(body),
+                },
+                sloc,
+            )
+        }
+        other => Node::new(
+            map_children(other, &mut |c| go_many(c, bindings, index, pushed)),
+            sloc,
+        ),
+    }
+}
+
 /// Re-link `Var.def` pointers to the enclosing binder (tree-rebuilding passes
 /// leave them stale); re-resolved by name + de Bruijn index, like the parser.
 pub fn relink(node: &Node) -> Node {
@@ -925,19 +1099,46 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         }
 
         // Let inlining: normalize the value once before substituting
-        // (confluence); unused values stay dropped unnormalized (lazy)
-        Expr::Let {
-            binder,
-            value,
-            body,
-        } => {
-            if subst_inserts(body, &binder.name) {
-                let value = normalize(ctx, value);
-                let reduced = subst(body, &binder.name, &value);
-                normalize(ctx, &reduced)
-            } else {
-                normalize(ctx, body)
+        // (confluence); unused values stay dropped unnormalized (lazy).
+        // The whole chain of nested `let`s is inlined in one traversal:
+        // substituting one binding at a time copies the body once per
+        // binding, which is quadratic in the length of the chain.
+        Expr::Let { .. } => {
+            let mut chain: Vec<(&Rc<VarDef>, &Node)> = Vec::new();
+            let mut cur = node;
+            while let Expr::Let { binder, value, body } = &cur.expr {
+                chain.push((binder, value.as_ref()));
+                cur = body;
             }
+            let names: Vec<Rc<str>> = chain.iter().map(|(b, _)| b.name.clone()).collect();
+            let index = chain_index(&names);
+            let mut used = vec![false; names.len()];
+            used_bindings(cur, &index, &mut used);
+            // a used binding's value can reference the bindings before it, so
+            // usage propagates outwards: walk the chain innermost first
+            for i in (0..chain.len()).rev() {
+                if used[i] {
+                    used_bindings(chain[i].1, &index, &mut used);
+                }
+            }
+            let mut bindings: Vec<LetBinding> = Vec::new();
+            for (i, (binder, value)) in chain.iter().enumerate() {
+                if !used[i] {
+                    continue;
+                }
+                let value = subst_many(value, &bindings);
+                let value = normalize(ctx, &value);
+                bindings.push(LetBinding {
+                    name: binder.name.clone(),
+                    free: free_names(&value),
+                    value,
+                });
+            }
+            if bindings.is_empty() {
+                return normalize(ctx, cur);
+            }
+            let body = subst_many(cur, &bindings);
+            normalize(ctx, &body)
         }
 
         // Record projection
@@ -2154,6 +2355,17 @@ impl Var {
 /// value), producing a fresh `VarDef`.
 pub(crate) fn rebuild_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
     remap_binder(binder, binder.name.clone(), binder.sloc.clone(), f)
+}
+
+/// Rebuild a binder with a new declared type, dropping the type-checker cache.
+fn rebind(binder: &VarDef, declared_type: Option<Rc<Node>>) -> VarDef {
+    VarDef {
+        name: binder.name.clone(),
+        sloc: binder.sloc.clone(),
+        declared_type,
+        value: binder.value.clone(),
+        ty: core::cell::RefCell::new(None),
+    }
 }
 
 /// Rebuild a binder under a new name/location with its declared type mapped
