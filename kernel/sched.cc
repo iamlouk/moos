@@ -743,8 +743,9 @@ static void sched_dump_state(void) {
     DUMP("sched-dump: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
   for (unsigned i = 0; i < s.ntasks; i++)
     DUMP("sched-dump: task %v: %v wq %p saved %d bkl %d\n",
-         s.tasks[i].name->arg(), state_name((enum tstate)s.tasks[i].state).arg(),
-         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
+         s.tasks[i].name->arg(),
+         state_name((enum tstate)s.tasks[i].state).arg(), s.tasks[i].wq,
+         s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
   buf[sizeof(buf) - 1] = 0;
   pr_err("%s", buf);
@@ -931,9 +932,8 @@ void sleep_lock::unlock(moosk::strref where) {
     panic("%v: unlock by non-owner (owner %v@%p, current %v@%p, cpu %u, at "
           "%v)\n",
           name.arg(), own ? own->name->arg() : moosk::strarg{"none", 4},
-          (void *)own,
-          cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)cur,
-          this_cpu()->id, where.arg());
+          (void *)own, cur ? cur->name->arg() : moosk::strarg{"none", 4},
+          (void *)cur, this_cpu()->id, where.arg());
   depth--;
   if (!started) {
     owner = NULL;

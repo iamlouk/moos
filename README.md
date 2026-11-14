@@ -52,7 +52,11 @@ Agents may tick off TODO items in this file.
         (`moosk::hmap` — DenseMap-style: linear probing, 1-bit-per-slot
         occupancy bitset, power-of-two capacity, Algorithm R deletion.
         Host-compiled header test in tests/moosk/hmap.cc.)
-  - [ ] Use C++ and `moosk.hh` types e.g. in elf.cc and sched.cc (e.g.: task name, env vars, paths like the cwd, etc should all be strref or string)...
+  - [x] Use C++ and `moosk.hh` types e.g. in elf.cc and sched.cc (e.g.: task name, env vars, paths like the cwd, etc should all be strref or string)...
+        Done: task names, env keys/values, cwd and every path are `moosk::string`/`strref`,
+        and no `const char *` string crosses an API boundary any more — the only
+        remaining ones are printf format strings, the FDT blob (NUL-terminated by
+        spec) and `sys_write`'s buffer pointer (which carries a length).
 - [ ] Makefile cleanups
   - [x] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
   - [x] Use the root `build/` for everything, even generated testsuite stuff and the userspace testing tools for wasm.
