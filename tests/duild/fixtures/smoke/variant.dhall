@@ -1,4 +1,31 @@
 let duild = @DUILD_LIB@
+
+-- deps are `duild.dep <target>`: a Dep can only be built from a Target value,
+-- so a dep cannot name a target that does not exist
+let app =
+      duild.targetDefaults //
+        { name = "app"
+        , inputs = [ "src/main.cc" ]
+        , outputs = [ "app" ]
+        , cmd = [ duild.step "cc" [ "-o", "app", "../../src/main.cc" ] ]
+        , env = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]
+        , description = Some "link app"
+        , compileFile = Some "../../src/main.cc"
+        }
+
+let check =
+      duild.targetDefaults //
+        { name = "check"
+        , deps = [ duild.dep app ]
+        , outputs = [ "check.stamp" ]
+        , cmd =
+            [ duild.step "./app" ([] : List Text)
+            , duild.step "touch" [ "check.stamp" ]
+            ]
+        }
+
+let all = duild.targetDefaults // { name = "all", deps = [ duild.dep check ] }
+
 in  { id = "smoke-release"
     , toolchains =
         { clang = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
@@ -9,27 +36,7 @@ in  { id = "smoke-release"
         }
     , build =
         { rootEnv = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]
-        , targets =
-            [ duild.targetDefaults // { name = "all", deps = [ "check" ] }
-            , duild.targetDefaults //
-                { name = "app"
-                , inputs = [ "src/main.cc" ]
-                , outputs = [ "app" ]
-                , cmd = [ duild.step "cc" [ "-o", "app", "../../src/main.cc" ] ]
-                , env = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]
-                , description = Some "link app"
-                , compileFile = Some "../../src/main.cc"
-                }
-            , duild.targetDefaults //
-                { name = "check"
-                , deps = [ "app" ]
-                , outputs = [ "check.stamp" ]
-                , cmd =
-                    [ duild.step "./app" ([] : List Text)
-                    , duild.step "touch" [ "check.stamp" ]
-                    ]
-                }
-            ]
+        , targets = [ all, app, check ]
         , default = [ "all" ]
         }
     } : duild.Variant

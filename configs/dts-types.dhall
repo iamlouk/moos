@@ -9,16 +9,16 @@ let Cpu =
       , mmu_type : Optional Text
       }
 
--- arch-specific device tree scaffolding, as a typed union per arch
 let ArchDts =
-      < X86_64 :
-          { cpu_address_cells : Natural, cpus : List Cpu }
+      < X86_64 : { cpu_address_cells : Natural, cpus : List Cpu }
       | AArch64 :
           { cpu_address_cells : Natural
           , cpus : List Cpu
           , gic :
-              { base : Natural, size : Natural
-              , redist_base : Natural, redist_size : Natural
+              { base : Natural
+              , size : Natural
+              , redist_base : Natural
+              , redist_size : Natural
               }
           }
       | Riscv :

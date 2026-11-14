@@ -4,18 +4,26 @@
 let C = ../configs/moosk/ctx.dhall
 
 let Target = C.Target
+
+let Dep = C.Dep
+
 let append = C.append
+
 let map = C.map
 
 in  λ(ctx : C.Ctx) →
+    λ(shared : C.Shared) →
       let arch = C.arch ctx
 
       let d = ctx.cfg.drivers
 
-      -- driver sources gated by cfg.drivers (compile-time gating)
       let driverSrcs =
-            [ { on = d.uart_ns16550a, src = "drivers/uart/ns16550a/ns16550a.cc" }
-            , { on = d.uart_ns16550a_pio, src = "drivers/uart/ns16550a_pio/ns16550a_pio.cc" }
+            [ { on = d.uart_ns16550a
+              , src = "drivers/uart/ns16550a/ns16550a.cc"
+              }
+            , { on = d.uart_ns16550a_pio
+              , src = "drivers/uart/ns16550a_pio/ns16550a_pio.cc"
+              }
             , { on = d.uart_pl011, src = "drivers/uart/pl011/pl011.cc" }
             , { on = d.virtio, src = "drivers/virtio/virtio.cc" }
             , { on = d.virtio_mmio, src = "drivers/virtio/virtio_mmio.cc" }
@@ -30,67 +38,113 @@ in  λ(ctx : C.Ctx) →
             , { on = d.gpu, src = "drivers/display/bochs-display.cc" }
             , { on = d.kbd, src = "drivers/virtio/vkbd.cc" }
             ]
+
       let srcExtra =
-            List/fold { on : Bool, src : Text } driverSrcs (List Text)
-              (λ(e : { on : Bool, src : Text }) → λ(r : List Text) → append Text (if e.on then [ e.src ] else ([] : List Text)) r)
+            List/fold
+              { on : Bool, src : Text }
+              driverSrcs
+              (List Text)
+              ( λ(e : { on : Bool, src : Text }) →
+                λ(r : List Text) →
+                  append Text (if e.on then [ e.src ] else [] : List Text) r
+              )
               ([] : List Text)
 
-      -- kernel sources (repo-root-relative)
       let ccSrcs =
-            append Text (C.glob "kernel/*.cc")
-          (append Text [ "kernel/fs/fs.cc" ]
-          (append Text (C.glob ("kernel/arch/" ++ arch ++ "/*.cc"))
-                  (map Text Text (λ(s : Text) → "kernel/" ++ s) srcExtra)))
+            append
+              Text
+              (C.glob "kernel/*.cc")
+              ( append
+                  Text
+                  [ "kernel/fs/fs.cc" ]
+                  ( append
+                      Text
+                      (C.glob ("kernel/arch/" ++ arch ++ "/*.cc"))
+                      (map Text Text (λ(s : Text) → "kernel/" ++ s) srcExtra)
+                  )
+              )
+
       let asmSrcs = C.glob ("kernel/arch/" ++ arch ++ "/*.S")
-      -- shared kernel/user sources (moosk allocator + printf core + global
-      -- operator new/delete, used by moosk.hh string/buf)
+
       let sharedNames = [ "alloc", "printf", "string", "new" ]
 
-      let kObjs = map Text Target (C.ccObj ctx) ccSrcs
-      let aObjs = map Text Target (C.asmObj ctx) asmSrcs
-      let sObjs = map Text Target (C.sharedObj ctx) sharedNames
+      let kObjs = map Text Target (C.ccObj ctx shared) ccSrcs
+
+      let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
+
+      let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
+
       let objs = append Target kObjs (append Target aObjs sObjs)
+
       let objRels = map Target Text (λ(t : Target) → t.name) objs
+
       let link =
-            C.defaults //
-              { name = "moosk"
-              , deps = append Text objRels [ "wasm-kernel/libmoos_wasm.a", "fs-kernel/libmoos_fs.a" ]
+              C.defaults
+            ⫽ { name = "moosk"
+              , deps =
+                  append
+                    Dep
+                    (map Target Dep C.dep objs)
+                    [ C.dep shared.wasmLib, C.dep shared.fsLib ]
               , inputs = [ "kernel/arch/" ++ arch ++ "/linker.ld" ]
               , outputs = [ "moosk" ]
               , cmd =
-                  [ C.step (C.ld ctx)
-                      (C.append Text ctx.cfg.ldarchflags
-                        (C.append Text
-                          [ "-T" ++ C.src ctx ("kernel/arch/" ++ arch ++ "/linker.ld")
-                          , "-o", "moosk"
-                          ]
-                          (C.append Text objRels
-                            [ "wasm-kernel/libmoos_wasm.a"
-                            , "fs-kernel/libmoos_fs.a"
-                            ])))
-                  ]
+                [ C.step
+                    (C.ld ctx)
+                    ( C.append
+                        Text
+                        ctx.cfg.ldarchflags
+                        ( C.append
+                            Text
+                            [     "-T"
+                              ++  C.src
+                                    ctx
+                                    ("kernel/arch/" ++ arch ++ "/linker.ld")
+                            , "-o"
+                            , "moosk"
+                            ]
+                            ( C.append
+                                Text
+                                objRels
+                                [ "wasm-kernel/libmoos_wasm.a"
+                                , "fs-kernel/libmoos_fs.a"
+                                ]
+                            )
+                        )
+                    )
+                ]
               }
 
-      -- x86_64 boots as a FLAT multiboot image (the ELF is 64-bit; qemu's
-      -- multiboot loader only takes ELF32 or the a.out-kludge flat form)
-      let flatImage : List Target =
-            if    arch == "x86_64"
-            then
-              [ C.defaults //
-                  { name = "moosk.bin"
-                  , deps = [ "moosk" ]
-                  , outputs = [ "moosk.bin" ]
-                  , cmd =
-                      [ C.step (C.objcopy ctx)
-                          [ "-O", "binary", "moosk", "moosk.bin" ]
-                      ]
-                  }
-              ] : List Target
+      let flatImage
+          : List Target
+          = if    arch == "x86_64"
+            then    [   C.defaults
+                      ⫽ { name = "moosk.bin"
+                        , deps = [ C.dep link ]
+                        , outputs = [ "moosk.bin" ]
+                        , cmd =
+                          [ C.step
+                              (C.objcopy ctx)
+                              [ "-O", "binary", "moosk", "moosk.bin" ]
+                          ]
+                        }
+                    ]
+                  : List Target
             else  [] : List Target
 
       let kernelPhony =
-            C.phony "kernel" (append Text [ "moosk" ] (map Target Text (λ(t : Target) → t.name) flatImage))
+            C.phony
+              "kernel"
+              (append Dep [ C.dep link ] (map Target Dep C.dep flatImage))
 
       in  { targets =
-              append Target objs (append Target [ link ] (append Target flatImage [ kernelPhony ]))
+              append
+                Target
+                objs
+                ( append
+                    Target
+                    [ link ]
+                    (append Target flatImage [ kernelPhony ])
+                )
+          , kernel = kernelPhony
           }

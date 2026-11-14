@@ -37,10 +37,20 @@ pub struct Step {
     pub dir: Option<String>,
 }
 
+/// A dependency edge: the target it points at, reduced to what an edge needs.
+/// Dhall has no recursive types, so a target cannot hold `List Target`; the
+/// dhall side builds these with `duild.dep : Target -> Dep`, and `validate`
+/// checks that each one still matches a target in the graph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dep {
+    pub name: String,
+    pub outputs: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Target {
     pub name: String,
-    pub deps: Vec<String>,
+    pub deps: Vec<Dep>,
     pub inputs: Vec<String>,
     pub implicit_inputs: Vec<String>,
     pub outputs: Vec<String>,
@@ -296,10 +306,20 @@ fn as_step(node: &Node) -> Result<Step, Error> {
     })
 }
 
+fn as_dep(node: &Node) -> Result<Dep, Error> {
+    Ok(Dep {
+        name: as_text(field(node, "name")?)?,
+        outputs: as_list_text(field(node, "outputs")?)?,
+    })
+}
+
 fn as_target(node: &Node) -> Result<Target, Error> {
     Ok(Target {
         name: as_text(field(node, "name")?)?,
-        deps: as_list_text(field(node, "deps")?)?,
+        deps: as_list_node(field(node, "deps")?)?
+            .iter()
+            .map(|n| as_dep(n))
+            .collect::<Result<Vec<_>, _>>()?,
         inputs: as_list_text(field(node, "inputs")?)?,
         implicit_inputs: as_list_text(field(node, "implicitInputs")?)?,
         outputs: as_list_text(field(node, "outputs")?)?,
@@ -338,7 +358,7 @@ fn extract_variant(node: &Node) -> Result<Variant, Error> {
 // -- validation --
 
 fn validate(v: &Variant) -> Result<(), Error> {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     let mut names = HashSet::new();
     let mut outputs = HashSet::new();
     for t in &v.targets {
@@ -357,12 +377,23 @@ fn validate(v: &Variant) -> Result<(), Error> {
             )));
         }
     }
+    let by_name: HashMap<&str, &Target> = v.targets.iter().map(|t| (t.name.as_str(), t)).collect();
     for t in &v.targets {
         for d in &t.deps {
-            if !names.contains(d) {
+            let Some(dep) = by_name.get(d.name.as_str()) else {
                 return Err(Error::Graph(format!(
                     "target `{}`: dangling dep `{}`",
-                    t.name, d
+                    t.name, d.name
+                )));
+            };
+            // a Dep carries the outputs of the target it was built from, so a
+            // dep made from a stale copy of a target is caught here instead of
+            // silently pointing at the wrong file
+            if dep.outputs != d.outputs {
+                return Err(Error::Graph(format!(
+                    "target `{}`: dep `{}` was built from a different target \
+                     (outputs {:?} vs {:?})",
+                    t.name, d.name, d.outputs, dep.outputs
                 )));
             }
         }
@@ -370,8 +401,8 @@ fn validate(v: &Variant) -> Result<(), Error> {
     // cycle detection via DFS colors
     fn visit<'a>(
         name: &'a str,
-        targets: &'a [Target],
-        state: &mut std::collections::HashMap<&'a str, u8>,
+        by_name: &HashMap<&'a str, &'a Target>,
+        state: &mut HashMap<&'a str, u8>,
     ) -> Result<(), Error> {
         match state.get(name) {
             Some(2) => return Ok(()),
@@ -379,16 +410,15 @@ fn validate(v: &Variant) -> Result<(), Error> {
             _ => {}
         }
         state.insert(name, 1);
-        let t = targets.iter().find(|t| t.name == name).unwrap();
-        for d in &t.deps {
-            visit(d, targets, state)?;
+        for d in &by_name[name].deps {
+            visit(&d.name, by_name, state)?;
         }
         state.insert(name, 2);
         Ok(())
     }
-    let mut state = std::collections::HashMap::new();
+    let mut state = HashMap::new();
     for t in &v.targets {
-        visit(&t.name, &v.targets, &mut state)?;
+        visit(&t.name, &by_name, &mut state)?;
     }
     for d in &v.default {
         if !names.contains(d) {
@@ -604,7 +634,8 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
     }
     for t in &v.targets {
         if t.phony() {
-            out.push_str(&format!("build {}: phony {}\n", t.name, t.deps.join(" ")));
+            let deps: Vec<&str> = t.deps.iter().map(|d| d.name.as_str()).collect();
+            out.push_str(&format!("build {}: phony {}\n", t.name, deps.join(" ")));
             continue;
         }
         // a run target's edge is named after the target and never creates the
@@ -614,7 +645,7 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
         } else {
             t.outputs.iter().map(|o| o.clone()).collect()
         };
-        let mut deps: Vec<String> = t.deps.clone();
+        let mut deps: Vec<String> = t.deps.iter().map(|d| d.name.clone()).collect();
         deps.extend(t.inputs.iter().map(|i| repo_path(i)));
         let impls: Vec<String> = t.implicit_inputs.iter().map(|i| repo_path(i)).collect();
         let mut edge = format!("build {}: {}", outs.join(" "), rules[t.name.as_str()]);
@@ -759,12 +790,18 @@ mod tests {
             targets: vec![
                 Target {
                     name: "all".to_string(),
-                    deps: vec!["app".to_string()],
+                    deps: vec![Dep {
+                        name: "app".to_string(),
+                        outputs: vec!["app".to_string()],
+                    }],
                     ..Default::default()
                 },
                 Target {
                     name: "app".to_string(),
-                    deps: vec!["obj".to_string()],
+                    deps: vec![Dep {
+                        name: "obj".to_string(),
+                        outputs: vec!["main.o".to_string()],
+                    }],
                     inputs: vec!["main.cc".to_string()],
                     outputs: vec!["app".to_string()],
                     cmd: vec![Step {
@@ -814,14 +851,30 @@ mod tests {
             .to_string()
             .contains("duplicate target"));
         let mut v = fixture_variant();
-        v.targets[0].deps = vec!["nope".to_string()];
+        v.targets[0].deps = vec![Dep {
+            name: "nope".to_string(),
+            outputs: vec![],
+        }];
         assert!(validate(&v)
             .unwrap_err()
             .to_string()
             .contains("dangling dep"));
+        // a dep built from a stale copy of a target is caught by its outputs
         let mut v = fixture_variant();
-        v.targets[0].deps = vec!["obj".to_string()];
-        v.targets[2].deps = vec!["all".to_string()];
+        v.targets[0].deps[0].outputs = vec!["stale".to_string()];
+        assert!(validate(&v)
+            .unwrap_err()
+            .to_string()
+            .contains("built from a different target"));
+        let mut v = fixture_variant();
+        v.targets[0].deps = vec![Dep {
+            name: "obj".to_string(),
+            outputs: vec!["main.o".to_string()],
+        }];
+        v.targets[2].deps = vec![Dep {
+            name: "all".to_string(),
+            outputs: vec![],
+        }];
         assert!(validate(&v).unwrap_err().to_string().contains("cycle"));
     }
 

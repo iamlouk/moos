@@ -141,9 +141,9 @@ for name in target_names():
 # root Makefile's build locations so a missing binary fails only the tests
 # that actually use it.
 crate_bins = [
-    ("moos-wasm", "MOOS_WASM_BIN", os.path.join(moos_root, "build", "wasm", "debug", "moos-wasm")),
+    ("moos-wasm", "MOOS_WASM_BIN", os.path.join(moos_root, "build", "host", "wasm", "debug", "moos-wasm")),
     ("dhall", "DHALL_BIN", os.path.join(moos_root, "build", "dhallx", "debug", "dhall")),
-    ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "fs", "debug", "moos-fs")),
+    ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "host", "fs", "debug", "moos-fs")),
     ("duild", "DUILD_BIN", os.path.join(moos_root, "build", "duild", "debug", "duild")),
 ]
 for sub, env, default in crate_bins:

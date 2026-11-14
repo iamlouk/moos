@@ -564,7 +564,7 @@ mod lit {
                         .unwrap()
                         .parent()
                         .unwrap()
-                        .join("build/fs/debug/moos-fs")
+                        .join("build/host/fs/debug/moos-fs")
                         .to_string_lossy()
                         .into_owned()
                 }),

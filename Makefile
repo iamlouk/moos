@@ -319,11 +319,14 @@ fmt-check-rust:
 		(cd $$c && cargo fmt --check) || exit 1; \
 	done
 
-clean: duild
-	$(DUILD_RUN) clean configs/variants/$(CONFIG).dhall
+# clean drops the whole build/ tree: every variant, every host tool and the
+# dhallx/duild bootstrap binaries. clean-all also drops the generated test
+# fixtures (tests/fixture/bin is written by the per-variant user builds).
+clean:
+	rm -rf $(CURDIR)/build
 
-clean-all:
-	rm -rf $(CURDIR)/build $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures $(CURDIR)/tests/ext2/fixtures
+clean-all: clean
+	rm -rf $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures $(CURDIR)/tests/ext2/fixtures
 
 # Lists numbers of lines of code
 loc:

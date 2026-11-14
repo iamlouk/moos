@@ -8,51 +8,62 @@
 -- machines: the boot dtb rides in fw_cfg (opt/moos-dtb). virtio devices are
 -- virtio-*-pci here (no virtio-mmio on x86 machines).
 let duild = ../../utils/duild/duild.dhall
-let moosk = ../moosk.dhall
+
+let moosk = ../../duild.dhall
+
 let Schema = ../schema.dhall
 
-let cfg : Schema =
-      let base
+let ArchDts = (../dts-types.dhall).ArchDts
+
+let cfg
+    : Schema
+    = let base
           : ../schema.dhall
           = ../base.dhall
 
       in        base
             //  { arch = "x86_64"
                 , toolchain =
-                    base.toolchain
-                  //  { rust = base.toolchain.rust // { target = "x86_64-unknown-none" } }
+                        base.toolchain
+                    //  { rust =
+                                base.toolchain.rust
+                            //  { target = "x86_64-unknown-none" }
+                        }
                 , archflags =
-                    [ "--target=x86_64-unknown-elf"
-                    , "-mno-red-zone"
-                    , "-mno-sse"
-                    , "-mno-sse2"
-                    , "-mno-mmx"
-                    , -- soft-float C: the kernel stack is not 16-byte aligned on
-                      -- every path, so SSE spills would fault; the Rust wasm
-                      -- staticlib uses SSE2 on its own (trap path
-                      -- fxsave/fxrstors XMM state)
-                      "-msoft-float"
-                    ]
+                  [ "--target=x86_64-unknown-elf"
+                  , "-mno-red-zone"
+                  , "-mno-sse"
+                  , "-mno-sse2"
+                  , "-mno-mmx"
+                  , "-msoft-float"
+                  ]
                 , ldarchflags = [ "-m", "elf_x86_64" ]
                 , qemu =
                   { binary = "qemu-system-x86_64"
                   , mem = "128M"
                   , smp = 1
                   , flags =
-                      [ "-machine", "pc"
-                      , "-nographic"
-                      , "-device", "virtio-rng-pci,disable-legacy=on"
-                      ]
+                    [ "-machine"
+                    , "pc"
+                    , "-nographic"
+                    , "-device"
+                    , "virtio-rng-pci,disable-legacy=on"
+                    ]
                   , -- -kernel takes the FLAT image (moosk.bin); the dtb is passed via fw_cfg.
                     kernelArgs =
-                      [ "-kernel", "\$(BUILD)/moosk.bin"
-                      , "-fw_cfg", "name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
-                      ]
+                    [ "-kernel"
+                    , "\$(BUILD)/moosk.bin"
+                    , "-fw_cfg"
+                    , "name=opt/moos-dtb,file=\$(BUILD)/moos.dtb"
+                    ]
                   , vserialflags =
-                      [ "-chardev", "socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off"
-                      , "-device", "virtio-serial-pci,disable-legacy=on"
-                      , "-device", "virtconsole,chardev=vs0"
-                      ]
+                    [ "-chardev"
+                    , "socket,id=vs0,host=127.0.0.1,port=4547,server=on,wait=off"
+                    , "-device"
+                    , "virtio-serial-pci,disable-legacy=on"
+                    , "-device"
+                    , "virtconsole,chardev=vs0"
+                    ]
                   }
                 , drivers =
                   { uart_ns16550a = False
@@ -71,15 +82,18 @@ let cfg : Schema =
                   , kbd = False
                   }
                 , kernel.shell2 = True
-
                 , dev =
                   { archdts =
-                    < X86_64 =
-                      { cpu_address_cells = 2
-                      , cpus =
-                        [ { reg = [ 0, 0 ], compatible = "x86", isa = None Text, mmu_type = None Text } ]
-                      }
-                    >
+                      ArchDts.X86_64
+                        { cpu_address_cells = 2
+                        , cpus =
+                          [ { reg = [ 0, 0 ]
+                            , compatible = "x86"
+                            , isa = None Text
+                            , mmu_type = None Text
+                            }
+                          ]
+                        }
                   , model = "moos,pc"
                   , memory_base = 0x0
                   , memory_size = 0x8000000
@@ -90,38 +104,46 @@ let cfg : Schema =
                     , irq = [ 4 ]
                     , clock = 1843200
                     }
-                  , virtio = [] : List { base : Natural, size : Natural, irq : List Natural }
+                  , virtio =
+                      [] : List
+                             { base : Natural
+                             , size : Natural
+                             , irq : List Natural
+                             }
                   , earlycon = None Text
                   , stdout = "/uart@3f8"
                   }
                 }
           : ../schema.dhall
 
--- host LLVM: Homebrew install (clang/lld/llvm-*) + the llvm-project build
--- tree (lit/FileCheck/not). Host properties, overridable per machine.
 let llvmPrefix = "/opt/homebrew/opt/llvm"
+
 let llvmBuild = env:HOME as Text ++ "/dev/llvm-project/build/rel+deb"
 
-let toolchains : duild.Toolchains =
-      { clang = Some
-          { cc = llvmPrefix ++ "/bin/clang"
-          , cxx = llvmPrefix ++ "/bin/clang"
-          , ld = "/opt/homebrew/opt/lld/bin/ld.lld"
-          , ar = llvmPrefix ++ "/bin/llvm-ar"
-          , flags = [] : List Text
-          }
-      , GCC = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+let toolchains
+    : duild.Toolchains
+    = { clang = Some
+        { cc = llvmPrefix ++ "/bin/clang"
+        , cxx = llvmPrefix ++ "/bin/clang"
+        , ld = "/opt/homebrew/opt/lld/bin/ld.lld"
+        , ar = llvmPrefix ++ "/bin/llvm-ar"
+        , flags = [] : List Text
+        }
+      , GCC =
+          None
+            { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
       , Rust = Some
-          { cargo = cfg.toolchain.rust.cargo
-          , rustc = cfg.toolchain.rust.rustc
-          , target = cfg.toolchain.rust.target
-          }
+        { cargo = cfg.toolchain.rust.cargo
+        , rustc = cfg.toolchain.rust.rustc
+        , target = cfg.toolchain.rust.target
+        }
       , QEMU = Some { binary = cfg.qemu.binary, flags = [] : List Text }
       , llvm = Some { prefix = llvmPrefix, build = llvmBuild }
       }
 
-in  { id = "x86_64-qemu"
-    , config = cfg
-    , toolchains = toolchains
-    , build = moosk.mkBuild { id = "x86_64-qemu", cfg = cfg, tc = toolchains }
-    } : moosk.MooskVariant
+in    { id = "x86_64-qemu"
+      , config = cfg
+      , toolchains
+      , build = moosk.mkBuild { id = "x86_64-qemu", cfg, tc = toolchains }
+      }
+    : moosk.MooskVariant

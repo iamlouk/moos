@@ -9,94 +9,123 @@
 let C = ./ctx.dhall
 
 let Target = C.Target
+
+let Dep = C.Dep
+
 let append = C.append
 
+let Boots = { kernel : Target, dtb : Target, user : Target }
+
 in  λ(ctx : C.Ctx) →
+    λ(boots : Boots) →
       let q = ctx.cfg.qemu
 
-      -- a run target: argv, no outputs, console pool. The binary comes from
-      -- the variant's schema, but `$QEMU` overrides it (the Makefile exports
-      -- the patched cocoa build when it is present), so the step goes through
-      -- a one-line sh exec rather than naming the binary directly.
       let runTarget =
             λ(name : Text) →
-            λ(deps : List Text) →
+            λ(deps : List Dep) →
             λ(argv : List Text) →
-              C.defaults //
-                { name = name
-                , deps = deps
+                C.defaults
+              ⫽ { name
+                , deps
                 , interactive = True
                 , cmd =
-                    [ C.step "/bin/sh"
-                        (C.append Text
-                          [ "-c", "exec \"\${QEMU:-" ++ C.qemuBinary ctx ++ "}\" \"$@\"", "qemu" ]
-                          argv)
-                    ]
+                  [ C.step
+                      "/bin/sh"
+                      ( C.append
+                          Text
+                          [ "-c"
+                          ,     "exec \"\${QEMU:-"
+                            ++  C.qemuBinary ctx
+                            ++  "}\" \"\$@\""
+                          , "qemu"
+                          ]
+                          argv
+                      )
+                  ]
                 }
 
-      -- plain boot: serial on this terminal, second shell on the vserial socket
       let run =
-            runTarget "run" [ "kernel" ]
+            runTarget
+              "run"
+              [ C.dep boots.kernel ]
               (append Text (C.qemuFlags ctx q.smp) q.vserialflags)
 
-      -- boot with the test dtb and the 9p share carrying the userspace bins
-      -- (duild links them into tests/fixture/bin/<arch>/)
       let runInteractive =
-            runTarget "run-interactive" [ "kernel", "dtb", "user" ]
-              (append Text
-                (append Text (C.qemuFlags ctx q.smp) [ "-dtb", "moos.dtb" ])
-                (append Text (C.shareFlags ctx) q.vserialflags))
+            runTarget
+              "run-interactive"
+              [ C.dep boots.kernel, C.dep boots.dtb, C.dep boots.user ]
+              ( append
+                  Text
+                  (append Text (C.qemuFlags ctx q.smp) [ "-dtb", "moos.dtb" ])
+                  (append Text (C.shareFlags ctx) q.vserialflags)
+              )
 
-      -- snake in a QEMU GUI window: the virtio-gpu scanout is the cocoa
-      -- display, arrow keys typed in the window reach the guest via
-      -- virtio-keyboard, and -append auto-runs the wasm snake via
-      -- /chosen/bootargs. Single CPU: SMP key-event timing is racy for the
-      -- interactive game.
-      --
-      -- NOTE: on macOS 26+ the stock Homebrew QEMU cocoa backend shows an
-      -- all-black window; ~/dev/qemu/build-cocoa (branch cocoa-tahoe-fix)
-      -- fixes it. Without it, use snake-vnc + a third-party VNC client.
       let snakeArgv =
             λ(display : List Text) →
-              append Text
-                (append Text
-                  (append Text (C.dropFlag "-nographic" q.flags) display)
-                  [ "-smp", "1", "-m", q.mem ])
-                (append Text
-                  (append Text (C.map Text Text (C.substBuild ctx) q.kernelArgs)
-                              [ "-dtb", "moos.dtb"
-                              , "-append", "run-wasm /bin/snake-wasm.wasm"
-                              ])
-                  (append Text (C.shareFlags ctx)
-                              [ "-monitor", "unix:snake-mon.sock,server=on,wait=off" ]))
+              append
+                Text
+                ( append
+                    Text
+                    (append Text (C.dropFlag "-nographic" q.flags) display)
+                    [ "-smp", "1", "-m", q.mem ]
+                )
+                ( append
+                    Text
+                    ( append
+                        Text
+                        (C.map Text Text (C.substBuild ctx) q.kernelArgs)
+                        [ "-dtb"
+                        , "moos.dtb"
+                        , "-append"
+                        , "run-wasm /bin/snake-wasm.wasm"
+                        ]
+                    )
+                    ( append
+                        Text
+                        (C.shareFlags ctx)
+                        [ "-monitor", "unix:snake-mon.sock,server=on,wait=off" ]
+                    )
+                )
 
-      let snakeDeps = [ "kernel", "dtb", "user" ]
+      let snakeDeps = [ C.dep boots.kernel, C.dep boots.dtb, C.dep boots.user ]
 
-      let snake = runTarget "snake" snakeDeps (snakeArgv [ "-display", "cocoa", "-serial", "stdio" ])
+      let snake =
+            runTarget
+              "snake"
+              snakeDeps
+              (snakeArgv [ "-display", "cocoa", "-serial", "stdio" ])
 
-      -- snake over VNC (works where cocoa is broken): serve the scanout on
-      -- 127.0.0.1:5900 and connect with TigerVNC/RealVNC/Chicken (macOS Screen
-      -- Sharing on 26+ refuses no-auth connections).
       let snakeVnc =
-            runTarget "snake-vnc" snakeDeps
-              (snakeArgv [ "-display", "none", "-vnc", "127.0.0.1:0", "-serial", "stdio" ])
+            runTarget
+              "snake-vnc"
+              snakeDeps
+              ( snakeArgv
+                  [ "-display"
+                  , "none"
+                  , "-vnc"
+                  , "127.0.0.1:0"
+                  , "-serial"
+                  , "stdio"
+                  ]
+              )
 
-      -- snake rendered as ANSI graphics in this terminal; serial goes to a log
-      -- file so it does not clobber the curses screen
       let snakeCurses =
-            runTarget "snake-curses" snakeDeps
-              (snakeArgv [ "-display", "curses", "-serial", "file:snake-serial.log" ])
+            runTarget
+              "snake-curses"
+              snakeDeps
+              ( snakeArgv
+                  [ "-display", "curses", "-serial", "file:snake-serial.log" ]
+              )
 
-      -- QEMU suspended with the gdbstub on localhost:1234; attach with
-      -- `make lldb` (or any gdb/lldb speaking the remote protocol)
       let gdb =
-            runTarget "gdb" [ "kernel" ]
+            runTarget
+              "gdb"
+              [ C.dep boots.kernel ]
               (append Text (C.qemuFlags ctx q.smp) [ "-s", "-S" ])
 
-      -- snake needs a display and a keyboard; variants without them get no
-      -- snake targets rather than a target that boots into a black screen
-      let snakeTargets : List Target =
-            if    ctx.cfg.drivers.gpu && ctx.cfg.drivers.kbd
+      let snakeTargets
+          : List Target
+          = if    ctx.cfg.drivers.gpu && ctx.cfg.drivers.kbd
             then  [ snake, snakeVnc, snakeCurses ]
             else  [] : List Target
 

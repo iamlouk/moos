@@ -1,0 +1,32 @@
+-- A Dep carries the outputs of the target it was built from. This one was
+-- hand-written with the wrong outputs, which is what a dep built from a stale
+-- copy of a target looks like: the renderer catches it.
+let duild = @DUILD_LIB@
+
+let app =
+      duild.targetDefaults //
+        { name = "app"
+        , outputs = [ "app" ]
+        , cmd = [ duild.step "cc" [ "-o", "app", "../../src/main.cc" ] ]
+        }
+
+let all =
+      duild.targetDefaults //
+        { name = "all"
+        , deps = [ { name = "app", outputs = [ "renamed" ] } ]
+        }
+
+in  { id = "deps"
+    , toolchains =
+        { clang = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+        , GCC = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+        , Rust = None { cargo : Text, rustc : Text, target : Text }
+        , QEMU = None { binary : Text, flags : List Text }
+        , llvm = None { prefix : Text, build : Text }
+        }
+    , build =
+        { rootEnv = Map/empty Text Text
+        , targets = [ all, app ]
+        , default = [ "all" ]
+        }
+    } : duild.Variant

@@ -7,45 +7,63 @@
 -- devices in the dtb-listed slots (arm virt attaches to transports in
 -- decreasing address order).
 let duild = ../../utils/duild/duild.dhall
-let moosk = ../moosk.dhall
+
+let moosk = ../../duild.dhall
+
 let Schema = ../schema.dhall
 
-let cfg : Schema =
-      let base
+let ArchDts = (../dts-types.dhall).ArchDts
+
+let cfg
+    : Schema
+    = let base
           : ../schema.dhall
           = ../base.dhall
 
       in        base
             //  { arch = "arm64"
                 , toolchain =
-                    base.toolchain
-                  //  { rust = base.toolchain.rust // { target = "aarch64-unknown-none" } }
+                        base.toolchain
+                    //  { rust =
+                                base.toolchain.rust
+                            //  { target = "aarch64-unknown-none" }
+                        }
                 , archflags =
-                    [ "--target=aarch64-unknown-elf"
-                    , "-march=armv8-a+fp"
-                    , "-mstrict-align"
-                    ]
+                  [ "--target=aarch64-unknown-elf"
+                  , "-march=armv8-a+fp"
+                  , "-mstrict-align"
+                  ]
                 , ldarchflags = [ "-m", "aarch64elf" ]
                 , qemu =
                   { binary = "qemu-system-aarch64"
                   , mem = "128M"
                   , smp = 4
                   , flags =
-                      [ "-accel", "hvf"
-                      , "-machine", "virt,gic-version=3,virtio-mmio-transports=10"
-                      , "-cpu", "host"
-                      , "-nographic"
-                      , "-global", "virtio-mmio.force-legacy=off"
-                      , "-device", "virtio-rng-device"
-                      , "-device", "virtio-gpu-device,xres=640,yres=480"
-                      , "-device", "virtio-keyboard-device"
-                      ]
+                    [ "-accel"
+                    , "hvf"
+                    , "-machine"
+                    , "virt,gic-version=3,virtio-mmio-transports=10"
+                    , "-cpu"
+                    , "host"
+                    , "-nographic"
+                    , "-global"
+                    , "virtio-mmio.force-legacy=off"
+                    , "-device"
+                    , "virtio-rng-device"
+                    , "-device"
+                    , "virtio-gpu-device,xres=640,yres=480"
+                    , "-device"
+                    , "virtio-keyboard-device"
+                    ]
                   , kernelArgs = [ "-kernel", "\$(BUILD)/moosk" ]
                   , vserialflags =
-                      [ "-chardev", "socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off"
-                      , "-device", "virtio-serial-device"
-                      , "-device", "virtconsole,chardev=vs0"
-                      ]
+                    [ "-chardev"
+                    , "socket,id=vs0,host=127.0.0.1,port=4546,server=on,wait=off"
+                    , "-device"
+                    , "virtio-serial-device"
+                    , "-device"
+                    , "virtconsole,chardev=vs0"
+                    ]
                   }
                 , drivers =
                   { uart_ns16550a = False
@@ -66,20 +84,37 @@ let cfg : Schema =
                 , kernel.shell2 = True
                 , dev =
                   { archdts =
-                    < AArch64 =
-                      { cpu_address_cells = 1
-                      , cpus =
-                        [ { reg = [ 0 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
-                        , { reg = [ 1 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
-                        , { reg = [ 2 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
-                        , { reg = [ 3 ], compatible = "arm,armv8", isa = None Text, mmu_type = None Text }
-                        ]
-                      , gic =
-                        { base = 0x8000000, size = 0x10000
-                        , redist_base = 0x80a0000, redist_size = 0x80000
+                      ArchDts.AArch64
+                        { cpu_address_cells = 1
+                        , cpus =
+                          [ { reg = [ 0 ]
+                            , compatible = "arm,armv8"
+                            , isa = None Text
+                            , mmu_type = None Text
+                            }
+                          , { reg = [ 1 ]
+                            , compatible = "arm,armv8"
+                            , isa = None Text
+                            , mmu_type = None Text
+                            }
+                          , { reg = [ 2 ]
+                            , compatible = "arm,armv8"
+                            , isa = None Text
+                            , mmu_type = None Text
+                            }
+                          , { reg = [ 3 ]
+                            , compatible = "arm,armv8"
+                            , isa = None Text
+                            , mmu_type = None Text
+                            }
+                          ]
+                        , gic =
+                          { base = 0x8000000
+                          , size = 0x10000
+                          , redist_base = 0x80a0000
+                          , redist_size = 0x80000
+                          }
                         }
-                      }
-                    >
                   , model = "moos,virt"
                   , memory_base = 0x40000000
                   , memory_size = 0x8000000
@@ -108,31 +143,34 @@ let cfg : Schema =
                 }
           : ../schema.dhall
 
--- host LLVM: Homebrew install (clang/lld/llvm-*) + the llvm-project build
--- tree (lit/FileCheck/not). Host properties, overridable per machine.
 let llvmPrefix = "/opt/homebrew/opt/llvm"
+
 let llvmBuild = env:HOME as Text ++ "/dev/llvm-project/build/rel+deb"
 
-let toolchains : duild.Toolchains =
-      { clang = Some
-          { cc = llvmPrefix ++ "/bin/clang"
-          , cxx = llvmPrefix ++ "/bin/clang"
-          , ld = "/opt/homebrew/opt/lld/bin/ld.lld"
-          , ar = llvmPrefix ++ "/bin/llvm-ar"
-          , flags = [] : List Text
-          }
-      , GCC = None { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
+let toolchains
+    : duild.Toolchains
+    = { clang = Some
+        { cc = llvmPrefix ++ "/bin/clang"
+        , cxx = llvmPrefix ++ "/bin/clang"
+        , ld = "/opt/homebrew/opt/lld/bin/ld.lld"
+        , ar = llvmPrefix ++ "/bin/llvm-ar"
+        , flags = [] : List Text
+        }
+      , GCC =
+          None
+            { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
       , Rust = Some
-          { cargo = cfg.toolchain.rust.cargo
-          , rustc = cfg.toolchain.rust.rustc
-          , target = cfg.toolchain.rust.target
-          }
+        { cargo = cfg.toolchain.rust.cargo
+        , rustc = cfg.toolchain.rust.rustc
+        , target = cfg.toolchain.rust.target
+        }
       , QEMU = Some { binary = cfg.qemu.binary, flags = [] : List Text }
       , llvm = Some { prefix = llvmPrefix, build = llvmBuild }
       }
 
-in  { id = "aarch64-qemu"
-    , config = cfg
-    , toolchains = toolchains
-    , build = moosk.mkBuild { id = "aarch64-qemu", cfg = cfg, tc = toolchains }
-    } : moosk.MooskVariant
+in    { id = "aarch64-qemu"
+      , config = cfg
+      , toolchains
+      , build = moosk.mkBuild { id = "aarch64-qemu", cfg, tc = toolchains }
+      }
+    : moosk.MooskVariant

@@ -506,7 +506,7 @@ mod lit {
                     manifest
                         .parent()
                         .unwrap()
-                        .join("build/wasm/debug/moos-wasm")
+                        .join("build/host/wasm/debug/moos-wasm")
                         .to_string_lossy()
                         .into_owned()
                 }),

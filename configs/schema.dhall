@@ -20,11 +20,7 @@ in  { toolchain :
         , -- Rust toolchain for the wasm/ crate: cargo/rustc binaries plus the
           -- nostd target triple used when building the rlib for the kernel
           -- ("" = host default, used for the host CLI tool)
-          rust :
-            { cargo : Text
-            , rustc : Text
-            , target : Text
-            }
+          rust : { cargo : Text, rustc : Text, target : Text }
         }
     , build : { opt : Text, debug : Bool }
     , arch : Text

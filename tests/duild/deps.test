@@ -1,0 +1,30 @@
+; Typed dependency edges.
+;
+; `deps : List Dep` where `Dep = { name : Text, outputs : List Text }`, built
+; only by `duild.dep : Target -> Dep`. Dhall has no recursive types, so a
+; target cannot hold `List Target`; a Dep is the target reduced to what an edge
+; needs. Three failure modes, all caught before ninja runs:
+;
+;   typo     - `duild.dep "app"` is a type error (a Dep needs a Target)
+;   dangling - the dep names a target that is not in build.targets
+;   stale    - the dep was built from a different copy of the target
+;
+; RUN: mkdir -p %S/Output/deps
+; RUN: cp %S/fixtures/deps/dangling.dhall %S/Output/deps/dangling.dhall
+; RUN: cp %S/fixtures/deps/stale.dhall %S/Output/deps/stale.dhall
+; RUN: cp %S/fixtures/deps/typo.dhall %S/Output/deps/typo.dhall
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/dangling.dhall
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/stale.dhall
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/typo.dhall
+
+; RUN: not %duild --root %S/Output/deps render %S/Output/deps/typo.dhall 2> %t.typo
+; RUN: FileCheck %s --input-file %t.typo --check-prefix=TYPE
+; TYPE: Type error
+
+; RUN: not %duild --root %S/Output/deps render %S/Output/deps/dangling.dhall 2> %t.dangling
+; RUN: FileCheck %s --input-file %t.dangling --check-prefix=DANGLING
+; DANGLING: dangling dep `app`
+
+; RUN: not %duild --root %S/Output/deps render %S/Output/deps/stale.dhall 2> %t.stale
+; RUN: FileCheck %s --input-file %t.stale --check-prefix=STALE
+; STALE: dep `app` was built from a different target
