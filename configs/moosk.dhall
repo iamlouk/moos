@@ -80,12 +80,18 @@ let mkBuild : Args -> duild.Build =
         let arch = cfg.arch
 
         -- flags, mirroring configs/mk.dhall + kernel|lib/moosk|user Makefiles
-        let warnflags = "-Wall -Wextra -Werror -Wno-c99-designator -Wno-gnu"
+        -- -Wundef: `#if MOOSK_CFG_FOO` with FOO undefined silently evaluates
+        -- to 0, so a config switch that is misspelled or not rendered turns
+        -- the guarded code off without a word. Make that an error.
+        let warnflags = "-Wall -Wextra -Werror -Wundef -Wno-c99-designator -Wno-gnu"
         let opt = if cfg.build.debug then "Og" else cfg.build.opt
         let dbg = if cfg.build.debug then "1" else "0"
         let baseflags =
               warnflags ++ " -" ++ opt ++ " -g -ffreestanding -fno-builtin -fno-stack-protector"
-        let cxxstd = "-fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++"
+        -- -fno-c++-static-destructors: a freestanding kernel never runs
+        -- static destructors, and registering them would need __cxa_atexit
+        let cxxstd =
+              "-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-c++-static-destructors -nostdinc++"
         let commonCxx = "-std=c++23 " ++ baseflags ++ " " ++ cxxstd
         let kernelFlags =
               commonCxx
