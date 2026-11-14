@@ -1931,7 +1931,7 @@ mod tests {
             "2"
         );
         assert_eq!(
-            norm("Map/keys Natural Text (Map/insert Natural Text (Map/insert Natural Text (Map/empty Natural Text) 2 \"b\") 1 \"a\"))"),
+            norm("Map/keys Natural Text (Map/insert Natural Text (Map/insert Natural Text (Map/empty Natural Text) 2 \"b\") 1 \"a\")"),
             "[1, 2]"
         );
         // Natural keys work
