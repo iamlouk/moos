@@ -48,8 +48,8 @@ enum Cmd {
     /// Apply a dhall generator function to a dhall argument expression and
     /// print the resulting Text (generated files: config.def, moos.dts)
     Text { generator: PathBuf, arg: String },
-    /// Concatenate the variants' compile_commands.json into the root one
-    Compdb { variants: Vec<PathBuf> },
+    /// Symlink the root compile_commands.json to the variant's file
+    Compdb { variant: PathBuf },
     /// Remove build/<id>/ (or all of build/ with --all)
     Clean {
         variant: Option<PathBuf>,
@@ -86,8 +86,8 @@ fn main() -> ExitCode {
                 generator: absolutize(&generator),
                 arg,
             },
-            Cmd::Compdb { variants } => Cmd::Compdb {
-                variants: variants.iter().map(absolutize).collect(),
+            Cmd::Compdb { variant } => Cmd::Compdb {
+                variant: absolutize(&variant),
             },
             other => other,
         },
@@ -134,13 +134,7 @@ fn main() -> ExitCode {
             }
             Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
             Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
-            Cmd::Compdb { variants } => {
-                let paths: Vec<String> = variants
-                    .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                duild::compdb(&paths, &root)
-            }
+            Cmd::Compdb { variant } => duild::compdb(&variant.to_string_lossy(), &root),
             Cmd::Clean { variant, all } => {
                 if *all {
                     let dir = root.join("build");
@@ -235,12 +229,26 @@ mod lit {
             .env(
                 "DUILD_BIN",
                 std::env::var("CARGO_BIN_EXE_duild").unwrap_or_else(|_| {
-                    manifest
+                    // unit tests in the bin target do not get CARGO_BIN_EXE_*,
+                    // and `cargo test` does not build the bin itself: look for
+                    // it next to the test executable (<target>/{debug,release})
+                    let exe = std::env::current_exe().expect("current_exe");
+                    // <target>/<profile>/deps/<test>-<hash> -> <target>
+                    let target_dir = exe
                         .parent()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .join("build/duild/debug/duild")
+                        .and_then(|p| p.parent())
+                        .and_then(|p| p.parent())
+                        .expect("target dir");
+                    ["debug", "release"]
+                        .iter()
+                        .map(|p| target_dir.join(p).join("duild"))
+                        .find(|p| p.exists())
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "no duild binary under {} — run `cargo build --bin duild` first",
+                                target_dir.display()
+                            )
+                        })
                         .to_string_lossy()
                         .into_owned()
                 }),

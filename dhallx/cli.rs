@@ -158,10 +158,26 @@ mod lit {
             .env(
                 "DHALL_BIN",
                 std::env::var("CARGO_BIN_EXE_dhall").unwrap_or_else(|_| {
-                    manifest
+                    // unit tests in the bin target do not get CARGO_BIN_EXE_*,
+                    // and `cargo test` does not build the bin itself: look for
+                    // it next to the test executable (<target>/{debug,release})
+                    let exe = std::env::current_exe().expect("current_exe");
+                    // <target>/<profile>/deps/<test>-<hash> -> <target>
+                    let target_dir = exe
                         .parent()
-                        .unwrap()
-                        .join("build/dhallx/debug/dhall")
+                        .and_then(|p| p.parent())
+                        .and_then(|p| p.parent())
+                        .expect("target dir");
+                    ["debug", "release"]
+                        .iter()
+                        .map(|p| target_dir.join(p).join("dhall"))
+                        .find(|p| p.exists())
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "no dhall binary under {} — run `cargo build --bin dhall` first",
+                                target_dir.display()
+                            )
+                        })
                         .to_string_lossy()
                         .into_owned()
                 }),

@@ -199,6 +199,10 @@ pub struct Context {
     /// context (`base|kind|hash|mode` -> resolved expression). RefCell: the
     /// crate is single-threaded (Rc throughout).
     import_cache: RefCell<HashMap<String, Rc<ast::Node>>>,
+    /// Canonical `sloc.file` of every file-backed import resolved by this
+    /// context, in resolution order. Embedders that generate build files need
+    /// it to declare their inputs (duild: build.ninja depends on its dhall).
+    imported_files: RefCell<Vec<String>>,
 }
 
 impl Default for Context {
@@ -219,7 +223,15 @@ impl Context {
             custom_eval: None,
             eval_error: RefCell::new(None),
             import_cache: RefCell::new(HashMap::new()),
+            imported_files: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Canonical paths of the file-backed imports resolved so far, in
+    /// resolution order (the root source is not included — it is not an
+    /// import).
+    pub fn imported_files(&self) -> Vec<String> {
+        self.imported_files.borrow().clone()
     }
 
     /// Attach embedder-specific state (read by custom builtin eval arms)
@@ -1620,7 +1632,7 @@ impl Ctx<'_> {
                     format!("import cycle detected at {}", file),
                 ));
             }
-            self.stack.push(file);
+            self.stack.push(file.clone());
         }
         let resolved = self.go(&fetched);
         if file_backed {
@@ -1632,6 +1644,12 @@ impl Ctx<'_> {
             .import_cache
             .borrow_mut()
             .insert(key, resolved.clone());
+        if file_backed {
+            let mut seen = self.ctx.imported_files.borrow_mut();
+            if !seen.iter().any(|f| f == &*file) {
+                seen.push(file.to_string());
+            }
+        }
         Ok(resolved)
     }
 
