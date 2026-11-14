@@ -390,7 +390,7 @@ impl<'a> TypeChecker<'a> {
                     // Payload declared in the union type: check against it
                     (Some(v), Some((_, Some(payload)))) => {
                         let vt = self.infer(v)?;
-                        if !judgmental_eq(self.ctx, &vt, payload.as_ref()) {
+                        if !self.eq_types(&vt, payload.as_ref()) {
                             return Err(Error::TypeError(
                                 sloc,
                                 format!(
@@ -509,7 +509,7 @@ impl<'a> TypeChecker<'a> {
             Expr::ProjectByType { record, selector } => {
                 // the result type is the selector's (normalized) record type
                 let _ = self.infer(record)?;
-                let s = normalize(self.ctx, selector);
+                let s = normalize(self.ctx, &self.resolve_aliases(selector));
                 match &s.expr {
                     Expr::RecordType(_) => Ok(Rc::new(s)),
                     other => Err(Error::TypeError(
@@ -774,7 +774,7 @@ impl<'a> TypeChecker<'a> {
 
                 match (result, annot) {
                     (Some(r), Some(a)) => {
-                        if !judgmental_eq(self.ctx, &r, a) {
+                        if !self.eq_types(&r, a) {
                             return Err(Error::TypeError(
                                 sloc,
                                 format!("merge annotation {} does not match inferred {}", a, r),
@@ -785,7 +785,7 @@ impl<'a> TypeChecker<'a> {
                     (Some(r), None) => Ok(r),
                     (None, Some(a)) => {
                         self.check_is_type(a)?;
-                        Ok(Rc::new(normalize(self.ctx, a)))
+                        Ok(Rc::new(normalize(self.ctx, &self.resolve_aliases(a))))
                     }
                     (None, None) => Err(Error::TypeError(
                         sloc,
@@ -851,7 +851,7 @@ impl<'a> TypeChecker<'a> {
                 );
                 let result = self.list_of(&entry, &sloc);
                 if let Some(a) = annot {
-                    if !judgmental_eq(self.ctx, &result, a) {
+                    if !self.eq_types(&result, a) {
                         return Err(Error::TypeError(
                             sloc,
                             format!("toMap annotation {} does not match inferred {}", a, result),
