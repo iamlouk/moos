@@ -13,18 +13,16 @@
 #     instantiated memory is one 8 MiB buddy block, which no single 4 MiB
 #     arena can serve, so the arena set has to grow — `mem` must report more
 #     than one run afterwards.
+#   - a spawned user task (run /bin/<arch>/tests printf), which allocates a
+#     task struct, a stack and the ELF image and must release all of it.
 # The two `heap` snapshots are checked for EQUAL outstanding counts/bytes via
 # FileCheck numeric backreferences.
-#
-# No task is spawned here on purpose: the per-cpu switch log keeps a
-# reference to the last task name it saw, so a spawned task's name stays
-# outstanding until that cpu switches again (bounded, pre-existing).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
-# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nrun /bin/rv64/tests printf\nheap\nmem\nheap top 2\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
-# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nrun /bin/arm64/tests printf\nheap\nmem\nheap top 2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
-# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nheap\nmem\nheap top 2\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nrun /bin/x86_64/tests printf\nheap\nmem\nheap top 2\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK: moosk: heap outstanding [[N:[0-9]+]] allocs, [[B:[0-9]+]] bytes
 # CHECK: moosk: arena 1 run(s), 4096 KiB total
 # CHECK: run-wasm: malformed

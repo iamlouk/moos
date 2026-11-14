@@ -151,13 +151,15 @@ static void *boot_sp[SMP_MAX_CPUS];
  * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
  * shows up as a log that does not match the reported cpu.
  *
- * The names are shared refs, so a task that dies while it is still in
- * this log keeps its name alive until the next switch on that cpu
- * replaces the entry (at most one switch of deferral, and the free
- * happens outside sched_lock). That is why the heap accounting can see
- * a task name outlive its task by one switch. */
+ * The names are WEAK refs: a task that dies while it is still in this log
+ * must not keep its name alive, or the heap accounting sees a task name
+ * outlive its task by one switch. A weakref keeps only the refcnt
+ * allocation, so the name string itself is released the moment the task
+ * dies; the entry prints as "-" once the name is gone (weakref::get() is
+ * check-then-use, and a debug log does not need a lock to close that
+ * window). */
 struct sw_rec {
-  moosk::refcnt<moosk::string> prev, next; /* shared, never dangling */
+  moosk::weakref<moosk::string> prev, next; /* never dangling */
   moosk::strref where;
   unsigned seq;
 };
@@ -169,8 +171,10 @@ static void note_switch(moosk::strref where, per_cpu *pc, struct task *prev,
    * placeholder string: allocating one here would make the free happen
    * at the NEXT switch instead of now, which shows up as a phantom
    * outstanding allocation in the heap accounting. */
-  r->prev = prev ? prev->name : moosk::refcnt<moosk::string>();
-  r->next = next ? next->name : moosk::refcnt<moosk::string>();
+  r->prev = prev ? moosk::weakref<moosk::string>(prev->name)
+                 : moosk::weakref<moosk::string>();
+  r->next = next ? moosk::weakref<moosk::string>(next->name)
+                 : moosk::weakref<moosk::string>();
   r->where = where;
   r->seq++;
 }
@@ -248,10 +252,10 @@ void sched_check_current(moosk::strref where) {
           "lastsw %v->%v@%u#%u/%v)\n",
           pc->current->name->arg(), (int)pc->current->state,
           sched_stack_owner(&pc).arg(), pc->id, where.arg(),
-          sw_log[pc->id].prev ? sw_log[pc->id].prev->arg()
-                              : moosk::strarg{"-", 1},
-          sw_log[pc->id].next ? sw_log[pc->id].next->arg()
-                              : moosk::strarg{"-", 1},
+          sw_log[pc->id].prev.get() ? sw_log[pc->id].prev.get()->arg()
+                                    : moosk::strarg{"-", 1},
+          sw_log[pc->id].next.get() ? sw_log[pc->id].next.get()->arg()
+                                    : moosk::strarg{"-", 1},
           pc->id, sw_log[pc->id].seq, sw_log[pc->id].where.arg());
 }
 
@@ -1198,9 +1202,11 @@ moosk::strref sched_stack_owner(const void *p) {
 void sched_last_switch(unsigned cpu, moosk::strref *where, moosk::strref *prev,
                        moosk::strref *next, unsigned *seq) {
   struct sw_rec *r = &sw_log[cpu];
+  moosk::string *p = r->prev.get();
+  moosk::string *n = r->next.get();
   *where = r->where;
-  *prev = r->prev ? r->prev->ref() : moosk::strref("-", 1);
-  *next = r->next ? r->next->ref() : moosk::strref("-", 1);
+  *prev = p ? p->ref() : moosk::strref("-", 1);
+  *next = n ? n->ref() : moosk::strref("-", 1);
   *seq = r->seq;
 }
 struct task *sched_current(void) { return this_cpu()->current; }
