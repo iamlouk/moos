@@ -103,7 +103,17 @@ let ld = λ(ctx : Ctx) → (clangOf ctx.tc).ld
 
 let ar = λ(ctx : Ctx) → (clangOf ctx.tc).ar
 
-let objcopy = λ(ctx : Ctx) → tcLib.llvmPrefixBin ctx.tc ++ "/llvm-objcopy"
+let llvmPrefix =
+      λ(ctx : Ctx) → Text/replace "/bin" "" (tcLib.llvmPrefixBin ctx.tc)
+
+let llvmPrefixTool =
+      λ(ctx : Ctx) → λ(name : Text) → tcLib.llvmPrefixBin ctx.tc ++ "/" ++ name
+
+let llvmTool = λ(ctx : Ctx) → λ(name : Text) → tcLib.llvmTool ctx.tc name
+
+let llvmBuildBin = λ(ctx : Ctx) → tcLib.llvmBin ctx.tc
+
+let objcopy = λ(ctx : Ctx) → llvmPrefixTool ctx "llvm-objcopy"
 
 let dtc = λ(ctx : Ctx) → env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc"
 
@@ -480,6 +490,10 @@ in  { Ctx
     , cxx
     , ld
     , ar
+    , llvmPrefix
+    , llvmPrefixTool
+    , llvmTool
+    , llvmBuildBin
     , objcopy
     , dtc
     , duildBin

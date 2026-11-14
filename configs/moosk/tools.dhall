@@ -1,0 +1,384 @@
+-- configs/moosk/tools.dhall — host-tool targets: inspection, formatting,
+-- static analysis and the test driver. They are duild targets like any other,
+-- so the root Makefile only bootstraps dhallx + duild and forwards everything
+-- else here (`make size` == `duild build <variant> size`).
+--
+-- Recipes run with cwd = build/<id>/ like every other target; the ones that
+-- drive repo-relative tools use `stepIn "../.."` so their paths read the same
+-- as the shell commands they replace.
+let C = ./ctx.dhall
+
+let duild = ../../utils/duild/duild.dhall
+
+let Target = C.Target
+
+let Dep = C.Dep
+
+let append = C.append
+
+let run =
+      λ(name : Text) →
+      λ(deps : List Dep) →
+      λ(exe : Text) →
+      λ(args : List Text) →
+          C.defaults
+        ⫽ { name, deps, interactive = True, cmd = [ C.step exe args ] }
+
+let runIn =
+      λ(dir : Text) →
+      λ(name : Text) →
+      λ(deps : List Dep) →
+      λ(exe : Text) →
+      λ(args : List Text) →
+          C.defaults
+        ⫽ { name, deps, interactive = True, cmd = [ C.stepIn dir exe args ] }
+
+let Boots = { kernel : Dep, user : Dep, wasmCli : Dep, fsCli : Dep }
+
+let dhallFmt = "/opt/homebrew/bin/dhall"
+
+let dhallFiles =
+      append
+        Text
+        ( append
+            Text
+            (duild.glob "*.dhall")
+            ( append
+                Text
+                (duild.glob "configs/*.dhall")
+                ( append
+                    Text
+                    (duild.glob "configs/moosk/*.dhall")
+                    (duild.glob "configs/variants/*.dhall")
+                )
+            )
+        )
+        ( append
+            Text
+            ( append
+                Text
+                (duild.glob "kernel/*.dhall")
+                ( append
+                    Text
+                    (duild.glob "lib/fs/*.dhall")
+                    (duild.glob "lib/moosk/*.dhall")
+                )
+            )
+            ( append
+                Text
+                ( append
+                    Text
+                    (duild.glob "user/*.dhall")
+                    (duild.glob "wasm/*.dhall")
+                )
+                (duild.glob "utils/duild/*.dhall")
+            )
+        )
+
+let fmtDirs = [ "kernel", "lib", "user", "utils/clang-tidy-mooskid" ]
+
+let fmtCrates = [ "dhallx", "wasm", "lib/fs", "utils/duild" ]
+
+in  λ(ctx : C.Ctx) →
+    λ(boots : Boots) →
+      let kernel = boots.kernel
+
+      let size =
+            run "size" [ kernel ] (C.llvmPrefixTool ctx "llvm-size") [ "moosk" ]
+
+      let disasm =
+            run
+              "disasm"
+              [ kernel ]
+              (C.llvmPrefixTool ctx "llvm-objdump")
+              [ "-d", "--no-show-raw-insn", "moosk" ]
+
+      let headers =
+            run
+              "headers"
+              [ kernel ]
+              (C.llvmPrefixTool ctx "llvm-readelf")
+              [ "-hl", "moosk" ]
+
+      let symbols =
+            run
+              "symbols"
+              [ kernel ]
+              (C.llvmPrefixTool ctx "llvm-nm")
+              [ "moosk" ]
+
+      let lldb =
+            run
+              "lldb"
+              [ kernel ]
+              (C.llvmPrefixTool ctx "lldb")
+              [ "moosk", "-o", "gdb-remote localhost:1234" ]
+
+      let analyze =
+            run
+              "analyze"
+              [ kernel ]
+              "python3"
+              [ "../../utils/analyze-run.py"
+              , "compile_commands.json"
+              , C.llvmPrefixTool ctx "clang"
+              ]
+
+      let tidyPlugin =
+              C.defaults
+            ⫽ { name = "../tidy-plugin/mooskid-tidy.so"
+              , inputs = [ "utils/clang-tidy-mooskid/mooskid-tidy.cc" ]
+              , outputs = [ "../tidy-plugin/mooskid-tidy.so" ]
+              , cmd =
+                [ C.stepIn
+                    "../.."
+                    "make"
+                    [ "-C"
+                    , "utils/clang-tidy-mooskid"
+                    , "LLVM_PREFIX=" ++ C.llvmPrefix ctx
+                    ]
+                ]
+              }
+
+      let tidy =
+            run
+              "tidy"
+              [ kernel, C.dep tidyPlugin ]
+              "python3"
+              [ "../../utils/tidy-run.py"
+              , "compile_commands.json"
+              , C.llvmPrefixTool ctx "clang-tidy"
+              , "../tidy-plugin/mooskid-tidy.so"
+              ]
+
+      let loc =
+            runIn
+              "../.."
+              "loc"
+              ([] : List Dep)
+              "tokei"
+              [ "--exclude"
+              , "wasm/wasi"
+              , "--exclude"
+              , "wasm/wasmspec"
+              , "--exclude"
+              , "tests"
+              , "--exclude"
+              , "build"
+              , "--compact"
+              , "--sort"
+              , "code"
+              ]
+
+      let fmtCxx =
+            λ(check : Bool) →
+              runIn
+                "../.."
+                (if check then "fmt-check-cxx" else "fmt-cxx")
+                ([] : List Dep)
+                "/bin/sh"
+                [ "-c"
+                ,     "find "
+                  ++  C.join fmtDirs
+                  ++  " \\( -name '*.cc' -o -name '*.hh' -o -name '*.h' \\) -print0"
+                  ++  " | xargs -0 "
+                  ++  C.llvmPrefixTool ctx "clang-format"
+                  ++  (if check then " --dry-run --Werror" else " -i")
+                ]
+
+      let fmtRust =
+            λ(check : Bool) →
+              runIn
+                "../.."
+                (if check then "fmt-check-rust" else "fmt-rust")
+                ([] : List Dep)
+                "/bin/sh"
+                [ "-c"
+                ,     "for c in "
+                  ++  C.join fmtCrates
+                  ++  "; do (cd \$c && "
+                  ++  C.cargo ctx
+                  ++  " fmt"
+                  ++  (if check then " --check" else "")
+                  ++  ") || exit 1; done"
+                ]
+
+      let fmtDhall =
+            λ(check : Bool) →
+              runIn
+                "../.."
+                (if check then "fmt-check-dhall" else "fmt-dhall")
+                ([] : List Dep)
+                dhallFmt
+                ( append
+                    Text
+                    [ "format" ]
+                    ( append
+                        Text
+                        (if check then [ "--check" ] else [] : List Text)
+                        dhallFiles
+                    )
+                )
+
+      let fmt =
+            C.phony
+              "fmt"
+              [ C.dep (fmtCxx False)
+              , C.dep (fmtRust False)
+              , C.dep (fmtDhall False)
+              ]
+
+      let fmtCheck =
+            C.phony
+              "fmt-check"
+              [ C.dep (fmtCxx True)
+              , C.dep (fmtRust True)
+              , C.dep (fmtDhall True)
+              ]
+
+      let testLit =
+              C.defaults
+            ⫽ { name = "test-lit"
+              , deps = [ boots.kernel, boots.user, boots.wasmCli, boots.fsCli ]
+              , interactive = True
+              , env =
+                  Map/fromList
+                    Text
+                    Text
+                    [ { mapKey = "MOOS_WASM_BIN"
+                      , mapValue = "build/host/wasm/debug/moos-wasm"
+                      }
+                    , { mapKey = "DHALL_BIN"
+                      , mapValue = "build/dhallx/debug/dhall"
+                      }
+                    , { mapKey = "FAT32_BIN"
+                      , mapValue = "build/host/fs/debug/moos-fs"
+                      }
+                    , { mapKey = "DUILD_BIN"
+                      , mapValue = "build/duild/release/duild"
+                      }
+                    , { mapKey = "MOOS_LLVM_BIN"
+                      , mapValue = C.llvmBuildBin ctx
+                      }
+                    , { mapKey = "MOOS_HOST_CXX", mapValue = C.cxx ctx }
+                    ]
+              , cmd =
+                [ C.stepIn
+                    "../.."
+                    (C.llvmTool ctx "llvm-lit")
+                    [ "-v", "tests/" ]
+                ]
+              }
+
+      let testCargo =
+              C.defaults
+            ⫽ { name = "test-cargo"
+              , interactive = True
+              , cmd =
+                [ C.stepIn
+                    "../.."
+                    "/bin/sh"
+                    [ "-c"
+                    ,     "CARGO_TARGET_DIR=build/dhallx "
+                      ++  C.cargo ctx
+                      ++  " test --lib --manifest-path dhallx/Cargo.toml"
+                    ]
+                , C.stepIn
+                    "../.."
+                    "/bin/sh"
+                    [ "-c"
+                    ,     "CARGO_TARGET_DIR=build/host/wasm "
+                      ++  C.cargo ctx
+                      ++  " test --lib --manifest-path wasm/Cargo.toml"
+                    ]
+                , C.stepIn
+                    "../.."
+                    "/bin/sh"
+                    [ "-c"
+                    ,     "CARGO_TARGET_DIR=build/host/fs "
+                      ++  C.cargo ctx
+                      ++  " test --lib --manifest-path lib/fs/Cargo.toml"
+                    ]
+                , C.stepIn
+                    "../.."
+                    "/bin/sh"
+                    [ "-c"
+                    ,     "CARGO_TARGET_DIR=build/duild "
+                      ++  C.cargo ctx
+                      ++  " test --lib --manifest-path utils/duild/Cargo.toml"
+                    ]
+                ]
+              }
+
+      let test = C.phony "test" [ C.dep testLit, C.dep testCargo ]
+
+      let fsBin = "../host/fs/debug/moos-fs"
+
+      let fat32Img = "../../tests/fat32/fixtures/basic.img"
+
+      let ext2Img = "../../tests/ext2/fixtures/basic.img"
+
+      let fat32Fixture =
+              C.defaults
+            ⫽ { name = "fs-fixture-fat32"
+              , deps = [ boots.fsCli ]
+              , outputs = [ fat32Img ]
+              , cmd =
+                [ C.step "mkdir" [ "-p", "../../tests/fat32/fixtures" ]
+                , C.step fsBin [ "mkfs", fat32Img, "64" ]
+                , C.step
+                    fsBin
+                    [ "write", fat32Img, "/HELLO.TXT", "Hello, FAT32!" ]
+                , C.step fsBin [ "mkdir", fat32Img, "/DOCS" ]
+                , C.step fsBin [ "write", fat32Img, "/DOCS/A.TXT", "aaaa" ]
+                ]
+              }
+
+      let ext2Fixture =
+              C.defaults
+            ⫽ { name = "fs-fixture-ext2"
+              , deps = [ boots.fsCli ]
+              , outputs = [ ext2Img ]
+              , cmd =
+                [ C.step "mkdir" [ "-p", "../../tests/ext2/fixtures" ]
+                , C.step fsBin [ "mkfs-ext2", ext2Img ]
+                , C.step
+                    fsBin
+                    [ "write", ext2Img, "/hello.txt", "Hello, ext2!" ]
+                , C.step fsBin [ "mkdir", ext2Img, "/docs" ]
+                , C.step fsBin [ "write", ext2Img, "/docs/a.txt", "aaaa" ]
+                ]
+              }
+
+      let fsFixtures =
+            C.phony "fs-fixtures" [ C.dep fat32Fixture, C.dep ext2Fixture ]
+
+      in  { targets =
+              append
+                Target
+                [ size
+                , disasm
+                , headers
+                , symbols
+                , lldb
+                , analyze
+                , tidyPlugin
+                , tidy
+                , loc
+                , fmtCxx False
+                , fmtRust False
+                , fmtDhall False
+                , fmtCxx True
+                , fmtRust True
+                , fmtDhall True
+                , fmt
+                , fmtCheck
+                , testLit
+                , testCargo
+                , test
+                , fat32Fixture
+                , ext2Fixture
+                , fsFixtures
+                ]
+                ([] : List Target)
+          }

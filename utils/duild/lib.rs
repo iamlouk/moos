@@ -621,7 +621,10 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
             continue;
         }
         out.push_str(&format!("rule {}\n", rules[t.name.as_str()]));
-        out.push_str(&format!("  command = {}\n", ninja_escape(&render_cmd(v, t))));
+        out.push_str(&format!(
+            "  command = {}\n",
+            ninja_escape(&render_cmd(v, t))
+        ));
         if let Some(d) = &t.description {
             out.push_str(&format!("  description = {}\n", d));
         }
@@ -745,11 +748,14 @@ pub fn render(variant_path: &str, repo_root: &Path) -> Result<Variant, Error> {
     // the variant file itself is the root source, not one of its imports
     inputs.insert(0, variant_path.to_string());
     let dir = repo_root.join("build").join(&v.id);
-    let ninja = render_ninja(&v, &Regen {
-        variant: variant_path,
-        inputs: &inputs,
-        repo_root,
-    });
+    let ninja = render_ninja(
+        &v,
+        &Regen {
+            variant: variant_path,
+            inputs: &inputs,
+            repo_root,
+        },
+    );
     write_if_changed(&dir.join("build.ninja"), &ninja)?;
     let cc = render_compile_commands(&v, repo_root)?;
     write_if_changed(&dir.join("compile_commands.json"), &format!("{}\n", cc))?;
@@ -881,7 +887,14 @@ mod tests {
     #[test]
     fn render_ninja_shape() {
         let v = fixture_variant();
-        let n = render_ninja(&v, &Regen { variant: "v.dhall", inputs: &[], repo_root: Path::new("/r") });
+        let n = render_ninja(
+            &v,
+            &Regen {
+                variant: "v.dhall",
+                inputs: &[],
+                repo_root: Path::new("/r"),
+            },
+        );
         // rootEnv ROOT=1 merged under the target's own env (child wins)
         assert!(n.contains("rule r_app\n  command = env ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
         assert!(n.contains("build app: r_app obj ../../main.cc\n"));
@@ -958,7 +971,10 @@ mod tests {
 
     #[test]
     fn ninja_escape_doubles_dollars() {
-        assert_eq!(ninja_escape("exec \"${QEMU:-qemu}\""), "exec \"$${QEMU:-qemu}\"");
+        assert_eq!(
+            ninja_escape("exec \"${QEMU:-qemu}\""),
+            "exec \"$${QEMU:-qemu}\""
+        );
         assert_eq!(ninja_escape("plain"), "plain");
     }
 
@@ -982,7 +998,10 @@ mod tests {
         let root = Path::new("/repo");
         // repo files get the ../../ prefix, absolute paths are left alone
         assert_eq!(ninja_path(root, "/repo/kernel/a.cc"), "../../kernel/a.cc");
-        assert_eq!(ninja_path(root, "/opt/llvm/bin/clang"), "/opt/llvm/bin/clang");
+        assert_eq!(
+            ninja_path(root, "/opt/llvm/bin/clang"),
+            "/opt/llvm/bin/clang"
+        );
         assert_eq!(repo_path("kernel/a.cc"), "../../kernel/a.cc");
         assert_eq!(repo_path("/opt/llvm/bin/clang"), "/opt/llvm/bin/clang");
     }

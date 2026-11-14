@@ -135,11 +135,12 @@ for name in target_names():
     config.substitutions.append(("%{vshell-" + arch + "}", vshell_py + " " + arch))
     config.substitutions.append(("%{dtb-" + arch + "}", dtb_path(name)))
 
-# Host CLI tools of the Rust crates (wasm/, dhallx/, lib/fs/). Exported by
-# `make test` (MOOS_WASM_BIN, DHALL_BIN, FAT32_BIN); the per-crate
+# Host CLI tools of the Rust crates (wasm/, dhallx/, lib/fs/). Exported by the
+# duild `test-lit` target (MOOS_WASM_BIN, DHALL_BIN, FAT32_BIN); the per-crate
 # `cargo test` lit drivers set them from CARGO_BIN_EXE_*. Fall back to the
-# root Makefile's build locations so a missing binary fails only the tests
-# that actually use it.
+# build locations so a missing binary fails only the tests that actually use
+# it. A relative value is resolved against the repo root, because duild spells
+# them repo-relative and lit runs each test from its own directory.
 crate_bins = [
     ("moos-wasm", "MOOS_WASM_BIN", os.path.join(moos_root, "build", "host", "wasm", "debug", "moos-wasm")),
     ("dhall", "DHALL_BIN", os.path.join(moos_root, "build", "dhallx", "debug", "dhall")),
@@ -148,6 +149,8 @@ crate_bins = [
 ]
 for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)
+    if not os.path.isabs(bin_path):
+        bin_path = os.path.join(moos_root, bin_path)
     config.substitutions.append(("%" + sub, bin_path))
     config.substitutions.append(("%{" + sub + "}", bin_path))
 

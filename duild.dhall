@@ -95,6 +95,15 @@ let mkBuild
 
         let host = C.phony "host" [ C.dep wasm.cli, C.dep fs.cli ]
 
+        let tools =
+              ./configs/moosk/tools.dhall
+                ctx
+                { kernel = C.dep kernel.kernel
+                , user = C.dep user.user
+                , wasmCli = C.dep wasm.cli
+                , fsCli = C.dep fs.cli
+                }
+
         in  { rootEnv = tcLib.toEnv a.tc
             , targets =
                 append
@@ -112,7 +121,11 @@ let mkBuild
                               ( append
                                   Target
                                   fs.targets
-                                  (append Target libmoosk.targets run.targets)
+                                  ( append
+                                      Target
+                                      libmoosk.targets
+                                      (append Target run.targets tools.targets)
+                                  )
                               )
                           )
                       )
