@@ -68,8 +68,7 @@ ifneq ($(wildcard $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 QEMU ?= $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 endif
 
-# per-variant make variables the build graph does not carry: the interactive
-# QEMU invocation (QEMU/QEMUFLAGS/VSERIALFLAGS) and the host tools the
+# per-variant make variables the build graph does not carry: the host tools the
 # Makefile drives directly (CLANG_FORMAT, HOST_CXX). Generated from the same
 # dhall config duild builds from (configs/vars.dhall); make re-execs after
 # rebuilding it.
@@ -118,18 +117,26 @@ fs: $(FS_BIN)
 $(FS_BIN): $(FS_SRC)
 	CARGO_TARGET_DIR=$(FS_DIR) cargo build --manifest-path lib/fs/Cargo.toml
 
-# ---- interactive boot ----
-# second shell telnets to localhost:4545 (rv64) / 4546 (arm64) / 4547 (x86_64)
-run: build
-	$(QEMU) $(QEMUFLAGS) $(VSERIALFLAGS)
+# ---- interactive boot (duild run targets) ----
+# run / run-interactive / snake* / gdb are duild targets: `duild build <variant>
+# <target>` renders and runs them through ninja (console pool, output never
+# created, so they always re-run). The QEMU argv comes from the variant's
+# schema, so `make CONFIG=rv64-qemu run` and
+# `duild build configs/variants/rv64-qemu.dhall run` are the same thing.
+#
+# QEMU is exported so the run rules' `${QEMU:-<schema default>}` picks up the
+# patched cocoa build when it is present (see the wildcard above).
+export QEMU
 
-# interactive boot WITH the test dtb + the 9p share carrying the
-# userspace bins (duild links them into tests/fixture/bin/<arch>/):
+# second shell telnets to localhost:4545 (rv64) / 4546 (arm64) / 4547 (x86_64)
+run: duild
+	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall run
+
+# interactive boot WITH the test dtb + the 9p share carrying the userspace bins
+# (duild links them into tests/fixture/bin/<arch>/):
 #   make run-interactive-rv64      -> ls, cat hello.txt, run /bin/rv64/tests
-run-interactive: build
-	$(QEMU) $(QEMUFLAGS) -dtb $(BUILD)/moos.dtb \
-	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share
+run-interactive: duild
+	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall run-interactive
 
 run-interactive-rv64:
 	$(MAKE) CONFIG=rv64-qemu run-interactive
@@ -138,64 +145,44 @@ run-interactive-aarch64:
 run-interactive-x86_64:
 	$(MAKE) CONFIG=x86_64-qemu run-interactive
 
-# play snake in a QEMU GUI window (aarch64 virt): the virtio-gpu scanout is
-# the cocoa display, arrow keys typed in the QEMU window reach the guest via
-# virtio-keyboard; -append auto-runs the wasm snake via /chosen/bootargs.
-# Single CPU: SMP key-event timing is racy for the interactive game.
+# play snake in a QEMU GUI window (virtio-gpu scanout on the cocoa display,
+# arrow keys via virtio-keyboard, -append auto-runs the wasm snake through
+# /chosen/bootargs). Single CPU: SMP key-event timing is racy for the game.
+#
 # NOTE: on macOS 26+ the stock Homebrew QEMU cocoa backend shows an all-black
 # window. The QEMU wildcard above prefers ~/dev/qemu/build-cocoa (branch
-# cocoa-tahoe-fix: main-runloop dispatch, app activation, full-image blit)
-# when built — with it, plain `make snake` works on this machine; without it,
-# fall back to `make snake-vnc` + a third-party VNC client.
-snake:
-	$(MAKE) CONFIG=aarch64-qemu snake-aarch64
+# cocoa-tahoe-fix) when built — with it, plain `make snake` works on this
+# machine; without it, fall back to `make snake-vnc` + a third-party VNC client.
+#
+# snake is only exercised on aarch64; the target exists for every variant with
+# a GPU and a keyboard, so SNAKE_CONFIG overrides the default.
+SNAKE_CONFIG ?= aarch64-qemu
 
-snake-aarch64: build
-	$(QEMU) $(subst -nographic,-display cocoa -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
-	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
-	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
-	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
-	  2>&1 | tee $(BUILD)/snake.log
-# debug the GUI window from another terminal, e.g.:
-#   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
+snake: duild
+	$(DUILD_RUN) build configs/variants/$(SNAKE_CONFIG).dhall snake
 
 # snake via VNC (works on macOS 26+ where cocoa is broken): serve the
 # virtio-gpu scanout over VNC, connect with a third-party VNC client to
 # 127.0.0.1:5900 (macOS Screen Sharing on 26+ refuses no-auth connections;
 # use TigerVNC/RealVNC/Chicken instead). Arrow keys in the VNC window reach
 # the guest via virtio-keyboard.
-snake-vnc:
-	$(MAKE) CONFIG=aarch64-qemu snake-vnc-aarch64
-
-snake-vnc-aarch64: build
-	$(QEMU) $(subst -nographic,-display none -vnc 127.0.0.1:0 -serial stdio,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
-	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
-	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
-	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off \
-	  2>&1 | tee $(BUILD)/snake.log
+snake-vnc: duild
+	$(DUILD_RUN) build configs/variants/$(SNAKE_CONFIG).dhall snake-vnc
 #   then: vncviewer 127.0.0.1:5900   (or any VNC client)
-# debug the display from another terminal, e.g.:
-#   echo 'screendump /tmp/snake.ppm' | nc -U $(BUILD)/snake-mon.sock
 
 # curses variant: renders the virtio-gpu scanout as ANSI graphics directly in
 # this terminal (no separate window); arrow keys typed here reach the guest
 # via virtio-keyboard. Serial goes to a log file to avoid clobbering curses.
-snake-curses:
-	$(MAKE) CONFIG=aarch64-qemu snake-curses-aarch64
+snake-curses: duild
+	$(DUILD_RUN) build configs/variants/$(SNAKE_CONFIG).dhall snake-curses
 
-snake-curses-aarch64: build
-	$(QEMU) $(subst -nographic,-display curses -serial file:$(BUILD)/snake-serial.log,$(subst -smp 4,-smp 1,$(QEMUFLAGS))) \
-	  -dtb $(BUILD)/moos.dtb -append "run-wasm /bin/snake-wasm.wasm" \
-	  -fsdev local,id=fsdev0,path=tests/fixture,security_model=none \
-	  -device virtio-9p-device,fsdev=fsdev0,mount_tag=share \
-	  -monitor unix:$(BUILD)/snake-mon.sock,server=on,wait=off
+# debug the GUI window from another terminal, e.g.:
+#   echo 'screendump /tmp/snake.ppm' | nc -U build/<id>/snake-mon.sock
 
 # terminal 1: make gdb   — QEMU suspended, gdbstub on localhost:1234
 # terminal 2: make lldb
-gdb: build
-	$(QEMU) $(QEMUFLAGS) -s -S
+gdb: duild
+	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall gdb
 
 lldb:
 	$(LLVM_BINDIR)/lldb $(BUILD)/moosk -o 'gdb-remote localhost:1234'
@@ -235,10 +222,10 @@ tidy: tidy-plugin build
 	python3 utils/tidy-run.py build/$(CONFIG)/compile_commands.json $(TIDY) $(TIDY_PLUGIN)
 
 # clangd etc: duild writes build/<id>/compile_commands.json per variant; the
-# root file is the concatenation of all of them (one entry per file, the
-# first variant in VARIANTS wins for shared sources)
+# root file is a symlink to the focused variant's (CONFIG), so it is always
+# fresh and never a stale copy
 compile-commands: duild
-	$(DUILD_RUN) compdb $(addprefix configs/variants/,$(addsuffix .dhall,$(VARIANTS)))
+	$(DUILD_RUN) compdb configs/variants/$(CONFIG).dhall
 
 # fat32 test fixture images: GENERATED (not committed) by the fs CLI's
 # hidden mkfs/write/mkdir helpers; tests/fat32 lit tests consume them.
@@ -349,9 +336,9 @@ loc:
 		--sort code
 
 .PHONY: all build dtb user run run-interactive run-interactive-rv64 \
-          run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
-          snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
-          compile-commands analyze tidy tidy-plugin gdb lldb size disasm \
+          run-interactive-aarch64 run-interactive-x86_64 snake snake-vnc \
+          snake-curses compile-commands analyze tidy tidy-plugin gdb lldb \
+          size disasm \
           headers symbols test test-build fmt fmt-check fmt-cxx fmt-rust \
           fmt-check-cxx fmt-check-rust clean clean-all loc \
           dhallx duild wasm fs fs-fixtures
