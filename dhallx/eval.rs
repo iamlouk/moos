@@ -2377,6 +2377,27 @@ mod tests {
     }
 
     #[test]
+    fn list_fold_is_a_right_fold() {
+        // `List/fold a [ x1, x2, x3 ] list f z` is `f x1 (f x2 (f x3 z))`.
+        // Folding forwards reverses every non-commutative accumulator.
+        assert_eq!(
+            norm_str(
+                "List/fold Natural [ 1, 2, 3 ] Text \
+                 (\\(x : Natural) -> \\(r : Text) -> r ++ Natural/show x) \"\""
+            ),
+            "\"321\""
+        );
+        // `List/build` is defined through the fold, so it must keep order too
+        assert_eq!(
+            norm_str(
+                "List/build Natural (\\(list : Type) -> \\(cons : Natural -> list -> list) -> \
+                 \\(nil : list) -> cons 1 (cons 2 nil))"
+            ),
+            "[1, 2]"
+        );
+    }
+
+    #[test]
     fn refused_builtin_args_normalized_once() {
         // `List/fold` over a non-literal list refuses, so the application stays
         // stuck. Its arguments must not be normalized a second time on the way

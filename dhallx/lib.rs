@@ -1321,10 +1321,13 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             Ok(list_lit(out))
         },
         "List/fold" => {
+            // Right fold: `f x1 (f x2 (… (f xn z)))`, so the list is walked
+            // back to front. Folding forwards would reverse every
+            // non-commutative accumulator (`List/build`'s cons, text joins).
             let f = &args[3];
             let mut acc = args[4].as_ref().clone();
-            for e in arg_list(args, 1)? {
-                acc = apply_or_build(ctx, &apply_or_build(ctx, f, &e), &acc);
+            for e in arg_list(args, 1)?.iter().rev() {
+                acc = apply_or_build(ctx, &apply_or_build(ctx, f, e), &acc);
             }
             Ok(Rc::new(acc))
         },
