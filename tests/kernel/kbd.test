@@ -31,4 +31,10 @@
 # RUN: printf '' | %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} %s
 # CHECK: moosk: virtio-keyboard up
 # CHECK: moosk: unknown command 'hi'
-# CHECK: moosk: kbd: {{[0-9]+}} events, 3 arrows, last key code 28 value 1
+# CHECK: moosk: kbd: {{[0-9]+}} events, 3 arrows, last key code 28 value {{[01]}}
+# The value is 1 (press) or 0 (release): QEMU's `sendkey` emits the release
+# 100 ms after the press, and vkbd_drain() records every EV_KEY, so whether
+# the release has been drained by the time `kbd` runs depends on host
+# scheduling. Asserting value 1 made this test fail under parallel lit load.
+# Code 28 (KEY_ENTER) is the deterministic part: it proves the ret key was
+# decoded and delivered.

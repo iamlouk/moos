@@ -137,38 +137,61 @@ def main(argv):
                               qemu_util.BOOT_MARKER, dead.is_set,
                               gate.caught_up)(p.stdin)
 
+    def connect_monitor():
+        """Connect to the monitor socket, retrying until the budget runs out.
+
+        The socket is created by qemu at startup, but under parallel lit load
+        qemu can take a while to get there; a single connect() attempt used
+        to raise and kill this thread silently, which surfaced as a
+        confusing FileCheck mismatch instead of a runner error."""
+        deadline = time.time() + BUDGET_S
+        while not dead.is_set() and time.time() < deadline:
+            if os.path.exists(mon_sock):
+                s = socket.socket(socket.AF_UNIX)
+                try:
+                    s.connect(mon_sock)
+                except OSError:
+                    s.close()
+                else:
+                    s.settimeout(2.0)
+                    try:
+                        s.recv(65536)  # banner
+                    except socket.timeout:
+                        pass
+                    return s
+            time.sleep(MARKER_POLL_S)
+        return None
+
     def monitor():
         s = None
-        for idx, (marker, mcmd) in enumerate(entries):
-            needle = marker.encode()
-            while not dead.is_set():
-                with out_lock:
-                    if needle in out_buf:
-                        break
-                time.sleep(MARKER_POLL_S)
-            if dead.is_set():
-                break
-            if s is None:
-                for _ in range(40):  # socket appears at qemu start
-                    if os.path.exists(mon_sock):
-                        break
+        try:
+            for idx, (marker, mcmd) in enumerate(entries):
+                needle = marker.encode()
+                while not dead.is_set():
+                    with out_lock:
+                        if needle in out_buf:
+                            break
                     time.sleep(MARKER_POLL_S)
-                s = socket.socket(socket.AF_UNIX)
-                s.connect(mon_sock)
-                s.settimeout(2.0)
+                if dead.is_set():
+                    break
+                if s is None:
+                    s = connect_monitor()
+                    if s is None:
+                        print("run-qemu-mon: could not connect to monitor "
+                              f"socket {mon_sock}", file=sys.stderr)
+                        break
+                s.sendall(mcmd.encode() + b"\n")
+                time.sleep(CMD_GAP_S)
                 try:
                     s.recv(65536)
                 except socket.timeout:
                     pass
-            s.sendall(mcmd.encode() + b"\n")
-            time.sleep(CMD_GAP_S)
-            try:
-                s.recv(65536)
-            except socket.timeout:
-                pass
-            gate.advance(idx)
-        if s is not None:
-            s.close()
+                gate.advance(idx)
+        except Exception as e:  # never die silently: the test would then fail
+            print(f"run-qemu-mon: monitor thread failed: {e!r}", file=sys.stderr)
+        finally:
+            if s is not None:
+                s.close()
 
     threading.Thread(target=reader, daemon=True).start()
     threading.Thread(target=feeder, daemon=True).start()
