@@ -1,0 +1,14 @@
+# `crash` derefs NULL. That must FAULT on every arch: the page at VA 0 is
+# never mapped, so a NULL deref cannot silently read device space or
+# physical 0 and return garbage. It did on arm64 (a 1 GiB device block at
+# VA 0) and on x86_64 (a 1 GiB leaf at VA 0), which made the kernel-fault
+# panic path untestable there.
+#
+# The panic halts the guest, so the runner's budget is what ends it — keep
+# it short, and check that the `bye` after `crash` is never reached.
+# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
+# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
+# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-x86_64} | %{FileCheck} %s
+# CHECK: trap:
+# CHECK: PANIC: moos::halt
+# CHECK-NOT: moosk: bye

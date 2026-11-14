@@ -40,6 +40,15 @@ namespace hal {
 static uint64_t l0pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
 static uint64_t l2pt[512] __attribute__((aligned(4096)));
+/* low 1 GiB device window, 2 MiB blocks, except the first 2 MiB which is
+ * 4 KiB pages. Entry 0 of the 4 KiB table is deliberately left invalid:
+ * VA 0 must not be mapped, or a NULL deref silently reads device space
+ * instead of faulting (the `crash` command returned normally on arm64 for
+ * exactly this reason). The carve-out is one PAGE, not one block: on rv64
+ * QEMU's poweroff device sits at 0x100000, inside the first 2 MiB, and
+ * unmapping the whole block broke it. */
+static uint64_t l2dev[512] __attribute__((aligned(4096)));
+static uint64_t l3dev[512] __attribute__((aligned(4096)));
 
 /* per-task user VA window: inside l1[1]'s 1 GiB, past the kernel RAM
  * blocks (l2[0..63] are shared S-mode; user lives at l2[64..511]) */
@@ -128,7 +137,7 @@ void *aspace_create(void) {
     return NULL;
   }
   as->l0[0] = (uintptr_t)as->l1 | MMU_DESC_TABLE;
-  as->l1[0] = l1pt[0]; /* shared 1 GiB device block */
+  as->l1[0] = l1pt[0]; /* shared low-device table (l2dev) */
   as->l1[0x4000000000UL >> 30] = l1pt[0x4000000000UL >> 30]; /* PCIe ECAM */
   as->l1[1] = (uintptr_t)as->l2 | MMU_DESC_TABLE;
   for (unsigned i = 0; i < 64; i++)
@@ -314,8 +323,15 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   hal_fence_i();
 
   l0pt[0] = (uintptr_t)l1pt | MMU_DESC_TABLE;
-  /* 1 GiB device block over low MMIO (gic, uart, virtio, ...) */
-  l1pt[0] = (0UL << 2) | MMU_AF | MMU_DESC_VALID;
+  /* low 1 GiB device window as 2 MiB blocks, with the first 2 MiB as
+   * 4 KiB pages whose entry 0 is left invalid so a NULL deref faults
+   * (see l2dev/l3dev) */
+  l1pt[0] = (uintptr_t)l2dev | MMU_DESC_TABLE;
+  l2dev[0] = (uintptr_t)l3dev | MMU_DESC_TABLE;
+  for (unsigned long i = 1; i < 512; i++)
+    l3dev[i] = (i << 12) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
+  for (unsigned long i = 1; i < 512; i++)
+    l2dev[i] = (i << 21) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
   /* 1 GiB device block at 0x4000000000: PCIe ECAM (0x4010000000) */
   l1pt[0x4000000000UL >> 30] =
       (0x4000000000UL) | (0UL << 2) | MMU_AF | MMU_DESC_VALID;
@@ -326,6 +342,8 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   mmu_clean_page(l0pt);
   mmu_clean_page(l1pt);
   mmu_clean_page(l2pt);
+  mmu_clean_page(l2dev);
+  mmu_clean_page(l3dev);
 
   hal_sysreg_write(ttbr0_el1, (uintptr_t)l0pt);
   hal_fence_i();

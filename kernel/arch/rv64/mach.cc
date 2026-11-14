@@ -36,10 +36,25 @@ static uint32_t timebase_hz = 10000000;
 
 static uint64_t l2pt[512] __attribute__((aligned(4096)));
 static uint64_t l1pt[512] __attribute__((aligned(4096)));
+/* low 1 GiB MMIO window, 2 MiB leaves, except the first 2 MiB which is
+ * 4 KiB pages. Entry 0 of the 4 KiB table is deliberately left invalid:
+ * VA 0 must never be mapped, or a NULL deref reads whatever is at
+ * physical 0 instead of faulting. The carve-out is one PAGE, not one
+ * block, because QEMU virt's poweroff/reboot "test" device sits at
+ * 0x100000 — inside the first 2 MiB. */
+static uint64_t l1dev[512] __attribute__((aligned(4096)));
+static uint64_t l0dev[512] __attribute__((aligned(4096)));
 
 void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
-  /* root entry 0: 1 GiB leaf over low MMIO (test, plic, uart, virtio) */
-  l2pt[0] = PTE_LEAF;
+  /* root entry 0: low MMIO (test, plic, uart, virtio) as 2 MiB leaves,
+   * with the first 2 MiB as 4 KiB pages whose entry 0 is left invalid so
+   * a NULL deref faults (see l1dev/l0dev) */
+  l2pt[0] = ((uintptr_t)l1dev >> 2) | PTE_V;
+  l1dev[0] = ((uintptr_t)l0dev >> 2) | PTE_V;
+  for (unsigned long i = 1; i < 512; i++)
+    l0dev[i] = ((i << 12) >> 2) | PTE_LEAF;
+  for (unsigned long i = 1; i < 512; i++)
+    l1dev[i] = ((i << 21) >> 2) | PTE_LEAF;
   /* PCIe ECAM 1 GiB leaf: without it any PCI config-space access (e.g. the
    * bochs-display scan) takes a load page fault on a real machine region */
   l2pt[PCIE_ECAM_BASE >> 30] = PTE_LEAF;
@@ -55,7 +70,7 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
 }
 
 /* ---- per-task Sv39 spaces ----
- * root[0] (low MMIO leaf) and root[2] (kernel RAM l1pt) are shared with
+ * root[0] (low MMIO table) and root[2] (kernel RAM l1pt) are shared with
  * the kernel map (S-mode only); root[1] is the per-task user window. */
 struct rv64_as {
   uint64_t *root;

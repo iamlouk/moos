@@ -104,14 +104,38 @@ gdt32_desc:
 
 /* boot tables: identity map 0..512 GiB with 1 GiB leaves (global, so
  * kernel translations survive per-task CR3 switches). Same tables are
- * the kernel root; mmu_init just announces them. */
+ * the kernel root; mmu_init just announces them.
+ *
+ * The first 1 GiB is walked through boot_pd/boot_pt instead of a single
+ * 1 GiB leaf so that the 4 KiB page at VA 0 can be left unmapped: a NULL
+ * deref must fault, not read whatever the firmware left at physical 0.
+ * The carve-out has to be 4 KiB granular because the kernel itself is
+ * loaded at 1 MiB, inside that first 1 GiB — a 2 MiB page would unmap
+ * the kernel. */
     .data
     .balign 4096
     .globl boot_pdpt
 boot_pdpt:
-    .set   i, 0
-    .rept  512
-    .quad  (i << 30) | 0x183   /* P|RW|PS|G|A */
+    .quad  boot_pd + 0x3       /* P|RW: first 1 GiB via boot_pd */
+    .set   i, 1
+    .rept  511
+    .quad  (i << 30) | 0x183   /* P|RW|PS|G */
+    .set   i, i+1
+    .endr
+    .balign 4096
+boot_pd:
+    .quad  boot_pt + 0x3       /* P|RW: first 2 MiB via boot_pt */
+    .set   i, 1
+    .rept  511
+    .quad  (i << 21) | 0x183   /* P|RW|PS|G */
+    .set   i, i+1
+    .endr
+    .balign 4096
+boot_pt:
+    .quad  0                   /* VA 0: never mapped */
+    .set   i, 1
+    .rept  511
+    .quad  (i << 12) | 0x103   /* P|RW|G */
     .set   i, i+1
     .endr
     .balign 4096

@@ -215,7 +215,9 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   (void)ram_base;
   (void)ram_size;
   /* the stub's static tables are the kernel root: 1 GiB global leaves
-   * over 0..512 GiB; per-task spaces copy them and swap entry 1 */
+   * over 0..512 GiB, except the first 1 GiB which is walked through
+   * boot_pd/boot_pt so the page at VA 0 stays unmapped (a NULL deref must
+   * fault); per-task spaces copy them and swap entry 1 */
   printk("moosk: mmu: 4-level, 1:1 enabled\n");
 }
 
