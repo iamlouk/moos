@@ -774,9 +774,24 @@ fn contains_fix_app(ctx: &Context, node: &Node) -> bool {
     go(node)
 }
 
+/// Number of `normalize` entries on this thread, for tests that assert a
+/// reduction does not re-traverse its arguments.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NORM_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// One application step `f a` (`f` normalized): union ctor, type former,
 /// beta, or stuck app with the normalized arg.
 fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
+    apply_normal_arg(ctx, f, &normalize(ctx, arg), sloc)
+}
+
+/// `apply_arg` for an argument that is already normal. Callers that normalized
+/// the argument themselves must use this: re-normalizing a stuck builtin
+/// application costs a full traversal, and a chain of nested stuck builtins
+/// would then double the work at every level (2^depth).
+fn apply_normal_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
     // Union constructor application: `(<...>.k) v` is the union literal
     if let Expr::FieldAccess { record, field } = &f.expr {
         if let Expr::UnionType(variants) = &record.expr {
@@ -784,7 +799,7 @@ fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
                 return Node::new(
                     Expr::UnionLiteral {
                         constructor: field.clone(),
-                        value: Some(Box::new(normalize(ctx, arg))),
+                        value: Some(Box::new(arg.clone())),
                         union_type: Box::new(record.as_ref().clone()),
                     },
                     sloc.clone(),
@@ -795,10 +810,10 @@ fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
     match &f.expr {
         // Type formers applied to their argument are values
         Expr::Builtin(name) if &**name == "List" => {
-            Node::new(Expr::ListType(Box::new(normalize(ctx, arg))), sloc.clone())
+            Node::new(Expr::ListType(Box::new(arg.clone())), sloc.clone())
         }
         Expr::Builtin(name) if &**name == "Optional" => {
-            Node::new(Expr::OptionalType(Box::new(normalize(ctx, arg))), sloc.clone())
+            Node::new(Expr::OptionalType(Box::new(arg.clone())), sloc.clone())
         }
         Expr::Lambda { binder, body } => {
             let reduced = subst(body, &binder.name, arg);
@@ -807,7 +822,7 @@ fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
         _ => Node::new(
             Expr::App {
                 func: Box::new(f),
-                arg: Box::new(normalize(ctx, arg)),
+                arg: Box::new(arg.clone()),
             },
             sloc.clone(),
         ),
@@ -818,6 +833,8 @@ fn apply_arg(ctx: &Context, f: Node, arg: &Node, sloc: &SLoc) -> Node {
 /// projection, `if`/`with` on literals, record combine/prefer, text concat,
 /// list append, arithmetic, booleans; free vars resolve to builtins.
 pub fn normalize(ctx: &Context, node: &Node) -> Node {
+    #[cfg(test)]
+    NORM_CALLS.with(|c| c.set(c.get() + 1));
     let sloc = node.sloc.clone();
     match &node.expr {
         // Free name resolution
@@ -850,6 +867,14 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                     if let Ok(Some(res)) = ctx.try_eval_builtin(name, &args) {
                         return normalize(ctx, &res);
                     }
+                    // Refused (stuck, e.g. `List/fold` over a non-literal
+                    // list): the args are already normal, so apply them
+                    // without normalizing them a second time
+                    let mut f = normalize(ctx, head);
+                    for a in &args {
+                        f = apply_normal_arg(ctx, f, a, &sloc);
+                    }
+                    return f;
                 } else if &**name == "fix" && raw_args.len() > arity {
                     // `fix A f x…` delta-reduces to `f (fix A f) x…`; the inner
                     // `fix A f` stays stuck, so recursion is driven by use
@@ -879,19 +904,26 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
                 }
                 _ => None,
             };
+            let mut prefix: Vec<Rc<Node>> = Vec::new();
             for (i, a) in raw_args.iter().enumerate() {
                 if let Some((name, arity)) = &spine {
+                    // A builtin never discards an argument, so the prefix is
+                    // normalized eagerly and reused for the reduction instead
+                    // of being normalized again (see `apply_normal_arg`)
+                    let a = Rc::new(normalize(ctx, a));
+                    prefix.push(a.clone());
                     if i + 1 == *arity {
-                        let args: Vec<Rc<Node>> =
-                            raw_args[..=i].iter().map(|x| Rc::new(normalize(ctx, x))).collect();
-                        if let Ok(Some(res)) = ctx.try_eval_builtin(name, &args) {
+                        if let Ok(Some(res)) = ctx.try_eval_builtin(name, &prefix) {
                             f = normalize(ctx, &res);
                             spine = None;
+                            prefix.clear();
                             continue;
                         }
                     }
+                    f = apply_normal_arg(ctx, f, &a, &sloc);
+                } else {
+                    f = apply_arg(ctx, f, a, &sloc);
                 }
-                f = apply_arg(ctx, f, a, &sloc);
             }
             f
         }
@@ -2342,6 +2374,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(format!("{}", normalize(&ctx, &node)), "42");
+    }
+
+    #[test]
+    fn refused_builtin_args_normalized_once() {
+        // `List/fold` over a non-literal list refuses, so the application stays
+        // stuck. Its arguments must not be normalized a second time on the way
+        // out: a chain of nested stuck folds would then double the work at
+        // every level (2^depth). `append` below is `List/build` + `List/fold`,
+        // so folding with it builds exactly such a chain.
+        let mut src = String::from(
+            "let append = \\(a : Type) -> \\(xs : List a) -> \\(ys : List a) ->\n\
+             List/build a (\\(list : Type) -> \\(cons : a -> list -> list) -> \\(nil : list) ->\n\
+             List/fold a xs list (\\(x : a) -> \\(rest : list) -> cons x rest)\n\
+             (List/fold a ys list (\\(y : a) -> \\(rest2 : list) -> cons y rest2) nil))\n\
+             in \\(b : Bool) ->\n\
+             List/fold Text [ ",
+        );
+        for i in 0..16 {
+            if i > 0 {
+                src.push_str(", ");
+            }
+            src.push_str(&format!("\"s{i}.cc\""));
+        }
+        src.push_str(
+            " ] (List Text)\n\
+             (\\(x : Text) -> \\(r : List Text) -> append Text r (if b then [ x ] else ([] : List Text)))\n\
+             ([] : List Text)",
+        );
+        let ctx = Context::new();
+        let node = parse(&src);
+        NORM_CALLS.with(|c| c.set(0));
+        let out = normalize(&ctx, &node);
+        let calls = NORM_CALLS.with(|c| c.get());
+        // Linear in the 16 elements (~6.7k); the doubling bug ran 2^16+ times
+        assert!(calls < 20_000, "normalize entered {calls} times");
+        assert!(format!("{}", out).contains("s15.cc"));
     }
 
     #[test]
