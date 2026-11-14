@@ -60,20 +60,16 @@ pub fn free_in(node: &Node, name: &str) -> bool {
                 let d = depth + usize::from(binder.name.as_ref() == name);
                 go(body, name, d)
             }
-            other => children(other).any(|c| go(c, name, depth)),
+            other => any_child(other, &mut |c| go(c, name, depth)),
         }
     }
     go(node, name, 0)
 }
 
-/// Iterate over a node's direct children
-fn children<'a>(expr: &'a Expr) -> impl Iterator<Item = &'a Node> {
-    let mut vec: Vec<&'a Node> = Vec::new();
-    collect_children(expr, &mut vec);
-    vec.into_iter()
-}
-
-fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
+/// Visit each direct child of `expr` until `f` returns true; returns whether
+/// the walk stopped early. Allocation-free: every tree pass goes through here,
+/// and building a `Vec` per node dominated the profiles.
+fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Node) -> bool) -> bool {
     match expr {
         Expr::Natural(_)
         | Expr::Integer(_)
@@ -100,26 +96,24 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::KindType
         | Expr::SortType
         | Expr::EmptyRecord
-        | Expr::Import(_) => {
-            let _ = expr;
-        }
+        | Expr::Import(_) => false,
         // Map values are terms too: tree passes must see inside the leaf
-        Expr::Map(m) => {
-            for (_, v) in m.iter_refs() {
-                out.push(v.as_ref());
-            }
-        }
+        Expr::Map(m) => m.iter_refs().into_iter().any(|(_, v)| f(v.as_ref())),
         Expr::Lambda { binder, body } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(body);
+            f(body)
         }
         Expr::Forall { binder, body } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(body);
+            f(body)
         }
         Expr::Let {
             binder,
@@ -127,38 +121,26 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
             body,
         } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(value);
-            out.push(body);
+            f(value) || f(body)
         }
-        Expr::App { func, arg } => {
-            out.push(func);
-            out.push(arg);
-        }
+        Expr::App { func, arg } => f(func) || f(arg),
         Expr::If {
             condition,
             then_branch,
             else_branch,
-        } => {
-            out.push(condition);
-            out.push(then_branch);
-            out.push(else_branch);
-        }
+        } => f(condition) || f(then_branch) || f(else_branch),
         Expr::Annot {
             expr,
             type_annotation,
-        } => {
-            out.push(expr);
-            out.push(type_annotation);
         }
-        Expr::Assert {
+        | Expr::Assert {
             expr,
             type_annotation,
-        } => {
-            out.push(expr);
-            out.push(type_annotation);
-        }
+        } => f(expr) || f(type_annotation),
         Expr::AssertEquiv { left, right }
         | Expr::Combine { left, right }
         | Expr::CombineTypes { left, right }
@@ -185,76 +167,36 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::Multiply(left, right)
         | Expr::Divide(left, right)
         | Expr::Modulo(left, right)
-        | Expr::TextConcat(left, right) => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::Not(e) | Expr::OptionalSome(e) | Expr::OptionalNone(e) | Expr::EmptyList(e) => {
-            out.push(e);
-        }
+        | Expr::TextConcat(left, right)
+        | Expr::ImportAlt { left, right } => f(left) || f(right),
+        Expr::Not(e) | Expr::OptionalSome(e) | Expr::OptionalNone(e) | Expr::EmptyList(e) => f(e),
         Expr::Merge {
             handlers,
             union,
             annot,
-        } => {
-            out.push(handlers);
-            out.push(union);
-            if let Some(a) = annot {
-                out.push(a);
-            }
-        }
-        Expr::ToMap { record, annot } => {
-            out.push(record);
-            if let Some(a) = annot {
-                out.push(a);
-            }
-        }
-        Expr::Record(fields) | Expr::RecordType(fields) => {
-            for (_, v) in fields {
-                out.push(v);
-            }
-        }
-        Expr::UnionType(fields) => {
-            for (_, v) in fields {
-                if let Some(v) = v {
-                    out.push(v);
-                }
-            }
-        }
-        Expr::FieldAccess { record, .. } => out.push(record),
-        Expr::ProjectByLabels { record, .. } => out.push(record),
-        Expr::ProjectByType { record, selector } => {
-            out.push(record);
-            out.push(selector);
-        }
-        Expr::FieldModification { record, value, .. } => {
-            out.push(record);
-            out.push(value);
-        }
-        Expr::ListLiteral(elements) => {
-            for e in elements {
-                out.push(e);
-            }
-        }
-        Expr::ListType(e) | Expr::OptionalType(e) => out.push(e),
+        } => f(handlers) || f(union) || annot.as_ref().is_some_and(|a| f(a)),
+        Expr::ToMap { record, annot } => f(record) || annot.as_ref().is_some_and(|a| f(a)),
+        Expr::Record(fields) | Expr::RecordType(fields) => fields.iter().any(|(_, v)| f(v)),
+        Expr::UnionType(fields) => fields
+            .iter()
+            .any(|(_, v)| v.as_ref().is_some_and(|v| f(v))),
+        Expr::FieldAccess { record, .. } | Expr::ProjectByLabels { record, .. } => f(record),
+        Expr::ProjectByType { record, selector } => f(record) || f(selector),
+        Expr::FieldModification { record, value, .. } => f(record) || f(value),
+        Expr::ListLiteral(elements) => elements.iter().any(|e| f(e)),
+        Expr::ListType(e) | Expr::OptionalType(e) => f(e),
         Expr::UnionLiteral {
             value, union_type, ..
-        } => {
-            out.push(union_type);
-            if let Some(v) = value {
-                out.push(v);
-            }
-        }
-        Expr::ImportAlt { left, right } => {
-            out.push(left);
-            out.push(right);
-        }
+        } => f(union_type) || value.as_ref().is_some_and(|v| f(v)),
         Expr::InterpolatedText(parts) => {
             for p in parts {
                 if let InterpolationPart::Expr(e) = p {
-                    out.push(e);
+                    if f(e) {
+                        return true;
+                    }
                 }
             }
+            false
         }
     }
 }
@@ -304,9 +246,10 @@ fn free_names(node: &Node) -> Vec<Rc<str>> {
                 binders.pop();
             }
             other => {
-                for c in children(other) {
+                any_child(other, &mut |c| {
                     go(c, binders, out);
-                }
+                    false
+                });
             }
         }
     }
@@ -577,9 +520,10 @@ fn used_bindings(node: &Node, index: &HashMap<Rc<str>, Vec<usize>>, used: &mut [
                 pushed.pop();
             }
             other => {
-                for c in children(other) {
+                any_child(other, &mut |c| {
                     go(c, index, pushed, used);
-                }
+                    false
+                });
             }
         }
     }
@@ -937,7 +881,7 @@ fn contains_fix_app(ctx: &Context, node: &Node) -> bool {
             || matches!(&cur.expr, Expr::Var(v) if v.def.is_none() && &*v.name == "fix")
     }
     fn go(node: &Node) -> bool {
-        is_fix_spine(node) || children(&node.expr).any(go)
+        is_fix_spine(node) || any_child(&node.expr, &mut go)
     }
     go(node)
 }
