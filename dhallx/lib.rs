@@ -77,6 +77,23 @@ pub enum Error {
     Output(SLoc, String),
 }
 
+impl Error {
+    /// The source location this error points at.
+    pub fn sloc(&self) -> &SLoc {
+        match self {
+            Error::IO(sloc, _)
+            | Error::EndOfFile(sloc)
+            | Error::Lex(sloc, _)
+            | Error::Unexpected(sloc, _, _)
+            | Error::Parse(sloc, _)
+            | Error::TypeError(sloc, _)
+            | Error::EvaluationError(sloc, _)
+            | Error::Import(sloc, _)
+            | Error::Output(sloc, _) => sloc,
+        }
+    }
+}
+
 impl Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -103,11 +120,51 @@ impl Display for Error {
             Error::Output(sloc, msg) => {
                 write!(f, "{}: Output error: {}", format_sloc(sloc), msg)
             }
+        }?;
+        // The one-line headline above is what the lit suite greps, so the
+        // source excerpt goes after it rather than replacing it.
+        #[cfg(feature = "std")]
+        if let Some(excerpt) = source_excerpt(self.sloc()) {
+            write!(f, "\n\n{}", excerpt)?;
         }
+        Ok(())
     }
 }
 
 impl core::error::Error for Error {}
+
+/// The source line an error points at, with a caret under the column.
+///
+/// `None` for synthetic locations (`<internal>`, line 0) and for files that
+/// cannot be read back — an error message must never fail to print.
+#[cfg(feature = "std")]
+fn source_excerpt(sloc: &SLoc) -> Option<String> {
+    if sloc.line == 0 {
+        return None;
+    }
+    let src = std::fs::read_to_string(&*sloc.file).ok()?;
+    let raw = src.lines().nth(sloc.line as usize - 1)?;
+    // Tabs would put the caret in the wrong column, so expand them in both
+    // the excerpt and the offset we compute for the caret.
+    let line = raw.replace('\t', "    ");
+    let line = line.trim_end();
+    let col = (sloc.col as usize).saturating_sub(1);
+    let indent: usize = raw
+        .chars()
+        .take(col)
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    let width = line.chars().count().saturating_sub(indent).max(1);
+    let gutter = " ".repeat(sloc.line.to_string().len());
+    Some(format!(
+        "{}│ {}\n{}│ {}{}",
+        sloc.line,
+        line,
+        gutter,
+        " ".repeat(indent),
+        "^".repeat(width)
+    ))
+}
 
 fn format_sloc(sloc: &SLoc) -> String {
     format!("{}:{}:{}", sloc.file, sloc.line, sloc.col)
@@ -1931,7 +1988,7 @@ mod tests {
             "2"
         );
         assert_eq!(
-            norm("Map/keys Natural Text (Map/insert Natural Text (Map/insert Natural Text (Map/empty Natural Text) 2 \"b\") 1 \"a\"))"),
+            norm("Map/keys Natural Text (Map/insert Natural Text (Map/insert Natural Text (Map/empty Natural Text) 2 \"b\") 1 \"a\")"),
             "[1, 2]"
         );
         // Natural keys work

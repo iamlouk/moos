@@ -15,7 +15,7 @@ use alloc::vec;
 use hashbrown::HashMap;
 
 use crate::ast::{Expr, Node, Var, VarDef};
-use crate::eval::{alpha_eq, judgmental_eq, normalize, subst};
+use crate::eval::{alpha_eq, judgmental_eq, normalize, shift, subst};
 use crate::Context;
 use crate::{Error, SLoc};
 
@@ -250,8 +250,8 @@ impl<'a> TypeChecker<'a> {
                         return Err(Error::TypeError(
                             binder.sloc.clone(),
                             format!(
-                                "let value does not match annotation: expected {}, found {}",
-                                annot, value_ty
+                                "let value does not match annotation: {}",
+                                self.mismatch_detail(&value_ty, annot)
                             ),
                         ));
                     }
@@ -318,8 +318,8 @@ impl<'a> TypeChecker<'a> {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
-                            "annotation mismatch: expression has type {}, annotated {}",
-                            expr_ty, type_annotation
+                            "annotation mismatch: {}",
+                            self.mismatch_detail(&expr_ty, type_annotation)
                         ),
                     ));
                 }
@@ -354,29 +354,43 @@ impl<'a> TypeChecker<'a> {
             Expr::Record(fields) => {
                 let mut out: Vec<(Rc<str>, Rc<Node>)> = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
-                    let vt = (*self.infer(value)?).clone();
+                    let vt = self.infer(value)?;
                     match out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()) {
-                        // Duplicate key (e.g. from dotted fields): combine the types
+                        // Duplicate key (e.g. from dotted fields): the standard
+                        // desugars `{ x = a, x = b }` to `{ x = a ∧ b }`, so the
+                        // two field types have to combine as record types — `∧`
+                        // rejects non-records and colliding fields
                         Some(entry) => {
-                            let combined = normalize(
-                                self.ctx,
-                                &Rc::new(Node::new(
-                                    Expr::Combine {
-                                        left: entry.1.clone(),
-                                        right: Rc::new(vt),
-                                    },
+                            let combined = combine_record_types(
+                                &normalize(self.ctx, &entry.1),
+                                &normalize(self.ctx, &vt),
+                            )
+                            .ok_or_else(|| {
+                                Error::TypeError(
                                     sloc.clone(),
-                                )),
-                            );
-                            entry.1 = combined;
+                                    format!(
+                                        "duplicate field `{}` does not combine: {} ∧ {}",
+                                        name, entry.1, vt
+                                    ),
+                                )
+                            })?;
+                            entry.1 =
+                                Rc::new(Node::new(Expr::RecordType(combined), SLoc::unknown()));
                         }
-                        None => out.push((name.clone(), Rc::new(vt))),
+                        None => out.push((name.clone(), vt)),
                     }
                 }
                 Ok(t(Expr::RecordType(out), &sloc))
             }
             Expr::EmptyRecord => Ok(t(Expr::RecordType(Vec::new()), &sloc)),
             Expr::RecordType(fields) => {
+                // "If a record type has duplicate fields then it is a type error."
+                if let Some(dup) = first_duplicate(fields.iter().map(|(k, _)| k)) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("record type has duplicate field `{}`", dup),
+                    ));
+                }
                 let kind = self.kind_of_record_fields(fields)?;
                 Ok(t(kind, &sloc))
             }
@@ -391,6 +405,13 @@ impl<'a> TypeChecker<'a> {
 
             // --- Unions ---
             Expr::UnionType(variants) => {
+                // "If two alternatives share the same name then that is a type error."
+                if let Some(dup) = first_duplicate(variants.iter().map(|(k, _)| k)) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("union type has duplicate alternative `{}`", dup),
+                    ));
+                }
                 let mut kind = Expr::TypeType;
                 for (_, payload) in variants {
                     if let Some(payload) = payload {
@@ -483,14 +504,17 @@ impl<'a> TypeChecker<'a> {
                         // the union type itself
                         Some((_, None)) => Ok(union_ty),
                         // Constructor: payload -> union; the binder is named
-                        // after the alternative, as in the standard
+                        // after the alternative, as in the standard. The body
+                        // sits under that binder, so a free occurrence of the
+                        // same name in the union type has to shift out of its
+                        // way: `< t : t >.t` is `forall (t : t) -> < t : t@1 >`.
                         Some((_, Some(payload))) => {
                             let mut binder = VarDef::new(field.clone(), sloc.clone());
                             Rc::get_mut(&mut binder).unwrap().declared_type = Some(payload.clone());
                             Ok(t(
                                 Expr::Forall {
                                     binder,
-                                    body: union_ty,
+                                    body: Rc::new(shift(&union_ty, 1, field)),
                                 },
                                 &sloc,
                             ))
@@ -518,6 +542,13 @@ impl<'a> TypeChecker<'a> {
 
             // --- Projections ---
             Expr::ProjectByLabels { record, fields } => {
+                // `e.{ x, xs… }` requires `x ∉ { xs… }`
+                if let Some(dup) = first_duplicate(fields.iter()) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("duplicate projection field `{}`", dup),
+                    ));
+                }
                 let record_ty = self.infer(record)?;
                 let record_ty = normalize(self.ctx, &record_ty);
                 match &record_ty.expr {
@@ -606,6 +637,14 @@ impl<'a> TypeChecker<'a> {
             // --- Optionals ---
             Expr::OptionalSome(value) => {
                 let ty = self.infer(value)?;
+                // `Γ ⊢ a : A   Γ ⊢ A : Type` — `Some ({=} with x = Bool)` has
+                // `A = { x : Type }`, which is a Kind, so it is ill-typed
+                if !matches!(self.universe_of(&ty)?, Expr::TypeType) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("Some requires a term whose type is a Type, found {}", ty),
+                    ));
+                }
                 Ok(self.optional_of(&ty, &sloc))
             }
             Expr::OptionalNone(ty) => {
@@ -1155,6 +1194,50 @@ impl<'a> TypeChecker<'a> {
         self.subtype_of(&s, &p)
     }
 
+    /// Why `found` fails to be a subtype of `expected`, for an error message.
+    ///
+    /// Printing both types in full is useless on a real config: a `let cfg :
+    /// Schema = ...` mismatch dumps two multi-kilobyte record types and the
+    /// one field that differs is invisible. When both sides are records,
+    /// report the first field path that disagrees instead.
+    fn mismatch_detail(&self, found: &Rc<Node>, expected: &Rc<Node>) -> String {
+        let f = normalize(self.ctx, &self.resolve_aliases(found));
+        let e = normalize(self.ctx, &self.resolve_aliases(expected));
+        match self.subtype_diff(&f, &e, "") {
+            Some(detail) => detail,
+            None => format!("expected {}, found {}", expected, found),
+        }
+    }
+
+    /// First field path where `sub` stops being a subtype of `sup`, with the
+    /// two types at that point. `None` when they agree, or when the top level
+    /// is not a record (the caller then prints both types in full).
+    fn subtype_diff(&self, sub: &Node, sup: &Node, path: &str) -> Option<String> {
+        let (Expr::RecordType(sf), Expr::RecordType(pf)) = (&sub.expr, &sup.expr) else {
+            return if path.is_empty() || self.subtype_of(sub, sup) {
+                None
+            } else {
+                Some(format!("{}: expected {}, found {}", path, sup, sub))
+            };
+        };
+        for (k, sv) in sf {
+            let p = if path.is_empty() {
+                k.to_string()
+            } else {
+                format!("{}.{}", path, k)
+            };
+            match pf.iter().find(|(k2, _)| k2 == k) {
+                Some((_, pv)) => {
+                    if let Some(d) = self.subtype_diff(sv, pv, &p) {
+                        return Some(d);
+                    }
+                }
+                None => return Some(format!("{}: field is missing from the annotation", p)),
+            }
+        }
+        None
+    }
+
     /// `is_subtype` on two already-normal types: the recursive cases stay
     /// inside the normalized trees, so nothing here needs normalizing again.
     fn subtype_of(&self, s: &Node, p: &Node) -> bool {
@@ -1238,9 +1321,9 @@ impl<'a> TypeChecker<'a> {
             }
             PathComponent::DescendOptional => {
                 let elem = match &record_ty.expr {
-                    Expr::OptionalType(arg) => arg.as_ref().clone(),
+                    Expr::OptionalType(arg) => Rc::clone(arg),
                     Expr::App { func, arg } if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_OPTIONAL) => {
-                        arg.as_ref().clone()
+                        Rc::clone(arg)
                     }
                     other => {
                         return Err(Error::TypeError(
@@ -1249,13 +1332,25 @@ impl<'a> TypeChecker<'a> {
                         ))
                     }
                 };
-                if rest.is_empty() {
-                    // `e with ? = v` replaces the element type
-                    Ok((*self.optional_of(value_ty, sloc)).clone())
+                let new_elem = if rest.is_empty() {
+                    Rc::new(value_ty.clone())
                 } else {
-                    let new_elem = self.with_on_type(&elem, rest, value_ty, sloc)?;
-                    Ok((*self.optional_of(&new_elem, sloc)).clone())
+                    Rc::new(self.with_on_type(&elem, rest, value_ty, sloc)?)
+                };
+                // "An `Optional` update using the `with` keyword must preserve
+                // the type of the inner value" — `T₀ ≡ T₁`. The restriction
+                // exists because beta-reduction has no type information, so
+                // `None with ? = v` could not otherwise be given a type.
+                if !self.eq_types(&new_elem, &elem) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!(
+                            "with ? must preserve the Optional element type: {} vs {}",
+                            elem, new_elem
+                        ),
+                    ));
                 }
+                Ok((*self.optional_of(&elem, sloc)).clone())
             }
         }
     }
@@ -1367,6 +1462,20 @@ fn prefer_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Rc<Node>)>> {
         record_type_fields(b)?,
         &mut |_, bv| Some(Rc::new(bv.clone())),
     )
+}
+
+/// The first key that appears more than once, if any. The standard makes
+/// duplicate record-type fields, duplicate union alternatives and duplicate
+/// projection labels type errors.
+fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(keys: I) -> Option<&'a Rc<str>> {
+    let mut seen: Vec<&Rc<str>> = Vec::new();
+    for k in keys {
+        if seen.iter().any(|s| *s == k) {
+            return Some(k);
+        }
+        seen.push(k);
+    }
+    None
 }
 
 /// Display helper for error messages on raw expressions

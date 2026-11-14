@@ -1472,9 +1472,22 @@ pub struct Parser {
     /// A lexer error seen while advancing; surfaced instead of a misleading
     /// "found EOF" parse error
     lex_error: Option<Error>,
+    /// Location of the end-of-input token. `current` is `None` at EOF, so
+    /// without this every error at the end of a file would report
+    /// `<internal>:0:0` instead of the real position.
+    eof_sloc: SLoc,
     /// Stack of enclosing binders, innermost last. Used to link each Var
     /// use to its definition (`Var.def`) and to compute de Bruijn indices.
     binders: Vec<Rc<VarDef>>,
+    /// Set when the expression just parsed was a `with-expression`. The
+    /// grammar makes `with-expression` its own alternative of `expression`,
+    /// so it cannot be followed by `?` or `:` without parentheses.
+    with_expr: bool,
+    /// Set while parsing the head of a whole `expression`. `with` clauses may
+    /// only start there: the grammar's `with-expression` takes an
+    /// import-expression on the left, so `a // b with x = 1` is not
+    /// `a // (b with x = 1)`.
+    at_expr_top: bool,
 }
 
 impl Default for Parser {
@@ -1490,7 +1503,10 @@ impl Parser {
             lexer: Lexer::new("<internal>", vec![]),
             current: None,
             lex_error: None,
+            eof_sloc: SLoc::unknown(),
             binders: Vec::new(),
+            with_expr: false,
+            at_expr_top: false,
         }
     }
 
@@ -1517,15 +1533,23 @@ impl Parser {
         parser
     }
 
-    /// Build a variable use: link to the nearest same-name enclosing binder
-    /// (index 0 at parse time; substitution/shift raise it later).
+    /// Build a variable use: link to the `index`-th enclosing same-name
+    /// binder, counting from the innermost. `x` is `x@0`; `x@n` in the source
+    /// sets `index` directly, and substitution/shift adjust it from there.
+    fn make_var_indexed(&self, name: Rc<str>, index: usize) -> Var {
+        let def = self
+            .binders
+            .iter()
+            .rev()
+            .filter(|b| b.name == name)
+            .nth(index)
+            .cloned();
+        Var { name, index, def }
+    }
+
+    /// Build a variable use for a bare name (`x`, i.e. `x@0`)
     fn make_var(&self, name: Rc<str>) -> Var {
-        let def = self.binders.iter().rev().find(|b| b.name == name).cloned();
-        Var {
-            name,
-            index: 0,
-            def,
-        }
+        self.make_var_indexed(name, 0)
     }
 
     /// Push a binder onto the scope stack
@@ -1553,7 +1577,7 @@ impl Parser {
         self.current
             .as_ref()
             .map(|(s, _)| s.clone())
-            .unwrap_or_else(SLoc::unknown)
+            .unwrap_or_else(|| self.eof_sloc.clone())
     }
 
     /// Advance to the next token using the lexer's next() method. A lexer
@@ -1562,6 +1586,7 @@ impl Parser {
         match self.lexer.next() {
             Ok((sloc, tok)) => {
                 if tok == Tok::EndOfFile {
+                    self.eof_sloc = sloc;
                     self.current = None;
                 } else {
                     self.current = Some((sloc, tok));
@@ -1592,7 +1617,7 @@ impl Parser {
             )),
             None => Err(self.take_lex_error().unwrap_or_else(|| {
                 Error::Parse(
-                    SLoc::unknown(),
+                    self.eof_sloc.clone(),
                     format!("Expected {:?}, found EOF", expected),
                 )
             })),
@@ -1619,8 +1644,30 @@ impl Parser {
     }
 
     /// Parse an expression (internal method)
+    /// Parse a whole input and require that it is fully consumed. Without
+    /// this, trailing tokens are silently dropped: `Natural )` would parse as
+    /// `Natural`, and `a // b with x = 1` would parse as `a // b`.
+    fn do_parse_file(&mut self) -> Result<Node, Error> {
+        let expr = self.do_parse_expr()?;
+        if let Some(tok) = self.current_cloned() {
+            return Err(Error::Parse(
+                self.sloc(),
+                format!("unexpected trailing token: {}", tok),
+            ));
+        }
+        Ok(expr)
+    }
+
     fn do_parse_expr(&mut self) -> Result<Node, Error> {
-        self.parse_expr_lowest()
+        // A sub-expression is a fresh `expression`, so the `with_expr` flag of
+        // the enclosing one must not leak in or out: `(a with x = 1) : T` is
+        // fine, `a with x = 1 : T` is not.
+        let outer = core::mem::replace(&mut self.with_expr, false);
+        let outer_top = core::mem::replace(&mut self.at_expr_top, true);
+        let parsed = self.parse_expr_lowest();
+        self.with_expr = outer;
+        self.at_expr_top = outer_top;
+        parsed
     }
 
     /// Parse expressions with lowest precedence (let, if, forall)
@@ -1648,18 +1695,12 @@ impl Parser {
         // Otherwise parse higher precedence expressions
         let mut expr = self.parse_expr_arrow()?;
 
-        // `with` is left-associative and looser than the operators; the
-        // clause value parses at operator level so a trailing `with` stays
-        // with this loop
-        while self.consume(Tok::With) {
-            let mut path = vec![self.parse_path_component()?];
-            while self.consume(Tok::Dot) {
-                path.push(self.parse_path_component()?);
-            }
-            self.expect(Tok::Assign)?;
-            let value = self.parse_expr_type_ops()?;
-            let sloc = expr.sloc.clone();
-            expr = Node::field_modification(expr, path, value, sloc);
+        // `with` clauses are parsed at the import-expression level (see
+        // `parse_expr_postfix`), because the grammar's `with-expression` takes
+        // an import-expression on the left. A with-expression is a whole
+        // `expression` alternative, so nothing may follow it here.
+        if self.with_expr {
+            return Ok(expr);
         }
 
         // Import alternative `l ? r`: right-associative, looser than `with`
@@ -1971,30 +2012,64 @@ impl Parser {
         }
     }
 
-    /// Parse postfix expressions (application, field access, annotations, etc.)
+    /// Parse postfix expressions (application, `with`, annotations, etc.)
     fn parse_expr_postfix(&mut self) -> Result<Node, Error> {
-        let mut expr = self.parse_expr_primary()?;
+        let mut expr = self.parse_expr_completion()?;
 
-        // Handle application (left associative)
-        loop {
-            // Check for field access / projection
-            if self.consume(Tok::Dot) {
+        // `with` clauses. The grammar's `with-expression` is
+        // `import-expression 1*(with with-clause)`, so they can only start a
+        // whole `expression`: `a // b with x = 1` and `f a with x = 1` leave
+        // the `with` trailing, which the top-level EOF check rejects.
+        let top = core::mem::replace(&mut self.at_expr_top, false);
+        if top && self.current() == Some(&Tok::With) {
+            while self.consume(Tok::With) {
+                let mut path = vec![self.parse_path_component()?];
+                while self.consume(Tok::Dot) {
+                    path.push(self.parse_path_component()?);
+                }
+                self.expect(Tok::Assign)?;
+                let value = self.parse_expr_type_ops()?;
                 let sloc = expr.sloc.clone();
-                expr = self.parse_dot_suffix(expr, sloc)?;
+                expr = Node::field_modification(expr, path, value, sloc);
             }
-            // Check for application (left associative); the argument is a
-            // select expression, so field access binds tighter: `f x.y` is
-            // `f (x.y)`, not `(f x).y`
-            else if self.is_expr_primary() {
-                let arg = self.parse_expr_select()?;
-                let sloc = expr.sloc.clone();
-                expr = Node::app(expr, arg, sloc);
-            } else {
-                break;
-            }
+            self.with_expr = true;
+            return Ok(expr);
+        }
+
+        // Handle application (left associative); the argument is an
+        // import-expression, so field access binds tighter: `f x.y` is
+        // `f (x.y)`, not `(f x).y`
+        while self.is_expr_primary() {
+            let arg = self.parse_expr_completion()?;
+            let sloc = expr.sloc.clone();
+            expr = Node::app(expr, arg, sloc);
         }
 
         Ok(expr)
+    }
+
+    /// Parse a completion expression: `T::r` desugars to
+    /// `(T.default ⫽ r) : T.Type`, per the standard.
+    fn parse_expr_completion(&mut self) -> Result<Node, Error> {
+        let expr = self.parse_expr_select()?;
+        if !self.consume(Tok::DoubleColon) {
+            return Ok(expr);
+        }
+        let sloc = expr.sloc.clone();
+        let right = self.parse_expr_select()?;
+        let default = Node::field_access(expr.clone(), Rc::from("default"), sloc.clone());
+        let ty = Node::field_access(expr, Rc::from("Type"), sloc.clone());
+        Ok(Node::annot(
+            Node::new(
+                Expr::Prefer {
+                    left: Rc::new(default),
+                    right: Rc::new(right),
+                },
+                sloc.clone(),
+            ),
+            ty,
+            sloc,
+        ))
     }
 
     /// Check if current token starts a primary expression
@@ -2246,12 +2321,33 @@ impl Parser {
             }
             Some(Tok::Id(name)) => {
                 self.advance();
-                Ok(Node::new(Expr::Var(self.make_var(name.clone())), sloc))
+                // `x@n` selects the n-th enclosing binder named `x`
+                // (name-based de Bruijn); a bare `x` is `x@0`.
+                let index = if self.consume(Tok::At) {
+                    match self.current_cloned() {
+                        Some(Tok::NaturalLit(n)) => {
+                            self.advance();
+                            usize::try_from(n).unwrap_or(usize::MAX)
+                        }
+                        _ => {
+                            return Err(Error::Parse(
+                                self.sloc(),
+                                "expected a natural number after `@`".to_string(),
+                            ))
+                        }
+                    }
+                } else {
+                    0
+                };
+                Ok(Node::new(
+                    Expr::Var(self.make_var_indexed(name.clone(), index)),
+                    sloc,
+                ))
             }
             Some(Tok::Some) => {
                 self.advance();
-                // select-level argument: `Some x.y` is `Some (x.y)`
-                let value = self.parse_expr_select()?;
+                // import-expression argument: `Some x.y` is `Some (x.y)`
+                let value = self.parse_expr_completion()?;
                 Ok(Node::new(Expr::OptionalSome(Rc::new(value)), sloc))
             }
             Some(Tok::None) => {
@@ -2260,7 +2356,7 @@ impl Parser {
                 // builtin constant so the checker can type it as
                 // `forall (a : Type) -> Optional a` (e.g. in `None : Optional T`)
                 if self.is_expr_primary() {
-                    let ty = self.parse_expr_select()?;
+                    let ty = self.parse_expr_completion()?;
                     Ok(Node::new(Expr::OptionalNone(Rc::new(ty)), sloc))
                 } else {
                     Ok(Node::new(Expr::Builtin(Rc::from("None")), sloc))
@@ -2268,10 +2364,10 @@ impl Parser {
             }
             Some(Tok::Merge) => {
                 self.advance();
-                // operands are selector-level (field access binds tighter
+                // operands are import-expressions (field access binds tighter
                 // than merge: `merge h cfg.a` is `merge h (cfg.a)`)
-                let handlers = self.parse_expr_select()?;
-                let union = self.parse_expr_select()?;
+                let handlers = self.parse_expr_completion()?;
+                let union = self.parse_expr_completion()?;
                 let annot = if self.consume(Tok::Colon) {
                     Some(Rc::new(self.do_parse_expr()?))
                 } else {
@@ -2288,7 +2384,7 @@ impl Parser {
             }
             Some(Tok::ToMap) => {
                 self.advance();
-                let record = self.parse_expr_select()?;
+                let record = self.parse_expr_completion()?;
                 let annot = if self.consume(Tok::Colon) {
                     Some(Rc::new(self.do_parse_expr()?))
                 } else {
@@ -2342,9 +2438,15 @@ impl Parser {
                 self.parse_import(ImportKind::Missing, sloc)
             }
 
-            _ => Err(self
-                .take_lex_error()
-                .unwrap_or_else(|| Error::Parse(sloc, format!("Unexpected token: {:?}", current)))),
+            _ => Err(self.take_lex_error().unwrap_or_else(|| {
+                Error::Parse(
+                    sloc,
+                    match current {
+                        Some(tok) => format!("Unexpected token: {:?}", tok),
+                        None => "Unexpected end of input".to_string(),
+                    },
+                )
+            })),
         }
     }
 
@@ -2477,7 +2579,7 @@ impl Parser {
             )),
             None => Err(self.take_lex_error().unwrap_or_else(|| {
                 Error::Parse(
-                    SLoc::unknown(),
+                    self.eof_sloc.clone(),
                     format!("Expected identifier in {}, found EOF", context),
                 )
             })),
@@ -2767,7 +2869,7 @@ impl Parser {
     /// Parse a Dhall expression from a token stream (for testing)
     pub fn parse_expr_from_tokens(tokens: Vec<(SLoc, Tok)>) -> Result<Node, Error> {
         let mut parser = Parser::from_tokens(tokens);
-        parser.do_parse_expr()
+        parser.do_parse_file()
     }
 
     /// Parse a Dhall expression from a source string
@@ -2781,7 +2883,7 @@ impl Parser {
         let buf = source.as_bytes().to_vec();
         let lexer = Lexer::new(label, buf);
         let mut parser = Parser::from_lexer(lexer);
-        parser.do_parse_expr()
+        parser.do_parse_file()
     }
 
     /// Parse a Dhall expression from a source string, using `ctx`'s builtins
@@ -2800,7 +2902,7 @@ impl Parser {
         let buf = source.as_bytes().to_vec();
         let lexer = Lexer::new(label, buf).with_context(ctx);
         let mut parser = Parser::from_lexer(lexer);
-        parser.do_parse_expr()
+        parser.do_parse_file()
     }
 
     /// Parse a Dhall expression from a token stream (convenience method)

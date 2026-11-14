@@ -76,9 +76,12 @@ def check_lines(expected):
     return out
 
 
+# `REPO` is already the repo root, so the LLVM checkout is one level up. Getting
+# this wrong is silent and expensive: `emit`'s self-check then cannot find
+# FileCheck and marks every test in the suite XFAIL.
 LLVM_BIN = os.environ.get(
     "DHALL_LLVM_BIN",
-    os.path.normpath(os.path.join(REPO, "..", "..", "llvm-project", "build", "rel+deb", "bin")),
+    os.path.normpath(os.path.join(REPO, "..", "llvm-project", "build", "rel+deb", "bin")),
 )
 
 
@@ -93,6 +96,8 @@ def emit(rel_dir, name, run_line, expected, xfail):
     def write(xfail):
         with open(path, "w") as f:
             if xfail:
+                # lit parses everything after `XFAIL:` as a feature expression,
+                # so a trailing reason makes the test UNRESOLVED, not XFAIL
                 f.write("-- XFAIL: *\n")
             f.write("-- RUN: %s\n\n" % run_line)
             f.write("\n".join(check_lines(expected)) + "\n")
@@ -110,7 +115,6 @@ def emit(rel_dir, name, run_line, expected, xfail):
 
 # Tests that rely on features deliberately NOT planned for this
 # implementation (decision recorded in ~/dev/memories/dhallrs.md):
-# - de Bruijn index syntax `x@n` (e.g. FunctionApplicationCapture)
 # - normalization of expressions that do not typecheck (our `--normalize`
 #   typechecks first, like upstream `dhall` does for well-typed input):
 #   Sort, EquivalenceNormalizeArguments
@@ -128,16 +132,7 @@ def pairs(subdir):
 
 def skipped(name, sub, path):
     """True when the test relies on a not-planned feature."""
-    if sub.startswith("normalization") and name in SKIP_NORMALIZATION:
-        return True
-    # `x@n` de Bruijn index syntax
-    try:
-        with open(path, encoding="utf-8") as f:
-            import re
-
-            return re.search(r"@\d", f.read()) is not None
-    except OSError:
-        return False
+    return sub.startswith("normalization") and name in SKIP_NORMALIZATION
 
 
 def gen_normalization():
@@ -192,24 +187,63 @@ def gen_type_inference():
 
 
 def gen_parser():
-    sub = "parser/success/unit"
-    d = os.path.join(DHALL_LANG, "tests", sub)
+    """Every `parser/success` directory, not just `unit`: the top-level files
+    (`identifierA.dhall` and friends) are the only coverage for whole-input
+    syntax such as de Bruijn indices, and skipping them let a parser
+    regression through."""
     stats = {"pass": 0, "xfail": 0}
-    for fn in sorted(os.listdir(d)):
-        if not fn.endswith(".dhall"):
+    root = os.path.join(DHALL_LANG, "tests", "parser", "success")
+    dirs = [""] + sorted(
+        d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))
+    )
+    for sub_dir in dirs:
+        sub = "parser/success" + ("/" + sub_dir if sub_dir else "")
+        d = os.path.join(root, sub_dir)
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".dhall"):
+                continue
+            name = fn[:-6]
+            # keep the `unit` names stable; qualify the other directories
+            if sub_dir and sub_dir != "unit":
+                name = sub_dir + "-" + name
+            if skipped(name, sub, os.path.join(d, fn)):
+                continue
+            # parser tests only need parsing: free type variables must not fail
+            rc, out = run_dhall(os.path.join(d, fn), "--parse")
+            run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
+            if rc != 0:
+                stats["xfail" if emit("parser", name, run, out or "", True)[1] else "pass"] += 1
+                stats["xfail"] += 1
+            else:
+                stats["xfail" if emit("parser", name, run, out, False)[1] else "pass"] += 1
+                stats["pass"] += 1
+    return stats
+
+
+def gen_alpha_normalization():
+    """`alpha-normalization/success` was not covered at all. dhallx has no
+    `--alpha` flag, so these are `--check` smoke tests: both sides of every
+    pair must parse and typecheck. That is what catches a parser regression
+    here — the expected forms are full of `x@n`."""
+    stats = {"pass": 0, "xfail": 0}
+    root = os.path.join(DHALL_LANG, "tests", "alpha-normalization", "success")
+    for sub_dir in sorted(os.listdir(root)):
+        d = os.path.join(root, sub_dir)
+        if not os.path.isdir(d):
             continue
-        name = fn[:-6]
-        if skipped(name, sub, os.path.join(d, fn)):
-            continue
-        # parser tests only need parsing: free type variables must not fail
-        rc, out = run_dhall(os.path.join(d, fn), "--parse")
-        run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
-        if rc != 0:
-            stats["xfail" if emit("parser", name, run, out or "", True)[1] else "pass"] += 1
-            stats["xfail"] += 1
-        else:
-            stats["xfail" if emit("parser", name, run, out, False)[1] else "pass"] += 1
-            stats["pass"] += 1
+        sub = "alpha-normalization/success/" + sub_dir
+        for fn in sorted(os.listdir(d)):
+            if not fn.endswith(".dhall"):
+                continue
+            name = sub_dir + "-" + fn[:-6]
+            rc, out = run_dhall(os.path.join(d, fn), "--check")
+            run = "%%dhall --check %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
+            if rc != 0:
+                stats["xfail" if emit("alpha-normalization", name, run, out or "", True)[1] else "pass"] += 1
+                stats["xfail"] += 1
+            else:
+                stats["xfail" if emit("alpha-normalization", name, run, out, False)[1] else "pass"] += 1
+                stats["pass"] += 1
     return stats
 
 
@@ -277,6 +311,7 @@ def main():
     stats["normalization"] = gen_normalization()
     stats["type-inference"] = gen_type_inference()
     stats["parser"] = gen_parser()
+    stats["alpha-normalization"] = gen_alpha_normalization()
     stats["import"] = gen_import()
     for k, v in stats.items():
         print("%s: %s" % (k, v))
