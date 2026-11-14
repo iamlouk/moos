@@ -1625,14 +1625,25 @@ impl Expr {
                 fmt_binary(left, "≡", right, Prec::Equiv, f)
             }
 
-            // Forall
+            // Forall. An anonymous binder is arrow sugar: the reference
+            // printer emits `Natural -> b`, not `forall _ : Natural -> b`.
+            // The domain of an arrow is an operator-expression, so it stops
+            // below `->`; a named binder's type is a full expression.
             Expr::Forall { binder, body, .. } => {
-                write!(f, "forall {}", binder.name)?;
-                if let Some(ty) = &binder.declared_type {
-                    write!(f, " : ")?;
-                    ty.fmt_prec(Prec::Equiv, f)?;
+                match &binder.declared_type {
+                    Some(ty) if binder.name.as_ref() == ANON_BINDER => {
+                        ty.fmt_prec(Prec::Equiv, f)?;
+                        write!(f, " -> ")?;
+                    }
+                    ty => {
+                        write!(f, "forall ({}", binder.name)?;
+                        if let Some(ty) = ty {
+                            write!(f, " : ")?;
+                            ty.fmt_prec(Prec::Lowest, f)?;
+                        }
+                        write!(f, ") -> ")?;
+                    }
                 }
-                write!(f, " -> ")?;
                 body.fmt_prec(Prec::Lowest, f)
             }
 
@@ -2690,7 +2701,10 @@ impl Parser {
         if self.consume(Tok::Arrow) {
             let binder = VarDef::with_type(Rc::from(ANON_BINDER), expr.sloc(), Some(Rc::new(expr)));
             self.push_binder(binder.clone());
-            let body = self.parse_expr_arrow()?;
+            // The ABNF's `arrow-expression` takes a whole `expression` on the
+            // right, so `A -> forall (x : T) -> B` and `A -> let x = 1 in B`
+            // are valid; recursing into `parse_expr_arrow` rejected both.
+            let body = self.parse_expr_lowest()?;
             self.pop_binder();
             let sloc = binder.sloc.clone();
             return Ok(Expr::forall(binder, body, sloc));
@@ -3854,8 +3868,8 @@ mod tests {
         "Kind",
         "Sort",
         "\\x : Natural -> x",
-        "forall x : Natural -> Natural",
-        "forall _ : Natural -> forall _ : Natural -> Natural",
+        "forall (x : Natural) -> Natural",
+        "Natural -> Natural -> Natural",
         "f x",
         "f (g x)",
         "f x y",
@@ -3928,7 +3942,7 @@ mod tests {
         "List Natural",
         "List (List Natural)",
         "<A : Natural | B>",
-        "<A : forall _ : Natural -> Natural>",
+        "<A : Natural -> Natural>",
         "<A : (Natural > Natural)>",
         "<A : Natural>.A",
         "<A : Natural>.A 1",
@@ -3940,7 +3954,7 @@ mod tests {
         "\"a${x}b\"",
         "f (merge h u)",
         "(\\x : Natural -> x) 1",
-        "forall a : Type -> forall _ : a -> a",
+        "forall (a : Type) -> a -> a",
     ];
 
     #[test]
@@ -4414,7 +4428,7 @@ mod tests {
             Expr::Forall { .. } => {}
             _ => panic!("Expected Forall"),
         }
-        assert_eq!(format!("{}", node), "forall x : Natural -> x");
+        assert_eq!(format!("{}", node), "forall (x : Natural) -> x");
     }
 
     #[test]

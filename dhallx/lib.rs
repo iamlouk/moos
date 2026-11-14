@@ -775,6 +775,16 @@ fn time_t() -> Rc<Expr> {
         sloc: SLoc::unknown(),
     })
 }
+fn date_t() -> Rc<Expr> {
+    k(Expr::DateType {
+        sloc: SLoc::unknown(),
+    })
+}
+fn timezone_t() -> Rc<Expr> {
+    k(Expr::TimeZoneType {
+        sloc: SLoc::unknown(),
+    })
+}
 fn text_t() -> Rc<Expr> {
     k(Expr::TextType {
         sloc: SLoc::unknown(),
@@ -929,6 +939,14 @@ fn apply_or_build(ctx: &crate::Context, f: &Expr, arg: &Expr) -> Rc<Expr> {
 
 /// Dhall `Double` printing: integral values get a `.0` suffix
 fn show_double(d: f64) -> String {
+    // Rust prints `inf`/`-inf`/`NaN`; Dhall's `Double/show` prints
+    // `Infinity`/`-Infinity`/`NaN` (no `+`, unlike the `Display` literal form)
+    if d.is_nan() {
+        return "NaN".to_string();
+    }
+    if d.is_infinite() {
+        return if d > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
     if d % 1.0 == 0.0 {
         format!("{:.1}", d)
     } else {
@@ -1008,6 +1026,8 @@ fn standard_builtins() -> Vec<BuiltinDef> {
         BuiltinDef::function("Text/asciiUpper"),
         BuiltinDef::function("Text/asciiLower"),
         BuiltinDef::function("Time/show"),
+        BuiltinDef::function("Date/show"),
+        BuiltinDef::function("TimeZone/show"),
         BuiltinDef::function("Text/replace"),
         BuiltinDef::function("Text/concat"),
         BuiltinDef::function("Text/concatSep"),
@@ -1125,8 +1145,10 @@ fn builtin_sig_code(name: &str) -> Rc<Expr> {
         "Integer/negate" => arr(int(), int()),
         "Double/show" => arr(dbl(), text_t()),
         "Text/show" => arr(text_t(), text_t()),
-        "Text/asciiUpper" | "Text/asciiLower" => arr(text_t(), text_t()),
+        "Text/asciiUpper" | "Text/asciiLower" => forall("nil", text_t(), |_| text_t()),
         "Time/show" => arr(time_t(), text_t()),
+        "Date/show" => arr(date_t(), text_t()),
+        "TimeZone/show" => arr(timezone_t(), text_t()),
         "Text/replace" => forall("needle", text_t(), |_| {
             forall("replacement", text_t(), |_| {
                 forall("haystack", text_t(), |_| text_t())
@@ -1163,13 +1185,15 @@ fn builtin_sig_code(name: &str) -> Rc<Expr> {
             arr(list(a.clone()), arr(list(a.clone()), list(a)))
         }),
         "List/fold" =>
-        // forall a. List a -> forall c. (a -> c -> c) -> c -> c
+        // forall a. List a -> forall list. forall cons. forall nil. list
         {
             forall("a", ty(), |a| {
                 arr(
                     list(a.clone()),
                     forall("list", ty(), |l| {
-                        arr(arr(a.clone(), arr(l.clone(), l.clone())), arr(l.clone(), l))
+                        forall("cons", arr(a.clone(), arr(l.clone(), l.clone())), |_| {
+                            forall("nil", l.clone(), |_| l.clone())
+                        })
                     }),
                 )
             })
@@ -1320,13 +1344,23 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
         "Integer/clamp" => Ok(nat_lit(arg_integer(args, 0)?.max(0) as u64)),
         "Integer/negate" => Ok(int_lit(-arg_integer(args, 0)?)),
         "Double/show" => Ok(text_lit(show_double(arg_double(args, 0)?))),
-        "Time/show" => {
-            match &*args[0] {
-                // the literal's raw text is already the `HH:MM:SS[.frac]` form
-                Expr::TimeLit { value: t, .. } => Ok(text_lit(t.to_string())),
-                _ => Err(crate::Error::EvaluationError(
+        // the literal's raw text is already the canonical form
+        "Time/show" | "Date/show" | "TimeZone/show" => {
+            let raw = match (&*args[0], name) {
+                (Expr::TimeLit { value, .. }, "Time/show") => Some(value),
+                (Expr::DateLit { value, .. }, "Date/show") => Some(value),
+                (Expr::TimeZoneLit { value, .. }, "TimeZone/show") => Some(value),
+                _ => None,
+            };
+            match raw {
+                Some(v) => Ok(text_lit(v.to_string())),
+                None => Err(crate::Error::EvaluationError(
                     u(),
-                    "Time/show: expected a Time literal".to_string(),
+                    format!(
+                        "{}: expected a {} literal",
+                        name,
+                        name.split('/').next().unwrap()
+                    ),
                 )),
             }
         }
@@ -1698,12 +1732,79 @@ struct Ctx<'a> {
     stack: Vec<Rc<str>>,
 }
 
+/// The value an `as Location` import produces: a `< Environment : Text |
+/// Local : Text | Missing | Remote : Text >` alternative naming the import.
+fn location_value(imp: &ImportExpr, base: &str, sloc: &SLoc) -> Rc<Expr> {
+    let text = Rc::new(Expr::TextType { sloc: sloc.clone() });
+    let union_type = Rc::new(Expr::UnionType {
+        alts: ["Environment", "Local", "Missing", "Remote"]
+            .iter()
+            .map(|name| {
+                let payload = if *name == "Missing" {
+                    None
+                } else {
+                    Some(Rc::clone(&text))
+                };
+                (Rc::from(*name), payload)
+            })
+            .collect(),
+        sloc: sloc.clone(),
+    });
+    let (constructor, payload) = match &imp.kind {
+        ImportKind::Missing => ("Missing", None),
+        ImportKind::Env(var) => ("Environment", Some(var.to_string())),
+        ImportKind::Remote(url) => ("Remote", Some(url.to_string())),
+        ImportKind::Local(path) => ("Local", Some(canonicalize_location(base, path))),
+    };
+    Rc::new(Expr::UnionLiteral {
+        constructor: Rc::from(constructor),
+        value: payload.map(|s| Rc::new(Expr::text(Rc::from(s.as_str()), sloc.clone()))),
+        union_type,
+        sloc: sloc.clone(),
+    })
+}
+
 /// The directory part of a file label (`"<stdin>"` -> `"."`)
 fn base_dir(file: &str) -> String {
     match file.rfind('/') {
         Some(i) => file[..i].to_string(),
         None => String::from("."),
     }
+}
+
+/// Canonicalize an import's location for `as Location`: chain it with the
+/// parent, normalize `.`/`..` textually, and prefix a relative result with
+/// `./`. `~/` stays literal — the standard keeps it as written, unlike a
+/// real fetch which expands it.
+fn canonicalize_location(base: &str, path: &str) -> String {
+    let joined = if path.starts_with("~/") || path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/{}", base, path)
+    };
+    let absolute = joined.starts_with('/');
+    let home = joined.starts_with("~/");
+    let mut out: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => match out.last() {
+                Some(&last) if last != ".." && last != "~" => {
+                    out.pop();
+                }
+                _ if absolute => {}
+                _ => out.push(".."),
+            },
+            s => out.push(s),
+        }
+    }
+    let mut joined = out.join("/");
+    if absolute {
+        joined.insert(0, '/');
+    } else if !home {
+        joined.insert_str(0, "./");
+    }
+    joined
 }
 
 impl Ctx<'_> {
@@ -1800,6 +1901,17 @@ impl Ctx<'_> {
         // persistent across resolve_imports calls of this context
         if let Some(cached) = self.ctx.import_cache.borrow().get(&key) {
             return Ok(cached.clone());
+        }
+        // `as Location` reads only the import's location, so it never touches
+        // the fetch callback and never fails on a nonexistent path.
+        if imp.mode == Some(ImportMode::Location) {
+            let value = location_value(imp, &base, &node.sloc());
+            self.cache.insert(key.clone(), value.clone());
+            self.ctx
+                .import_cache
+                .borrow_mut()
+                .insert(key, value.clone());
+            return Ok(value);
         }
         let fetched = match &imp.kind {
             // `env:` imports read through the context's env lookup callback
@@ -1940,7 +2052,7 @@ mod tests {
         // Natural -> Bool is an anonymous forall
         assert!(matches!(&*sig, Expr::Forall { .. }));
         let out = format!("{}", sig);
-        assert!(out.contains("forall _ : Natural -> Bool"), "got: {}", out);
+        assert!(out.contains("Natural -> Bool"), "got: {}", out);
     }
 
     #[test]

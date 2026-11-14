@@ -195,6 +195,14 @@ pub struct TypeChecker<'a> {
     /// constant, so it is normalized once per check rather than once per
     /// occurrence of the builtin.
     builtin_cache: core::cell::RefCell<HashMap<String, Rc<Expr>>>,
+    /// Binders currently in scope, outermost first. A binder's stored type is
+    /// written in the binder's own scope, so `infer_var` needs this to shift
+    /// it into the use site's scope.
+    stack: core::cell::RefCell<Vec<Rc<VarDef>>>,
+    /// How many binders in `stack` carry each name. `len() == stack.len()`
+    /// means every name is distinct, so no index can need shifting and
+    /// `shift_into_scope` is a no-op.
+    name_counts: core::cell::RefCell<HashMap<Rc<str>, u32>>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -203,6 +211,8 @@ impl<'a> TypeChecker<'a> {
             ctx,
             alias_cache: core::cell::RefCell::new(HashMap::new()),
             builtin_cache: core::cell::RefCell::new(HashMap::new()),
+            stack: core::cell::RefCell::new(Vec::new()),
+            name_counts: core::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -281,7 +291,10 @@ impl<'a> TypeChecker<'a> {
                 self.check_is_type(annot)?;
                 let annot_n = self.resolve(annot);
                 *binder.ty.borrow_mut() = Some(annot_n.clone());
-                let body_ty = self.infer(body)?;
+                self.push_binder(binder);
+                let body_ty = self.infer(body);
+                self.pop_binder();
+                let body_ty = body_ty?;
                 let binder2 = Rc::new(VarDef {
                     name: binder.name.clone(),
                     sloc: binder.sloc.clone(),
@@ -376,6 +389,7 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
                 *binder.ty.borrow_mut() = Some(value_ty.clone());
+                self.push_binder(binder);
                 // Lets are transparent: infer the body in place. Var.def
                 // pointers (fixed by the relink in `typecheck`) resolve to this
                 // binder, whose ty we just cached — substituting the value into
@@ -383,7 +397,9 @@ impl<'a> TypeChecker<'a> {
                 // occurrences and blow up quadratically in let depth.
                 // No normalize before infer: evaluating first would collapse
                 // e.g. record projections and lose the selector's type.
-                self.infer(body)
+                let body_ty = self.infer(body);
+                self.pop_binder();
+                body_ty
             }
 
             // --- If ---
@@ -459,7 +475,10 @@ impl<'a> TypeChecker<'a> {
                 // in forall (x : A) -> x` has domain `Type`, not the alias `A`
                 let annot_n = self.resolve(annot);
                 *binder.ty.borrow_mut() = Some(annot_n);
-                let cod_universe = self.universe_of(body)?;
+                self.push_binder(binder);
+                let cod_universe = self.universe_of(body);
+                self.pop_binder();
+                let cod_universe = cod_universe?;
                 // Standard kinding: a forall has kind Type if its codomain
                 // has kind Type, Kind if the codomain has kind Kind, else Sort
                 // (the domain's universe does not participate)
@@ -1011,7 +1030,9 @@ impl<'a> TypeChecker<'a> {
                                             ),
                                         ));
                                     }
-                                    body.clone()
+                                    // the codomain sits under the handler's
+                                    // binder; the merge result is outside it
+                                    Rc::new(crate::eval::shift_down(body, &binder.name))
                                 }
                                 other => {
                                     return Err(Error::TypeError(
@@ -1210,10 +1231,12 @@ impl<'a> TypeChecker<'a> {
         if let Some(def) = &v.def {
             // Cached type (set when the enclosing binder was inferred)
             if let Some(cached) = def.ty.borrow().as_ref() {
-                return Ok(cached.clone());
+                let cached = Rc::clone(cached);
+                return Ok(self.shift_into_scope(&cached, def));
             }
             if let Some(annot) = &def.declared_type {
-                return Ok(self.resolve(annot));
+                let resolved = self.resolve(annot);
+                return Ok(self.shift_into_scope(&resolved, def));
             }
             return Err(Error::TypeError(
                 sloc.clone(),
@@ -1227,6 +1250,50 @@ impl<'a> TypeChecker<'a> {
             Error::TypeError(sloc.clone(), format!("unbound variable: {}", v.name))
         })?;
         self.infer(&Rc::new(resolved.with_sloc(sloc.clone())))
+    }
+
+    fn push_binder(&self, binder: &Rc<VarDef>) {
+        self.stack.borrow_mut().push(Rc::clone(binder));
+        *self
+            .name_counts
+            .borrow_mut()
+            .entry(binder.name.clone())
+            .or_insert(0) += 1;
+    }
+
+    fn pop_binder(&self) {
+        let binder = self
+            .stack
+            .borrow_mut()
+            .pop()
+            .expect("binder stack underflow");
+        let mut counts = self.name_counts.borrow_mut();
+        if let Some(n) = counts.get_mut(&binder.name) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&binder.name);
+            }
+        }
+    }
+
+    /// Shift a binder's stored type into the current scope.
+    ///
+    /// A binder's type is written in the binder's own scope, so a free name
+    /// with more same-named binders between the binder it refers to and the
+    /// use site needs a higher de Bruijn index: in
+    /// `\(x : Type) -> \(x : Bool -> x -> x) -> \(x : x@1) -> x@1 False x`
+    /// the middle `x`'s type is used two `x` binders deep, so its `x` is
+    /// `x@2` there, not `x@0`.
+    fn shift_into_scope(&self, ty: &Rc<Expr>, binder: &Rc<VarDef>) -> Rc<Expr> {
+        let stack = self.stack.borrow();
+        if self.name_counts.borrow().len() == stack.len() {
+            return Rc::clone(ty);
+        }
+        // `ty` is written in `binder`'s own scope, i.e. `stack[..pos]`
+        let Some(pos) = stack.iter().position(|b| Rc::ptr_eq(b, binder)) else {
+            return Rc::clone(ty);
+        };
+        shift_free(ty, &stack[pos..])
     }
 
     fn builtin_type(&self, name: &str, sloc: &SLoc) -> Result<Rc<Expr>, Error> {
@@ -1639,6 +1706,103 @@ pub fn typecheck(ctx: &Context, node: &Expr) -> Result<Rc<Expr>, Error> {
     TypeChecker::new(ctx).check(&node)
 }
 
+/// Raise the de Bruijn index of every variable in `node` by the number of
+/// same-named binders in `outer` plus the number of same-named binders inside
+/// `node` above the use site. `outer` is the binder stack from the scope the
+/// node was written in up to the use site, so a variable bound outside it is
+/// already in the right scope and is left alone.
+fn shift_free(node: &Rc<Expr>, outer: &[Rc<VarDef>]) -> Rc<Expr> {
+    fn go(node: &Rc<Expr>, outer: &[Rc<VarDef>], local: &mut Vec<Rc<VarDef>>) -> Rc<Expr> {
+        let sloc = node.sloc().clone();
+        match &**node {
+            Expr::Var { var: v, .. } => {
+                // A free variable is a builtin or a global: never shifted.
+                if v.def.is_none() {
+                    return Rc::clone(node);
+                }
+                // Counted by name, not by `def` identity: a type built by the
+                // checker may carry a fresh binder object for a scope whose
+                // variables still point at the original one.
+                let local_same = local.iter().filter(|b| b.name == v.name).count();
+                if v.index < local_same {
+                    // bound inside the node: already in the right scope
+                    return Rc::clone(node);
+                }
+                let shift = outer.iter().filter(|b| b.name == v.name).count() + local_same;
+                if shift == 0 {
+                    return Rc::clone(node);
+                }
+                Rc::new(Expr::Var {
+                    var: Var {
+                        name: v.name.clone(),
+                        index: v.index + shift,
+                        def: v.def.clone(),
+                    },
+                    sloc,
+                })
+            }
+            Expr::Lambda { binder, body, .. } | Expr::Forall { binder, body, .. } => {
+                let declared = binder.declared_type.as_ref().map(|t| go(t, outer, local));
+                local.push(Rc::clone(binder));
+                let new_body = go(body, outer, local);
+                local.pop();
+                let declared_same = match (&declared, &binder.declared_type) {
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if declared_same && Rc::ptr_eq(&new_body, body) {
+                    return Rc::clone(node);
+                }
+                let binder = Rc::new(VarDef {
+                    name: binder.name.clone(),
+                    sloc: binder.sloc.clone(),
+                    declared_type: declared,
+                    value: binder.value.clone(),
+                    ty: core::cell::RefCell::new(binder.ty.borrow().clone()),
+                });
+                Rc::new(match &**node {
+                    Expr::Lambda { .. } => Expr::Lambda {
+                        binder,
+                        body: new_body,
+                        sloc,
+                    },
+                    _ => Expr::Forall {
+                        binder,
+                        body: new_body,
+                        sloc,
+                    },
+                })
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+                ..
+            } => {
+                let new_value = go(value, outer, local);
+                local.push(Rc::clone(binder));
+                let new_body = go(body, outer, local);
+                local.pop();
+                if Rc::ptr_eq(&new_value, value) && Rc::ptr_eq(&new_body, body) {
+                    return Rc::clone(node);
+                }
+                Rc::new(Expr::Let {
+                    binder: Rc::clone(binder),
+                    value: new_value,
+                    body: new_body,
+                    sloc,
+                })
+            }
+            other => match crate::eval::map_children(other, &mut |c| go(c, outer, local)) {
+                Some(e) => Rc::new(e.with_sloc(sloc)),
+                None => Rc::clone(node),
+            },
+        }
+    }
+    go(node, outer, &mut Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1685,7 +1849,7 @@ mod tests {
     fn lambda_and_application() {
         assert_eq!(
             ty_str("\\(x : Natural) -> x"),
-            "forall x : Natural -> Natural"
+            "forall (x : Natural) -> Natural"
         );
         assert_eq!(ty_str("(\\(x : Natural) -> x) 42"), "Natural");
         assert!(err_str("(\\(x : Natural) -> x) True").contains("mismatch"));
@@ -1746,11 +1910,11 @@ mod tests {
 
     #[test]
     fn builtins() {
-        assert_eq!(ty_str("Natural/isZero"), "forall _ : Natural -> Bool");
+        assert_eq!(ty_str("Natural/isZero"), "Natural -> Bool");
         assert_eq!(ty_str("Natural/isZero 0"), "Bool");
         assert!(err_str("Natural/isZero True").contains("mismatch"));
         assert_eq!(ty_str("List Natural"), "Type");
-        assert!(ty_str("List/map").starts_with("forall a : Type -> forall b : Type ->"));
+        assert!(ty_str("List/map").starts_with("forall (a : Type) -> forall (b : Type) ->"));
         assert!(ty_str("List/map").contains("List a"));
         assert!(ty_str("List/map").ends_with("List b"));
     }
@@ -1778,7 +1942,7 @@ mod tests {
         // after the alternative, as in the standard
         assert_eq!(
             ty_str("(<Left : Natural | Right : Bool>).Left"),
-            "forall Left : Natural -> <Left : Natural | Right : Bool>"
+            "forall (Left : Natural) -> <Left : Natural | Right : Bool>"
         );
         // Bare alternative constructor is a value of the union type
         assert_eq!(ty_str("<a | b : Natural>.a"), "<a | b : Natural>");
@@ -1938,7 +2102,7 @@ mod tests {
         assert!(err_str("\\(x : <>) -> merge {=} x").contains("empty union"));
         assert_eq!(
             ty_str("\\(x : <>) -> merge {=} x : Natural"),
-            "forall x : <> -> Natural"
+            "forall (x : <>) -> Natural"
         );
     }
 

@@ -855,6 +855,21 @@ impl File {
             }
         }
 
+        // An integral literal that overflowed is an error, NOT a Double: the
+        // fallback silently changed the literal's type (`+2^1024` became
+        // `+Infinity : Double`). dhallx uses fixed-width integers, so the
+        // honest answer is to say so.
+        if is_integral {
+            return Err(Error::Lex(
+                sloc,
+                format!(
+                    "integer literal out of range for {}: {}",
+                    if signed { "i64" } else { "u64" },
+                    num_str
+                ),
+            ));
+        }
+
         // Try to parse as Double
         if let Ok(n) = num_str.parse::<f64>() {
             return Ok((sloc, Tok::DoubleLit(n)));

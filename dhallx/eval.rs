@@ -7,8 +7,6 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
-use alloc::format;
-#[cfg(not(feature = "std"))]
 use alloc::string::ToString;
 
 use hashbrown::HashMap;
@@ -364,6 +362,25 @@ impl Var {
 }
 
 // Substitution
+
+/// Remove one binder level named `name`: `V(name, 0)` stays put and
+/// `V(name, i > 0)` decrements. The inverse of `shift(node, 1, name)`, used
+/// when a term written under a binder is moved out of its scope.
+pub fn shift_down(node: &Expr, name: &str) -> Expr {
+    if !free_in(node, name) {
+        return node.clone();
+    }
+    subst(
+        node,
+        name,
+        &Var {
+            name: Rc::from(name),
+            index: 0,
+            def: None,
+        }
+        .into_expr(),
+    )
+}
 
 /// Substitute `value` for free `V(name, 0)` occurrences in `node` (beta).
 /// References past the substituted binder (`V(name, i > 0)`) decrement.
@@ -923,21 +940,23 @@ fn anon_let_binder<F: Fn(&Rc<Expr>) -> Rc<Expr>>(
 /// by binder position, skips `sloc`/`def`, and stops at the first difference —
 /// no tree is built. `alpha_normalize` is only for callers that need the tree.
 pub fn alpha_eq(a: &Expr, b: &Expr) -> bool {
-    /// Binder position of `v`, counted from the innermost binder; `None` when
-    /// `v` is free. The stack holds both sides' binder names, since the two
-    /// terms being compared may name their binders differently.
-    fn level(v: &Var, binders: &[(Rc<str>, Rc<str>)], left: bool) -> Option<usize> {
+    /// Binder position of `v`, counted from the innermost binder, or — when
+    /// `v` is bound outside the compared subtree — its index with the
+    /// subtree's own same-named binders subtracted, so two terms that name
+    /// their binders differently still compare equal. The stack holds both
+    /// sides' binder names, since the two terms may name them differently.
+    fn level(v: &Var, binders: &[(Rc<str>, Rc<str>)], left: bool) -> Result<usize, usize> {
         let mut same = 0;
         for (pos, (na, nb)) in binders.iter().rev().enumerate() {
             let name = if left { na } else { nb };
             if name.as_ref() == v.name.as_ref() {
                 if same == v.index {
-                    return Some(pos);
+                    return Ok(pos);
                 }
                 same += 1;
             }
         }
-        None
+        Err(v.index - same)
     }
 
     /// Compare two binders' declared types and values (both in scope of the
@@ -974,8 +993,19 @@ pub fn alpha_eq(a: &Expr, b: &Expr) -> bool {
         match (a, b) {
             (Expr::Var { var: va, .. }, Expr::Var { var: vb, .. }) => {
                 match (level(va, binders, true), level(vb, binders, false)) {
-                    (Some(x), Some(y)) => x == y,
-                    (None, None) => va.name == vb.name && va.index == vb.index,
+                    (Ok(x), Ok(y)) => x == y,
+                    (Err(x), Err(y)) => {
+                        // Both sides are bound outside the compared subtree.
+                        // When they point at the same binder object the two
+                        // terms were written in different scopes, so their
+                        // indices differ but the variable is the same one.
+                        if let (Some(da), Some(db)) = (&va.def, &vb.def) {
+                            if Rc::ptr_eq(da, db) {
+                                return true;
+                            }
+                        }
+                        va.name == vb.name && x == y
+                    }
                     _ => false,
                 }
             }
@@ -1809,12 +1839,13 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             // Field selection distributes over record merge/prefer when one
             // operand is a record literal (standard rules)
             match &*r {
-                // `t.{ ys… }.x` skips the inner projection: `t.{ x }`
+                // `t.{ ys… }.x` skips the inner projection and selects from
+                // the contained record: `t.x` (standard rule, not `t.{ x }`)
                 Expr::ProjectByLabels { record: inner, .. } => normalize(
                     ctx,
-                    &Rc::new(Expr::ProjectByLabels {
+                    &Rc::new(Expr::FieldAccess {
                         record: inner.clone(),
-                        fields: vec![field.clone()],
+                        field: field.clone(),
                         sloc: sloc,
                     }),
                 ),
@@ -2007,22 +2038,21 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 _ => {
                     let mut sorted = fields.clone();
                     sorted.sort();
-                    if sorted.len() > 1 && Rc::ptr_eq(&r, record) && sorted == *fields {
+                    // `t.{}` is `{=}`; every other projection stays a
+                    // projection. Reducing `t.{ x }` to `t.x` is NOT a
+                    // standard rule and it loses information: `t.{ x } ⫽ r`
+                    // can merge, `t.x ⫽ r` cannot.
+                    if sorted.is_empty() {
+                        return Rc::new(Expr::EmptyRecord { sloc: sloc });
+                    }
+                    if Rc::ptr_eq(&r, record) && sorted == *fields {
                         return Rc::clone(node);
                     }
-                    match sorted.len() {
-                        0 => Rc::new(Expr::EmptyRecord { sloc: sloc }),
-                        1 => Rc::new(Expr::FieldAccess {
-                            record: r,
-                            field: sorted.pop().unwrap(),
-                            sloc: sloc,
-                        }),
-                        _ => Rc::new(Expr::ProjectByLabels {
-                            record: r,
-                            fields: sorted,
-                            sloc: sloc,
-                        }),
-                    }
+                    Rc::new(Expr::ProjectByLabels {
+                        record: r,
+                        fields: sorted,
+                        sloc: sloc,
+                    })
                 }
             }
         }
@@ -2187,24 +2217,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             if unchanged {
                 return Rc::clone(node);
             }
-            match out.len() {
-                0 => Rc::new(Expr::Text {
-                    value: Rc::from(""),
-                    sloc: sloc,
-                }),
-                1 => match out.pop().unwrap() {
-                    // `"${x}"` is just `x`
-                    InterpolationPart::Expr(e) => e.clone(),
-                    InterpolationPart::Text(s) => Rc::new(Expr::Text {
-                        value: s,
-                        sloc: sloc,
-                    }),
-                },
-                _ => Rc::new(Expr::InterpolatedText {
-                    parts: out,
-                    sloc: sloc,
-                }),
-            }
+            interpolated_text(out, sloc)
         }
 
         // If with a literal condition
@@ -2523,9 +2536,11 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             }
         }
 
-        // Text concatenation: flatten the chain, normalize pieces, merge
-        // adjacent literals (`"s" ++ "b" ++ x` -> `"sb" ++ x`; `"" ++ x` -> `x`)
-        Expr::TextConcat { left, right, .. } => {
+        // Text concatenation: `l ++ r` ⇥ the interpolated text `"${l}${r}"`
+        // (standard rule — `++` is never a normal form). The chain is flattened
+        // first so `a ++ b ++ c` is one interpolation, and an operand that is
+        // itself interpolated splices its parts instead of nesting.
+        Expr::TextConcat { .. } => {
             let mut pieces: Vec<Rc<Expr>> = Vec::new();
             let mut stack: Vec<&Rc<Expr>> = vec![node];
             while let Some(n) = stack.pop() {
@@ -2539,66 +2554,21 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     _ => pieces.push(normalize(ctx, n)),
                 }
             }
-            let mut out: Vec<Rc<Expr>> = Vec::with_capacity(pieces.len());
+            let mut parts: Vec<InterpolationPart> = Vec::with_capacity(pieces.len());
             for p in pieces {
-                match (out.last().map(|n| &**n), &*p) {
-                    (Some(Expr::Text { value: x, .. }), Expr::Text { value: y, .. }) => {
-                        let merged = format!("{x}{y}");
-                        *out.last_mut().unwrap() = Rc::new(Expr::Text {
-                            value: Rc::from(merged.as_str()),
-                            sloc: sloc.clone(),
-                        });
+                match &*p {
+                    Expr::InterpolatedText { parts: ps, .. } => {
+                        for q in ps {
+                            push_part(&mut parts, q.clone());
+                        }
                     }
-                    (Some(Expr::Text { value: x, .. }), _) if x.is_empty() => {
-                        out.pop();
-                        out.push(p);
+                    Expr::Text { value: s, .. } => {
+                        push_part(&mut parts, InterpolationPart::Text(s.clone()))
                     }
-                    (_, Expr::Text { value: y, .. }) if y.is_empty() => {}
-                    _ => out.push(p),
+                    _ => push_part(&mut parts, InterpolationPart::Expr(p)),
                 }
             }
-            // Mixed text/non-text pieces become an interpolated string
-            // (`"hai" ++ x` ⇥ `"hai${x}"`); pure concatenation stays `++`
-            let has_text = out
-                .iter()
-                .any(|n| matches!(&**n, Expr::Text { value: s, .. } if !s.is_empty()));
-            let has_expr = out
-                .iter()
-                .any(|n| !matches!(&**n, Expr::Text { value: _, .. }));
-            if has_text && has_expr && out.len() > 1 {
-                let parts: Vec<InterpolationPart> = out
-                    .iter()
-                    .filter_map(|n| match &**n {
-                        Expr::Text { value: s, .. } if s.is_empty() => None,
-                        Expr::Text { value: s, .. } => Some(InterpolationPart::Text(s.clone())),
-                        _ => Some(InterpolationPart::Expr(n.clone())),
-                    })
-                    .collect();
-                return Rc::new(Expr::InterpolatedText {
-                    parts: parts,
-                    sloc: sloc,
-                });
-            }
-            let mut acc = match out.first() {
-                Some(n) => n.clone(),
-                None => {
-                    return Rc::new(Expr::Text {
-                        value: Rc::from(""),
-                        sloc: sloc,
-                    })
-                }
-            };
-            if out.len() == 2 && Rc::ptr_eq(&out[0], left) && Rc::ptr_eq(&out[1], right) {
-                return Rc::clone(node);
-            }
-            for p in &out[1..] {
-                acc = Rc::new(Expr::TextConcat {
-                    left: acc,
-                    right: p.clone(),
-                    sloc: sloc.clone(),
-                });
-            }
-            acc
+            interpolated_text(parts, sloc)
         }
 
         // List append (`[] : List T` counts as the empty list literal)
@@ -3289,6 +3259,23 @@ fn normalize_sorted_fields(
 }
 
 /// Push an interpolation part, merging it into a preceding text part
+/// The normal form of a text with interpolation parts: no parts is `""`, one
+/// expression part is that expression (`"${x}"` is `x`), one text part is a
+/// plain literal, and anything else stays interpolated.
+fn interpolated_text(mut parts: Vec<InterpolationPart>, sloc: SLoc) -> Rc<Expr> {
+    match parts.len() {
+        0 => Rc::new(Expr::Text {
+            value: Rc::from(""),
+            sloc,
+        }),
+        1 => match parts.pop().unwrap() {
+            InterpolationPart::Expr(e) => e,
+            InterpolationPart::Text(s) => Rc::new(Expr::Text { value: s, sloc }),
+        },
+        _ => Rc::new(Expr::InterpolatedText { parts, sloc }),
+    }
+}
+
 fn push_part(out: &mut Vec<InterpolationPart>, part: InterpolationPart) {
     if matches!(&part, InterpolationPart::Text(s) if s.is_empty()) {
         return;
@@ -4093,7 +4080,7 @@ mod tests {
             norm_str(
                 "\\f : Natural -> Natural -> \\x : Natural -> merge { a = f } (<a : Natural>.a x)"
             ),
-            "\\f : Natural -> forall _ : Natural -> \\x : Natural -> f x"
+            "\\f : Natural -> Natural -> \\x : Natural -> f x"
         );
     }
 
