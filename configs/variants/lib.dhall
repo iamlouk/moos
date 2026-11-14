@@ -40,11 +40,11 @@ let sh = λ(s : Text) → { exe = "/bin/sh", args = [ "-c", s ] } : Step
 -- up front, so wrap it to read `map a b f xs`)
 let append = λ(a : Type) → duild.listConcat a
 let map = λ(a : Type) → λ(b : Type) → λ(f : a -> b) → λ(xs : List a) → List/map a b f xs
-let join = λ(xs : List Text) → List/fold Text xs Text (λ(x : Text) → λ(r : Text) → r ++ " " ++ x) ""
+let join = λ(xs : List Text) → List/fold Text xs Text (λ(x : Text) → λ(r : Text) → " " ++ x ++ r) ""
 let filterOn =
       λ(xs : List Text) → λ(f : Text -> Bool) →
         List/fold Text xs (List Text)
-          (λ(x : Text) → λ(r : List Text) → append Text r (if f x then [ x ] else ([] : List Text)))
+          (λ(x : Text) → λ(r : List Text) → append Text (if f x then [ x ] else ([] : List Text)) r)
           ([] : List Text)
 
 let contains = λ(needle : Text) → λ(h : Text) → Text/replace needle "" h != h
@@ -128,7 +128,7 @@ let mkBuild : Args -> duild.Build =
               ]
         let srcExtra =
               List/fold { on : Bool, src : Text } driverSrcs (List Text)
-                (λ(e : { on : Bool, src : Text }) → λ(r : List Text) → append Text r (if e.on then [ e.src ] else ([] : List Text)))
+                (λ(e : { on : Bool, src : Text }) → λ(r : List Text) → append Text (if e.on then [ e.src ] else ([] : List Text)) r)
                 ([] : List Text)
 
         -- kernel sources (repo-root-relative)
@@ -276,7 +276,7 @@ let mkBuild : Args -> duild.Build =
                     { name = outRel
                     , inputs =
                         append Text
-                          (List/fold Text srcGlobs (List Text) (λ(g : Text) → λ(r : List Text) → append Text r (duild.glob g)) ([] : List Text))
+                          (List/fold Text srcGlobs (List Text) (λ(g : Text) → λ(r : List Text) → append Text (duild.glob g) r) ([] : List Text))
                           [ dir ++ "/Cargo.toml", dir ++ "/cbindgen.toml" ]
                     , outputs = [ outRel ]
                     , env =
