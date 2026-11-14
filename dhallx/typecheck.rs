@@ -12,6 +12,8 @@ use alloc::format;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 
+use hashbrown::HashMap;
+
 use crate::ast::{Expr, Node, Var, VarDef};
 use crate::eval::{alpha_eq, judgmental_eq, normalize, subst};
 use crate::Context;
@@ -52,19 +54,19 @@ pub struct TypeChecker<'a> {
     ctx: &'a Context,
     /// Memoized alias resolutions, keyed by binder identity, so resolving
     /// `Var` -> def.value is O(1) after the first time
-    alias_cache: core::cell::RefCell<std::collections::HashMap<usize, Rc<Node>>>,
+    alias_cache: core::cell::RefCell<HashMap<usize, Rc<Node>>>,
     /// Normalized builtin signatures, keyed by builtin name: a signature is a
     /// constant, so it is normalized once per check rather than once per
     /// occurrence of the builtin.
-    builtin_cache: core::cell::RefCell<std::collections::HashMap<String, Rc<Node>>>,
+    builtin_cache: core::cell::RefCell<HashMap<String, Rc<Node>>>,
 }
 
 impl<'a> TypeChecker<'a> {
     pub fn new(ctx: &'a Context) -> Self {
         Self {
             ctx,
-            alias_cache: core::cell::RefCell::new(std::collections::HashMap::new()),
-            builtin_cache: core::cell::RefCell::new(std::collections::HashMap::new()),
+            alias_cache: core::cell::RefCell::new(HashMap::new()),
+            builtin_cache: core::cell::RefCell::new(HashMap::new()),
         }
     }
 
