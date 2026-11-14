@@ -343,7 +343,7 @@ impl<'a> TypeChecker<'a> {
                                     format!("type mismatch: expected {}, found {}", dom, arg_ty),
                                 ));
                             }
-                            func_ty = Rc::new(crate::eval::relink(&subst(body, &binder.name, arg)));
+                            func_ty = crate::eval::relink_owned(subst(body, &binder.name, arg));
                         }
                         other => {
                             return Err(Error::TypeError(
@@ -1698,11 +1698,18 @@ fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(keys: I) -> Option<&'a R
 /// [`TypeChecker::check`] on a parsed node. This free function checks a
 /// source string directly.
 pub fn typecheck(ctx: &Context, node: &Expr) -> Result<Rc<Expr>, Error> {
+    typecheck_rc(ctx, &Rc::new(node.clone()))
+}
+
+/// `typecheck` for a caller that already holds the tree behind an `Rc`: the
+/// re-link walk shares every subtree it does not have to touch, so this avoids
+/// copying the whole expression first.
+pub fn typecheck_rc(ctx: &Context, node: &Rc<Expr>) -> Result<Rc<Expr>, Error> {
     // Re-link Var.def pointers once up front so the Let arm can infer the
     // body in place (def-based variable lookup) instead of substituting the
     // let value into the body — substitution duplicates the body per nested
     // let and makes typechecking quadratic in let depth.
-    let node = crate::eval::relink(node);
+    let node = crate::eval::relink_rc(node);
     TypeChecker::new(ctx).check(&node)
 }
 

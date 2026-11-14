@@ -127,7 +127,7 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
         eprintln!("resolve: {:?}", t1.elapsed());
     }
     let t2 = std::time::Instant::now();
-    ctx.typecheck(&node)
+    ctx.typecheck_rc(&node)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
     if timing {
         eprintln!("typecheck: {:?}", t2.elapsed());
@@ -172,7 +172,7 @@ pub fn config_json(path: &str) -> Result<String, Error> {
     let node = ctx
         .resolve_imports(&node)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
-    ctx.typecheck(&node)
+    ctx.typecheck_rc(&node)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let value = ctx.normalize(&node);
     if let Some(e) = ctx.take_eval_error() {
@@ -208,7 +208,7 @@ pub fn text_of_with_deps(generator: &str, arg: &str) -> Result<(String, Vec<Stri
     let term = ctx
         .resolve_imports(&term)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
-    ctx.typecheck(&term)
+    ctx.typecheck_rc(&term)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let value = ctx.normalize(&term);
     if let Some(e) = ctx.take_eval_error() {

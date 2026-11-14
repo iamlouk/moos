@@ -712,18 +712,22 @@ fn go_many(
 /// Re-link `Var.def` pointers to the enclosing binder (tree-rebuilding passes
 /// leave them stale); re-resolved by name + de Bruijn index, like the parser.
 pub fn relink(node: &Expr) -> Expr {
-    // Callers outside this module hold a plain `Expr`; the walk itself is
-    // `Rc`-based so an already-linked subtree is shared, not rebuilt.
-    let root = Rc::new(node.clone());
-    let out = relink_rc(&root);
-    drop(root);
-    match Rc::try_unwrap(out) {
+    match Rc::try_unwrap(relink_owned(node.clone())) {
         Ok(e) => e,
         Err(rc) => (*rc).clone(),
     }
 }
 
-fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
+/// `relink` for a tree the caller already owns: no copy of the input, and an
+/// already-linked tree comes back as the same allocation.
+pub(crate) fn relink_owned(node: Expr) -> Rc<Expr> {
+    let root = Rc::new(node);
+    let out = relink_rc(&root);
+    drop(root);
+    out
+}
+
+pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
     fn go(node: &Rc<Expr>, binders: &mut Vec<Rc<VarDef>>) -> Rc<Expr> {
         let sloc = node.sloc().clone();
         match &**node {

@@ -470,6 +470,11 @@ impl Context {
         typecheck::typecheck(self, node)
     }
 
+    /// `typecheck` for a caller that already holds the tree behind an `Rc`.
+    pub fn typecheck_rc(&self, node: &Rc<ast::Expr>) -> Result<Rc<ast::Expr>, Error> {
+        typecheck::typecheck_rc(self, node)
+    }
+
     /// Normalize (fully evaluate) a typechecked expression. Returns the input
     /// allocation itself when the term is already in normal form.
     pub fn normalize(&self, node: &Rc<ast::Expr>) -> Rc<ast::Expr> {
@@ -481,7 +486,7 @@ impl Context {
     pub fn load(&self, label: &str, source: &str) -> Result<(Rc<ast::Expr>, Rc<ast::Expr>), Error> {
         let node = self.parse(label, source)?;
         let node = self.resolve_imports(&node)?;
-        let ty = self.typecheck(&node)?;
+        let ty = self.typecheck_rc(&node)?;
         Ok((node, ty))
     }
 }
