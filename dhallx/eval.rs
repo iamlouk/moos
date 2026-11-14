@@ -903,9 +903,6 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
             value,
             body,
         } => {
-            if std::env::var("DUILD_TIMING").is_ok() {
-                eprintln!("normalize let {} at {:?}", binder.name, node.sloc);
-            }
             if subst_inserts(body, &binder.name) {
                 let value = normalize(ctx, value);
                 let reduced = subst(body, &binder.name, &value);
