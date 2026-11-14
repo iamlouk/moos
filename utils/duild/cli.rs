@@ -53,6 +53,10 @@ enum Cmd {
         generator: PathBuf,
         arg: String,
     },
+    /// Concatenate the variants' compile_commands.json into the root one
+    Compdb {
+        variants: Vec<PathBuf>,
+    },
     /// Remove build/<id>/ (or all of build/ with --all)
     Clean {
         variant: Option<PathBuf>,
@@ -79,6 +83,9 @@ fn main() -> ExitCode {
             Cmd::Text { generator, arg } => Cmd::Text {
                 generator: absolutize(&generator),
                 arg,
+            },
+            Cmd::Compdb { variants } => Cmd::Compdb {
+                variants: variants.iter().map(absolutize).collect(),
             },
             other => other,
         },
@@ -119,6 +126,10 @@ fn main() -> ExitCode {
         }
         Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
         Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
+        Cmd::Compdb { variants } => {
+            let paths: Vec<String> = variants.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            duild::compdb(&paths, &root)
+        }
         Cmd::Clean { variant, all } => {
             if *all {
                 let dir = root.join("build");

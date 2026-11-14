@@ -592,6 +592,35 @@ pub fn build_dir(repo_root: &Path, v: &Variant) -> PathBuf {
     repo_root.join("build").join(&v.id)
 }
 
+/// Concatenate the per-variant compile_commands.json entries into the root
+/// compile_commands.json (clangd reads it from the repo root). One entry per
+/// file: the first variant listed wins for shared sources.
+pub fn compdb(variant_paths: &[String], repo_root: &Path) -> Result<String, Error> {
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in variant_paths {
+        let v = render(path, repo_root)?;
+        let file = build_dir(repo_root, &v).join("compile_commands.json");
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| Error::Io(format!("{}: {}", file.display(), e)))?;
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&text)
+            .map_err(|e| Error::Io(format!("{}: {}", file.display(), e)))?;
+        for e in parsed {
+            let key = e
+                .get("file")
+                .and_then(|f| f.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if seen.insert(key) {
+                entries.push(e);
+            }
+        }
+    }
+    let out = serde_json::to_string_pretty(&entries).map_err(|e| Error::Io(format!("{}", e)))?;
+    write_if_changed(&repo_root.join("compile_commands.json"), &format!("{}\n", out))?;
+    Ok(format!("wrote compile_commands.json ({} entries)", entries.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
