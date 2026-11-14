@@ -1005,6 +1005,8 @@ fn standard_builtins() -> Vec<BuiltinDef> {
         BuiltinDef::function("Integer/negate"),
         BuiltinDef::function("Double/show"),
         BuiltinDef::function("Text/show"),
+        BuiltinDef::function("Text/asciiUpper"),
+        BuiltinDef::function("Text/asciiLower"),
         BuiltinDef::function("Time/show"),
         BuiltinDef::function("Text/replace"),
         BuiltinDef::function("Text/concat"),
@@ -1123,6 +1125,7 @@ fn builtin_sig_code(name: &str) -> Rc<Expr> {
         "Integer/negate" => arr(int(), int()),
         "Double/show" => arr(dbl(), text_t()),
         "Text/show" => arr(text_t(), text_t()),
+        "Text/asciiUpper" | "Text/asciiLower" => arr(text_t(), text_t()),
         "Time/show" => arr(time_t(), text_t()),
         "Text/replace" => forall("needle", text_t(), |_| {
             forall("replacement", text_t(), |_| {
@@ -1334,6 +1337,16 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
                 "Text/show: expected a Text literal".to_string(),
             )),
         },
+        // ASCII-only case mapping: non-ASCII bytes pass through unchanged
+        "Text/asciiUpper" | "Text/asciiLower" => {
+            let s = arg_text(args, 0)?;
+            let out: String = if name == "Text/asciiUpper" {
+                s.to_ascii_uppercase()
+            } else {
+                s.to_ascii_lowercase()
+            };
+            Ok(text_lit(out))
+        }
         // `Text/replace needle replacement haystack`: replace all non-overlapping occurrences; an abstract replacement builds an interpolated text.
         "Text/replace" => {
             let needle = arg_text(args, 0)?;
@@ -1957,6 +1970,24 @@ mod tests {
                 Some(Expr::Builtin { name: _, .. })
             ));
         }
+    }
+
+    #[test]
+    fn test_ascii_case_builtins() {
+        let ctx = crate::Context::new();
+        let norm = |src: &str| {
+            let n = crate::eval::normalize(&ctx, &Rc::new(Parser::parse_source(src).unwrap()));
+            format!("{}", n)
+        };
+        assert_eq!(norm("Text/asciiUpper \"aBc-1_é\""), "\"ABC-1_é\"");
+        assert_eq!(norm("Text/asciiLower \"aBc-1_É\""), "\"abc-1_É\"");
+        // Non-ASCII bytes are left alone, unlike Rust's `to_uppercase`
+        assert_eq!(norm("Text/asciiUpper \"ß\""), "\"ß\"");
+        // A non-literal argument leaves the application stuck
+        assert_eq!(
+            norm("\\(t : Text) -> Text/asciiUpper t"),
+            "\\t : Text -> Text/asciiUpper t"
+        );
     }
 
     #[test]

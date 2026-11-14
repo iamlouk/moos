@@ -1795,6 +1795,17 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
         // Record projection
         Expr::FieldAccess { record, field, .. } => {
             let r = normalize(ctx, record);
+            // Stay stuck without reallocating when the record did not move
+            let stuck = || {
+                if Rc::ptr_eq(&r, record) {
+                    return Rc::clone(node);
+                }
+                Rc::new(Expr::FieldAccess {
+                    record: Rc::clone(&r),
+                    field: field.clone(),
+                    sloc: sloc.clone(),
+                })
+            };
             // Field selection distributes over record merge/prefer when one
             // operand is a record literal (standard rules)
             match &*r {
@@ -1877,11 +1888,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 Expr::Record { fields, .. } | Expr::RecordType { fields, .. } => {
                     match fields.iter().find(|(k, _)| k.as_ref() == field.as_ref()) {
                         Some((_, v)) => v.clone(),
-                        None => Rc::new(Expr::FieldAccess {
-                            record: r,
-                            field: field.clone(),
-                            sloc: sloc,
-                        }),
+                        None => stuck(),
                     }
                 }
                 // Selecting a bare alternative of a union type yields the
@@ -1898,11 +1905,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         sloc: sloc,
                     })
                 }
-                _ => Rc::new(Expr::FieldAccess {
-                    record: r,
-                    field: field.clone(),
-                    sloc: sloc,
-                }),
+                _ => stuck(),
             }
         }
 
