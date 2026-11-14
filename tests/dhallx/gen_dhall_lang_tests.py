@@ -76,9 +76,12 @@ def check_lines(expected):
     return out
 
 
+# `REPO` is already the repo root, so the LLVM checkout is one level up. Getting
+# this wrong is silent and expensive: `emit`'s self-check then cannot find
+# FileCheck and marks every test in the suite XFAIL.
 LLVM_BIN = os.environ.get(
     "DHALL_LLVM_BIN",
-    os.path.normpath(os.path.join(REPO, "..", "..", "llvm-project", "build", "rel+deb", "bin")),
+    os.path.normpath(os.path.join(REPO, "..", "llvm-project", "build", "rel+deb", "bin")),
 )
 
 
@@ -93,6 +96,8 @@ def emit(rel_dir, name, run_line, expected, xfail):
     def write(xfail):
         with open(path, "w") as f:
             if xfail:
+                # lit parses everything after `XFAIL:` as a feature expression,
+                # so a trailing reason makes the test UNRESOLVED, not XFAIL
                 f.write("-- XFAIL: *\n")
             f.write("-- RUN: %s\n\n" % run_line)
             f.write("\n".join(check_lines(expected)) + "\n")
