@@ -44,7 +44,7 @@ let join = λ(xs : List Text) → List/fold Text xs Text (λ(x : Text) → λ(r 
 let filterOn =
       λ(xs : List Text) → λ(f : Text -> Bool) →
         List/fold Text xs (List Text)
-          (λ(x : Text) → λ(r : List Text) → if f x then append Text [ x ] r else r)
+          (λ(x : Text) → λ(r : List Text) → append Text r (if f x then [ x ] else ([] : List Text)))
           ([] : List Text)
 
 let contains = λ(needle : Text) → λ(h : Text) → Text/replace needle "" h != h
@@ -128,7 +128,7 @@ let mkBuild : Args -> duild.Build =
               ]
         let srcExtra =
               List/fold { on : Bool, src : Text } driverSrcs (List Text)
-                (λ(e : { on : Bool, src : Text }) → λ(r : List Text) → if e.on then append Text [ e.src ] r else r)
+                (λ(e : { on : Bool, src : Text }) → λ(r : List Text) → append Text r (if e.on then [ e.src ] else ([] : List Text)))
                 ([] : List Text)
 
         -- kernel sources (repo-root-relative)
@@ -476,9 +476,10 @@ let mkBuild : Args -> duild.Build =
                   [ configDef, dts, dtb, wasmH, fsH, wasmA, fsA, kernelLink ]
                   (append Target flatImage
                   (append Target allObjTargets
+                  (append Target libObjs
                   (append Target [ libA, crt0 ]
                   (append Target appTargets
-                          [ snakeWasm, snakeWasmLink, kernelPhony, dtbPhony, userPhony, all ]))))
+                          [ snakeWasm, snakeWasmLink, kernelPhony, dtbPhony, userPhony, all ])))))
             , default = [ "all" ]
             }
 
