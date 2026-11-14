@@ -1660,34 +1660,26 @@ pub fn normalize(ctx: &Context, node: &Rc<Node>) -> Rc<Node> {
         }
 
         // Record literals: normalize fields, sort by key, merge duplicates
-        Expr::Record(fields) => Rc::new(Node::new(
-            Expr::Record(normalize_sorted_fields(
-                ctx,
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), normalize(ctx, v)))
-                    .collect(),
-            )),
-            sloc,
-        )),
-        Expr::RecordType(fields) => Rc::new(Node::new(
-            Expr::RecordType(normalize_sorted_fields(
-                ctx,
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), normalize(ctx, v)))
-                    .collect(),
-            )),
-            sloc,
-        )),
+        Expr::Record(fields) => normalize_fields(ctx, node, fields, sloc, Expr::Record),
+        Expr::RecordType(fields) => normalize_fields(ctx, node, fields, sloc, Expr::RecordType),
         // Union types: sort alternatives by name
         Expr::UnionType(variants) => {
-            let mut variants: Vec<(Rc<str>, Option<Rc<Node>>)> = variants
-                .iter()
-                .map(|(k, v)| (k.clone(), v.as_ref().map(|v| normalize(ctx, v))))
-                .collect();
-            variants.sort_by(|a, b| a.0.cmp(&b.0));
-            Rc::new(Node::new(Expr::UnionType(variants), sloc))
+            let mut changed = false;
+            let mut out: Vec<(Rc<str>, Option<Rc<Node>>)> = Vec::with_capacity(variants.len());
+            for (k, v) in variants {
+                let nv = v.as_ref().map(|v| normalize(ctx, v));
+                changed |= match (&nv, v) {
+                    (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                out.push((k.clone(), nv));
+            }
+            if !changed && strictly_sorted(&out) {
+                return Rc::clone(node);
+            }
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            Rc::new(Node::new(Expr::UnionType(out), sloc))
         }
 
         // Right-biased (shallow) prefer on literals
@@ -2139,6 +2131,34 @@ pub(crate) fn merge_fields(
         }
     }
     Some(left)
+}
+
+/// Are the keys strictly increasing? A normal-form field list is sorted and
+/// duplicate-free, so this is the test for "already in normal form".
+fn strictly_sorted<T>(fields: &[(Rc<str>, T)]) -> bool {
+    fields.windows(2).all(|w| w[0].0 < w[1].0)
+}
+
+/// Normalize a record or record-type field list, sharing the input node when
+/// every value came back unchanged and the keys are already in normal form.
+fn normalize_fields(
+    ctx: &Context,
+    node: &Rc<Node>,
+    fields: &[(Rc<str>, Rc<Node>)],
+    sloc: SLoc,
+    wrap: fn(Vec<(Rc<str>, Rc<Node>)>) -> Expr,
+) -> Rc<Node> {
+    let mut changed = false;
+    let mut out: Vec<(Rc<str>, Rc<Node>)> = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        let nv = normalize(ctx, v);
+        changed |= !Rc::ptr_eq(&nv, v);
+        out.push((k.clone(), nv));
+    }
+    if !changed && strictly_sorted(&out) {
+        return Rc::clone(node);
+    }
+    Rc::new(Node::new(wrap(normalize_sorted_fields(ctx, out)), sloc))
 }
 
 /// Normalize a record's field list: sort by key and merge duplicate keys
