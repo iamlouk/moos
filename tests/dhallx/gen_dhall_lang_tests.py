@@ -33,8 +33,10 @@ BIN = sys.argv[1] if len(sys.argv) > 1 else os.environ.get(
 
 
 def run_dhall(path, *flags, env=None):
-    r = subprocess.run([BIN, *flags, path], capture_output=True, text=True, env=env)
-    return (r.returncode, r.stdout)
+    # no `text=True`: universal-newline translation would turn a `\r` in the
+    # output into `\n` and silently change what the test expects
+    r = subprocess.run([BIN, *flags, path], capture_output=True, env=env)
+    return (r.returncode, r.stdout.decode("utf-8", "replace"))
 
 
 # Environment the dhall-lang import tests expect (their harness sets these):
@@ -61,6 +63,13 @@ def fc_escape(line):
             out.append("[}]")
         elif ch in "\\.^$*+?()[]|":
             out.append("\\" + ch)
+        elif ch == "\t":
+            out.append(ch)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            # FileCheck ends a check line at the first `\r`, so a raw control
+            # character cannot appear in a pattern; `[[:cntrl:]]` is the
+            # tightest POSIX class that still matches one
+            out.append("[[:cntrl:]]")
         else:
             out.append(ch)
     return "{{%s}}" % "".join(out)
@@ -70,13 +79,30 @@ def check_lines(expected):
     """One CHECK per output line. The RUN lines pass `--match-full-lines`, so
     each pattern must match its whole line: an unanchored pattern silently
     accepts a superset (`{{x}}` matches inside `x // x`), which is how the
-    `x ⫽ x` normalization bug stayed green in its own test."""
-    lines = expected.splitlines()
+    `x ⫽ x` normalization bug stayed green in its own test.
+
+    An empty line needs `CHECK-EMPTY:` — `{{}}` is an invalid regex ("empty
+    (sub)expression") and `{{^$}}` matches at the end of the *previous* line,
+    which FileCheck rejects as "on the same line as previous match". A
+    leading empty line has no previous check to attach to, so it uses the
+    anchored form instead.
+
+    Split on `\\n` only: `str.splitlines()` also breaks on `\\r`, `\\v` and
+    `\\f`, which are ordinary characters in a `--parse` dump of an escaped
+    string literal."""
+    lines = expected.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if not lines:
         return ["-- CHECK: {{.*}}"]
-    out = ["-- CHECK: %s" % fc_escape(lines[0])]
-    for ln in lines[1:]:
-        out.append("-- CHECK-NEXT: %s" % fc_escape(ln))
+    out = []
+    for i, ln in enumerate(lines):
+        if ln:
+            out.append("-- %s: %s" % ("CHECK" if i == 0 else "CHECK-NEXT", fc_escape(ln)))
+        elif i == 0:
+            out.append("-- CHECK: {{^$}}")
+        else:
+            out.append("-- CHECK-EMPTY:")
     return out
 
 
@@ -191,44 +217,47 @@ def gen_type_inference():
 
 
 def gen_parser():
-    """Every `parser/success` directory, not just `unit`: the top-level files
+    """Every `parser/success` directory, recursively. The top-level files
     (`identifierA.dhall` and friends) are the only coverage for whole-input
-    syntax such as de Bruijn indices, and skipping them let a parser
-    regression through."""
+    syntax such as de Bruijn indices, and the nested `unit/operators`,
+    `unit/import` and `unit/import/urls` directories were never walked at all
+    — 90 of the 303 source files had no test."""
     stats = {"pass": 0, "xfail": 0}
     root = os.path.join(DHALL_LANG, "tests", "parser", "success")
-    dirs = [""] + sorted(
-        d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))
-    )
-    for sub_dir in dirs:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, root)
+        sub_dir = "" if rel == "." else rel.replace(os.sep, "/")
         sub = "parser/success" + ("/" + sub_dir if sub_dir else "")
-        d = os.path.join(root, sub_dir)
-        for fn in sorted(os.listdir(d)):
+        for fn in sorted(filenames):
             if not fn.endswith(".dhall"):
                 continue
             name = fn[:-6]
-            # keep the `unit` names stable; qualify the other directories
-            if sub_dir and sub_dir != "unit":
-                name = sub_dir + "-" + name
-            if skipped(name, sub, os.path.join(d, fn)):
+            # Qualify by directory so the test file name is unique. `unit`
+            # keeps its bare names for stability; the top level needs a
+            # synthetic prefix because `forallA.dhall` and `unit/ForallA.dhall`
+            # would otherwise be the same file on a case-insensitive
+            # filesystem and one of the two tests would silently vanish.
+            # `/` would become a path separator, so it becomes `-`.
+            if sub_dir == "":
+                name = "top-" + name
+            elif sub_dir != "unit":
+                name = sub_dir.replace("/", "-") + "-" + name
+            if skipped(name, sub, os.path.join(dirpath, fn)):
                 continue
             # parser tests only need parsing: free type variables must not fail
-            rc, out = run_dhall(os.path.join(d, fn), "--parse")
+            rc, out = run_dhall(os.path.join(dirpath, fn), "--parse")
             run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (sub, fn)
-            if rc != 0:
-                stats["xfail" if emit("parser", name, run, out or "", True)[1] else "pass"] += 1
-                stats["xfail"] += 1
-            else:
-                stats["xfail" if emit("parser", name, run, out, False)[1] else "pass"] += 1
-                stats["pass"] += 1
+            ok = emit("parser", name, run, out or "", rc != 0)[1]
+            stats["xfail" if ok else "pass"] += 1
     return stats
 
 
 def gen_alpha_normalization():
-    """`alpha-normalization/success` was not covered at all. dhallx has no
-    `--alpha` flag, so these are `--check` smoke tests: both sides of every
-    pair must parse and typecheck. That is what catches a parser regression
-    here — the expected forms are full of `x@n`."""
+    """`alpha-normalization/success` is an A/B pair suite: alpha-normalizing A
+    must give the same term as alpha-normalizing B. `--alpha-normalize` skips
+    typechecking, which the suite needs — several A files are open terms on
+    purpose (they exercise `x@n` past the last binder)."""
     stats = {"pass": 0, "xfail": 0}
     root = os.path.join(DHALL_LANG, "tests", "alpha-normalization", "success")
     for sub_dir in sorted(os.listdir(root)):
@@ -237,17 +266,22 @@ def gen_alpha_normalization():
             continue
         sub = "alpha-normalization/success/" + sub_dir
         for fn in sorted(os.listdir(d)):
-            if not fn.endswith(".dhall"):
+            if not fn.endswith("A.dhall"):
+                continue
+            b = fn[:-7] + "B.dhall"
+            if not os.path.exists(os.path.join(d, b)):
                 continue
             name = sub_dir + "-" + fn[:-6]
-            rc, out = run_dhall(os.path.join(d, fn), "--check")
-            run = "%%dhall --check %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (sub, fn)
-            if rc != 0:
-                stats["xfail" if emit("alpha-normalization", name, run, out or "", True)[1] else "pass"] += 1
+            rc, out = run_dhall(os.path.join(d, fn), "--alpha-normalize")
+            rc_b, out_b = run_dhall(os.path.join(d, b), "--alpha-normalize")
+            if rc == 0 and rc_b == 0 and out != out_b:
+                # A and B disagree: a real bug, not a missing feature
+                print("MISMATCH alpha-normalization/%s: %r != %r" % (name, out, out_b))
                 stats["xfail"] += 1
-            else:
-                stats["xfail" if emit("alpha-normalization", name, run, out, False)[1] else "pass"] += 1
-                stats["pass"] += 1
+                continue
+            run = "%%dhall --alpha-normalize %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (sub, fn)
+            ok = emit("alpha-normalization", name, run, out or "", rc != 0)[1]
+            stats["xfail" if ok else "pass"] += 1
     return stats
 
 

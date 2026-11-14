@@ -1,3 +1,3 @@
--- RUN: %dhall --check %lang/tests/alpha-normalization/success/regression/preludeBoolFoldA.dhall | FileCheck --match-full-lines %s
+-- RUN: %dhall --alpha-normalize %lang/tests/alpha-normalization/success/regression/preludeBoolFoldA.dhall | FileCheck --match-full-lines %s
 
--- CHECK: {{forall b : Bool -> forall bool : Type -> forall true : bool -> forall false : bool -> bool}}
+-- CHECK: {{\\_ : Bool -> \\_ : Type -> \\_ : _ -> \\_ : _@1 -> if _@3 then _@1 else _}}

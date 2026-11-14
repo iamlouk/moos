@@ -12,10 +12,10 @@ use alloc::format;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 
 use crate::ast::{Expr, Var, VarDef};
-use crate::eval::{alpha_eq, judgmental_eq, normalize, shift, subst};
+use crate::eval::{alpha_eq, normalize, shift, subst};
 use crate::Context;
 use crate::{Error, SLoc};
 
@@ -24,14 +24,148 @@ const RANK_TYPE: u8 = 0;
 const RANK_KIND: u8 = 1;
 const RANK_SORT: u8 = 2;
 
-/// Builtin type-former / constant names referenced in several rules below
-const BUILTIN_LIST: &str = "List";
-const BUILTIN_OPTIONAL: &str = "Optional";
+/// Builtin / alternative names referenced in several rules below
 const BUILTIN_NONE: &str = "None";
+const BUILTIN_SOME: &str = "Some";
 const SHOW_CONSTRUCTOR: &str = "showConstructor";
 /// Field names of the `toMap` result entry type
 const MAP_KEY_FIELD: &str = "mapKey";
 const MAP_VALUE_FIELD: &str = "mapValue";
+/// Field names of a date-time literal's record type (shared with `eval`)
+const FIELD_DATE: &str = "date";
+const FIELD_TIME: &str = "time";
+const FIELD_TIMEZONE: &str = "timeZone";
+/// Length of the `YYYY-MM-DD` prefix of a date-time literal
+const DATE_PREFIX_LEN: usize = 10;
+
+// Location-free type constructors. Types are location-free by design: no
+// error path reads a type's sloc, so every type node the checker builds
+// carries `SLoc::unknown()`.
+
+fn ty_nat() -> Expr {
+    Expr::NaturalType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_int() -> Expr {
+    Expr::IntegerType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_double() -> Expr {
+    Expr::DoubleType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_bool() -> Expr {
+    Expr::BoolType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_text() -> Expr {
+    Expr::TextType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_bytes() -> Expr {
+    Expr::BytesType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_time() -> Expr {
+    Expr::TimeType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_date() -> Expr {
+    Expr::DateType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_timezone() -> Expr {
+    Expr::TimeZoneType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_type() -> Expr {
+    Expr::TypeType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_kind() -> Expr {
+    Expr::KindType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_sort() -> Expr {
+    Expr::SortType {
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_record(fields: Vec<(Rc<str>, Rc<Expr>)>) -> Expr {
+    Expr::RecordType {
+        fields,
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_union(alts: Vec<(Rc<str>, Option<Rc<Expr>>)>) -> Expr {
+    Expr::UnionType {
+        alts,
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_list(elem: Rc<Expr>) -> Expr {
+    Expr::ListType {
+        elem_type: elem,
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_optional(elem: Rc<Expr>) -> Expr {
+    Expr::OptionalType {
+        elem_type: elem,
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_forall(binder: Rc<VarDef>, body: Rc<Expr>) -> Expr {
+    Expr::Forall {
+        binder,
+        body,
+        sloc: SLoc::unknown(),
+    }
+}
+
+fn ty_equiv(left: Rc<Expr>, right: Rc<Expr>) -> Expr {
+    Expr::TypeEquiv {
+        left,
+        right,
+        sloc: SLoc::unknown(),
+    }
+}
+
+/// `List T` / `Optional T` in the normalizer's normal form
+fn list_of(elem: &Expr) -> Rc<Expr> {
+    Rc::new(ty_list(Rc::new(elem.clone())))
+}
+
+fn optional_of(elem: &Expr) -> Rc<Expr> {
+    Rc::new(ty_optional(Rc::new(elem.clone())))
+}
 
 /// Max of two universes (Type < Kind < Sort)
 fn cmax(a: &Expr, b: &Expr) -> Expr {
@@ -53,8 +187,10 @@ fn cmax(a: &Expr, b: &Expr) -> Expr {
 pub struct TypeChecker<'a> {
     ctx: &'a Context,
     /// Memoized alias resolutions, keyed by binder identity, so resolving
-    /// `Var` -> def.value is O(1) after the first time
-    alias_cache: core::cell::RefCell<HashMap<usize, Rc<Expr>>>,
+    /// `Var` -> def.value is O(1) after the first time. The key holds the
+    /// binder alive: a bare address could be reused by a later binder and
+    /// hand back the wrong alias.
+    alias_cache: core::cell::RefCell<HashMap<usize, (Rc<VarDef>, Rc<Expr>)>>,
     /// Normalized builtin signatures, keyed by builtin name: a signature is a
     /// constant, so it is normalized once per check rather than once per
     /// occurrence of the builtin.
@@ -81,95 +217,37 @@ impl<'a> TypeChecker<'a> {
         let sloc = node.sloc().clone();
         match &node {
             // --- Literals ---
-            Expr::Natural { value: _, .. } => Ok(t(
-                Expr::NaturalType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::Integer { value: _, .. } => Ok(t(
-                Expr::IntegerType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::Double { value: _, .. } => Ok(t(
-                Expr::DoubleType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::Bool { value: _, .. } => Ok(t(
-                Expr::BoolType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::Text { value: _, .. } => Ok(t(
-                Expr::TextType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::Bytes { value: _, .. } => Ok(t(
-                Expr::BytesType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            // Parser never produces Map values (only `Map/*` builtins during
-            // normalization); if one reaches the typechecker it is internal
+            Expr::Natural { value: _, .. } => Ok(Rc::new(ty_nat())),
+            Expr::Integer { value: _, .. } => Ok(Rc::new(ty_int())),
+            Expr::Double { value: _, .. } => Ok(Rc::new(ty_double())),
+            Expr::Bool { value: _, .. } => Ok(Rc::new(ty_bool())),
+            Expr::Text { value: _, .. } => Ok(Rc::new(ty_text())),
+            Expr::Bytes { value: _, .. } => Ok(Rc::new(ty_bytes())),
+            // defensive: unreachable today — the parser never produces Map
+            // values (only `Map/*` builtins during normalization)
             Expr::Map { map: _, .. } => Err(Error::TypeError(
                 sloc.clone(),
                 "internal: Map value reached the typechecker".to_string(),
             )),
-            Expr::TimeLit { value: _, .. } => Ok(t(
-                Expr::TimeType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::DateLit { value: _, .. } => Ok(t(
-                Expr::DateType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::TimeZoneLit { value: _, .. } => Ok(t(
-                Expr::TimeZoneType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
+            Expr::TimeLit { value: _, .. } => Ok(Rc::new(ty_time())),
+            Expr::DateLit { value: _, .. } => Ok(Rc::new(ty_date())),
+            Expr::TimeZoneLit { value: _, .. } => Ok(Rc::new(ty_timezone())),
             Expr::DateTimeLit { value: raw, .. } => {
-                // a date-time literal's type is the record type of its parts
+                // a date-time literal's type is the record type of its parts.
+                // TODO: `eval::datetime_record` owns this split; share it once
+                // it is `pub(crate)` instead of scanning the raw text twice.
                 let has_tz = raw
                     .char_indices()
-                    .skip(10) // past `YYYY-MM-DD`
+                    .skip(DATE_PREFIX_LEN)
                     .any(|(_, c)| c == '+' || c == '-');
                 let mut fields: Vec<(Rc<str>, Rc<Expr>)> = vec![
-                    (
-                        Rc::from("date"),
-                        Rc::new(Expr::DateType { sloc: sloc.clone() }),
-                    ),
-                    (
-                        Rc::from("time"),
-                        Rc::new(Expr::TimeType { sloc: sloc.clone() }),
-                    ),
+                    (Rc::from(FIELD_DATE), Rc::new(ty_date())),
+                    (Rc::from(FIELD_TIME), Rc::new(ty_time())),
                 ];
                 if has_tz {
-                    fields.push((
-                        Rc::from("timeZone"),
-                        Rc::new(Expr::TimeZoneType { sloc: sloc.clone() }),
-                    ));
+                    fields.push((Rc::from(FIELD_TIMEZONE), Rc::new(ty_timezone())));
                 }
-                Ok(t(
-                    Expr::RecordType {
-                        fields: fields,
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_record(fields)))
             }
 
             // --- Universes ---
@@ -181,24 +259,9 @@ impl<'a> TypeChecker<'a> {
             | Expr::BytesType { .. }
             | Expr::TimeType { .. }
             | Expr::DateType { .. }
-            | Expr::TimeZoneType { .. } => Ok(t(
-                Expr::TypeType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::TypeType { .. } => Ok(t(
-                Expr::KindType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
-            Expr::KindType { .. } => Ok(t(
-                Expr::SortType {
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
+            | Expr::TimeZoneType { .. } => Ok(Rc::new(ty_type())),
+            Expr::TypeType { .. } => Ok(Rc::new(ty_kind())),
+            Expr::KindType { .. } => Ok(Rc::new(ty_sort())),
             Expr::SortType { .. } => {
                 Err(Error::TypeError(sloc, "Sort is not typeable".to_string()))
             }
@@ -216,7 +279,7 @@ impl<'a> TypeChecker<'a> {
                     .as_ref()
                     .ok_or_else(|| missing_annotation("lambda", &sloc))?;
                 self.check_is_type(annot)?;
-                let annot_n = normalize(self.ctx, &self.resolve_aliases(annot));
+                let annot_n = self.resolve(annot);
                 *binder.ty.borrow_mut() = Some(annot_n.clone());
                 let body_ty = self.infer(body)?;
                 let binder2 = Rc::new(VarDef {
@@ -226,14 +289,7 @@ impl<'a> TypeChecker<'a> {
                     value: None,
                     ty: core::cell::RefCell::new(None),
                 });
-                Ok(t(
-                    Expr::Forall {
-                        binder: binder2,
-                        body: body_ty.clone(),
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_forall(binder2, body_ty)))
             }
 
             // --- Application ---
@@ -248,39 +304,17 @@ impl<'a> TypeChecker<'a> {
                     head = func;
                 }
                 args.reverse();
-                // `showConstructor e` has type `Text` when `e` is a union or
-                // Optional value (special rule — no forall signature fits)
-                if matches!(&head, Expr::Builtin { name: b, .. } if b.as_ref() == SHOW_CONSTRUCTOR)
-                    // a bound `showConstructor` shadows the builtin
-                    || matches!(&head, Expr::Var { var: v, .. } if v.def.is_none() && v.name.as_ref() == SHOW_CONSTRUCTOR)
-                {
-                    let arg = args.last().ok_or_else(|| {
-                        Error::TypeError(
-                            sloc.clone(),
-                            "showConstructor: missing argument".to_string(),
-                        )
-                    })?;
-                    let arg_ty = self.infer(arg)?;
-                    let arg_ty = normalize(self.ctx, &arg_ty);
-                    return match &*arg_ty {
-                        Expr::UnionType { alts: _, .. }
-                        | Expr::OptionalType { elem_type: _, .. } => Ok(t(
-                            Expr::TextType {
-                                sloc: SLoc::unknown(),
-                            },
-                            &sloc,
-                        )),
-                        other => Err(Error::TypeError(
-                            arg.sloc().clone(),
-                            format!(
-                                "{} expects a union or Optional, found {}",
-                                SHOW_CONSTRUCTOR,
-                                func_ty_expr(other)
-                            ),
-                        )),
-                    };
-                }
                 let mut func_ty = self.infer(head)?;
+                // HACK: `showConstructor e` has type `Text` when `e` is a
+                // union or Optional value. The declared signature `Text -> Text`
+                // cannot express that, so the last argument is checked by a
+                // name-based rule instead of the forall below. Every earlier
+                // argument still goes through the ordinary spine loop.
+                let last = if is_show_constructor(head) {
+                    args.pop()
+                } else {
+                    None
+                };
                 for arg in args {
                     let func_ty_n = normalize(self.ctx, &func_ty);
                     match &*func_ty_n {
@@ -301,15 +335,26 @@ impl<'a> TypeChecker<'a> {
                         other => {
                             return Err(Error::TypeError(
                                 head.sloc().clone(),
-                                format!(
-                                    "cannot apply non-function of type {}",
-                                    func_ty_expr(other)
-                                ),
+                                format!("cannot apply non-function of type {}", other),
                             ))
                         }
                     }
                 }
-                Ok(func_ty)
+                match last {
+                    Some(arg) => match &*self.resolve(&self.infer(arg)?) {
+                        Expr::UnionType { .. } | Expr::OptionalType { .. } => {
+                            Ok(Rc::new(ty_text()))
+                        }
+                        other => Err(Error::TypeError(
+                            arg.sloc().clone(),
+                            format!(
+                                "{} expects a union or Optional, found {}",
+                                SHOW_CONSTRUCTOR, other
+                            ),
+                        )),
+                    },
+                    None => Ok(func_ty),
+                }
             }
 
             // --- Let ---
@@ -323,12 +368,10 @@ impl<'a> TypeChecker<'a> {
                 if let Some(annot) = &binder.declared_type {
                     self.check_is_type(annot)?;
                     if !self.is_subtype(&value_ty, annot) {
+                        let (detail, at) = self.mismatch_detail(&value_ty, annot, &binder.sloc);
                         return Err(Error::TypeError(
-                            binder.sloc.clone(),
-                            format!(
-                                "let value does not match annotation: {}",
-                                self.mismatch_detail(&value_ty, annot)
-                            ),
+                            at,
+                            format!("let value does not match annotation: {}", detail),
                         ));
                     }
                 }
@@ -362,7 +405,7 @@ impl<'a> TypeChecker<'a> {
                 let else_ty = self.infer(else_branch)?;
                 if !self.eq_types(&then_ty, &else_ty) {
                     return Err(Error::TypeError(
-                        sloc,
+                        else_branch.sloc().clone(),
                         format!(
                             "if branches have different types: {} vs {}",
                             then_ty, else_ty
@@ -379,38 +422,28 @@ impl<'a> TypeChecker<'a> {
                 ..
             } => {
                 // `Sort` is a valid annotation only for `Kind` (e.g. `Kind : Sort`)
-                if matches!(
-                    &*normalize(self.ctx, type_annotation),
-                    Expr::SortType { .. }
-                ) {
+                if matches!(&*self.resolve(type_annotation), Expr::SortType { .. }) {
                     // only `Kind` has type `Sort`
                     let expr_ty = self.infer(expr)?;
-                    if !matches!(&*normalize(self.ctx, &expr_ty), Expr::SortType { .. }) {
+                    if !matches!(&*self.resolve(&expr_ty), Expr::SortType { .. }) {
                         return Err(Error::TypeError(
                             sloc,
                             "only `Kind` can be annotated with `Sort`".to_string(),
                         ));
                     }
-                    return Ok(t(
-                        Expr::SortType {
-                            sloc: SLoc::unknown(),
-                        },
-                        &sloc,
-                    ));
+                    return Ok(Rc::new(ty_sort()));
                 }
                 self.check_is_type(type_annotation)?;
                 let expr_ty = self.infer(expr)?;
                 if !self.is_subtype(&expr_ty, type_annotation) {
+                    let (detail, at) = self.mismatch_detail(&expr_ty, type_annotation, &sloc);
                     return Err(Error::TypeError(
-                        sloc,
-                        format!(
-                            "annotation mismatch: {}",
-                            self.mismatch_detail(&expr_ty, type_annotation)
-                        ),
+                        at,
+                        format!("annotation mismatch: {}", detail),
                     ));
                 }
                 // resolve let-aliases so `1 : T` has type `Natural`, not `T`
-                Ok(normalize(self.ctx, &self.resolve_aliases(type_annotation)))
+                Ok(self.resolve(type_annotation))
             }
 
             // --- Forall ---
@@ -422,39 +455,38 @@ impl<'a> TypeChecker<'a> {
                 // validate the domain is a type (its universe is not part of
                 // the forall's kind, per the standard's kinding rule)
                 self.universe_of(annot)?;
-                let annot_n = normalize(self.ctx, annot);
+                // resolve let-aliases first, like the Lambda arm: `let A = Type
+                // in forall (x : A) -> x` has domain `Type`, not the alias `A`
+                let annot_n = self.resolve(annot);
                 *binder.ty.borrow_mut() = Some(annot_n);
                 let cod_universe = self.universe_of(body)?;
                 // Standard kinding: a forall has kind Type if its codomain
                 // has kind Type, Kind if the codomain has kind Kind, else Sort
                 // (the domain's universe does not participate)
                 let kind = match &cod_universe {
-                    Expr::TypeType { .. } => Expr::TypeType {
-                        sloc: SLoc::unknown(),
-                    },
-                    Expr::KindType { .. } => Expr::KindType {
-                        sloc: SLoc::unknown(),
-                    },
-                    _ => Expr::SortType {
-                        sloc: SLoc::unknown(),
-                    },
+                    Expr::TypeType { .. } => ty_type(),
+                    Expr::KindType { .. } => ty_kind(),
+                    _ => ty_sort(),
                 };
-                Ok(t(kind, &sloc))
+                Ok(Rc::new(kind))
             }
 
             // --- Records ---
             Expr::Record { fields, .. } => {
                 let mut out: Vec<(Rc<str>, Rc<Expr>)> = Vec::with_capacity(fields.len());
+                // field name -> index in `out`, so a duplicate is O(1) to find
+                let mut index: HashMap<Rc<str>, usize> = HashMap::with_capacity(fields.len());
                 for (name, value) in fields {
                     let vt = self.infer(value)?;
-                    match out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()) {
+                    match index.get(name.as_ref()) {
                         // Duplicate key (e.g. from dotted fields): the standard
                         // desugars `{ x = a, x = b }` to `{ x = a ∧ b }`, so the
                         // two field types have to combine as record types — `∧`
                         // rejects non-records and colliding fields
-                        Some(entry) => {
+                        Some(&i) => {
+                            let prev = &out[i].1;
                             let combined = combine_record_types(
-                                &normalize(self.ctx, &entry.1),
+                                &normalize(self.ctx, prev),
                                 &normalize(self.ctx, &vt),
                             )
                             .ok_or_else(|| {
@@ -462,33 +494,21 @@ impl<'a> TypeChecker<'a> {
                                     sloc.clone(),
                                     format!(
                                         "duplicate field `{}` does not combine: {} ∧ {}",
-                                        name, entry.1, vt
+                                        name, prev, vt
                                     ),
                                 )
                             })?;
-                            entry.1 = Rc::new(Expr::RecordType {
-                                fields: combined,
-                                sloc: SLoc::unknown(),
-                            });
+                            out[i].1 = Rc::new(ty_record(combined));
                         }
-                        None => out.push((name.clone(), vt)),
+                        None => {
+                            index.insert(name.clone(), out.len());
+                            out.push((name.clone(), vt));
+                        }
                     }
                 }
-                Ok(t(
-                    Expr::RecordType {
-                        fields: out,
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_record(out)))
             }
-            Expr::EmptyRecord { .. } => Ok(t(
-                Expr::RecordType {
-                    fields: Vec::new(),
-                    sloc: SLoc::unknown(),
-                },
-                &sloc,
-            )),
+            Expr::EmptyRecord { .. } => Ok(Rc::new(ty_record(Vec::new()))),
             Expr::RecordType { fields, .. } => {
                 // "If a record type has duplicate fields then it is a type error."
                 if let Some(dup) = first_duplicate(fields.iter().map(|(k, _)| k)) {
@@ -498,15 +518,15 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 let kind = self.kind_of_record_fields(fields)?;
-                Ok(t(kind, &sloc))
+                Ok(Rc::new(kind))
             }
 
-            // --- Lists / Optionals (normalized type formers: `List T` /
-            // `Optional T` evaluate to these, and let-inlining normalizes
-            // record-type fields before inference, so both forms occur) ---
+            // --- Lists / Optionals (the normalizer's normal form for
+            // `List T` / `Optional T`; the source form is an application of
+            // the `List`/`Optional` builtin and is handled by the App arm) ---
             Expr::ListType { elem_type: ty, .. } | Expr::OptionalType { elem_type: ty, .. } => {
                 let kind = self.universe_of(ty)?;
-                Ok(t(kind, &sloc))
+                Ok(Rc::new(kind))
             }
 
             // --- Unions ---
@@ -518,15 +538,13 @@ impl<'a> TypeChecker<'a> {
                         format!("union type has duplicate alternative `{}`", dup),
                     ));
                 }
-                let mut kind = Expr::TypeType {
-                    sloc: SLoc::unknown(),
-                };
+                let mut kind = ty_type();
                 for (_, payload) in variants {
                     if let Some(payload) = payload {
                         kind = cmax(&kind, &self.universe_of(payload)?);
                     }
                 }
-                Ok(t(kind, &sloc))
+                Ok(Rc::new(kind))
             }
             // A union literal has the full union type it was constructed from
             Expr::UnionLiteral {
@@ -574,16 +592,10 @@ impl<'a> TypeChecker<'a> {
                             .find(|(k, _)| k.as_ref() == name.as_ref())
                             .unwrap();
                         entry.1 = Some(vt.clone());
-                        Ok(t(
-                            Expr::UnionType {
-                                alts: out,
-                                sloc: SLoc::unknown(),
-                            },
-                            &sloc,
-                        ))
+                        Ok(Rc::new(ty_union(out)))
                     }
-                    (None, Some((_, None))) => Ok(ut),
-                    (None, Some((_, Some(_)))) => Ok(ut),
+                    // Bare alternative: the literal is the union type itself
+                    (None, Some(_)) => Ok(ut),
                     (_, None) => Err(Error::TypeError(
                         sloc,
                         format!("union type has no alternative `{}`", constructor),
@@ -596,13 +608,13 @@ impl<'a> TypeChecker<'a> {
                 let record_ty = self.infer(record)?;
                 // resolve let-aliases so `clang.cc` works when `clang`'s type
                 // is an alias like `ClangTC`
-                let record_ty = normalize(self.ctx, &self.resolve_aliases(&record_ty));
+                let record_ty = self.resolve(&record_ty);
                 // Field selection on a union TYPE yields the constructor
                 // (the record itself normalizes to a UnionType, of type Type)
                 let union_type_expr: Option<Rc<Expr>> = match &*record_ty {
                     Expr::UnionType { alts: _, .. } => Some(record_ty.clone()),
                     _ => {
-                        let record_n = normalize(self.ctx, &self.resolve_aliases(record));
+                        let record_n = self.resolve(record);
                         match &*record_n {
                             Expr::UnionType { alts: _, .. } => Some(record_n),
                             _ => None,
@@ -626,14 +638,10 @@ impl<'a> TypeChecker<'a> {
                         Some((_, Some(payload))) => {
                             let mut binder = VarDef::new(field.clone(), sloc.clone());
                             Rc::get_mut(&mut binder).unwrap().declared_type = Some(payload.clone());
-                            Ok(t(
-                                Expr::Forall {
-                                    binder,
-                                    body: Rc::new(shift(&union_ty, 1, field)),
-                                    sloc: SLoc::unknown(),
-                                },
-                                &sloc,
-                            ))
+                            Ok(Rc::new(ty_forall(
+                                binder,
+                                Rc::new(shift(&union_ty, 1, field)),
+                            )))
                         }
                         None => Err(Error::TypeError(
                             sloc,
@@ -653,7 +661,7 @@ impl<'a> TypeChecker<'a> {
                     }
                     other => Err(Error::TypeError(
                         sloc,
-                        format!("field access on non-record of type {}", func_ty_expr(other)),
+                        format!("field access on non-record of type {}", other),
                     )),
                 }
             }
@@ -667,8 +675,7 @@ impl<'a> TypeChecker<'a> {
                         format!("duplicate projection field `{}`", dup),
                     ));
                 }
-                let record_ty = self.infer(record)?;
-                let record_ty = normalize(self.ctx, &record_ty);
+                let record_ty = self.resolve(&self.infer(record)?);
                 match &*record_ty {
                     Expr::RecordType {
                         fields: rfields, ..
@@ -686,33 +693,62 @@ impl<'a> TypeChecker<'a> {
                             }
                         }
                         out.sort_by(|a, b| a.0.cmp(&b.0));
-                        Ok(t(
-                            Expr::RecordType {
-                                fields: out,
-                                sloc: SLoc::unknown(),
-                            },
-                            &sloc,
-                        ))
+                        Ok(Rc::new(ty_record(out)))
                     }
                     other => Err(Error::TypeError(
                         sloc,
-                        format!("projection on non-record of type {}", func_ty_expr(other)),
+                        format!("projection on non-record of type {}", other),
                     )),
                 }
             }
             Expr::ProjectByType {
                 record, selector, ..
             } => {
-                // the result type is the selector's (normalized) record type
-                let _ = self.infer(record)?;
-                let s = normalize(self.ctx, &self.resolve_aliases(selector));
-                match &*s {
-                    Expr::RecordType { fields: _, .. } => Ok(s),
-                    other => Err(Error::TypeError(
-                        sloc,
-                        format!("projection by non-record-type {}", func_ty_expr(other)),
-                    )),
+                // The result type is the selector's record type, and the
+                // record must have every field the selector names with the
+                // same type — otherwise the projection normalizes to a stuck
+                // ill-typed term (`{ a = 1 }.{ b : Natural }` has no `b`).
+                let record_ty = self.resolve(&self.infer(record)?);
+                let s = self.resolve(selector);
+                let wanted = match &*s {
+                    Expr::RecordType { fields, .. } => fields,
+                    other => {
+                        return Err(Error::TypeError(
+                            sloc,
+                            format!("projection by non-record-type {}", other),
+                        ))
+                    }
+                };
+                let have = match &*record_ty {
+                    Expr::RecordType { fields, .. } => fields,
+                    other => {
+                        return Err(Error::TypeError(
+                            record.sloc().clone(),
+                            format!("projection on non-record of type {}", other),
+                        ))
+                    }
+                };
+                for (name, want) in wanted {
+                    match have.iter().find(|(k, _)| k == name) {
+                        Some((_, got)) if self.eq_types(got, want) => {}
+                        Some((_, got)) => {
+                            return Err(Error::TypeError(
+                                want.sloc().clone(),
+                                format!(
+                                    "projection field `{}` has type {}, expected {}",
+                                    name, got, want
+                                ),
+                            ))
+                        }
+                        None => {
+                            return Err(Error::TypeError(
+                                sloc.clone(),
+                                format!("missing record field `{}`", name),
+                            ))
+                        }
+                    }
                 }
+                Ok(s)
             }
 
             // --- with ---
@@ -722,8 +758,7 @@ impl<'a> TypeChecker<'a> {
                 value,
                 ..
             } => {
-                let record_ty = self.infer(record)?;
-                let record_ty = normalize(self.ctx, &record_ty);
+                let record_ty = self.resolve(&self.infer(record)?);
                 let value_ty = self.infer(value)?;
                 let new_ty = self.with_on_type(&record_ty, path, &value_ty, &sloc)?;
                 Ok(Rc::new(new_ty))
@@ -749,17 +784,14 @@ impl<'a> TypeChecker<'a> {
                         ));
                     }
                 }
-                Ok(self.list_of(&elem_ty, &sloc))
+                Ok(list_of(&elem_ty))
             }
             Expr::EmptyList {
                 elem_type: annot, ..
             } => {
-                let annot_n = normalize(self.ctx, &self.resolve_aliases(annot));
+                let annot_n = self.resolve(annot);
                 match &*annot_n {
                     Expr::ListType { elem_type: _, .. } => Ok(annot_n),
-                    Expr::App { func, .. } if matches!(&**func, Expr::Builtin { name: b, .. } if b.as_ref() == BUILTIN_LIST) => {
-                        Ok(annot_n)
-                    }
                     _ => Err(Error::TypeError(
                         sloc,
                         "empty list annotation must be a List type".to_string(),
@@ -778,11 +810,11 @@ impl<'a> TypeChecker<'a> {
                         format!("Some requires a term whose type is a Type, found {}", ty),
                     ));
                 }
-                Ok(self.optional_of(&ty, &sloc))
+                Ok(optional_of(&ty))
             }
             Expr::OptionalNone { elem_type: ty, .. } => {
                 self.check_is_type(ty)?;
-                Ok(self.optional_of(&Rc::new(normalize(self.ctx, ty)), &sloc))
+                Ok(optional_of(&self.resolve(ty)))
             }
 
             // --- Operators ---
@@ -800,13 +832,7 @@ impl<'a> TypeChecker<'a> {
             }
             | Expr::Modulo {
                 left: a, right: b, ..
-            } => self.both_natural(
-                a,
-                b,
-                &Expr::NaturalType {
-                    sloc: SLoc::unknown(),
-                },
-            ),
+            } => self.both_natural(a, b, &ty_nat()),
             Expr::Less {
                 left: a, right: b, ..
             }
@@ -818,44 +844,17 @@ impl<'a> TypeChecker<'a> {
             }
             | Expr::GreaterOrEqual {
                 left: a, right: b, ..
-            } => self.both_natural(
-                a,
-                b,
-                &Expr::BoolType {
-                    sloc: SLoc::unknown(),
-                },
-            ),
+            } => self.both_natural(a, b, &ty_bool()),
             Expr::And {
                 left: a, right: b, ..
             }
             | Expr::Or {
                 left: a, right: b, ..
-            } => self.both(
-                a,
-                b,
-                &Expr::BoolType {
-                    sloc: SLoc::unknown(),
-                },
-                &Expr::BoolType {
-                    sloc: SLoc::unknown(),
-                },
-            ),
+            } => self.both(a, b, &ty_bool(), &ty_bool()),
             Expr::Not { operand: a, .. } => {
                 let ty = self.infer(a)?;
-                expect(
-                    self.ctx,
-                    &ty,
-                    &Expr::BoolType {
-                        sloc: SLoc::unknown(),
-                    },
-                    a,
-                )?;
-                Ok(t(
-                    Expr::BoolType {
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                self.expect(&ty, &ty_bool(), a)?;
+                Ok(Rc::new(ty_bool()))
             }
             Expr::Equal {
                 left: a, right: b, ..
@@ -865,41 +864,25 @@ impl<'a> TypeChecker<'a> {
             } => {
                 let at = self.infer(a)?;
                 let bt = self.infer(b)?;
-                if !judgmental_eq(self.ctx, &at, &bt) {
+                if !self.eq_types(&at, &bt) {
                     return Err(Error::TypeError(
                         sloc.clone(),
                         format!("comparison of different types: {} vs {}", at, bt),
                     ));
                 }
-                Ok(t(
-                    Expr::BoolType {
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_bool()))
             }
             Expr::TextConcat {
                 left: a, right: b, ..
-            } => self.both(
-                a,
-                b,
-                &Expr::TextType {
-                    sloc: SLoc::unknown(),
-                },
-                &Expr::TextType {
-                    sloc: SLoc::unknown(),
-                },
-            ),
+            } => self.both(a, b, &ty_text(), &ty_text()),
 
             Expr::ListAppend { list, element, .. } => {
-                let lt = self.infer(list)?;
-                let rt = self.infer(element)?;
-                let lt_n = normalize(self.ctx, &lt);
-                let rt_n = normalize(self.ctx, &rt);
-                match (list_elem(&lt_n), list_elem(&rt_n)) {
+                let lt = self.resolve(&self.infer(list)?);
+                let rt = self.resolve(&self.infer(element)?);
+                match (list_elem(&lt), list_elem(&rt)) {
                     (Some(le), Some(re)) => {
-                        if judgmental_eq(self.ctx, &le, &re) {
-                            Ok(lt_n)
+                        if self.eq_types(&le, &re) {
+                            Ok(lt)
                         } else {
                             Err(Error::TypeError(
                                 sloc,
@@ -907,9 +890,14 @@ impl<'a> TypeChecker<'a> {
                             ))
                         }
                     }
-                    _ => Err(Error::TypeError(
-                        sloc,
+                    // name the operand that is not a list, not the left one
+                    (None, _) => Err(Error::TypeError(
+                        list.sloc().clone(),
                         format!("list append on non-list: {}", lt),
+                    )),
+                    (_, None) => Err(Error::TypeError(
+                        element.sloc().clone(),
+                        format!("list append on non-list: {}", rt),
                     )),
                 }
             }
@@ -929,7 +917,7 @@ impl<'a> TypeChecker<'a> {
                         )
                     })?;
                     let kind = self.kind_of_record_fields(&combined)?;
-                    return Ok(t(kind, &sloc));
+                    return Ok(Rc::new(kind));
                 }
                 // Term-level: combine the inferred record types
                 let lt = self.infer(left)?;
@@ -942,13 +930,7 @@ impl<'a> TypeChecker<'a> {
                                 format!("combine of non-record types: {} ∧ {}", lt, rt),
                             )
                         })?;
-                Ok(t(
-                    Expr::RecordType {
-                        fields: combined,
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_record(combined)))
             }
             Expr::Prefer { left, right, .. } => {
                 let lt = self.infer(left)?;
@@ -961,13 +943,7 @@ impl<'a> TypeChecker<'a> {
                         format!("prefer of non-record types: {} // {}", lt, rt),
                     )
                 })?;
-                Ok(t(
-                    Expr::RecordType {
-                        fields: merged,
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_record(merged)))
             }
 
             // --- merge ---
@@ -977,8 +953,7 @@ impl<'a> TypeChecker<'a> {
                 annot,
                 ..
             } => {
-                let union_ty = self.infer(union)?;
-                let union_ty = normalize(self.ctx, &self.resolve_aliases(&union_ty));
+                let union_ty = self.resolve(&self.infer(union)?);
                 // `Optional a` merges like the union `< None | Some : a >`
                 let opt_variants;
                 let variants: &[(Rc<str>, Option<Rc<Expr>>)] = match &*union_ty {
@@ -986,40 +961,34 @@ impl<'a> TypeChecker<'a> {
                     Expr::OptionalType { elem_type: a, .. } => {
                         opt_variants = vec![
                             (Rc::from(BUILTIN_NONE), None),
-                            (Rc::from("Some"), Some(a.clone())),
+                            (Rc::from(BUILTIN_SOME), Some(a.clone())),
                         ];
                         &opt_variants
                     }
                     other => {
                         return Err(Error::TypeError(
                             union.sloc().clone(),
-                            format!(
-                                "merge expects a union-typed argument, found {}",
-                                func_ty_expr(other)
-                            ),
+                            format!("merge expects a union-typed argument, found {}", other),
                         ))
                     }
                 };
-                let handler_ty = self.infer(handlers)?;
-                let handler_ty = normalize(self.ctx, &self.resolve_aliases(&handler_ty));
+                let handler_ty = self.resolve(&self.infer(handlers)?);
                 let hfields = match &*handler_ty {
                     Expr::RecordType { fields, .. } => fields.clone(),
                     other => {
                         return Err(Error::TypeError(
                             handlers.sloc().clone(),
-                            format!(
-                                "merge handlers must be a record, found {}",
-                                func_ty_expr(other)
-                            ),
+                            format!("merge handlers must be a record, found {}", other),
                         ))
                     }
                 };
 
                 let mut result: Option<Rc<Expr>> = None;
                 for (name, payload) in variants {
+                    // the missing handler is a hole in the handlers record
                     let handler = hfields.iter().find(|(k, _)| k == name).ok_or_else(|| {
                         Error::TypeError(
-                            sloc.clone(),
+                            handlers.sloc().clone(),
                             format!("merge is missing a handler for `{}`", name),
                         )
                     })?;
@@ -1035,7 +1004,7 @@ impl<'a> TypeChecker<'a> {
                                         .declared_type
                                         .as_ref()
                                         .ok_or_else(|| missing_annotation("handler", &sloc))?;
-                                    if !judgmental_eq(self.ctx, dom, payload) {
+                                    if !self.eq_types(dom, payload) {
                                         return Err(Error::TypeError(
                                             sloc.clone(),
                                             format!(
@@ -1051,8 +1020,7 @@ impl<'a> TypeChecker<'a> {
                                         sloc.clone(),
                                         format!(
                                             "handler `{}` must be a function, found {}",
-                                            name,
-                                            func_ty_expr(other)
+                                            name, other
                                         ),
                                     ))
                                 }
@@ -1060,7 +1028,7 @@ impl<'a> TypeChecker<'a> {
                         }
                     };
                     if let Some(prev) = &result {
-                        if !judgmental_eq(self.ctx, prev, &expected) {
+                        if !self.eq_types(prev, &expected) {
                             return Err(Error::TypeError(
                                 sloc.clone(),
                                 format!(
@@ -1087,7 +1055,7 @@ impl<'a> TypeChecker<'a> {
                     (Some(r), None) => Ok(r),
                     (None, Some(a)) => {
                         self.check_is_type(a)?;
-                        Ok(normalize(self.ctx, &self.resolve_aliases(a)))
+                        Ok(self.resolve(a))
                     }
                     (None, None) => Err(Error::TypeError(
                         sloc,
@@ -1100,21 +1068,20 @@ impl<'a> TypeChecker<'a> {
 
             // --- toMap ---
             Expr::ToMap { record, annot, .. } => {
-                let record_ty = self.infer(record)?;
-                let record_ty = normalize(self.ctx, &record_ty);
+                let record_ty = self.resolve(&self.infer(record)?);
                 let fields = match &*record_ty {
                     Expr::RecordType { fields, .. } => fields,
                     other => {
                         return Err(Error::TypeError(
                             record.sloc().clone(),
-                            format!("toMap expects a record, found {}", func_ty_expr(other)),
+                            format!("toMap expects a record, found {}", other),
                         ))
                     }
                 };
                 let mut value_ty: Option<Rc<Expr>> = None;
                 for (_, ty) in fields {
                     if let Some(prev) = &value_ty {
-                        if !judgmental_eq(self.ctx, prev, ty) {
+                        if !self.eq_types(prev, ty) {
                             return Err(Error::TypeError(
                                 sloc.clone(),
                                 "toMap record fields have different types".to_string(),
@@ -1131,7 +1098,7 @@ impl<'a> TypeChecker<'a> {
                         return match annot {
                             Some(a) => {
                                 self.check_is_type(a)?;
-                                Ok(normalize(self.ctx, a))
+                                Ok(self.resolve(a))
                             }
                             None => Err(Error::TypeError(
                                 sloc.clone(),
@@ -1141,22 +1108,11 @@ impl<'a> TypeChecker<'a> {
                         };
                     }
                 };
-                let entry = t(
-                    Expr::RecordType {
-                        fields: vec![
-                            (
-                                Rc::from(MAP_KEY_FIELD),
-                                Rc::new(Expr::TextType {
-                                    sloc: SLoc::unknown(),
-                                }),
-                            ),
-                            (Rc::from(MAP_VALUE_FIELD), value_ty.clone()),
-                        ],
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                );
-                let result = self.list_of(&entry, &sloc);
+                let entry = Rc::new(ty_record(vec![
+                    (Rc::from(MAP_KEY_FIELD), Rc::new(ty_text())),
+                    (Rc::from(MAP_VALUE_FIELD), value_ty.clone()),
+                ]));
+                let result = list_of(&entry);
                 if let Some(a) = annot {
                     if !self.eq_types(&result, a) {
                         return Err(Error::TypeError(
@@ -1186,12 +1142,12 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 // `assert : e : T` has type `T`, like an annotation
-                Ok(type_annotation.clone())
+                Ok(self.resolve(type_annotation))
             }
             Expr::AssertEquiv { left, right, .. } => {
                 let lt = self.infer(left)?;
                 let rt = self.infer(right)?;
-                if !judgmental_eq(self.ctx, &lt, &rt) {
+                if !self.eq_types(&lt, &rt) {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
@@ -1201,14 +1157,7 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 // `assert : a ≡ b` has type `a ≡ b`
-                Ok(t(
-                    Expr::TypeEquiv {
-                        left: left.clone(),
-                        right: right.clone(),
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_equiv(left.clone(), right.clone())))
             }
 
             // Interpolated text: all embedded expressions must be Text
@@ -1216,22 +1165,10 @@ impl<'a> TypeChecker<'a> {
                 for part in parts {
                     if let crate::ast::InterpolationPart::Expr(e) = part {
                         let ty = self.infer(e)?;
-                        expect(
-                            self.ctx,
-                            &ty,
-                            &Expr::TextType {
-                                sloc: SLoc::unknown(),
-                            },
-                            e,
-                        )?;
+                        self.expect(&ty, &ty_text(), e)?;
                     }
                 }
-                Ok(t(
-                    Expr::TextType {
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_text()))
             }
 
             // --- Unresolved imports (resolve_imports must run first) ---
@@ -1252,21 +1189,16 @@ impl<'a> TypeChecker<'a> {
                         "equivalence requires terms (not types)".to_string(),
                     ));
                 }
-                if !judgmental_eq(self.ctx, &lt, &rt) {
+                if !self.eq_types(&lt, &rt) {
                     return Err(Error::TypeError(
                         sloc,
                         format!("equivalence type mismatch: {} vs {}", lt, rt),
                     ));
                 }
-                Ok(t(
-                    Expr::TypeType {
-                        sloc: SLoc::unknown(),
-                    },
-                    &sloc,
-                ))
+                Ok(Rc::new(ty_type()))
             }
-            // `ListType`/`OptionalType` are handled above; only the deferred
-            // `TypeApp` shape remains
+            // defensive: unreachable today — neither the parser nor the
+            // normalizer constructs `TypeApp`
             Expr::TypeApp { .. } => Err(Error::TypeError(
                 sloc,
                 "unsupported expression form".to_string(),
@@ -1283,50 +1215,20 @@ impl<'a> TypeChecker<'a> {
                 return Ok(cached.clone());
             }
             if let Some(annot) = &def.declared_type {
-                return Ok(normalize(self.ctx, annot));
+                return Ok(self.resolve(annot));
             }
             return Err(Error::TypeError(
                 sloc.clone(),
                 format!("unbound variable: {}", v.name),
             ));
         }
-        // Free variable: resolve to type constant or builtin
-        match v.name.as_ref() {
-            "Natural" | "Integer" | "Double" | "Bool" | "Text" | "Bytes" | "Time" | "Date"
-            | "TimeZone" => Ok(t(
-                Expr::TypeType {
-                    sloc: SLoc::unknown(),
-                },
-                sloc,
-            )),
-            "NaN" => Ok(t(
-                Expr::DoubleType {
-                    sloc: SLoc::unknown(),
-                },
-                sloc,
-            )),
-            "Type" => Ok(t(
-                Expr::KindType {
-                    sloc: SLoc::unknown(),
-                },
-                sloc,
-            )),
-            "Kind" => Ok(t(
-                Expr::SortType {
-                    sloc: SLoc::unknown(),
-                },
-                sloc,
-            )),
-            "Sort" => Err(Error::TypeError(
-                sloc.clone(),
-                "Sort is not typeable".to_string(),
-            )),
-            name if self.ctx.is_builtin_name(name) => self.builtin_type(name, sloc),
-            name => Err(Error::TypeError(
-                sloc.clone(),
-                format!("unbound variable: {}", name),
-            )),
-        }
+        // Free variable: a primitive constant or a registered builtin. The
+        // resolved node carries the variable's sloc so `Sort`'s "not typeable"
+        // error and the builtin cache behave exactly as before.
+        let resolved = self.ctx.resolve_free_name(&v.name).ok_or_else(|| {
+            Error::TypeError(sloc.clone(), format!("unbound variable: {}", v.name))
+        })?;
+        self.infer(&Rc::new(resolved.with_sloc(sloc.clone())))
     }
 
     fn builtin_type(&self, name: &str, sloc: &SLoc) -> Result<Rc<Expr>, Error> {
@@ -1354,10 +1256,7 @@ impl<'a> TypeChecker<'a> {
             }
             other => Err(Error::TypeError(
                 node.sloc().clone(),
-                format!(
-                    "expected a type, found a term of type {}",
-                    func_ty_expr(other)
-                ),
+                format!("expected a type, found a term of type {}", other),
             )),
         }
     }
@@ -1368,9 +1267,7 @@ impl<'a> TypeChecker<'a> {
 
     /// Kind of a record type: the cmax of its field kinds
     fn kind_of_record_fields(&self, fields: &[(Rc<str>, Rc<Expr>)]) -> Result<Expr, Error> {
-        let mut kind = Expr::TypeType {
-            sloc: SLoc::unknown(),
-        };
+        let mut kind = ty_type();
         for (_, ty) in fields {
             kind = cmax(&kind, &self.universe_of(ty)?);
         }
@@ -1390,7 +1287,7 @@ impl<'a> TypeChecker<'a> {
                         // so field projections on the value actually fire.
                         // Memoized per binder: the value subtree can be large.
                         let key = Rc::as_ptr(def) as usize;
-                        if let Some(cached) = tc.alias_cache.borrow().get(&key) {
+                        if let Some((_, cached)) = tc.alias_cache.borrow().get(&key) {
                             return Rc::clone(cached);
                         }
                         let resolved = tc
@@ -1398,7 +1295,11 @@ impl<'a> TypeChecker<'a> {
                             .resolve_imports(val)
                             .unwrap_or_else(|_| Rc::clone(val));
                         let r = normalize(tc.ctx, &go(tc, &normalize(tc.ctx, &resolved)));
-                        tc.alias_cache.borrow_mut().insert(key, Rc::clone(&r));
+                        // keep the binder alive next to its alias: a bare
+                        // address could be reused by a later binder
+                        tc.alias_cache
+                            .borrow_mut()
+                            .insert(key, (Rc::clone(def), Rc::clone(&r)));
                         return r;
                     }
                 }
@@ -1445,49 +1346,71 @@ impl<'a> TypeChecker<'a> {
         go(self, node)
     }
 
-    /// Judgmental equality with let-alias resolution on both sides
+    /// Resolve let-aliases, then normalize: the canonical form of a type.
+    /// Every type `infer` returns goes through here, so no alias leaks out.
+    fn resolve(&self, e: &Rc<Expr>) -> Rc<Expr> {
+        normalize(self.ctx, &self.resolve_aliases(e))
+    }
+
+    /// Type equality. This is the *only* equality test the checker uses:
+    /// `judgmental_eq` is alias-blind, so mixing the two would reject
+    /// `let T = Natural in 1 == (1 : T)` for no reason.
     fn eq_types(&self, a: &Rc<Expr>, b: &Rc<Expr>) -> bool {
         // both sides are normalized here, so alpha-equivalence is the whole
         // test: `judgmental_eq` would normalize them a second time
-        alpha_eq(
-            &normalize(self.ctx, &self.resolve_aliases(a)),
-            &normalize(self.ctx, &self.resolve_aliases(b)),
-        )
+        alpha_eq(&self.resolve(a), &self.resolve(b))
     }
 
     /// Subtype check with union width subtyping: `< A : T >` <: `< A : T | B : U >`
     fn is_subtype(&self, sub: &Rc<Expr>, sup: &Rc<Expr>) -> bool {
-        let s = normalize(self.ctx, &self.resolve_aliases(sub));
-        let p = normalize(self.ctx, &self.resolve_aliases(sup));
+        let s = self.resolve(sub);
+        let p = self.resolve(sup);
         self.subtype_of(&s, &p)
     }
 
-    /// Why `found` fails to be a subtype of `expected`, for an error message.
+    /// Why `found` fails to be a subtype of `expected`, and where to point the
+    /// caret: the offending field of the annotation when both sides are
+    /// records, else `fallback`.
     ///
     /// Printing both types in full is useless on a real config: a `let cfg :
     /// Schema = ...` mismatch dumps two multi-kilobyte record types and the
     /// one field that differs is invisible. When both sides are records,
     /// report the first field path that disagrees instead.
-    fn mismatch_detail(&self, found: &Rc<Expr>, expected: &Rc<Expr>) -> String {
-        let f = normalize(self.ctx, &self.resolve_aliases(found));
-        let e = normalize(self.ctx, &self.resolve_aliases(expected));
+    fn mismatch_detail(
+        &self,
+        found: &Rc<Expr>,
+        expected: &Rc<Expr>,
+        fallback: &SLoc,
+    ) -> (String, SLoc) {
+        let f = self.resolve(found);
+        let e = self.resolve(expected);
         match self.subtype_diff(&f, &e, "") {
-            Some(detail) => detail,
-            None => format!("expected {}, found {}", expected, found),
+            // the annotation's own field carries a real sloc; a synthesized
+            // type has none, so fall back to the caller's coarse span
+            Some((detail, at)) if at != SLoc::unknown() => (detail, at),
+            Some((detail, _)) => (detail, fallback.clone()),
+            None => (
+                format!("expected {}, found {}", expected, found),
+                fallback.clone(),
+            ),
         }
     }
 
-    /// First field path where `sub` stops being a subtype of `sup`, with the
-    /// two types at that point. `None` when they agree, or when the top level
-    /// is not a record (the caller then prints both types in full).
-    fn subtype_diff(&self, sub: &Expr, sup: &Expr, path: &str) -> Option<String> {
+    /// First field path where `sub` stops being a subtype of `sup`, the two
+    /// types at that point, and the location of the offending side. `None`
+    /// when they agree, or when the top level is not a record (the caller
+    /// then prints both types in full).
+    fn subtype_diff(&self, sub: &Expr, sup: &Expr, path: &str) -> Option<(String, SLoc)> {
         let (Expr::RecordType { fields: sf, .. }, Expr::RecordType { fields: pf, .. }) =
             (&sub, &sup)
         else {
             return if path.is_empty() || self.subtype_of(sub, sup) {
                 None
             } else {
-                Some(format!("{}: expected {}, found {}", path, sup, sub))
+                Some((
+                    format!("{}: expected {}, found {}", path, sup, sub),
+                    sup.sloc(),
+                ))
             };
         };
         for (k, sv) in sf {
@@ -1502,7 +1425,7 @@ impl<'a> TypeChecker<'a> {
                         return Some(d);
                     }
                 }
-                None => return Some(format!("{}: field is missing from the annotation", p)),
+                None => return Some((format!("{}: field is missing", p), sv.sloc())),
             }
         }
         None
@@ -1556,7 +1479,7 @@ impl<'a> TypeChecker<'a> {
                     other => {
                         return Err(Error::TypeError(
                             sloc.clone(),
-                            format!("with on non-record of type {}", func_ty_expr(other)),
+                            format!("with on non-record of type {}", other),
                         ))
                     }
                 };
@@ -1575,35 +1498,21 @@ impl<'a> TypeChecker<'a> {
                             (*value_ty).clone()
                         } else {
                             // create the intermediate record type
-                            self.with_on_type(
-                                &Expr::RecordType {
-                                    fields: Vec::new(),
-                                    sloc: SLoc::unknown(),
-                                },
-                                rest,
-                                value_ty,
-                                sloc,
-                            )?
+                            self.with_on_type(&ty_record(Vec::new()), rest, value_ty, sloc)?
                         };
                         fields.push((field.clone(), Rc::new(base)));
                         fields.sort_by(|a, b| a.0.cmp(&b.0));
                     }
                 }
-                Ok(Expr::RecordType {
-                    fields: fields,
-                    sloc: sloc.clone(),
-                })
+                Ok(ty_record(fields))
             }
             PathComponent::DescendOptional => {
                 let elem = match &record_ty {
                     Expr::OptionalType { elem_type: arg, .. } => Rc::clone(arg),
-                    Expr::App { func, arg, .. } if matches!(&**func, Expr::Builtin { name: b, .. } if b.as_ref() == BUILTIN_OPTIONAL) => {
-                        Rc::clone(arg)
-                    }
                     other => {
                         return Err(Error::TypeError(
                             sloc.clone(),
-                            format!("with ? on non-Optional of type {}", func_ty_expr(other)),
+                            format!("with ? on non-Optional of type {}", other),
                         ))
                     }
                 };
@@ -1625,92 +1534,51 @@ impl<'a> TypeChecker<'a> {
                         ),
                     ));
                 }
-                Ok((*self.optional_of(&elem, sloc)).clone())
+                Ok((*optional_of(&elem)).clone())
             }
         }
     }
 
-    fn list_of(&self, elem: &Expr, sloc: &SLoc) -> Rc<Expr> {
-        t(
-            Expr::App {
-                func: Rc::new(Expr::Builtin {
-                    name: Rc::from(BUILTIN_LIST),
-                    sloc: SLoc::unknown(),
-                }),
-                arg: Rc::new(elem.clone()),
-                sloc: SLoc::unknown(),
-            },
-            sloc,
-        )
-    }
-
-    fn optional_of(&self, elem: &Expr, sloc: &SLoc) -> Rc<Expr> {
-        t(
-            Expr::App {
-                func: Rc::new(Expr::Builtin {
-                    name: Rc::from(BUILTIN_OPTIONAL),
-                    sloc: SLoc::unknown(),
-                }),
-                arg: Rc::new(elem.clone()),
-                sloc: SLoc::unknown(),
-            },
-            sloc,
-        )
-    }
-
     fn both_natural(&self, a: &Expr, b: &Expr, result: &Expr) -> Result<Rc<Expr>, Error> {
         let at = self.infer(a)?;
-        expect(
-            self.ctx,
-            &at,
-            &Expr::NaturalType {
-                sloc: SLoc::unknown(),
-            },
-            a,
-        )?;
+        self.expect(&at, &ty_nat(), a)?;
         let bt = self.infer(b)?;
-        expect(
-            self.ctx,
-            &bt,
-            &Expr::NaturalType {
-                sloc: SLoc::unknown(),
-            },
-            b,
-        )?;
-        Ok(t(result.clone(), &a.sloc()))
+        self.expect(&bt, &ty_nat(), b)?;
+        Ok(Rc::new(result.clone()))
     }
 
     /// Both operands must have type `expected`; the result has type `result`
     fn both(&self, a: &Expr, b: &Expr, expected: &Expr, result: &Expr) -> Result<Rc<Expr>, Error> {
         let at = self.infer(a)?;
-        expect(self.ctx, &at, expected, a)?;
+        self.expect(&at, expected, a)?;
         let bt = self.infer(b)?;
-        expect(self.ctx, &bt, expected, b)?;
-        Ok(t(result.clone(), &a.sloc()))
+        self.expect(&bt, expected, b)?;
+        Ok(Rc::new(result.clone()))
     }
-}
 
-/// Build a type node with an unknown location (types are location-free)
-fn t(expr: Expr, _sloc: &SLoc) -> Rc<Expr> {
-    Rc::new(expr)
+    fn expect(&self, actual: &Rc<Expr>, expected: &Expr, node: &Expr) -> Result<(), Error> {
+        if self.eq_types(actual, &Rc::new(expected.clone())) {
+            Ok(())
+        } else {
+            Err(Error::TypeError(
+                node.sloc().clone(),
+                format!("expected {}, found {}", expected, actual),
+            ))
+        }
+    }
 }
 
 fn missing_annotation(what: &str, sloc: &SLoc) -> Error {
     Error::TypeError(sloc.clone(), format!("{} requires a type annotation", what))
 }
 
-fn expect(ctx: &Context, actual: &Rc<Expr>, expected: &Expr, node: &Expr) -> Result<(), Error> {
-    if judgmental_eq(
-        ctx,
-        actual,
-        &Rc::new(expected.clone().with_sloc(SLoc::unknown())),
-    ) {
-        Ok(())
-    } else {
-        Err(Error::TypeError(
-            node.sloc().clone(),
-            format!("expected {}, found {}", expected, actual),
-        ))
+/// Is this application head the `showConstructor` builtin? A bound
+/// `showConstructor` shadows it.
+fn is_show_constructor(head: &Expr) -> bool {
+    match head {
+        Expr::Builtin { name, .. } => name.as_ref() == SHOW_CONSTRUCTOR,
+        Expr::Var { var: v, .. } => v.def.is_none() && v.name.as_ref() == SHOW_CONSTRUCTOR,
+        _ => false,
     }
 }
 
@@ -1718,10 +1586,6 @@ fn expect(ctx: &Context, actual: &Rc<Expr>, expected: &Expr, node: &Expr) -> Res
 fn list_elem(list_ty: &Expr) -> Option<Rc<Expr>> {
     match &list_ty {
         Expr::ListType { elem_type: arg, .. } => Some(arg.clone()),
-        Expr::App { func, arg, .. } => match &**func {
-            Expr::Builtin { name: b, .. } if b.as_ref() == BUILTIN_LIST => Some(arg.clone()),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -1739,14 +1603,7 @@ fn combine_record_types(a: &Expr, b: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> 
     crate::eval::merge_fields(
         record_type_fields(a)?,
         record_type_fields(b)?,
-        &mut |av, bv| {
-            combine_record_types(av, bv).map(|m| {
-                Rc::new(Expr::RecordType {
-                    fields: m,
-                    sloc: SLoc::unknown(),
-                })
-            })
-        },
+        &mut |av, bv| combine_record_types(av, bv).map(|m| Rc::new(ty_record(m))),
     )
 }
 
@@ -1763,20 +1620,13 @@ fn prefer_record_types(a: &Expr, b: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 /// duplicate record-type fields, duplicate union alternatives and duplicate
 /// projection labels type errors.
 fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(keys: I) -> Option<&'a Rc<str>> {
-    let mut seen: Vec<&Rc<str>> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for k in keys {
-        if seen.iter().any(|s| *s == k) {
+        if !seen.insert(k.as_ref()) {
             return Some(k);
         }
-        seen.push(k);
     }
     None
-}
-
-/// Display helper for error messages on raw expressions
-fn func_ty_expr(expr: &Expr) -> String {
-    let n = expr.clone().with_sloc(SLoc::unknown());
-    format!("{}", n)
 }
 
 /// Convenience: parse-free entry point is not provided here; use
@@ -1975,5 +1825,156 @@ mod tests {
         assert_eq!(ty_str("assert : 1 ≡ 2 - 1"), "1 ≡ 2 - 1");
         assert!(err_str("assert : 1 : Bool").contains("assert failed"));
         assert!(err_str("assert : 1 ≡ True").contains("assert equivalence failed"));
+    }
+
+    #[test]
+    fn forall_domain_through_alias() {
+        assert_eq!(ty_str("let A = Type in forall (x : A) -> x"), "Type");
+    }
+
+    #[test]
+    fn errors_carry_the_offending_span() {
+        // the `if` branch mismatch points at the else branch, not at the `if`
+        let err = check_str("let x = True\nin if x then 1 else \"no\"").unwrap_err();
+        assert_eq!((err.sloc().line, err.sloc().col), (2, 21));
+        // a bad condition points at the condition
+        let err = check_str("let x = 1\nin if x then 1 else \"no\"").unwrap_err();
+        assert_eq!((err.sloc().line, err.sloc().col), (2, 7));
+        // an annotation mismatch points at the offending field of the
+        // annotation, not at the record's `{`
+        let err = check_str("{ a = 1 } : { a : Bool }").unwrap_err();
+        assert_eq!((err.sloc().line, err.sloc().col), (1, 19));
+        // a missing merge handler points at the handlers record
+        let err = check_str(
+            "merge { Left = \\(n : Natural) -> n } (<Left : Natural | Right : Bool>.Left 2)",
+        )
+        .unwrap_err();
+        assert_eq!((err.sloc().line, err.sloc().col), (1, 7));
+    }
+
+    #[test]
+    fn show_constructor() {
+        assert_eq!(ty_str("showConstructor (<a>.a)"), "Text");
+        assert_eq!(ty_str("showConstructor (<a : Natural>.a 1)"), "Text");
+        assert_eq!(ty_str("showConstructor (Some 1)"), "Text");
+        // every argument is inferred, not just the last one
+        assert!(err_str("showConstructor y (<a>.a)").contains("unbound"));
+        // over-application is rejected
+        assert!(err_str("showConstructor (<a>.a) (<b>.b)").contains("mismatch"));
+        assert!(err_str("showConstructor 1").contains("union or Optional"));
+    }
+
+    #[test]
+    fn projections() {
+        assert_eq!(ty_str("{ a = 1, b = True }.{ a }"), "{ a : Natural }");
+        assert!(err_str("{ a = 1 }.{ b }").contains("no field"));
+        assert!(err_str("{ a = 1 }.{ a, a }").contains("duplicate"));
+        // projection by type: the record must have the selector's fields
+        assert_eq!(
+            ty_str("({ a = 1, b = 2 }.( { b : Natural } )).b + 1"),
+            "Natural"
+        );
+        assert!(err_str("({ a = 1 }.( { b : Natural } )).b + 1").contains("missing record field"));
+        assert!(err_str("({ a = 1 }.( { a : Bool } )).a").contains("projection field"));
+        assert!(err_str("({ a = 1 }.( Natural ))").contains("non-record-type"));
+    }
+
+    #[test]
+    fn field_modification() {
+        assert_eq!(
+            ty_str("{ a = { b = 1 } } with a.b = 2"),
+            "{ a : { b : Natural } }"
+        );
+        assert_eq!(
+            ty_str("{ a = 1 } with b.c.d = 2"),
+            "{ a : Natural, b : { c : { d : Natural } } }"
+        );
+        assert_eq!(ty_str("Some 1 with ? = 2"), "Optional Natural");
+        assert!(err_str("Some 1 with ? = True").contains("preserve"));
+        assert!(err_str("1 with ? = 2").contains("non-Optional"));
+        assert!(err_str("{ a = 1 } with a.b = 2").contains("non-record"));
+    }
+
+    #[test]
+    fn text_and_equivalence() {
+        assert_eq!(ty_str("\"a\" ++ \"b\""), "Text");
+        assert_eq!(ty_str("\"a${\"b\"}c\""), "Text");
+        assert!(err_str("\"a${1}b\"").contains("expected Text"));
+        assert_eq!(ty_str("assert : 1 ≡ 1"), "1 ≡ 1");
+        assert!(err_str("assert : 1 ≡ True").contains("equivalence"));
+    }
+
+    #[test]
+    fn literal_types() {
+        assert_eq!(ty_str("0x\"00\""), "Bytes");
+        assert_eq!(ty_str("12:30:00"), "Time");
+        assert_eq!(ty_str("2020-01-01"), "Date");
+        assert_eq!(ty_str("+05:30"), "TimeZone");
+        assert_eq!(
+            ty_str("2020-01-01T00:00:00"),
+            "{ date : Date, time : Time }"
+        );
+        assert_eq!(
+            ty_str("2020-01-01T00:00:00+05:30"),
+            "{ date : Date, time : Time, timeZone : TimeZone }"
+        );
+    }
+
+    #[test]
+    fn kind_annotations() {
+        assert_eq!(ty_str("Kind : Sort"), "Sort");
+        assert!(err_str("Type : Sort").contains("only `Kind`"));
+        // `Some` needs a term whose type is a Type, not a Kind
+        assert!(err_str("Some Natural").contains("Type"));
+        // a union's kind is the cmax of its payload kinds
+        assert_eq!(ty_str("<a : Type | b : Kind>"), "Sort");
+    }
+
+    #[test]
+    fn empty_records_and_unions() {
+        assert!(err_str("toMap {=}").contains("empty record"));
+        assert_eq!(
+            ty_str("toMap {=} : List { mapKey : Text, mapValue : Natural }"),
+            "List { mapKey : Text, mapValue : Natural }"
+        );
+        assert!(err_str("\\(x : <>) -> merge {=} x").contains("empty union"));
+        assert_eq!(
+            ty_str("\\(x : <>) -> merge {=} x : Natural"),
+            "forall x : <> -> Natural"
+        );
+    }
+
+    #[test]
+    fn duplicate_fields() {
+        assert!(err_str("{ a : Natural, a : Bool }").contains("duplicate field"));
+        assert!(err_str("<a : Natural | a : Bool>").contains("duplicate alternative"));
+        assert!(err_str("{ a = 1 }.{ a, a }").contains("duplicate projection field"));
+    }
+
+    #[test]
+    fn aliases_do_not_leak_out_of_infer() {
+        assert_eq!(ty_str("let T = Natural in assert : 1 : T"), "Natural");
+        assert_eq!(ty_str("let T = Natural in None T"), "Optional Natural");
+        assert_eq!(ty_str("let T = Natural in 1 == (1 : T)"), "Bool");
+        assert_eq!(ty_str("let T = { a : Natural } in { a = 1 }.a"), "Natural");
+        assert_eq!(ty_str("let T = Natural in { a : T }"), "Type");
+    }
+
+    #[test]
+    fn list_append_names_the_bad_operand() {
+        assert!(err_str("[1] # 2").contains("non-list: Natural"));
+        assert!(err_str("1 # [2]").contains("non-list: Natural"));
+        assert_eq!(ty_str("[1] # [2]"), "List Natural");
+    }
+
+    #[test]
+    fn union_width_subtyping() {
+        assert_eq!(ty_str("(<a>.a) : <a | b>"), "<a | b>");
+        assert!(err_str("(<a>.a) : <b>").contains("mismatch"));
+    }
+
+    #[test]
+    fn unresolved_import_reaches_the_typechecker() {
+        assert!(err_str("./missing.dhall").contains("unresolved import"));
     }
 }

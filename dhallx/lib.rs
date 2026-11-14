@@ -843,13 +843,13 @@ fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
 }
 fn some_lit(v: Rc<Expr>) -> Rc<Expr> {
     Rc::new(Expr::OptionalSome {
-        value: v.clone(),
+        value: v,
         sloc: u(),
     })
 }
 fn none_lit(ty: Rc<Expr>) -> Rc<Expr> {
     Rc::new(Expr::OptionalNone {
-        elem_type: ty.clone(),
+        elem_type: ty,
         sloc: u(),
     })
 }
@@ -1557,10 +1557,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             check_key_type(&args[0])?;
             let key = node_to_key(&args[3])?;
             match as_map(&args[2])?.lookup(&key) {
-                Some(v) => {
-                    let s = some_lit(args[1].clone());
-                    Ok(Rc::new(Expr::app((*s).clone(), v.as_ref().clone(), u())))
-                }
+                Some(v) => Ok(some_lit(v.clone())),
                 None => Ok(none_lit(args[1].clone())),
             }
         }
@@ -2099,7 +2096,7 @@ mod tests {
         assert_eq!(norm("Map/size Text Text (Map/empty Text Text)"), "0");
         assert_eq!(
             norm("Map/lookup Text Text (Map/insert Text Text (Map/empty Text Text) \"a\" \"1\") \"a\""),
-            "Some Text \"1\""
+            "Some \"1\""
         );
         assert_eq!(
             norm("Map/lookup Text Text (Map/empty Text Text) \"zzz\""),
@@ -2112,7 +2109,7 @@ mod tests {
         // insert replaces, delete removes
         assert_eq!(
             norm("Map/lookup Text Text (Map/insert Text Text (Map/insert Text Text (Map/empty Text Text) \"a\" \"1\") \"a\" \"9\") \"a\""),
-            "Some Text \"9\""
+            "Some \"9\""
         );
         assert_eq!(
             norm("Map/size Text Text (Map/delete Text Text (Map/insert Text Text (Map/empty Text Text) \"a\" \"1\") \"a\")"),
@@ -2121,7 +2118,7 @@ mod tests {
         // merge is right-biased
         assert_eq!(
             norm("Map/lookup Text Text (Map/merge Text Text (Map/insert Text Text (Map/empty Text Text) \"a\" \"left\") (Map/insert Text Text (Map/empty Text Text) \"a\" \"right\")) \"a\""),
-            "Some Text \"right\""
+            "Some \"right\""
         );
         // toList is sorted by key; fromList round-trips
         assert_eq!(
@@ -2139,7 +2136,7 @@ mod tests {
         // Natural keys work
         assert_eq!(
             norm("Map/lookup Natural Text (Map/insert Natural Text (Map/empty Natural Text) 42 \"x\") 42"),
-            "Some Text \"x\""
+            "Some \"x\""
         );
         // unsupported key type: loud eval error via the poison slot
         let node = Rc::new(Parser::parse_source_with_ctx("Map/empty Bool Text", &ctx).unwrap());

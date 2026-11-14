@@ -14,6 +14,30 @@ use alloc::string::{String, ToString};
 use crate::lex::{Lexer, Tok};
 use crate::{Error, SLoc};
 
+/// Builtin names the parser and the printer must agree on. `typecheck` keeps
+/// its own copies of the first three; they should be imported from here.
+pub(crate) const BUILTIN_NONE: &str = "None";
+pub(crate) const BUILTIN_LIST: &str = "List";
+pub(crate) const BUILTIN_OPTIONAL: &str = "Optional";
+
+/// Field names of the `T::r` completion desugaring, fixed by the standard
+const COMPLETION_DEFAULT: &str = "default";
+const COMPLETION_TYPE: &str = "Type";
+
+/// Field names of the `HH:MM:SS±HH:MM` desugaring, fixed by the standard
+const TIME_FIELD: &str = "time";
+const TIME_ZONE_FIELD: &str = "timeZone";
+
+/// Binder name of the anonymous `A -> B` forall, fixed by the standard
+const ANON_BINDER: &str = "_";
+
+/// URL schemes that make an import remote rather than local
+const HTTP_SCHEME: &str = "http://";
+const HTTPS_SCHEME: &str = "https://";
+
+/// The `using` keyword introducing an HTTP import's headers import
+const USING_KEYWORD: &str = "using";
+
 // Variables and binders
 
 /// Binder definition, shared via `Rc` between the binding form and its `Var`
@@ -38,6 +62,34 @@ impl VarDef {
             sloc,
             declared_type: None,
             value: None,
+            ty: RefCell::new(None),
+        })
+    }
+
+    /// A binder with a declared type: a lambda/forall annotation, or the
+    /// anonymous binder of the `A -> B` arrow sugar
+    pub fn with_type(name: Rc<str>, sloc: SLoc, ty: Option<Rc<Expr>>) -> Rc<Self> {
+        Rc::new(Self {
+            name,
+            sloc,
+            declared_type: ty,
+            value: None,
+            ty: RefCell::new(None),
+        })
+    }
+
+    /// A `let` binder: optional type annotation plus the bound value
+    pub fn with_value(
+        name: Rc<str>,
+        sloc: SLoc,
+        declared_type: Option<Rc<Expr>>,
+        value: Rc<Expr>,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            name,
+            sloc,
+            declared_type,
+            value: Some(value),
             ty: RefCell::new(None),
         })
     }
@@ -522,6 +574,11 @@ impl PartialEq for Expr {
     /// a term's identity. Doubles compare by binary encoding, per the
     /// standard's equivalence rule (`NaN ≡ NaN`, `+0.0 ≢ -0.0`).
     fn eq(&self, other: &Self) -> bool {
+        // Different variants are never equal, so the match below only has to
+        // cover same-variant pairs and can reject a forgotten arm loudly.
+        if core::mem::discriminant(self) != core::mem::discriminant(other) {
+            return false;
+        }
         match (self, other) {
             (Expr::Natural { value: a, .. }, Expr::Natural { value: b, .. }) => a == b,
             (Expr::Integer { value: a, .. }, Expr::Integer { value: b, .. }) => a == b,
@@ -1003,7 +1060,7 @@ impl PartialEq for Expr {
             }
             (Expr::Bytes { value: a, .. }, Expr::Bytes { value: b, .. }) => a == b,
             (Expr::Map { map: a, .. }, Expr::Map { map: b, .. }) => a == b,
-            _ => false,
+            _ => unreachable!("missing PartialEq arm"),
         }
     }
 }
@@ -1057,6 +1114,10 @@ pub struct ImportExpr {
     /// `sha256:…` semantic hash (hex digits only)
     pub hash: Option<Rc<str>>,
     pub mode: Option<ImportMode>,
+    /// `using <import>`: the import supplying HTTP headers. Parsed and
+    /// round-tripped, but never fetched — dhallx resolves local and `env:`
+    /// imports only.
+    pub headers: Option<Rc<Expr>>,
 }
 
 /// One component of a `with` path: a record label or `?` (descend `Optional`)
@@ -1224,24 +1285,122 @@ impl Display for InterpolationPart {
     }
 }
 
-/// Does this expression need parentheses when used as the operand of a
-/// postfix operator (`.x`, `.{…}`, `.(s)`, application)?
-fn postfix_operand_needs_parens(expr: &Expr) -> bool {
-    !matches!(
-        expr,
-        Expr::Natural { value: _, .. }
-            | Expr::Integer { value: _, .. }
-            | Expr::Double { value: _, .. }
-            | Expr::Bool { value: _, .. }
-            | Expr::Text { value: _, .. }
-            | Expr::Bytes { value: _, .. }
-            | Expr::Map { map: _, .. }
-            | Expr::TimeLit { value: _, .. }
-            | Expr::DateLit { value: _, .. }
-            | Expr::TimeZoneLit { value: _, .. }
-            | Expr::DateTimeLit { value: _, .. }
-            | Expr::Var { var: _, .. }
-            | Expr::Builtin { name: _, .. }
+/// Printing precedence, mirroring the parser's operator chain: a child is
+/// parenthesized when its own level is looser than the context's.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Prec {
+    /// literals, variables, records, lists, `(e)`
+    Atom,
+    /// `.x`, `.{ x }`, `.(T)`
+    Select,
+    /// `T::r`
+    Completion,
+    /// `f x`, `Some x`, `None T`, `merge h u`, `toMap r`, `List T`
+    App,
+    /// `!=`
+    NotEqual,
+    /// `==`
+    Equal,
+    /// `*`, `/`, `%`
+    Times,
+    /// `⩓`
+    CombineTypes,
+    /// `⫽`
+    Prefer,
+    /// `∧`
+    Combine,
+    /// `&&`
+    And,
+    /// `#`
+    ListAppend,
+    /// `++`
+    TextAppend,
+    /// `+`, `-`
+    Plus,
+    /// `<`, `<=`, `>`, `>=` (dhallx extension)
+    Compare,
+    /// `||`
+    Or,
+    /// `?`
+    ImportAlt,
+    /// `≡`
+    Equiv,
+    /// `let`, `if`, `forall`, `assert`, `with`, `[] : T`, `merge h u : T`
+    Lowest,
+}
+
+impl Prec {
+    /// The next tighter level: the right operand of a left-associative
+    /// operator must bind at least this tightly to print without parens.
+    fn tighter(self) -> Self {
+        match self {
+            Prec::Atom => Prec::Atom,
+            Prec::Select => Prec::Atom,
+            Prec::Completion => Prec::Select,
+            Prec::App => Prec::Completion,
+            Prec::NotEqual => Prec::App,
+            Prec::Equal => Prec::NotEqual,
+            Prec::Times => Prec::Equal,
+            Prec::CombineTypes => Prec::Times,
+            Prec::Prefer => Prec::CombineTypes,
+            Prec::Combine => Prec::Prefer,
+            Prec::And => Prec::Combine,
+            Prec::ListAppend => Prec::And,
+            Prec::TextAppend => Prec::ListAppend,
+            Prec::Plus => Prec::TextAppend,
+            Prec::Compare => Prec::Plus,
+            Prec::Or => Prec::Compare,
+            Prec::ImportAlt => Prec::Or,
+            Prec::Equiv => Prec::ImportAlt,
+            Prec::Lowest => Prec::Equiv,
+        }
+    }
+}
+
+/// Print `left OP right` at `prec`: the left operand may share the level
+/// (left-associative), the right one must bind tighter.
+fn fmt_binary(
+    left: &Expr,
+    op: &str,
+    right: &Expr,
+    prec: Prec,
+    f: &mut core::fmt::Formatter<'_>,
+) -> core::fmt::Result {
+    left.fmt_prec(prec, f)?;
+    write!(f, " {} ", op)?;
+    right.fmt_prec(prec.tighter(), f)
+}
+
+/// Print `head arg` for the keyword and type-constructor forms: the argument is
+/// an import-expression, so it must bind at `Completion`.
+fn fmt_head_arg(head: &str, arg: &Expr, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    write!(f, "{} ", head)?;
+    arg.fmt_prec(Prec::Completion, f)
+}
+
+impl Display for Expr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.fmt_prec(Prec::Lowest, f)
+    }
+}
+
+impl Expr {
+    /// The printing precedence of this node's top-level form.
+    fn prec(&self) -> Prec {
+        match self {
+            Expr::Natural { .. }
+            | Expr::Integer { .. }
+            | Expr::Double { .. }
+            | Expr::Bool { .. }
+            | Expr::Text { .. }
+            | Expr::Bytes { .. }
+            | Expr::Map { .. }
+            | Expr::TimeLit { .. }
+            | Expr::DateLit { .. }
+            | Expr::TimeZoneLit { .. }
+            | Expr::DateTimeLit { .. }
+            | Expr::Var { .. }
+            | Expr::Builtin { .. }
             | Expr::NaturalType { .. }
             | Expr::IntegerType { .. }
             | Expr::DoubleType { .. }
@@ -1254,37 +1413,71 @@ fn postfix_operand_needs_parens(expr: &Expr) -> bool {
             | Expr::TypeType { .. }
             | Expr::KindType { .. }
             | Expr::SortType { .. }
-            | Expr::App { .. }
-            | Expr::FieldAccess { .. }
+            | Expr::Record { .. }
+            | Expr::EmptyRecord { .. }
+            | Expr::RecordType { .. }
+            | Expr::ListLiteral { .. }
+            | Expr::UnionType { .. }
+            | Expr::InterpolatedText { .. }
+            | Expr::Import { .. }
+            // `Annot` prints its own parentheses, so it is an atom
+            | Expr::Annot { .. } => Prec::Atom,
+            Expr::FieldAccess { .. }
             | Expr::ProjectByLabels { .. }
             | Expr::ProjectByType { .. }
-            | Expr::Record { fields: _, .. }
-            | Expr::EmptyRecord { .. }
-            | Expr::RecordType { fields: _, .. }
-            | Expr::ListLiteral { elems: _, .. }
-            | Expr::EmptyList { elem_type: _, .. }
-            | Expr::ListType { elem_type: _, .. }
-            | Expr::OptionalType { elem_type: _, .. }
-            | Expr::UnionType { alts: _, .. }
-            | Expr::UnionLiteral { .. }
-            | Expr::OptionalSome { value: _, .. }
-            | Expr::OptionalNone { elem_type: _, .. }
-            | Expr::InterpolatedText { parts: _, .. }
-            | Expr::Import { import: _, .. }
-    )
-}
-
-/// Render a postfix operand, parenthesizing it when needed
-fn fmt_postfix_operand(expr: &Expr, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    if postfix_operand_needs_parens(&expr) {
-        write!(f, "({})", expr)
-    } else {
-        write!(f, "{}", expr)
+            | Expr::UnionLiteral { value: None, .. } => Prec::Select,
+            Expr::App { .. }
+            | Expr::OptionalSome { .. }
+            | Expr::OptionalNone { .. }
+            | Expr::ListType { .. }
+            | Expr::OptionalType { .. }
+            | Expr::TypeApp { .. }
+            | Expr::UnionLiteral { value: Some(_), .. } => Prec::App,
+            // `!` binds tighter than every binary operator
+            Expr::Not { .. } | Expr::NotEqual { .. } => Prec::NotEqual,
+            Expr::Equal { .. } => Prec::Equal,
+            Expr::Multiply { .. } | Expr::Divide { .. } | Expr::Modulo { .. } => Prec::Times,
+            Expr::CombineTypes { .. } => Prec::CombineTypes,
+            Expr::Prefer { .. } => Prec::Prefer,
+            Expr::Combine { .. } => Prec::Combine,
+            Expr::And { .. } => Prec::And,
+            Expr::ListAppend { .. } => Prec::ListAppend,
+            Expr::TextConcat { .. } => Prec::TextAppend,
+            Expr::Add { .. } | Expr::Subtract { .. } => Prec::Plus,
+            Expr::Less { .. }
+            | Expr::LessOrEqual { .. }
+            | Expr::Greater { .. }
+            | Expr::GreaterOrEqual { .. } => Prec::Compare,
+            Expr::Or { .. } => Prec::Or,
+            Expr::ImportAlt { .. } => Prec::ImportAlt,
+            Expr::TypeEquiv { .. } => Prec::Equiv,
+            Expr::Lambda { .. }
+            | Expr::Let { .. }
+            | Expr::If { .. }
+            | Expr::Forall { .. }
+            | Expr::Assert { .. }
+            | Expr::AssertEquiv { .. }
+            | Expr::FieldModification { .. }
+            | Expr::EmptyList { .. }
+            | Expr::Merge { annot: Some(_), .. }
+            | Expr::ToMap { annot: Some(_), .. } => Prec::Lowest,
+            Expr::Merge { annot: None, .. } | Expr::ToMap { annot: None, .. } => Prec::App,
+        }
     }
-}
 
-impl Display for Expr {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    /// Render this expression, parenthesizing it when its own precedence is
+    /// looser than `parent`'s.
+    fn fmt_prec(&self, parent: Prec, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.prec() > parent {
+            write!(f, "(")?;
+            self.fmt_inner(f)?;
+            write!(f, ")")
+        } else {
+            self.fmt_inner(f)
+        }
+    }
+
+    fn fmt_inner(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             // Literals
             Expr::Natural { value: n, .. } => write!(f, "{}", n),
@@ -1315,7 +1508,8 @@ impl Display for Expr {
                         crate::map::MapKey::Text(t) => write!(f, "\"{}\"", t)?,
                         crate::map::MapKey::Natural(n) => write!(f, "{}", n)?,
                     }
-                    write!(f, " = {}", v)?;
+                    write!(f, " = ")?;
+                    v.fmt_prec(Prec::Lowest, f)?;
                 }
                 write!(f, ">")
             }
@@ -1343,35 +1537,43 @@ impl Display for Expr {
             Expr::KindType { .. } => write!(f, "Kind"),
             Expr::SortType { .. } => write!(f, "Sort"),
 
-            // Lambda
+            // Lambda. The binder annotation stops below arrow precedence, so
+            // the lambda's own `->` is not swallowed by `A -> B` type sugar.
             Expr::Lambda { binder, body, .. } => {
                 write!(f, "\\{}", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
-                    write!(f, " : {}", ty)?;
+                    write!(f, " : ")?;
+                    ty.fmt_prec(Prec::Equiv, f)?;
                 }
-                write!(f, " -> {}", body)
+                write!(f, " -> ")?;
+                body.fmt_prec(Prec::Lowest, f)
             }
 
-            // Application - need parens for precedence
+            // Application: the argument is an import-expression
             Expr::App { func, arg, .. } => {
-                fmt_postfix_operand(func, f)?;
-                write!(f, " {}", arg)
+                func.fmt_prec(Prec::App, f)?;
+                write!(f, " ")?;
+                arg.fmt_prec(Prec::Completion, f)
             }
 
-            // Let
+            // Let. The annotation belongs to the binder, not to the value:
+            // `let x : T = v in e` and `let x = (v : T) in e` are different
+            // trees.
             Expr::Let {
                 binder,
                 value,
                 body,
                 ..
             } => {
-                write!(f, "let {} = ", binder.name)?;
+                write!(f, "let {}", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
-                    write!(f, "({} : {}) ", value, ty)?;
-                } else {
-                    write!(f, "{} ", value)?;
+                    write!(f, " : ")?;
+                    ty.fmt_prec(Prec::Lowest, f)?;
                 }
-                write!(f, "in {}", body)
+                write!(f, " = ")?;
+                value.fmt_prec(Prec::Lowest, f)?;
+                write!(f, " in ")?;
+                body.fmt_prec(Prec::Lowest, f)
             }
 
             // If
@@ -1381,11 +1583,12 @@ impl Display for Expr {
                 else_branch,
                 ..
             } => {
-                write!(
-                    f,
-                    "if {} then {} else {}",
-                    condition, then_branch, else_branch
-                )
+                write!(f, "if ")?;
+                condition.fmt_prec(Prec::Lowest, f)?;
+                write!(f, " then ")?;
+                then_branch.fmt_prec(Prec::Lowest, f)?;
+                write!(f, " else ")?;
+                else_branch.fmt_prec(Prec::Lowest, f)
             }
 
             // Annotations
@@ -1394,32 +1597,42 @@ impl Display for Expr {
                 type_annotation,
                 ..
             } => {
-                write!(f, "({} : {})", expr, type_annotation)
+                write!(f, "(")?;
+                expr.fmt_prec(Prec::Lowest, f)?;
+                write!(f, " : ")?;
+                type_annotation.fmt_prec(Prec::Lowest, f)?;
+                write!(f, ")")
             }
+            // `assert : e : t` re-parses as `assert : (e : t)`, so `e` must
+            // stop below the annotation
             Expr::Assert {
                 expr,
                 type_annotation,
                 ..
             } => {
-                write!(f, "assert : {} : {}", expr, type_annotation)
+                write!(f, "assert : ")?;
+                expr.fmt_prec(Prec::Equiv, f)?;
+                write!(f, " : ")?;
+                type_annotation.fmt_prec(Prec::Lowest, f)
             }
             Expr::AssertEquiv { left, right, .. } => {
-                write!(f, "assert : {} ≡ {}", left, right)
+                write!(f, "assert : ")?;
+                fmt_binary(left, "≡", right, Prec::Equiv, f)
             }
 
             // Forall
             Expr::Forall { binder, body, .. } => {
                 write!(f, "forall {}", binder.name)?;
                 if let Some(ty) = &binder.declared_type {
-                    write!(f, " : {}", ty)?;
+                    write!(f, " : ")?;
+                    ty.fmt_prec(Prec::Equiv, f)?;
                 }
-                write!(f, " -> {}", body)
+                write!(f, " -> ")?;
+                body.fmt_prec(Prec::Lowest, f)
             }
 
             // Combine
-            Expr::Combine { left, right, .. } => {
-                write!(f, "{} ∧ {}", left, right)
-            }
+            Expr::Combine { left, right, .. } => fmt_binary(left, "∧", right, Prec::Combine, f),
 
             // Merge (keyword)
             Expr::Merge {
@@ -1428,18 +1641,24 @@ impl Display for Expr {
                 annot,
                 ..
             } => {
-                write!(f, "merge {} {}", handlers, union)?;
+                write!(f, "merge ")?;
+                handlers.fmt_prec(Prec::Completion, f)?;
+                write!(f, " ")?;
+                union.fmt_prec(Prec::Completion, f)?;
                 if let Some(ty) = annot {
-                    write!(f, " : {}", ty)?;
+                    write!(f, " : ")?;
+                    ty.fmt_prec(Prec::Lowest, f)?;
                 }
                 Ok(())
             }
 
             // toMap
             Expr::ToMap { record, annot, .. } => {
-                write!(f, "toMap {}", record)?;
+                write!(f, "toMap ")?;
+                record.fmt_prec(Prec::Completion, f)?;
                 if let Some(ty) = annot {
-                    write!(f, " : {}", ty)?;
+                    write!(f, " : ")?;
+                    ty.fmt_prec(Prec::Lowest, f)?;
                 }
                 Ok(())
             }
@@ -1456,7 +1675,8 @@ impl Display for Expr {
                     if fields.len() > 1 {
                         write!(f, "{}", dotted_field(name, value))?;
                     } else {
-                        write!(f, "{} = {}", name, value)?;
+                        write!(f, "{} = ", name)?;
+                        value.fmt_prec(Prec::Lowest, f)?;
                     }
                 }
                 write!(f, " }}")
@@ -1471,20 +1691,21 @@ impl Display for Expr {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{} : {}", name, ty)?;
+                    write!(f, "{} : ", name)?;
+                    ty.fmt_prec(Prec::Lowest, f)?;
                 }
                 write!(f, " }}")
             }
 
             // Field access
             Expr::FieldAccess { record, field, .. } => {
-                fmt_postfix_operand(record, f)?;
+                record.fmt_prec(Prec::Select, f)?;
                 write!(f, ".{}", field)
             }
 
             // Projections
             Expr::ProjectByLabels { record, fields, .. } => {
-                fmt_postfix_operand(record, f)?;
+                record.fmt_prec(Prec::Select, f)?;
                 write!(f, ".{{ ")?;
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -1497,56 +1718,69 @@ impl Display for Expr {
             Expr::ProjectByType {
                 record, selector, ..
             } => {
-                fmt_postfix_operand(record, f)?;
-                write!(f, ".({})", selector)
+                record.fmt_prec(Prec::Select, f)?;
+                write!(f, ".(")?;
+                selector.fmt_prec(Prec::Lowest, f)?;
+                write!(f, ")")
             }
 
-            // Field modification
+            // Field modification. `with-expression` takes an import-expression
+            // on the left and chains left-associatively, so a nested `with`
+            // needs no parentheses.
             Expr::FieldModification {
                 record,
                 path,
                 value,
                 ..
             } => {
-                write!(f, "{} with ", record)?;
+                let record_parent = match &**record {
+                    Expr::FieldModification { .. } => Prec::Lowest,
+                    _ => Prec::Completion,
+                };
+                record.fmt_prec(record_parent, f)?;
+                write!(f, " with ")?;
                 for (i, c) in path.iter().enumerate() {
                     if i > 0 {
                         write!(f, ".")?;
                     }
                     write!(f, "{}", c)?;
                 }
-                write!(f, " = {}", value)
+                write!(f, " = ")?;
+                value.fmt_prec(Prec::Equiv, f)
             }
 
             // Lists
-            Expr::ListLiteral {
-                elems: elements, ..
-            } => {
+            Expr::ListLiteral { elems, .. } => {
                 write!(f, "[")?;
-                for (i, elem) in elements.iter().enumerate() {
+                for (i, elem) in elems.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
-                    write!(f, "{}", elem)?;
+                    elem.fmt_prec(Prec::Lowest, f)?;
                 }
                 write!(f, "]")
             }
-            Expr::EmptyList { elem_type: ty, .. } => match &**ty {
-                // normalized form unwraps to the element type; a raw parsed
-                // annotation (`List T`) is printed as-is, hence the doubled
-                // `List` in parser output — matches the reference impl
-                Expr::ListType { elem_type: e, .. } => write!(f, "[] : List {}", e),
-                _ => write!(f, "[] : List {}", ty),
-            },
-            Expr::ListType { elem_type: ty, .. } => write!(f, "List {}", ty),
+            Expr::EmptyList { elem_type: ty, .. } => {
+                write!(f, "[] : ")?;
+                // A parsed annotation is the whole `List T`; a normalized one
+                // is the `ListType` wrapper, whose element type follows `List`
+                match &**ty {
+                    Expr::ListType { elem_type: e, .. } => {
+                        write!(f, "{} ", BUILTIN_LIST)?;
+                        e.fmt_prec(Prec::Completion, f)
+                    }
+                    _ => ty.fmt_prec(Prec::Lowest, f),
+                }
+            }
+            Expr::ListType { elem_type: ty, .. } => fmt_head_arg(BUILTIN_LIST, ty, f),
             Expr::ListAppend { list, element, .. } => {
-                write!(f, "{} ⫽ {}", list, element)
+                fmt_binary(list, "#", element, Prec::ListAppend, f)
             }
 
             // Optional
-            Expr::OptionalSome { value, .. } => write!(f, "Some {}", value),
-            Expr::OptionalNone { elem_type: ty, .. } => write!(f, "None {}", ty),
-            Expr::OptionalType { elem_type: ty, .. } => write!(f, "Optional {}", ty),
+            Expr::OptionalSome { value, .. } => fmt_head_arg("Some", value, f),
+            Expr::OptionalNone { elem_type: ty, .. } => fmt_head_arg(BUILTIN_NONE, ty, f),
+            Expr::OptionalType { elem_type: ty, .. } => fmt_head_arg(BUILTIN_OPTIONAL, ty, f),
 
             // Union
             Expr::UnionLiteral {
@@ -1555,21 +1789,31 @@ impl Display for Expr {
                 union_type,
                 ..
             } => {
-                write!(f, "{}.{}", union_type, constructor)?;
+                union_type.fmt_prec(Prec::Atom, f)?;
+                write!(f, ".{}", constructor)?;
                 if let Some(v) = value {
-                    write!(f, " {}", v)?;
+                    write!(f, " ")?;
+                    v.fmt_prec(Prec::Completion, f)?;
                 }
                 Ok(())
             }
-            Expr::UnionType { alts: variants, .. } => {
+            Expr::UnionType { alts, .. } => {
                 write!(f, "<")?;
-                for (i, (name, ty)) in variants.iter().enumerate() {
+                for (i, (name, ty)) in alts.iter().enumerate() {
                     if i > 0 {
                         write!(f, " | ")?;
                     }
-                    match ty {
-                        Some(t) => write!(f, "{} : {}", name, t)?,
-                        None => write!(f, "{}", name)?,
+                    write!(f, "{}", name)?;
+                    if let Some(t) = ty {
+                        write!(f, " : ")?;
+                        // `>` closes the union, so a top-level `>` operator has
+                        // to be parenthesized to survive the round trip
+                        let parent = if matches!(&**t, Expr::Greater { .. }) {
+                            Prec::Compare.tighter()
+                        } else {
+                            Prec::Lowest
+                        };
+                        t.fmt_prec(parent, f)?;
                     }
                 }
                 write!(f, ">")
@@ -1577,18 +1821,21 @@ impl Display for Expr {
 
             // Type operators
             Expr::CombineTypes { left, right, .. } => {
-                write!(f, "{} ⩓ {}", left, right)
+                fmt_binary(left, "⩓", right, Prec::CombineTypes, f)
             }
-            Expr::TypeEquiv { left, right, .. } => {
-                write!(f, "{} ≡ {}", left, right)
-            }
+            Expr::TypeEquiv { left, right, .. } => fmt_binary(left, "≡", right, Prec::Equiv, f),
             Expr::TypeApp { tycon, arg, .. } => {
-                write!(f, "{} {}", tycon, arg)
+                tycon.fmt_prec(Prec::App, f)?;
+                write!(f, " ")?;
+                arg.fmt_prec(Prec::Completion, f)
             }
 
             // Imports
             Expr::Import { import: imp, .. } => {
                 write!(f, "{}", imp.kind)?;
+                if let Some(headers) = &imp.headers {
+                    write!(f, " using ({})", headers)?;
+                }
                 if let Some(hash) = &imp.hash {
                     write!(f, " sha256:{}", hash)?;
                 }
@@ -1597,30 +1844,39 @@ impl Display for Expr {
                 }
                 Ok(())
             }
-            Expr::ImportAlt { left, right, .. } => write!(f, "{} ? {}", left, right),
+            Expr::ImportAlt { left, right, .. } => fmt_binary(left, "?", right, Prec::ImportAlt, f),
 
             // Boolean operators
-            Expr::And { left, right, .. } => write!(f, "{} && {}", left, right),
-            Expr::Or { left, right, .. } => write!(f, "{} || {}", left, right),
-            Expr::Not { operand, .. } => write!(f, "!{}", operand),
+            Expr::And { left, right, .. } => fmt_binary(left, "&&", right, Prec::And, f),
+            Expr::Or { left, right, .. } => fmt_binary(left, "||", right, Prec::Or, f),
+            Expr::Not { operand, .. } => {
+                write!(f, "!")?;
+                operand.fmt_prec(Prec::App, f)
+            }
 
             // Comparison
-            Expr::Equal { left, right, .. } => write!(f, "{} == {}", left, right),
-            Expr::NotEqual { left, right, .. } => write!(f, "{} != {}", left, right),
-            Expr::Less { left, right, .. } => write!(f, "{} < {}", left, right),
-            Expr::LessOrEqual { left, right, .. } => write!(f, "{} <= {}", left, right),
-            Expr::Greater { left, right, .. } => write!(f, "{} > {}", left, right),
-            Expr::GreaterOrEqual { left, right, .. } => write!(f, "{} >= {}", left, right),
+            Expr::Equal { left, right, .. } => fmt_binary(left, "==", right, Prec::Equal, f),
+            Expr::NotEqual { left, right, .. } => fmt_binary(left, "!=", right, Prec::NotEqual, f),
+            Expr::Less { left, right, .. } => fmt_binary(left, "<", right, Prec::Compare, f),
+            Expr::LessOrEqual { left, right, .. } => {
+                fmt_binary(left, "<=", right, Prec::Compare, f)
+            }
+            Expr::Greater { left, right, .. } => fmt_binary(left, ">", right, Prec::Compare, f),
+            Expr::GreaterOrEqual { left, right, .. } => {
+                fmt_binary(left, ">=", right, Prec::Compare, f)
+            }
 
             // Arithmetic
-            Expr::Add { left, right, .. } => write!(f, "{} + {}", left, right),
-            Expr::Subtract { left, right, .. } => write!(f, "{} - {}", left, right),
-            Expr::Multiply { left, right, .. } => write!(f, "{} * {}", left, right),
-            Expr::Divide { left, right, .. } => write!(f, "{} / {}", left, right),
-            Expr::Modulo { left, right, .. } => write!(f, "{} % {}", left, right),
+            Expr::Add { left, right, .. } => fmt_binary(left, "+", right, Prec::Plus, f),
+            Expr::Subtract { left, right, .. } => fmt_binary(left, "-", right, Prec::Plus, f),
+            Expr::Multiply { left, right, .. } => fmt_binary(left, "*", right, Prec::Times, f),
+            Expr::Divide { left, right, .. } => fmt_binary(left, "/", right, Prec::Times, f),
+            Expr::Modulo { left, right, .. } => fmt_binary(left, "%", right, Prec::Times, f),
 
             // Text
-            Expr::TextConcat { left, right, .. } => write!(f, "{} ++ {}", left, right),
+            Expr::TextConcat { left, right, .. } => {
+                fmt_binary(left, "++", right, Prec::TextAppend, f)
+            }
 
             // String interpolation
             Expr::InterpolatedText { parts, .. } => {
@@ -1632,7 +1888,7 @@ impl Display for Expr {
             }
 
             // Prefer
-            Expr::Prefer { left, right, .. } => write!(f, "{} // {}", left, right),
+            Expr::Prefer { left, right, .. } => fmt_binary(left, "//", right, Prec::Prefer, f),
         }
     }
 }
@@ -1957,14 +2213,6 @@ impl Expr {
         }
     }
 
-    pub fn combine(left: Expr, right: Expr, sloc: SLoc) -> Self {
-        Expr::Combine {
-            left: Rc::new(left),
-            right: Rc::new(right),
-            sloc,
-        }
-    }
-
     pub fn record(fields: Vec<(Rc<str>, Rc<Expr>)>, sloc: SLoc) -> Self {
         Expr::Record { fields, sloc }
     }
@@ -2030,7 +2278,16 @@ impl Expr {
             BinaryOp::Divide => Expr::Divide { left, right, sloc },
             BinaryOp::Modulo => Expr::Modulo { left, right, sloc },
             BinaryOp::Concat => Expr::TextConcat { left, right, sloc },
+            BinaryOp::ListAppend => Expr::ListAppend {
+                list: left,
+                element: right,
+                sloc,
+            },
+            BinaryOp::Combine => Expr::Combine { left, right, sloc },
             BinaryOp::Prefer => Expr::Prefer { left, right, sloc },
+            BinaryOp::CombineTypes => Expr::CombineTypes { left, right, sloc },
+            BinaryOp::TypeEquiv => Expr::TypeEquiv { left, right, sloc },
+            BinaryOp::ImportAlt => Expr::ImportAlt { left, right, sloc },
         }
     }
 
@@ -2061,7 +2318,12 @@ pub enum BinaryOp {
     Divide,
     Modulo,
     Concat,
+    ListAppend,
+    Combine,
     Prefer,
+    CombineTypes,
+    TypeEquiv,
+    ImportAlt,
 }
 
 /// Unary operators
@@ -2069,6 +2331,48 @@ pub enum BinaryOp {
 pub enum UnaryOp {
     Not,
 }
+
+/// A binary operator: the token that introduces it and the node it builds.
+struct BinOp {
+    tok: Tok,
+    kind: BinaryOp,
+}
+
+const fn binop(tok: Tok, kind: BinaryOp) -> BinOp {
+    BinOp { tok, kind }
+}
+
+/// Binary-operator precedence levels, loosest first, following the standard's
+/// `operator-expression` chain. `-`, `/`, `%` and the ordering comparisons are
+/// dhallx extensions, placed with their arithmetic kin.
+const BIN_OP_LEVELS: &[&[BinOp]] = &[
+    &[binop(Tok::Equiv, BinaryOp::TypeEquiv)],
+    &[binop(Tok::ImportAlt, BinaryOp::ImportAlt)],
+    &[binop(Tok::LogicalOr, BinaryOp::Or)],
+    &[
+        binop(Tok::Less, BinaryOp::Less),
+        binop(Tok::LessOrEqual, BinaryOp::LessOrEqual),
+        binop(Tok::Greater, BinaryOp::Greater),
+        binop(Tok::GreaterOrEqual, BinaryOp::GreaterOrEqual),
+    ],
+    &[
+        binop(Tok::Plus, BinaryOp::Add),
+        binop(Tok::Minus, BinaryOp::Subtract),
+    ],
+    &[binop(Tok::Concat, BinaryOp::Concat)],
+    &[binop(Tok::ListAppend, BinaryOp::ListAppend)],
+    &[binop(Tok::LogicalAnd, BinaryOp::And)],
+    &[binop(Tok::Combine, BinaryOp::Combine)],
+    &[binop(Tok::Prefer, BinaryOp::Prefer)],
+    &[binop(Tok::CombineTypes, BinaryOp::CombineTypes)],
+    &[
+        binop(Tok::Multiply, BinaryOp::Multiply),
+        binop(Tok::Divide, BinaryOp::Divide),
+        binop(Tok::Modulo, BinaryOp::Modulo),
+    ],
+    &[binop(Tok::Equal, BinaryOp::Equal)],
+    &[binop(Tok::NotEqual, BinaryOp::NotEqual)],
+];
 
 /// Recursive-descent parser; holds a Lexer directly (fused Parser/ParseState).
 pub struct Parser {
@@ -2093,6 +2397,13 @@ pub struct Parser {
     /// import-expression on the left, so `a // b with x = 1` is not
     /// `a // (b with x = 1)`.
     at_expr_top: bool,
+    /// Set while parsing a union alternative, where `>` closes the union
+    /// instead of being the ordering comparison. Cleared inside parentheses,
+    /// where `>` is unambiguous again.
+    no_gt: bool,
+    /// Tokens pulled from the lexer by `peek` but not yet consumed by
+    /// `advance`; `current` is always the token in front of them.
+    lookahead: VecDeque<(SLoc, Tok)>,
 }
 
 impl Default for Parser {
@@ -2112,6 +2423,8 @@ impl Parser {
             binders: Vec::new(),
             with_expr: false,
             at_expr_top: false,
+            no_gt: false,
+            lookahead: VecDeque::new(),
         }
     }
 
@@ -2188,7 +2501,11 @@ impl Parser {
     /// Advance to the next token using the lexer's next() method. A lexer
     /// error is remembered and reported in place of the resulting EOF.
     fn advance(&mut self) {
-        match self.lexer.next() {
+        let next = match self.lookahead.pop_front() {
+            Some(tok) => Ok(tok),
+            None => self.lexer.next(),
+        };
+        match next {
             Ok((sloc, tok)) => {
                 if tok == Tok::EndOfFile {
                     self.eof_sloc = sloc;
@@ -2202,6 +2519,22 @@ impl Parser {
                 self.lex_error = Some(e);
             }
         }
+    }
+
+    /// The token `n` places after `current` (`peek(0)` is the next token),
+    /// pulling from the lexer as needed. A lexer failure is remembered like
+    /// `advance` would.
+    fn peek(&mut self, n: usize) -> Option<Tok> {
+        while self.lookahead.len() <= n {
+            match self.lexer.next() {
+                Ok(tok) => self.lookahead.push_back(tok),
+                Err(e) => {
+                    self.lex_error = Some(e);
+                    return None;
+                }
+            }
+        }
+        self.lookahead.get(n).map(|(_, t)| t.clone())
     }
 
     /// Take the pending lexer error, if the lexer failed
@@ -2260,6 +2593,11 @@ impl Parser {
                 format!("unexpected trailing token: {}", tok),
             ));
         }
+        // A lexer error leaves `current` at `None`, so the trailing-token check
+        // above cannot see it: `1 "unterminated` would otherwise parse as `1`.
+        if let Some(err) = self.take_lex_error() {
+            return Err(err);
+        }
         Ok(expr)
     }
 
@@ -2312,7 +2650,7 @@ impl Parser {
         // but tighter than the `:` annotation (resolved by resolve_imports)
         if self.consume(Tok::ImportAlt) {
             let right = self.parse_expr_lowest()?;
-            let sloc = expr.sloc().clone();
+            let sloc = expr.sloc();
             expr = Expr::import_alt(expr, right, sloc);
         }
 
@@ -2321,7 +2659,7 @@ impl Parser {
         // Right-associative/nestable via recursion.
         if self.consume(Tok::Colon) {
             let ty = self.do_parse_expr()?;
-            let sloc = expr.sloc().clone();
+            let sloc = expr.sloc();
             return Ok(Expr::annot(expr, ty, sloc));
         }
 
@@ -2342,11 +2680,10 @@ impl Parser {
     /// Also handles the arrow-type sugar: `A -> B` desugars to an anonymous
     /// forall `∀(_ : A) -> B`, right-associatively.
     fn parse_expr_arrow(&mut self) -> Result<Expr, Error> {
-        let expr = self.parse_expr_type_ops()?;
+        let expr = self.parse_expr_operator()?;
 
         if self.consume(Tok::Arrow) {
-            let mut binder = VarDef::new(Rc::from("_"), expr.sloc().clone());
-            Rc::get_mut(&mut binder).unwrap().declared_type = Some(Rc::new(expr));
+            let binder = VarDef::with_type(Rc::from(ANON_BINDER), expr.sloc(), Some(Rc::new(expr)));
             self.push_binder(binder.clone());
             let body = self.parse_expr_arrow()?;
             self.pop_binder();
@@ -2357,190 +2694,29 @@ impl Parser {
         Ok(expr)
     }
 
-    /// Parse type-level operators: combine (∧), equivalence (≡), combineTypes (⩓)
-    /// These have the same precedence and are left-associative
-    fn parse_expr_type_ops(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_prefer()?;
-
-        loop {
-            match self.current() {
-                Some(Tok::Combine) => {
-                    self.advance();
-                    let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::combine(expr, right, sloc);
-                }
-                Some(Tok::Equiv) => {
-                    self.advance();
-                    let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::TypeEquiv {
-                        left: Rc::new(expr),
-                        right: Rc::new(right),
-                        sloc: sloc,
-                    };
-                }
-                Some(Tok::CombineTypes) => {
-                    self.advance();
-                    let right = self.parse_expr_prefer()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::CombineTypes {
-                        left: Rc::new(expr),
-                        right: Rc::new(right),
-                        sloc: sloc,
-                    };
-                }
-                _ => break,
-            }
-        }
-
-        Ok(expr)
+    /// Parse an operator expression: the binary-operator chain of
+    /// `BIN_OP_LEVELS`, loosest level first.
+    fn parse_expr_operator(&mut self) -> Result<Expr, Error> {
+        self.parse_expr_binop(0)
     }
 
-    /// Parse prefer and logical operators: prefer (//), OR (||), AND (&&)
-    fn parse_expr_prefer(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_comparison()?;
-
-        loop {
-            match self.current() {
-                Some(Tok::Prefer) => {
-                    self.advance();
-                    let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::Prefer {
-                        left: Rc::new(expr),
-                        right: Rc::new(right),
-                        sloc: sloc,
-                    };
-                }
-                Some(Tok::LogicalOr) => {
-                    self.advance();
-                    let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::binary_op(BinaryOp::Or, expr, right, sloc);
-                }
-                Some(Tok::LogicalAnd) => {
-                    self.advance();
-                    let right = self.parse_expr_comparison()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::binary_op(BinaryOp::And, expr, right, sloc);
-                }
-                _ => break,
-            }
-        }
-
-        Ok(expr)
-    }
-
-    /// Parse concatenation expressions
-    fn parse_expr_concat(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_add()?;
-
-        loop {
-            match self.current() {
-                Some(Tok::Concat) => {
-                    self.advance();
-                    let right = self.parse_expr_add()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::binary_op(BinaryOp::Concat, expr, right, sloc);
-                }
-                Some(Tok::ListAppend) => {
-                    self.advance();
-                    let right = self.parse_expr_add()?;
-                    let sloc = expr.sloc().clone();
-                    expr = Expr::ListAppend {
-                        list: Rc::new(expr),
-                        element: Rc::new(right),
-                        sloc: sloc,
-                    };
-                }
-                _ => break,
-            }
-        }
-
-        Ok(expr)
-    }
-
-    /// Parse comparison expressions: ==, !=, <, <=, >, >=
-    fn parse_expr_comparison(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_concat()?;
-
-        loop {
-            let op = match self.current() {
-                Some(Tok::Equal) => Some(BinaryOp::Equal),
-                Some(Tok::NotEqual) => Some(BinaryOp::NotEqual),
-                Some(Tok::Less) => Some(BinaryOp::Less),
-                Some(Tok::LessOrEqual) => Some(BinaryOp::LessOrEqual),
-                Some(Tok::Greater) => Some(BinaryOp::Greater),
-                Some(Tok::GreaterOrEqual) => Some(BinaryOp::GreaterOrEqual),
-                _ => break,
-            };
-
-            if let Some(binary_op) = op {
-                self.advance();
-                let right = self.parse_expr_concat()?;
-                let sloc = expr.sloc().clone();
-                expr = Expr::binary_op(binary_op, expr, right, sloc);
-            } else {
+    /// One precedence level of the operator chain: parse the next tighter
+    /// level, then fold this level's operators left-associatively.
+    fn parse_expr_binop(&mut self, level: usize) -> Result<Expr, Error> {
+        let Some(ops) = BIN_OP_LEVELS.get(level) else {
+            return self.parse_expr_unary();
+        };
+        let mut expr = self.parse_expr_binop(level + 1)?;
+        while let Some(op) = ops.iter().find(|op| self.current() == Some(&op.tok)) {
+            // `>` closes a union type, so inside one it is not an operator
+            if self.no_gt && op.tok == Tok::Greater {
                 break;
             }
+            self.advance();
+            let right = self.parse_expr_binop(level + 1)?;
+            let sloc = expr.sloc();
+            expr = Expr::binary_op(op.kind, expr, right, sloc);
         }
-
-        Ok(expr)
-    }
-
-    /// Parse arithmetic expressions: addition, subtraction, multiplication, division, modulo
-    /// These are left-associative with multiplication having higher precedence than addition
-    fn parse_expr_add(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_mult()?;
-
-        // Handle addition and subtraction
-        loop {
-            let op = match self.current() {
-                Some(Tok::Plus) => {
-                    self.advance();
-                    BinaryOp::Add
-                }
-                Some(Tok::Minus) => {
-                    self.advance();
-                    BinaryOp::Subtract
-                }
-                _ => break,
-            };
-            let right = self.parse_expr_mult()?;
-            let sloc = expr.sloc().clone();
-            expr = Expr::binary_op(op, expr, right, sloc);
-        }
-
-        Ok(expr)
-    }
-
-    /// Parse multiplicative expressions: multiplication, division, modulo
-    fn parse_expr_mult(&mut self) -> Result<Expr, Error> {
-        let mut expr = self.parse_expr_unary()?;
-
-        // Handle multiplication, division, modulo
-        loop {
-            let op = match self.current() {
-                Some(Tok::Multiply) => {
-                    self.advance();
-                    BinaryOp::Multiply
-                }
-                Some(Tok::Divide) => {
-                    self.advance();
-                    BinaryOp::Divide
-                }
-                Some(Tok::Modulo) => {
-                    self.advance();
-                    BinaryOp::Modulo
-                }
-                _ => break,
-            };
-            let right = self.parse_expr_unary()?;
-            let sloc = expr.sloc().clone();
-            expr = Expr::binary_op(op, expr, right, sloc);
-        }
-
         Ok(expr)
     }
 
@@ -2561,7 +2737,7 @@ impl Parser {
     fn parse_expr_select(&mut self) -> Result<Expr, Error> {
         let mut expr = self.parse_expr_primary()?;
         while self.consume(Tok::Dot) {
-            let sloc = expr.sloc().clone();
+            let sloc = expr.sloc();
             expr = self.parse_dot_suffix(expr, sloc)?;
         }
         Ok(expr)
@@ -2585,7 +2761,7 @@ impl Parser {
                 Ok(Expr::ProjectByLabels {
                     record: Rc::new(expr),
                     fields,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::LParen) => {
@@ -2595,7 +2771,7 @@ impl Parser {
                 Ok(Expr::ProjectByType {
                     record: Rc::new(expr),
                     selector: Rc::new(selector),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             _ => {
@@ -2621,8 +2797,8 @@ impl Parser {
                     path.push(self.parse_path_component()?);
                 }
                 self.expect(Tok::Assign)?;
-                let value = self.parse_expr_type_ops()?;
-                let sloc = expr.sloc().clone();
+                let value = self.parse_expr_operator()?;
+                let sloc = expr.sloc();
                 expr = Expr::field_modification(expr, path, value, sloc);
             }
             self.with_expr = true;
@@ -2634,7 +2810,7 @@ impl Parser {
         // `f (x.y)`, not `(f x).y`
         while self.is_expr_primary() {
             let arg = self.parse_expr_completion()?;
-            let sloc = expr.sloc().clone();
+            let sloc = expr.sloc();
             expr = Expr::app(expr, arg, sloc);
         }
 
@@ -2648,10 +2824,10 @@ impl Parser {
         if !self.consume(Tok::DoubleColon) {
             return Ok(expr);
         }
-        let sloc = expr.sloc().clone();
+        let sloc = expr.sloc();
         let right = self.parse_expr_select()?;
-        let default = Expr::field_access(expr.clone(), Rc::from("default"), sloc.clone());
-        let ty = Expr::field_access(expr, Rc::from("Type"), sloc.clone());
+        let default = Expr::field_access(expr.clone(), Rc::from(COMPLETION_DEFAULT), sloc.clone());
+        let ty = Expr::field_access(expr, Rc::from(COMPLETION_TYPE), sloc.clone());
         Ok(Expr::annot(
             Expr::Prefer {
                 left: Rc::new(default),
@@ -2664,40 +2840,58 @@ impl Parser {
     }
 
     /// Check if current token starts a primary expression
-    fn is_expr_primary(&self) -> bool {
+    fn is_expr_primary(&mut self) -> bool {
+        if self.current() == Some(&Tok::Less) {
+            return self.starts_union_type();
+        }
         matches!(
             self.current(),
             Some(
-                Tok::Id(_) |
-                Tok::StrLit(_) |
-                Tok::StrLitMl(_) |
-                Tok::InterpolationStart |
-                Tok::NaturalLit(_) |
-                Tok::IntegerLit(_) |
-                Tok::DoubleLit(_) |
-                Tok::BoolLit(_) |
-                Tok::TimeLit(_) |
-                Tok::DateLit(_) |
-                Tok::TimeZoneLit(_) |
-                Tok::DateTimeLit(_) |
-                Tok::TimeTzLit(_) |
-                Tok::True |
-                Tok::False |
-                Tok::Lambda |
-                Tok::Backslash |
-                Tok::Some |
-                Tok::None |
-                Tok::Merge |
-                Tok::ToMap |
-                Tok::Less |  // `<` can start a union type
-                Tok::LParen |
-                Tok::LBracket |
-                Tok::LBrace |
-                Tok::ImportPath(_) |
-                Tok::EnvImport(_) |
-                Tok::Missing
+                Tok::Id(_)
+                    | Tok::StrLit(_)
+                    | Tok::StrLitMl(_)
+                    | Tok::InterpolationStart
+                    | Tok::NaturalLit(_)
+                    | Tok::IntegerLit(_)
+                    | Tok::DoubleLit(_)
+                    | Tok::BoolLit(_)
+                    | Tok::TimeLit(_)
+                    | Tok::DateLit(_)
+                    | Tok::TimeZoneLit(_)
+                    | Tok::DateTimeLit(_)
+                    | Tok::TimeTzLit(_)
+                    | Tok::True
+                    | Tok::False
+                    | Tok::Lambda
+                    | Tok::Backslash
+                    | Tok::Some
+                    | Tok::None
+                    | Tok::Merge
+                    | Tok::ToMap
+                    | Tok::LParen
+                    | Tok::LBracket
+                    | Tok::LBrace
+                    | Tok::ImportPath(_)
+                    | Tok::EnvImport(_)
+                    | Tok::Missing
             )
         )
+    }
+
+    /// Does the `<` at the current position open a union type rather than the
+    /// ordering comparison? A union needs a label followed by `:`, `|`, `>` or
+    /// `=`, or an immediate `>`/`|` (empty union, leading delimiter). Anything
+    /// else is a comparison, which the reference grammar rejects — so this
+    /// lookahead only ever accepts inputs `dhall` itself would not.
+    fn starts_union_type(&mut self) -> bool {
+        match self.peek(0) {
+            Some(Tok::Greater) | Some(Tok::VBar) => true,
+            Some(Tok::Id(_)) | Some(Tok::None) | Some(Tok::Some) => matches!(
+                self.peek(1),
+                Some(Tok::Colon) | Some(Tok::VBar) | Some(Tok::Greater) | Some(Tok::Assign)
+            ),
+            _ => false,
+        }
     }
 
     /// Build an import node from its kind, then attach postfix modifiers:
@@ -2707,12 +2901,17 @@ impl Parser {
             kind,
             hash: None,
             mode: None,
+            headers: None,
         };
         loop {
             match self.current_cloned() {
                 Some(Tok::ImportHash(h)) => {
                     self.advance();
                     import.hash = Some(h);
+                }
+                Some(Tok::Id(name)) if name.as_ref() == USING_KEYWORD => {
+                    self.advance();
+                    import.headers = Some(Rc::new(self.do_parse_expr()?));
                 }
                 Some(Tok::As) => {
                     self.advance();
@@ -2785,7 +2984,7 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Bytes {
                     value: h.clone(),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::DoubleLit(n)) => {
@@ -2800,28 +2999,28 @@ impl Parser {
                 self.advance();
                 Ok(Expr::TimeLit {
                     value: t.clone(),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::DateLit(d)) => {
                 self.advance();
                 Ok(Expr::DateLit {
                     value: d.clone(),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::TimeZoneLit(z)) => {
                 self.advance();
                 Ok(Expr::TimeZoneLit {
                     value: z.clone(),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::DateTimeLit(dt)) => {
                 self.advance();
                 Ok(Expr::DateTimeLit {
                     value: dt.clone(),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::TimeTzLit(raw)) => {
@@ -2841,14 +3040,14 @@ impl Parser {
                 Ok(Expr::record(
                     alloc::vec![
                         (
-                            Rc::from("time"),
+                            Rc::from(TIME_FIELD),
                             Rc::new(Expr::TimeLit {
                                 value: time,
                                 sloc: sloc.clone()
                             })
                         ),
                         (
-                            Rc::from("timeZone"),
+                            Rc::from(TIME_ZONE_FIELD),
                             Rc::new(Expr::TimeZoneLit {
                                 value: tz,
                                 sloc: sloc.clone()
@@ -2897,10 +3096,7 @@ impl Parser {
                     if multiline {
                         parts = strip_multiline_indent(parts);
                     }
-                    Ok(Expr::InterpolatedText {
-                        parts: parts,
-                        sloc: sloc,
-                    })
+                    Ok(Expr::InterpolatedText { parts, sloc })
                 } else {
                     // Plain string: the single text chunk
                     match parts.pop() {
@@ -2956,7 +3152,7 @@ impl Parser {
                 };
                 Ok(Expr::Var {
                     var: self.make_var_indexed(name.clone(), index),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::Some) => {
@@ -2965,7 +3161,7 @@ impl Parser {
                 let value = self.parse_expr_completion()?;
                 Ok(Expr::OptionalSome {
                     value: Rc::new(value),
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::None) => {
@@ -2977,12 +3173,12 @@ impl Parser {
                     let ty = self.parse_expr_completion()?;
                     Ok(Expr::OptionalNone {
                         elem_type: Rc::new(ty),
-                        sloc: sloc,
+                        sloc,
                     })
                 } else {
                     Ok(Expr::Builtin {
-                        name: Rc::from("None"),
-                        sloc: sloc,
+                        name: Rc::from(BUILTIN_NONE),
+                        sloc,
                     })
                 }
             }
@@ -3001,7 +3197,7 @@ impl Parser {
                     handlers: Rc::new(handlers),
                     union: Rc::new(union),
                     annot,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::ToMap) => {
@@ -3015,12 +3211,15 @@ impl Parser {
                 Ok(Expr::ToMap {
                     record: Rc::new(record),
                     annot,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Some(Tok::LParen) => {
                 self.advance();
+                // Inside parentheses `>` is unambiguous again
+                let outer_no_gt = core::mem::replace(&mut self.no_gt, false);
                 let expr = self.do_parse_expr()?;
+                self.no_gt = outer_no_gt;
                 self.expect(Tok::RParen)?;
                 Ok(expr)
             }
@@ -3042,7 +3241,9 @@ impl Parser {
             }
             Some(Tok::ImportPath(p)) => {
                 self.advance();
-                let kind = if p.starts_with("http://") || p.starts_with("https://") {
+                // TODO: the lexer already knows the scheme; give remote paths
+                // their own token so this prefix sniffing can go away.
+                let kind = if p.starts_with(HTTP_SCHEME) || p.starts_with(HTTPS_SCHEME) {
                     ImportKind::Remote(p.clone())
                 } else {
                     ImportKind::Local(p.clone())
@@ -3078,22 +3279,24 @@ impl Parser {
     fn parse_lambda_common(&mut self, sloc: SLoc) -> Result<Expr, Error> {
         let has_paren = self.consume(Tok::LParen);
         let (param_sloc, param) = self.expect_id_at("lambda parameter")?;
-        let mut binder = VarDef::new(param, param_sloc);
 
-        if self.consume(Tok::Colon) {
+        let declared_type = if self.consume(Tok::Colon) {
             let ty = if has_paren {
                 self.do_parse_expr()?
             } else {
-                self.parse_expr_type_ops()?
+                self.parse_expr_operator()?
             };
-            Rc::get_mut(&mut binder).unwrap().declared_type = Some(Rc::new(ty));
-        }
+            Some(Rc::new(ty))
+        } else {
+            None
+        };
 
         if has_paren {
             self.expect(Tok::RParen)?;
         }
 
         self.expect(Tok::Arrow)?;
+        let binder = VarDef::with_type(param, param_sloc, declared_type);
         self.push_binder(binder.clone());
         let body = Rc::new(self.do_parse_expr()?);
         self.pop_binder();
@@ -3106,18 +3309,19 @@ impl Parser {
         self.expect(Tok::Let)?;
 
         let (binder_sloc, name) = self.expect_id_at("let binding name")?;
-        let mut binder = VarDef::new(name, binder_sloc);
 
         // Optional type annotation comes before `=`
-        if self.consume(Tok::Colon) {
-            Rc::get_mut(&mut binder).unwrap().declared_type = Some(Rc::new(self.do_parse_expr()?));
-        }
+        let declared_type = if self.consume(Tok::Colon) {
+            Some(Rc::new(self.do_parse_expr()?))
+        } else {
+            None
+        };
 
         self.expect(Tok::Assign)?;
         // The value is parsed before the binder is pushed, so it cannot see
         // the variable it defines.
         let value = Rc::new(self.do_parse_expr()?);
-        Rc::get_mut(&mut binder).unwrap().value = Some(value.clone());
+        let binder = VarDef::with_value(name, binder_sloc, declared_type, value.clone());
 
         self.push_binder(binder.clone());
         // Chained lets: `let x = v let y = w in e` nests as
@@ -3147,18 +3351,14 @@ impl Parser {
             } => Ok(Expr::Assert {
                 expr: inner,
                 type_annotation,
-                sloc: sloc,
+                sloc,
             }),
-            Expr::TypeEquiv { left, right, .. } => Ok(Expr::AssertEquiv {
-                left,
-                right,
-                sloc: sloc,
-            }),
+            Expr::TypeEquiv { left, right, .. } => Ok(Expr::AssertEquiv { left, right, sloc }),
             // `assert : T` asserts `T ≡ T`
             other => Ok(Expr::AssertEquiv {
                 left: Rc::new(other.clone().with_sloc(sloc.clone())),
                 right: Rc::new(other.with_sloc(sloc.clone())),
-                sloc: sloc,
+                sloc,
             }),
         }
     }
@@ -3174,7 +3374,7 @@ impl Parser {
         match &self.current {
             Some((_, Tok::None)) => {
                 self.advance();
-                Ok(Rc::from("None"))
+                Ok(Rc::from(BUILTIN_NONE))
             }
             Some((_, Tok::Some)) => {
                 self.advance();
@@ -3231,17 +3431,18 @@ impl Parser {
         let has_paren = self.consume(Tok::LParen);
 
         let (param_sloc, param) = self.expect_id_at("forall parameter")?;
-        let mut binder = VarDef::new(param, param_sloc);
-        if self.consume(Tok::Colon) {
+        let declared_type = if self.consume(Tok::Colon) {
             // Inside parens arrows are unambiguous; without parens stop
             // below arrow precedence so the forall's own `->` survives
             let ty = if has_paren {
                 self.do_parse_expr()?
             } else {
-                self.parse_expr_type_ops()?
+                self.parse_expr_operator()?
             };
-            Rc::get_mut(&mut binder).unwrap().declared_type = Some(Rc::new(ty));
-        }
+            Some(Rc::new(ty))
+        } else {
+            None
+        };
 
         // Parse closing paren if we had opening
         if has_paren {
@@ -3250,6 +3451,7 @@ impl Parser {
 
         self.expect(Tok::Arrow)?;
 
+        let binder = VarDef::with_type(param, param_sloc, declared_type);
         self.push_binder(binder.clone());
         let body = self.do_parse_expr()?;
         self.pop_binder();
@@ -3267,11 +3469,14 @@ impl Parser {
                     sloc: sloc.clone(),
                 })
             } else {
-                // Empty list without type - use unchecked
+                // HACK: bare `[]` is not dhall (the standard requires
+                // `[] : List T`). It is kept as an `EmptyList` annotated with
+                // the fabricated `Type`, which is ill-typed, so the type
+                // checker rejects it instead of the parser.
                 let type_node = Expr::TypeType { sloc: sloc.clone() };
                 Ok(Expr::EmptyList {
                     elem_type: Rc::new(type_node),
-                    sloc: sloc,
+                    sloc,
                 })
             }
         } else {
@@ -3289,7 +3494,7 @@ impl Parser {
             self.expect(Tok::RBracket)?;
             Ok(Expr::ListLiteral {
                 elems: elements.into_iter().map(Rc::new).collect(),
-                sloc: sloc,
+                sloc,
             })
         }
     }
@@ -3306,14 +3511,14 @@ impl Parser {
         if self.consume(Tok::Assign) {
             self.consume(Tok::Comma);
             self.expect(Tok::RBrace)?;
-            return Ok(Expr::EmptyRecord { sloc: sloc });
+            return Ok(Expr::EmptyRecord { sloc });
         }
 
         // `{}` - empty record type
         if self.consume(Tok::RBrace) {
             return Ok(Expr::RecordType {
                 fields: Vec::new(),
-                sloc: sloc,
+                sloc,
             });
         }
 
@@ -3380,7 +3585,7 @@ impl Parser {
                 fields.push((
                     path[0].clone(),
                     Rc::new(Expr::Var {
-                        var: var,
+                        var,
                         sloc: sloc.clone(),
                     }),
                 ));
@@ -3394,14 +3599,8 @@ impl Parser {
         self.expect(Tok::RBrace)?;
 
         match is_type {
-            Some(true) => Ok(Expr::RecordType {
-                fields: fields,
-                sloc: sloc,
-            }),
-            _ => Ok(Expr::Record {
-                fields: fields,
-                sloc: sloc,
-            }),
+            Some(true) => Ok(Expr::RecordType { fields, sloc }),
+            _ => Ok(Expr::Record { fields, sloc }),
         }
     }
 
@@ -3418,16 +3617,21 @@ impl Parser {
         let mut literal: Option<(Rc<str>, Rc<Expr>)> = None;
 
         self.consume(Tok::VBar); // leading delimiter
-                                 // Alternatives are parsed at parse_expr_concat level so the closing
-                                 // `>` is not consumed as a comparison operator.
+
+        // An alternative type is a full `expression`; `no_gt` keeps the
+        // closing `>` from being read as an ordering comparison.
+        let outer_no_gt = core::mem::replace(&mut self.no_gt, true);
         while !matches!(self.current(), Some(Tok::Greater)) {
             let name = self.expect_label("union alternative name")?;
             if self.consume(Tok::Assign) {
-                let value = Rc::new(self.parse_expr_concat()?);
+                let value = Rc::new(self.do_parse_expr()?);
+                // HACK: a second `=` alternative silently replaces the first,
+                // so `< A = 1 | B = 2 >` drops `A`. Bare `=` alternatives are
+                // not dhall at all; they are a dhallx convenience.
                 literal = Some((name.clone(), value));
                 variants.push((name, None));
             } else if self.consume(Tok::Colon) {
-                variants.push((name, Some(Rc::new(self.parse_expr_concat()?))));
+                variants.push((name, Some(Rc::new(self.do_parse_expr()?))));
             } else {
                 variants.push((name, None)); // bare alternative
             }
@@ -3435,6 +3639,7 @@ impl Parser {
                 break;
             }
         }
+        self.no_gt = outer_no_gt;
         self.expect(Tok::Greater)?;
 
         if let Some((constructor, value)) = literal {
@@ -3448,7 +3653,7 @@ impl Parser {
                     }
                     .with_sloc(sloc.clone()),
                 ),
-                sloc: sloc,
+                sloc,
             });
         }
 
@@ -3463,7 +3668,7 @@ impl Parser {
             Ok(Expr::FieldAccess {
                 record: Rc::new(union_type),
                 field: constructor,
-                sloc: sloc,
+                sloc,
             })
         } else {
             Ok(union_type)
@@ -3500,7 +3705,7 @@ fn nest_dotted(path: &[Rc<str>], value: Expr, sloc: &SLoc, is_type: bool) -> Exp
         let fields = vec![(label.clone(), Rc::new(node))];
         node = if is_type {
             Expr::RecordType {
-                fields: fields,
+                fields,
                 sloc: sloc.clone(),
             }
         } else {
@@ -3565,7 +3770,7 @@ mod tests {
         let ctx = crate::Context::new();
         let sloc = SLoc::unknown();
         let ty1 = ctx.intern_type(Rc::new(Expr::NaturalType { sloc: sloc.clone() }));
-        let ty2 = ctx.intern_type(Rc::new(Expr::NaturalType { sloc: sloc }));
+        let ty2 = ctx.intern_type(Rc::new(Expr::NaturalType { sloc }));
 
         // Same type should return same Rc
         assert!(Rc::ptr_eq(&ty1, &ty2));
@@ -3607,14 +3812,265 @@ mod tests {
         }
     }
 
+    /// Parse a whole input. Uses `do_parse_file`, so the trailing-token and
+    /// lexer-error checks are exercised by every test below.
     fn lex_and_parse(source: &str) -> Result<Expr, Error> {
-        use crate::lex::Lexer;
+        Parser::parse_source(source)
+    }
 
-        let buf = source.as_bytes().to_vec();
-        let lexer = Lexer::new("test.dhall", buf);
+    /// Assert that `source` is a fixed point of the printer and that printing
+    /// it and re-parsing reproduces the same tree.
+    fn roundtrip(source: &str) {
+        let expr = lex_and_parse(source)
+            .unwrap_or_else(|e| panic!("{:?} does not parse: {:?}", source, e));
+        let printed = format!("{}", expr);
+        assert_eq!(printed, source, "not in canonical printed form");
+        let reparsed = lex_and_parse(&printed)
+            .unwrap_or_else(|e| panic!("{:?} does not re-parse: {:?}", printed, e));
+        assert_eq!(reparsed, expr, "round-trip changed the tree");
+    }
 
-        let mut parser = Parser::from_lexer(lexer);
-        parser.do_parse_expr()
+    /// Canonical printed forms. `VarDef`'s equality includes the binder's
+    /// source location, so the table holds printed spellings rather than
+    /// arbitrary ones: `\(x : T) -> e` prints as `\x : T -> e` and the two
+    /// spellings put the binder at different columns.
+    const CANONICAL: &[&str] = &[
+        "1",
+        "-5",
+        "3.14",
+        "True",
+        "\"hello\"",
+        "0x\"00ff\"",
+        "x",
+        "x@1",
+        "Natural/fold",
+        "Natural",
+        "Type",
+        "Kind",
+        "Sort",
+        "\\x : Natural -> x",
+        "forall x : Natural -> Natural",
+        "forall _ : Natural -> forall _ : Natural -> Natural",
+        "f x",
+        "f (g x)",
+        "f x y",
+        "f (x y) z",
+        "f.x",
+        "f.x.y",
+        "(f x).y",
+        "f.{ x, y }",
+        "f.({ x : Natural })",
+        "let x = 1 in x",
+        "let x : Natural = 1 in x",
+        "let x = (1 : Natural) in x",
+        "let x = 1 in let y = 2 in x + y",
+        "if True then 1 else 2",
+        "(x : Natural)",
+        "((x : Natural) : Type)",
+        "(1 + 1 : Natural)",
+        "assert : 1 + 1 : Natural",
+        "assert : 1 + 1 ≡ 2",
+        "a ∧ b",
+        "a // b",
+        "a ⩓ b",
+        "a ≡ b",
+        "a || b",
+        "a && b",
+        "a ++ b",
+        "a # b",
+        "a + b",
+        "a - b",
+        "a * b",
+        "a / b",
+        "a % b",
+        "a == b",
+        "a != b",
+        "a <= b",
+        "a > b",
+        "a >= b",
+        "1 < 2",
+        "a < b + 1",
+        "a <b>",
+        "a || b && c",
+        "a // b ⩓ c",
+        "a ++ b # c",
+        "a + b * c",
+        "(1 + 2) * 3",
+        "1 + 2 * 3",
+        "a - (b - c)",
+        "a - b - c",
+        "!(a && b)",
+        "!a",
+        "!a == b",
+        "merge (f x) y",
+        "merge h u : Natural",
+        "toMap r",
+        "toMap r : List Natural",
+        "{ x = 1, y = 2 }",
+        "{ x.y = 1, z = 2 }",
+        "{=}",
+        "{}",
+        "{ x : Natural }",
+        "[1, 2, 3]",
+        "[] : List Natural",
+        "[] : List (List Natural)",
+        "Some 1",
+        "Some (f x)",
+        "Some (None Natural)",
+        "None Natural",
+        "None (List Natural)",
+        "Optional Natural",
+        "List Natural",
+        "List (List Natural)",
+        "<A : Natural | B>",
+        "<A : forall _ : Natural -> Natural>",
+        "<A : (Natural > Natural)>",
+        "<A : Natural>.A",
+        "<A : Natural>.A 1",
+        "r with x = 1",
+        "r with a.b = 1",
+        "(a // b) with x = 1",
+        "r with a.b = 1 with c = 2",
+        "a ? b",
+        "\"a${x}b\"",
+        "f (merge h u)",
+        "(\\x : Natural -> x) 1",
+        "forall a : Type -> forall _ : a -> a",
+    ];
+
+    #[test]
+    fn display_roundtrips() {
+        for source in CANONICAL {
+            roundtrip(source);
+        }
+    }
+
+    /// The round-trip failures the review found, pinned directly: each of
+    /// these used to print as a different term.
+    #[test]
+    fn display_parenthesizes_operands() {
+        for (source, expected) in [
+            ("(1 + 2) * 3", "(1 + 2) * 3"),
+            ("f (g x)", "f (g x)"),
+            ("!(a && b)", "!(a && b)"),
+            ("merge (f x) y", "merge (f x) y"),
+            ("(a // b) with x = 1", "(a // b) with x = 1"),
+            ("[1] # [2]", "[1] # [2]"),
+            ("[] : List Natural", "[] : List Natural"),
+            ("let x : Natural = 1 in x", "let x : Natural = 1 in x"),
+        ] {
+            assert_eq!(format!("{}", lex_and_parse(source).unwrap()), expected);
+        }
+    }
+
+    /// The operator chain, loosest first: `≡`, `?`, `||`, `+`, `++`, `#`,
+    /// `&&`, `∧`, `⫽`, `⩓`, `*`, `==`, `!=`.
+    #[test]
+    fn operator_precedence() {
+        assert!(matches!(
+            lex_and_parse("a || b && c").unwrap(),
+            Expr::Or { right, .. } if matches!(&*right, Expr::And { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("a ⫽ b ⩓ c").unwrap(),
+            Expr::Prefer { right, .. } if matches!(&*right, Expr::CombineTypes { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("a ++ b # c").unwrap(),
+            Expr::TextConcat { right, .. } if matches!(&*right, Expr::ListAppend { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("a + b * c").unwrap(),
+            Expr::Add { right, .. } if matches!(&*right, Expr::Multiply { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("a ∧ b ⫽ c").unwrap(),
+            Expr::Combine { right, .. } if matches!(&*right, Expr::Prefer { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("a ≡ b ∧ c").unwrap(),
+            Expr::TypeEquiv { right, .. } if matches!(&*right, Expr::Combine { .. })
+        ));
+    }
+
+    /// `True || False && False` is `True || (False && False)`, i.e. `True`.
+    /// Sharing one precedence level for `||` and `&&` made it `False`.
+    #[test]
+    fn or_is_looser_than_and() {
+        let ctx = crate::Context::new();
+        let expr = Rc::new(lex_and_parse("True || False && False").unwrap());
+        assert_eq!(format!("{}", crate::eval::normalize(&ctx, &expr)), "True");
+    }
+
+    /// `<` is both the union-type opener and the ordering comparison. A union
+    /// needs a label followed by `:`, `|`, `>` or `=`, so `1 < 2` is a
+    /// comparison while `a < b >` stays the application of `a` to `<b>`.
+    #[test]
+    fn less_is_union_or_comparison() {
+        assert!(matches!(lex_and_parse("1 < 2").unwrap(), Expr::Less { .. }));
+        assert!(matches!(
+            lex_and_parse("a < b + 1").unwrap(),
+            Expr::Less { right, .. } if matches!(&*right, Expr::Add { .. })
+        ));
+        assert!(matches!(
+            lex_and_parse("< A : Natural >").unwrap(),
+            Expr::UnionType { .. }
+        ));
+        assert!(matches!(
+            lex_and_parse("< >").unwrap(),
+            Expr::UnionType { ref alts, .. } if alts.is_empty()
+        ));
+        // `a < b >` is `a (<b>)`, as in the reference grammar
+        assert!(matches!(
+            lex_and_parse("a < b >").unwrap(),
+            Expr::App { arg, .. } if matches!(&*arg, Expr::UnionType { .. })
+        ));
+        // and inside a union alternative the closing `>` still wins
+        assert!(matches!(
+            lex_and_parse("< A : 1 < 2 >").unwrap(),
+            Expr::UnionType { .. }
+        ));
+    }
+
+    #[test]
+    fn parse_errors() {
+        for source in [
+            // trailing tokens
+            "Natural )",
+            "1 2 )",
+            "a // b with x = 1",
+            "x : Natural :",
+            // unterminated strings
+            "1 \"unterminated",
+            "\"abc",
+            // mixed record fields
+            "{ x = 1, y : Natural }",
+            "{ x : Natural, y = 1 }",
+            "{ x, y : Natural }",
+        ] {
+            assert!(
+                lex_and_parse(source).is_err(),
+                "{:?} should not parse",
+                source
+            );
+        }
+    }
+
+    /// `do_parse_expr` stops at the first complete expression; only
+    /// `do_parse_file` rejects what follows it.
+    #[test]
+    fn whole_input_must_be_consumed() {
+        let mut parser = Parser::from_lexer(Lexer::new("test.dhall", b"Natural )".to_vec()));
+        assert!(parser.do_parse_expr().is_ok());
+        assert!(Parser::parse_source("Natural )").is_err());
+    }
+
+    /// A lexer error leaves `current` at `None`, so the trailing-token check
+    /// cannot see it: `do_parse_file` has to surface it explicitly.
+    #[test]
+    fn lex_error_after_expression_is_reported() {
+        let err = Parser::parse_source("1 \"unterminated").unwrap_err();
+        assert!(matches!(err, Error::Lex(_, _)), "{:?}", err);
     }
 
     #[test]
@@ -3717,8 +4173,7 @@ mod tests {
             }
             _ => panic!("Expected Lambda with type"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("x :") && output.contains("->"));
+        assert_eq!(format!("{}", node), "\\x : Natural -> x");
     }
 
     #[test]
@@ -3757,8 +4212,7 @@ mod tests {
             }
             _ => panic!("Expected Lambda with type"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("x :") && output.contains("->"));
+        assert_eq!(format!("{}", node), "\\x : Natural -> x");
     }
 
     #[test]
@@ -3772,8 +4226,7 @@ mod tests {
             }
             _ => panic!("Expected UnionType, got: {:?}", node),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("Left") && output.contains("Right") && output.contains("|"));
+        assert_eq!(format!("{}", node), "<Left : Natural | Right : Text>");
     }
 
     #[test]
@@ -3785,7 +4238,7 @@ mod tests {
                 match &**func {
                     Expr::FieldAccess { record, field, .. } => {
                         assert_eq!(field.as_ref(), "Left");
-                        assert!(matches!(&**record, Expr::UnionType { alts: _, .. }));
+                        assert!(matches!(&**record, Expr::UnionType { .. }));
                     }
                     _ => panic!("Expected FieldAccess, got: {:?}", func),
                 }
@@ -3793,8 +4246,10 @@ mod tests {
             }
             _ => panic!("Expected App, got: {:?}", node),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("Left") && output.contains("42"));
+        assert_eq!(
+            format!("{}", node),
+            "<Left : Natural | Right : Text>.Left 42"
+        );
     }
 
     #[test]
@@ -3840,11 +4295,11 @@ mod tests {
         // plain string still parses as Text
         assert!(matches!(
             lex_and_parse("\"plain\"").unwrap(),
-            Expr::Text { value: _, .. }
+            Expr::Text { .. }
         ));
         // interpolation at the very start (no leading chunk)
         let node = lex_and_parse("\"${x}\"").unwrap();
-        assert!(matches!(node, Expr::InterpolatedText { parts: _, .. }));
+        assert!(matches!(node, Expr::InterpolatedText { .. }));
     }
 
     #[test]
@@ -3856,8 +4311,7 @@ mod tests {
             }
             _ => panic!("Expected Let"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("let x = 1 in x"));
+        assert_eq!(format!("{}", node), "let x = 1 in x");
     }
 
     #[test]
@@ -3895,8 +4349,7 @@ mod tests {
             Expr::Record { ref fields, .. } => assert_eq!(fields.len(), 2),
             _ => panic!("Expected Record"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("x = 1") && output.contains("y = 2"));
+        assert_eq!(format!("{}", node), "{ x = 1, y = 2 }");
     }
 
     #[test]
@@ -3946,9 +4399,7 @@ mod tests {
             Expr::Annot { .. } => {}
             _ => panic!("Expected Annot"),
         }
-        // Check Display
-        let output = format!("{}", node);
-        assert!(output.contains(":") && output.contains("Natural"));
+        assert_eq!(format!("{}", node), "(x : Natural)");
     }
 
     #[test]
@@ -3958,8 +4409,7 @@ mod tests {
             Expr::Forall { .. } => {}
             _ => panic!("Expected Forall"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("forall") && output.contains("->"));
+        assert_eq!(format!("{}", node), "forall x : Natural -> x");
     }
 
     #[test]
@@ -3970,8 +4420,7 @@ mod tests {
             Expr::Lambda { .. } => {}
             _ => panic!("Expected Lambda"),
         }
-        let output = format!("{}", node);
-        assert!(output.contains("\\x ->") && output.contains("let y = x + 1 in y * 2"));
+        assert_eq!(format!("{}", node), "\\x -> let y = x + 1 in y * 2");
     }
 
     #[test]
@@ -4061,7 +4510,7 @@ mod tests {
     fn test_parse_none() {
         // None applied to a type
         let node = lex_and_parse("None Natural").unwrap();
-        assert!(matches!(&node, Expr::OptionalNone { elem_type: _, .. }));
+        assert!(matches!(&node, Expr::OptionalNone { .. }));
 
         // Bare None: kept as a builtin constant for the type checker
         let node = lex_and_parse("None").unwrap();
@@ -4144,7 +4593,7 @@ mod tests {
             Expr::Forall { binder, body, .. } => {
                 assert_eq!(binder.name.as_ref(), "_");
                 assert!(binder.declared_type.is_some());
-                assert!(matches!(&**body, Expr::Var { var: _, .. }));
+                assert!(matches!(&**body, Expr::Var { .. }));
             }
             _ => panic!("Expected Forall from arrow sugar, got: {:?}", node),
         }

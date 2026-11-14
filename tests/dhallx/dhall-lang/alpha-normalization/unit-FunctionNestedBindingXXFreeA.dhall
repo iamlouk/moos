@@ -1,4 +1,3 @@
--- XFAIL: *
--- RUN: %dhall --check %lang/tests/alpha-normalization/success/unit/FunctionNestedBindingXXFreeA.dhall | FileCheck --match-full-lines %s
+-- RUN: %dhall --alpha-normalize %lang/tests/alpha-normalization/success/unit/FunctionNestedBindingXXFreeA.dhall | FileCheck --match-full-lines %s
 
--- CHECK: {{.*}}
+-- CHECK: {{\\_ : Bool -> \\_ : Bool -> \[_, _, _@1, x, x@1\]}}

@@ -28,6 +28,13 @@ struct Cli {
     #[arg(long)]
     normalize: bool,
 
+    /// Print the alpha-normalized expression: every bound variable renamed to
+    /// `_` and re-indexed, so two alpha-equivalent terms print identically.
+    /// Skips typechecking, because the dhall-lang alpha-normalization suite
+    /// deliberately includes open terms.
+    #[arg(long)]
+    alpha_normalize: bool,
+
     /// Like the official `dhall text`: print a normalized Text value raw
     /// (no quotes/escapes); errors if the result is not Text
     #[arg(long)]
@@ -101,6 +108,11 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
 
     if cli.parse {
         return Ok(format!("{}\n", node));
+    }
+
+    if cli.alpha_normalize {
+        let node = ctx.resolve_imports(&node)?;
+        return Ok(format!("{}\n", dhallrs::eval::alpha_normalize(&node)));
     }
 
     let node = ctx.resolve_imports(&node)?;

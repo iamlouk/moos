@@ -16,7 +16,8 @@ use alloc::{format, vec};
 
 /// `\uXXXX` escapes carry exactly this many hex digits
 const UNICODE_ESCAPE_HEX_DIGITS: usize = 4;
-/// `\u{...}` escapes carry at most this many hex digits
+/// `\u{...}` escapes carry at most this many significant hex digits
+/// (any number of leading zeros may precede them)
 const UNICODE_ESCAPE_MAX_HEX_DIGITS: usize = 6;
 /// Largest valid Unicode codepoint
 const MAX_CODEPOINT: u32 = 0x10FFFF;
@@ -31,8 +32,19 @@ const UTF8_LEAD_3: u8 = 0xE0;
 const UTF8_LEAD_MASK_4: u8 = 0xF8;
 const UTF8_LEAD_4: u8 = 0xF0;
 
+/// `Infinity` — the bare spelling is a `Double` literal, `±Infinity` too
+const INFINITY: &[u8] = b"Infinity";
+/// Radix of the `0x` natural-literal prefix
+const RADIX_HEX: u32 = 16;
+/// Radix of the `0b` natural-literal prefix
+const RADIX_BINARY: u32 = 2;
+/// Preprocessor directive names, recognized after a leading `#`
+const DIRECTIVES: [&str; 8] = [
+    "define", "include", "ifdef", "ifndef", "if", "endif", "else", "undef",
+];
+
 /// Dhall tokens
-#[derive(Clone, PartialEq, PartialOrd, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Tok {
     /* Special: */
     EndOfFile,
@@ -103,7 +115,6 @@ pub enum Tok {
     Prefer,
     Combine,
     VBar,
-    Import,
     ImportAlt,
     /// A full path import: `./x.dhall`, `../x`, `/x`, `~/x`, `http://…`
     /// (quoted segments already unquoted)
@@ -135,7 +146,6 @@ pub enum Tok {
 
     /* Other */
     At,
-    Backtick,
 }
 
 impl Display for Tok {
@@ -149,7 +159,7 @@ impl Display for Tok {
             SkipMe => "<SKIP-ME>",
             Id(id) => return write!(f, "{}", &**id),
             StrLit(str) => return write!(f, "\"{}\"", &**str),
-            StrLitMl(str) => return write!(f, "''{}", &**str),
+            StrLitMl(str) => return write!(f, "''{}''", &**str),
             NaturalLit(n) => return write!(f, "{}", n),
             IntegerLit(n) => return write!(f, "{}", n),
             DoubleLit(n) => return write!(f, "{}", n),
@@ -199,7 +209,6 @@ impl Display for Tok {
             Equiv => "≡",
             CombineTypes => "⩓",
             ListAppend => "#",
-            Import => "<PREPROCESSOR>",
             ImportAlt => "?",
             ImportPath(p) => return write!(f, "{}", &**p),
             EnvImport(v) => return write!(f, "env:{}", &**v),
@@ -219,14 +228,14 @@ impl Display for Tok {
             DoubleColon => "::",
             SemiColon => ";",
             At => "@",
-            Backtick => "`",
         })
     }
 }
 
 impl Tok {
-    /// Compare against a keyword/identifier string. Only `Id` and the
-    /// keyword tokens can match; everything else returns false.
+    /// Compare against a keyword/identifier string. `#if` and `#else` reach
+    /// the keyword arms: the directive name is lexed as a normal token, so
+    /// `if` arrives as `Tok::If`, not `Tok::Id("if")`.
     pub fn eq_to_str(&self, m: &str) -> bool {
         match self {
             Tok::Id(id) => id.as_ref() == m,
@@ -321,6 +330,57 @@ fn tok_ends_expr(tok: &Tok) -> bool {
     )
 }
 
+/// `simple-label-next-char` (`ALPHANUM / "-" / "/" / "_"`), plus `'` which
+/// dhallx accepts as a superset extension
+fn is_label_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '/' | '_' | '\'')
+}
+
+/// `is_label_char` for an ASCII byte (used on raw input, where a non-ASCII
+/// byte can never be a `simple-label-next-char`)
+fn is_label_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'_')
+}
+
+/// Characters that may appear in an `http-raw` URL: `unreserved`,
+/// `pct-encoded`, `sub-delims`, `":"`, `"@"`, `"/"` and `"?"`. `#`, `(`, `)`,
+/// `,` and `"` are deliberately absent — they have meaning in Dhall — and
+/// `[`/`]` are handled separately because they only delimit an `IP-literal`.
+fn is_url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '-' | '.'
+                | '_'
+                | '~'
+                | '%'
+                | '!'
+                | '$'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | ';'
+                | '='
+                | ':'
+                | '@'
+                | '/'
+                | '?'
+        )
+}
+
+/// `±n` as an `i64`. `i64::MIN`'s magnitude has no positive `i64` twin, so it
+/// is special-cased rather than rejected.
+fn signed_i64(n: u64, negative: bool) -> Option<i64> {
+    if !negative {
+        return i64::try_from(n).ok();
+    }
+    if n == i64::MAX as u64 + 1 {
+        return Some(i64::MIN);
+    }
+    i64::try_from(n).ok().map(core::ops::Neg::neg)
+}
+
 impl State {
     /// Intern `s` in the string pool, returning the shared `Rc<str>`
     fn pool(&mut self, s: &str) -> Rc<str> {
@@ -363,9 +423,6 @@ pub struct Lexer {
     pub ifdef_stack: Vec<bool>,
     /// Directories searched for `#include "..."` / `#include <...>` (std only)
     pub include_paths: Vec<String>,
-    /// Builtin module prefixes for slashed identifiers (`Natural/fold`):
-    /// the `/` continues the identifier iff the prefix is in this set.
-    pub builtin_modules: HashSet<Rc<str>>,
 }
 
 impl File {
@@ -388,9 +445,13 @@ impl File {
                 b'-' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
                     self.pos += 2;
                     self.sloc.col += 2;
-                    while self.pos < self.data.len() && self.data[self.pos] != b'\n' {
-                        self.pos += 1;
-                        self.sloc.col += 1;
+                    // count characters, not bytes: `sloc.col` is a column
+                    while let Some((c, _)) = self.read_char() {
+                        if c == '\n' {
+                            self.sloc.line += 1;
+                            self.sloc.col = 1;
+                            break;
+                        }
                     }
                     continue;
                 }
@@ -398,13 +459,13 @@ impl File {
                 b'{' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
                     self.pos += 2;
                     self.sloc.col += 2;
-                    self.skip_block_comment(b"-}");
+                    self.skip_block_comment(b"{-", b"-}");
                     continue;
                 }
                 b'/' if self.data.get(self.pos + 1).cloned() == Some(b'*') => {
                     self.pos += 2;
                     self.sloc.col += 2;
-                    self.skip_block_comment(b"*/");
+                    self.skip_block_comment(b"/*", b"*/");
                     continue;
                 }
                 _ => return false,
@@ -413,21 +474,26 @@ impl File {
         true
     }
 
-    /// Skip a block comment body up to and including the two-byte `end`
-    /// terminator (unterminated comment runs to EOF)
-    fn skip_block_comment(&mut self, end: &[u8; 2]) {
-        while self.pos < self.data.len() {
-            let c = self.data[self.pos];
-            self.pos += 1;
-            self.sloc.col += 1;
-            if c == b'\n' {
+    /// Skip a block comment body up to and including the matching `end`
+    /// terminator. Block comments nest (`{- a {- b -} c -}`), so track the
+    /// depth of the `start`/`end` pair. Unterminated comments run to EOF.
+    fn skip_block_comment(&mut self, start: &[u8; 2], end: &[u8; 2]) {
+        let mut depth = 1usize;
+        while let Some((c, _)) = self.read_char() {
+            if c == '\n' {
                 self.sloc.line += 1;
                 self.sloc.col = 1;
+                continue;
             }
-            if c == end[0] && self.data.get(self.pos).cloned() == Some(end[1]) {
-                self.pos += 1;
-                self.sloc.col += 1;
-                break;
+            if c == end[0] as char && self.data.get(self.pos).cloned() == Some(end[1]) {
+                self.read_char();
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+            } else if c == start[0] as char && self.data.get(self.pos).cloned() == Some(start[1]) {
+                self.read_char();
+                depth += 1;
             }
         }
     }
@@ -436,8 +502,10 @@ impl File {
     // and its byte length, or None on invalid/truncated UTF-8
     fn char_at(&self, pos: usize) -> Option<(char, usize)> {
         let first_byte = *self.data.get(pos)?;
+        if first_byte < UTF8_ASCII_MAX {
+            return Some((first_byte as char, 1));
+        }
         let char_len = match first_byte {
-            b if b < UTF8_ASCII_MAX => 1,
             b if (b & UTF8_LEAD_MASK_2) == UTF8_LEAD_2 => 2,
             b if (b & UTF8_LEAD_MASK_3) == UTF8_LEAD_3 => 3,
             b if (b & UTF8_LEAD_MASK_4) == UTF8_LEAD_4 => 4,
@@ -448,18 +516,33 @@ impl File {
         Some((c, char_len))
     }
 
-    // Read a single character (handles both ASCII and UTF-8)
-    // Returns the character and advances position
-    fn read_char(&mut self) -> Option<char> {
+    // Read a single character (handles both ASCII and UTF-8), returning it
+    // with its byte length so callers never decode it twice
+    fn read_char(&mut self) -> Option<(char, usize)> {
         let (c, char_len) = self.char_at(self.pos)?;
         self.pos += char_len;
         self.sloc.col += 1;
-        Some(c)
+        Some((c, char_len))
     }
 
     // Peek at the next character without consuming it
     fn peek_char(&self) -> Option<char> {
         self.char_at(self.pos).map(|(c, _)| c)
+    }
+
+    /// Does a preprocessor directive (or a shebang) start at `pos`? `#` is
+    /// also Dhall's list-append operator, so the name has to be one of
+    /// `DIRECTIVES` and must not be a prefix of a longer label. `#!` is only
+    /// a shebang in the prologue (`complete-dhall-file = *shebang …`).
+    fn at_directive(&self, prologue: bool) -> bool {
+        if prologue && self.data.get(self.pos).cloned() == Some(b'!') {
+            return true;
+        }
+        let rest = &self.data[self.pos..];
+        DIRECTIVES.iter().any(|d| {
+            rest.starts_with(d.as_bytes())
+                && !matches!(rest.get(d.len()), Some(b) if is_label_byte(*b))
+        })
     }
 
     // Read an identifier (can start with letter, underscore, or Unicode letter)
@@ -468,59 +551,39 @@ impl File {
         state: &mut State,
         sloc: SLoc,
         first_char: char,
-        builtin_modules: &HashSet<Rc<str>>,
     ) -> Result<(SLoc, Tok), Error> {
         state.buf.clear();
         state.buf.push(first_char);
 
+        // `simple-label-next-char` minus `/`: the `/` continuation is
+        // deferred so an import prefix can win over the label rule, which
+        // would otherwise swallow the `//` of `http://…`
         while let Some(c) = self.peek_char() {
-            if c.is_alphanumeric() || c == '_' || c == '\'' || c == '-' {
-                self.read_char(); // consume it
+            if is_label_char(c) && c != '/' {
+                self.read_char();
                 state.buf.push(c);
             } else {
                 break;
             }
         }
 
-        // Slashed builtin names (`Natural/fold`, `List/map`, ...): the `/` is
-        // part of the identifier when the prefix is a registered builtin
-        // module and the next character continues the name. User identifiers
-        // and the divide operator are unaffected.
-        loop {
-            if !builtin_modules.contains(state.buf.as_str()) || self.peek_char() != Some('/') {
-                break;
-            }
-            // Peek two chars: `/` must be followed by an identifier character
-            let slash_pos = self.pos;
-            self.read_char(); // consume '/'
-            match self.peek_char() {
-                Some(c) if c.is_alphanumeric() || c == '_' => {
-                    state.buf.push('/');
-                    let c = self.read_char().unwrap();
-                    state.buf.push(c);
-                    while let Some(c) = self.peek_char() {
-                        if c.is_alphanumeric() || c == '_' || c == '\'' || c == '-' {
-                            self.read_char();
-                            state.buf.push(c);
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    // Not a builtin continuation: put the '/' back
-                    self.pos = slash_pos;
-                    self.sloc.col -= 1;
-                    break;
-                }
-            }
-        }
-
         // Import keywords/prefixes (`missing`, `env:…`, `http(s)://…`,
         // `sha256:…`); these fall back to a plain identifier when the
         // following characters don't match the import syntax
-        if let Some(tok) = self.read_import_keyword(state, sloc.clone())? {
-            return Ok((sloc, tok));
+        if matches!(first_char, 'm' | 'e' | 'h' | 's') {
+            if let Some(tok) = self.read_import_keyword(state, sloc.clone())? {
+                return Ok((sloc, tok));
+            }
+        }
+
+        // `/` is a `simple-label-next-char`: `Natural/fold`, `a/b`, `missing/`
+        while let Some(c) = self.peek_char() {
+            if is_label_char(c) {
+                self.read_char();
+                state.buf.push(c);
+            } else {
+                break;
+            }
         }
 
         match state.buf.as_str() {
@@ -539,6 +602,8 @@ impl File {
             "toMap" => Ok((sloc, Tok::ToMap)),
             "with" => Ok((sloc, Tok::With)),
             "forall" => Ok((sloc, Tok::Forall)),
+            "Infinity" => Ok((sloc, Tok::DoubleLit(f64::INFINITY))),
+            "NaN" => Ok((sloc, Tok::DoubleLit(f64::NAN))),
             _ => {
                 let id = state.get_buf();
                 Ok((sloc, Tok::Id(id)))
@@ -570,8 +635,11 @@ impl File {
             // time: `dd:dd:dd` (first_char + one more digit)
             let is_time =
                 dig(1, 1) && b(2) == Some(b':') && dig(3, 2) && b(5) == Some(b':') && dig(6, 2);
-            // time zone suffix: `±dd:dd`
+            // time zone suffix: `Z` or `±dd:dd`
             let tz_len = |off: usize| {
+                if b(off) == Some(b'Z') {
+                    return Some(1);
+                }
                 if matches!(b(off), Some(b'+') | Some(b'-'))
                     && dig(off + 1, 2)
                     && b(off + 3) == Some(b':')
@@ -634,7 +702,12 @@ impl File {
             }
         };
         let (end, kind) = matched?;
-        let raw: Rc<str> = Rc::from(core::str::from_utf8(&self.data[start..start + end]).unwrap());
+        let text = core::str::from_utf8(&self.data[start..start + end]).unwrap();
+        // `time-offset = "Z" / time-numoffset`: `Z` desugars to `+00:00`
+        let raw: Rc<str> = match text.strip_suffix('Z') {
+            Some(head) => Rc::from(format!("{}+00:00", head).as_str()),
+            None => Rc::from(text),
+        };
         self.skip(end - 1); // first_char already consumed
         let tok = match kind {
             b'D' => Tok::DateTimeLit(raw),
@@ -673,50 +746,75 @@ impl File {
         sloc: SLoc,
         first_char: char,
     ) -> Result<(SLoc, Tok), Error> {
-        state.buf.clear();
-        state.buf.push(first_char);
-
         // Date/time/datetime literals (`2000-01-01`, `12:00:00.5`, …) and
         // time zones (`+08:00`) match before the generic number path
         if first_char.is_ascii_digit() {
             if let Some(tok) = self.try_date_time(sloc.clone(), first_char) {
                 return Ok(tok);
             }
-        } else if first_char == '+' || first_char == '-' {
-            if let Some(tok) = self.try_timezone(sloc.clone(), first_char) {
-                return Ok(tok);
-            }
+        } else if let Some(tok) = self.try_timezone(sloc.clone(), first_char) {
+            return Ok(tok);
         }
 
-        // Superset extension: `0x1A` hex natural literal (distinct from the
-        // `0x"..."` bytes literal, handled by the caller)
-        if first_char == '0' && self.peek_char() == Some('x') {
-            self.read_char(); // 'x'
-            let mut digits = String::new();
+        let negative = first_char == '-';
+        let signed = negative || first_char == '+';
+
+        // `0x` hexadecimal and `0b` binary naturals. Both are standard Dhall
+        // and both may carry a sign (`-0x1A`, `+0b101`); `_` separates digits.
+        // For a signed literal the leading `0` is still ahead of `pos`.
+        let zero_at = if signed { self.pos } else { self.pos - 1 };
+        let radix = if self.data.get(zero_at).cloned() == Some(b'0') {
+            match self.data.get(zero_at + 1).cloned() {
+                Some(b'x') => Some((RADIX_HEX, 'x')),
+                Some(b'b') => Some((RADIX_BINARY, 'b')),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((radix, letter)) = radix {
+            if signed {
+                self.read_char(); // the leading '0'
+            }
+            self.read_char(); // the radix letter
+            state.buf.clear();
             while let Some(c) = self.peek_char() {
-                if c.is_ascii_hexdigit() || c == '_' {
+                if c == '_' {
                     self.read_char();
-                    if c != '_' {
-                        digits.push(c);
-                    }
+                } else if c.is_digit(radix) {
+                    self.read_char();
+                    state.buf.push(c);
                 } else {
                     break;
                 }
             }
-            if digits.is_empty() {
+            if state.buf.is_empty() {
                 return Err(Error::Lex(
                     sloc,
-                    "hex natural literal needs at least one digit after 0x".to_owned(),
+                    format!("`0{}` literal needs at least one digit", letter),
                 ));
             }
-            return match u64::from_str_radix(&digits, 16) {
-                Ok(n) => Ok((sloc, Tok::NaturalLit(n))),
-                Err(_) => Err(Error::Lex(
+            let digits = state.buf.as_str();
+            let n = u64::from_str_radix(digits, radix).map_err(|_| {
+                Error::Lex(
+                    sloc.clone(),
+                    format!("natural literal out of range: 0{}{}", letter, digits),
+                )
+            })?;
+            if !signed {
+                return Ok((sloc, Tok::NaturalLit(n)));
+            }
+            return match signed_i64(n, negative) {
+                Some(v) => Ok((sloc, Tok::IntegerLit(v))),
+                None => Err(Error::Lex(
                     sloc,
-                    format!("hex natural literal out of range: 0x{}", digits),
+                    format!("integer literal out of range: {}{}", first_char, digits),
                 )),
             };
         }
+
+        state.buf.clear();
+        state.buf.push(first_char);
 
         // Read the rest of the number
         while let Some(c) = self.peek_char() {
@@ -740,7 +838,6 @@ impl File {
 
         let num_str = state.buf.as_str();
         // Signed literals (`+10`, `-7`) are Integers, never Naturals
-        let signed = first_char == '+' || first_char == '-';
         let is_integral =
             !num_str.contains('.') && !num_str.contains('e') && !num_str.contains('E');
 
@@ -782,9 +879,17 @@ impl File {
         state.buf.clear();
         loop {
             let c = match self.read_char() {
-                Some(c) => c,
+                Some((c, _)) => c,
                 None => return Err(Error::Lex(sloc, "unterminated string literal".to_owned())),
             };
+
+            // `end-of-line = %x0A / %x0D.0A`: fold CRLF so the indentation
+            // stripper sees plain `\n` line breaks
+            if multiline && c == '\r' && self.peek_char() == Some('\n') {
+                self.read_char();
+                state.buf.push('\n');
+                continue;
+            }
 
             // Check for end of string
             if !multiline && c == '"' {
@@ -843,76 +948,86 @@ impl File {
             // Handle escapes (only in double-quoted strings)
             if !multiline && c == '\\' {
                 let escaped = match self.read_char() {
-                    Some('\\') => '\\',
-                    Some('\n') => '\n',
-                    Some('\t') => '\t',
-                    Some('"') => '"',
-                    Some('n') => '\n',
-                    Some('r') => '\r',
-                    Some('t') => '\t',
-                    Some('b') => '\u{8}',
-                    Some('f') => '\u{c}',
-                    Some('$') => '$',
-                    // \uXXXX (exactly 4 hex digits) or \u{...} (1-6 hex digits)
-                    Some('u') => {
-                        let digits = if self.data.get(self.pos).cloned() == Some(b'{') {
+                    Some(('\\', _)) => '\\',
+                    Some(('\n', _)) => '\n',
+                    Some(('\t', _)) => '\t',
+                    Some(('"', _)) => '"',
+                    Some(('n', _)) => '\n',
+                    Some(('r', _)) => '\r',
+                    Some(('t', _)) => '\t',
+                    Some(('b', _)) => '\u{8}',
+                    Some(('f', _)) => '\u{c}',
+                    Some(('$', _)) => '$',
+                    Some(('/', _)) => '/',
+                    // \uXXXX (exactly 4 hex digits) or \u{...} (1-6
+                    // significant hex digits, any number of leading zeros)
+                    Some(('u', _)) => {
+                        let braced = self.data.get(self.pos).cloned() == Some(b'{');
+                        if braced {
                             self.read_char(); // consume '{'
-                            let mut digits = String::new();
-                            loop {
-                                match self.read_char() {
-                                    Some('}') => break,
-                                    Some(c) if c.is_ascii_hexdigit() => digits.push(c),
-                                    _ => {
-                                        return Err(Error::Lex(
-                                            sloc.clone(),
-                                            "invalid unicode escape".to_string(),
-                                        ))
-                                    }
-                                }
+                        }
+                        let mut value: u32 = 0;
+                        let mut significant = 0usize;
+                        loop {
+                            let c = match self.read_char() {
+                                Some((c, _)) => c,
+                                None => return Err(Error::EndOfFile(sloc)),
+                            };
+                            if braced && c == '}' {
+                                break;
                             }
-                            if digits.is_empty() || digits.len() > UNICODE_ESCAPE_MAX_HEX_DIGITS {
+                            let digit = match c.to_digit(RADIX_HEX) {
+                                Some(d) => d,
+                                None => {
+                                    return Err(Error::Lex(
+                                        sloc.clone(),
+                                        "invalid unicode escape".to_string(),
+                                    ))
+                                }
+                            };
+                            // in the braced form leading zeros are padding
+                            if braced && significant == 0 && digit == 0 {
+                                continue;
+                            }
+                            significant += 1;
+                            if significant > UNICODE_ESCAPE_MAX_HEX_DIGITS {
                                 return Err(Error::Lex(
                                     sloc.clone(),
-                                    "unicode escape needs 1-6 hex digits".to_string(),
+                                    format!(
+                                        "unicode escape needs at most {} hex digits",
+                                        UNICODE_ESCAPE_MAX_HEX_DIGITS
+                                    ),
                                 ));
                             }
-                            digits
-                        } else {
-                            let mut digits = String::new();
-                            for _ in 0..UNICODE_ESCAPE_HEX_DIGITS {
-                                match self.read_char() {
-                                    Some(c) if c.is_ascii_hexdigit() => digits.push(c),
-                                    _ => {
-                                        return Err(Error::Lex(
-                                            sloc.clone(),
-                                            "unicode escape needs 4 hex digits".to_string(),
-                                        ))
-                                    }
-                                }
+                            value = value * RADIX_HEX + digit;
+                            if !braced && significant == UNICODE_ESCAPE_HEX_DIGITS {
+                                break;
                             }
-                            digits
-                        };
-                        match u32::from_str_radix(&digits, 16) {
-                            Ok(v) if v <= MAX_CODEPOINT && !SURROGATE_RANGE.contains(&v) => {
-                                match char::from_u32(v) {
-                                    Some(c) => c,
-                                    None => {
-                                        return Err(Error::Lex(
-                                            sloc.clone(),
-                                            format!("invalid codepoint {}", digits),
-                                        ))
-                                    }
-                                }
+                        }
+                        if !braced && significant != UNICODE_ESCAPE_HEX_DIGITS {
+                            return Err(Error::Lex(
+                                sloc.clone(),
+                                format!(
+                                    "unicode escape needs {} hex digits",
+                                    UNICODE_ESCAPE_HEX_DIGITS
+                                ),
+                            ));
+                        }
+                        match char::from_u32(value) {
+                            Some(c)
+                                if value <= MAX_CODEPOINT && !SURROGATE_RANGE.contains(&value) =>
+                            {
+                                c
                             }
                             _ => {
                                 return Err(Error::Lex(
                                     sloc.clone(),
-                                    format!("invalid codepoint {}", digits),
+                                    format!("invalid codepoint {:X}", value),
                                 ))
                             }
                         }
                     }
-                    Some(c) => {
+                    Some((c, _)) => {
                         return Err(Error::Lex(
                             sloc,
                             format!("invalid string escape character: {:?}", c),
@@ -928,11 +1043,7 @@ impl File {
         }
     }
 
-    fn next(
-        &mut self,
-        state: &mut State,
-        builtin_modules: &HashSet<Rc<str>>,
-    ) -> Result<(SLoc, Tok), Error> {
+    fn next(&mut self, state: &mut State) -> Result<(SLoc, Tok), Error> {
         // If we're in the middle of a string, continue parsing it
         if state.in_string {
             let sloc = self.sloc.clone();
@@ -946,7 +1057,7 @@ impl File {
         }
 
         let c = match self.read_char() {
-            Some(c) => c,
+            Some((c, _)) => c,
             None => return Ok((sloc, Tok::EndOfFile)),
         };
 
@@ -1036,7 +1147,7 @@ impl File {
                 state.buf.clear();
                 loop {
                     match self.read_char() {
-                        Some(c) => {
+                        Some((c, _)) => {
                             if c == '`' {
                                 let id = state.get_buf();
                                 return Ok((sloc, Tok::Id(id)));
@@ -1070,10 +1181,8 @@ impl File {
                 }
                 // `+10` / `+Infinity`: explicit positive numeric literal
                 Some(c) if c.is_ascii_digit() => self.read_number(state, sloc, '+'),
-                _ if self.data[self.pos..].starts_with(b"Infinity") => {
-                    for _ in 0..b"Infinity".len() {
-                        self.read_char();
-                    }
+                _ if self.data[self.pos..].starts_with(INFINITY) => {
+                    self.skip(INFINITY.len());
                     Ok((sloc, Tok::DoubleLit(f64::INFINITY)))
                 }
                 _ => Ok((sloc, Tok::Plus)),
@@ -1086,10 +1195,8 @@ impl File {
                 }
                 // `-7`: negative numeric literal
                 Some(c) if c.is_ascii_digit() => self.read_number(state, sloc, '-'),
-                _ if self.data[self.pos..].starts_with(b"Infinity") => {
-                    for _ in 0..b"Infinity".len() {
-                        self.read_char();
-                    }
+                _ if self.data[self.pos..].starts_with(INFINITY) => {
+                    self.skip(INFINITY.len());
                     Ok((sloc, Tok::DoubleLit(f64::NEG_INFINITY)))
                 }
                 _ => Ok((sloc, Tok::Minus)),
@@ -1098,9 +1205,22 @@ impl File {
             '*' => Ok((sloc, Tok::Multiply)),
 
             '/' => match self.data.get(self.pos).cloned() {
+                // `//\\` is combine-types, `//` is prefer
+                Some(b'/')
+                    if self.data.get(self.pos + 1).cloned() == Some(b'\\')
+                        && self.data.get(self.pos + 2).cloned() == Some(b'\\') =>
+                {
+                    self.skip(3);
+                    Ok((sloc, Tok::CombineTypes))
+                }
                 Some(b'/') => {
                     self.read_char();
                     Ok((sloc, Tok::Prefer))
+                }
+                // `/\` is combine (record merge)
+                Some(b'\\') => {
+                    self.read_char();
+                    Ok((sloc, Tok::Combine))
                 }
                 // `/x.dhall` — absolute path import, but only where an
                 // expression can start (after an expression-ending token,
@@ -1171,29 +1291,26 @@ impl File {
             },
 
             '#' => {
-                // Check if this is the first non-whitespace character on this line
-                // sloc.col is the column where '#' was found (before we advanced)
-                if sloc.col == 1 {
-                    // Check for shebang (#!)
+                // HACK: the preprocessor is a superset extension that
+                // collides with Dhall's list-append operator — `whsp`
+                // includes end-of-line, so `#` may legally start a line.
+                // A leading `#` is only a directive when a known directive
+                // name (or a line-1 `#!` shebang) follows; everything else
+                // is list append.
+                if sloc.col == 1 && self.at_directive(state.prev.is_none()) {
                     if self.data.get(self.pos).cloned() == Some(b'!') {
-                        // Skip the rest of the line (shebang line)
-                        while self.pos < self.data.len() {
-                            let c = self.data[self.pos];
-                            self.pos += 1;
-                            if c == b'\n' {
+                        // Skip the rest of the shebang line
+                        while let Some((c, _)) = self.read_char() {
+                            if c == '\n' {
                                 self.sloc.line += 1;
                                 self.sloc.col = 1;
                                 break;
                             }
-                            self.sloc.col += 1;
                         }
-                        // Recursively call next to get the next token
-                        return self.next(state, builtin_modules);
+                        return self.next(state);
                     }
-                    // At start of line, this is a preprocessor directive
                     Ok((sloc, Tok::StartOfDirective))
                 } else {
-                    // Not at start of line: `#` is the list-append operator
                     Ok((sloc, Tok::ListAppend))
                 }
             }
@@ -1232,12 +1349,12 @@ impl File {
                 {
                     self.read_char(); // 'x'
                     self.read_char(); // '"'
-                    let mut hex = String::new();
+                    state.buf.clear();
                     loop {
                         match self.read_char() {
-                            Some('"') => break,
-                            Some(c) if c.is_ascii_hexdigit() => hex.push(c),
-                            Some(c) => {
+                            Some(('"', _)) => break,
+                            Some((c, _)) if c.is_ascii_hexdigit() => state.buf.push(c),
+                            Some((c, _)) => {
                                 return Err(Error::Lex(
                                     sloc.clone(),
                                     format!("invalid hex digit in bytes literal: {:?}", c),
@@ -1246,21 +1363,19 @@ impl File {
                             None => return Err(Error::EndOfFile(sloc.clone())),
                         }
                     }
-                    if !hex.len().is_multiple_of(2) {
+                    if !state.buf.len().is_multiple_of(2) {
                         return Err(Error::Lex(
                             sloc.clone(),
                             "bytes literal needs an even number of hex digits".to_string(),
                         ));
                     }
-                    return Ok((sloc, Tok::BytesLit(Rc::from(hex.as_str()))));
+                    return Ok((sloc, Tok::BytesLit(state.get_buf())));
                 }
                 self.read_number(state, sloc, c)
             }
 
             // Letters and underscore - start of an identifier
-            c if c.is_alphabetic() || c == '_' => {
-                self.read_identifier(state, sloc, c, builtin_modules)
-            }
+            c if c.is_alphabetic() || c == '_' => self.read_identifier(state, sloc, c),
 
             _ => Err(Error::Lex(sloc, format!("unexpected character: {:?}", c))),
         }
@@ -1285,13 +1400,71 @@ impl File {
             state.get_buf()
         }
         match state.buf.as_str() {
-            "missing" => Ok(Some(Tok::Missing)),
+            // `missing` is only the keyword when no label char follows, so
+            // `missing/` stays a variable
+            "missing" if !matches!(self.peek_char(), Some(c) if is_label_char(c)) => {
+                Ok(Some(Tok::Missing))
+            }
             "env" if self.peek_char() == Some(':') => {
                 let (save_pos, save_col) = (self.pos, self.sloc.col);
                 self.read_char(); // ':'
                                   // whitespace between `env:` and the variable name is allowed
                 while matches!(self.peek_char(), Some(' ') | Some('\t')) {
                     self.read_char();
+                }
+                // `env:"…"` is the POSIX form: any printable character
+                // except `=` and NUL, with its own escape set
+                if self.peek_char() == Some('"') {
+                    self.read_char(); // opening quote
+                    state.buf.clear();
+                    loop {
+                        let c = match self.read_char() {
+                            Some((c, _)) => c,
+                            None => return Err(Error::EndOfFile(sloc)),
+                        };
+                        if c == '"' {
+                            break;
+                        }
+                        if c == '=' || c == '\0' {
+                            return Err(Error::Lex(
+                                sloc,
+                                format!("invalid character in environment variable name: {:?}", c),
+                            ));
+                        }
+                        if c == '\\' {
+                            let escaped = match self.read_char() {
+                                Some(('"', _)) => '"',
+                                Some(('\\', _)) => '\\',
+                                Some(('a', _)) => '\u{7}',
+                                Some(('b', _)) => '\u{8}',
+                                Some(('f', _)) => '\u{c}',
+                                Some(('n', _)) => '\n',
+                                Some(('r', _)) => '\r',
+                                Some(('t', _)) => '\t',
+                                Some(('v', _)) => '\u{b}',
+                                Some((c, _)) => {
+                                    return Err(Error::Lex(
+                                        sloc,
+                                        format!(
+                                            "invalid escape in environment variable name: {:?}",
+                                            c
+                                        ),
+                                    ))
+                                }
+                                None => return Err(Error::EndOfFile(sloc)),
+                            };
+                            state.buf.push(escaped);
+                            continue;
+                        }
+                        state.buf.push(c);
+                    }
+                    if state.buf.is_empty() {
+                        return Err(Error::Lex(
+                            sloc,
+                            "environment variable name must not be empty".to_string(),
+                        ));
+                    }
+                    return Ok(Some(Tok::EnvImport(state.get_buf())));
                 }
                 if matches!(self.peek_char(), Some(c) if c.is_alphanumeric() || c == '_') {
                     let name = read_name(self, state, |c| c.is_alphanumeric() || c == '_');
@@ -1308,9 +1481,7 @@ impl File {
                 } else {
                     "http://"
                 };
-                for _ in 0..3 {
-                    self.read_char(); // consume `://`
-                }
+                self.skip(b"://".len());
                 let (_, tok) = self.read_import_path(state, sloc, prefix, true)?;
                 Ok(Some(tok))
             }
@@ -1331,9 +1502,9 @@ impl File {
     }
 
     /// Lex a full import path starting with `prefix` (`./`, `../`, `/`, `~/`,
-    /// `http://`, `https://`). Segments are separated by `/`; a segment may
-    /// be a quoted string (`"file with spaces.txt"`, escapes `\"` and `\\`).
-    /// `remote` paths additionally allow `:` (URL scheme/port).
+    /// `http://`, `https://`). Local segments are separated by `/`; a segment
+    /// may be a quoted string (`"file with spaces.txt"`, escapes `\"` and
+    /// `\\`). `remote` paths are URLs and take the `http-raw` character set.
     fn read_import_path(
         &mut self,
         state: &mut State,
@@ -1343,6 +1514,37 @@ impl File {
     ) -> Result<(SLoc, Tok), Error> {
         state.buf.clear();
         state.buf.push_str(prefix);
+        if remote {
+            // `http-raw = scheme "://" authority path-abempty [ "?" query ]`.
+            // Accepting the union of the authority/path/query character sets
+            // is a superset of the standard, which additionally validates the
+            // authority shape (userinfo, IP-literal, port). What must stop the
+            // URL is a character with meaning in Dhall: `#` (list append),
+            // `(`, `)`, `,`, `"` and whitespace.
+            let mut in_brackets = false;
+            while let Some(c) = self.peek_char() {
+                // `[`/`]` only delimit an `IP-literal` in the authority, so a
+                // stray `]` still closes a surrounding list
+                let keep = match c {
+                    '[' if !in_brackets => {
+                        in_brackets = true;
+                        true
+                    }
+                    ']' if in_brackets => {
+                        in_brackets = false;
+                        true
+                    }
+                    '[' | ']' => false,
+                    c => is_url_char(c),
+                };
+                if !keep {
+                    break;
+                }
+                self.read_char();
+                state.buf.push(c);
+            }
+            return Ok((sloc, Tok::ImportPath(state.get_buf())));
+        }
         loop {
             match self.peek_char() {
                 Some('/') => {
@@ -1353,23 +1555,17 @@ impl File {
                     self.read_char(); // opening quote
                     loop {
                         match self.read_char() {
-                            Some('"') => break,
-                            Some('\\') => match self.read_char() {
-                                Some(c) => state.buf.push(c),
+                            Some(('"', _)) => break,
+                            Some(('\\', _)) => match self.read_char() {
+                                Some((c, _)) => state.buf.push(c),
                                 None => return Err(Error::EndOfFile(sloc)),
                             },
-                            Some(c) => state.buf.push(c),
+                            Some((c, _)) => state.buf.push(c),
                             None => return Err(Error::EndOfFile(sloc)),
                         }
                     }
                 }
-                Some(c)
-                    if c.is_alphanumeric()
-                        || c == '_'
-                        || c == '-'
-                        || c == '.'
-                        || (remote && c == ':') =>
-                {
+                Some(c) if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') => {
                     self.read_char();
                     state.buf.push(c);
                 }
@@ -1383,7 +1579,7 @@ impl File {
     // Parse everything after the `<` in `#include <...>`
     fn system_include_path(&mut self, state: &mut State) -> Result<Rc<str>, Error> {
         state.buf.clear();
-        while let Some(c) = self.read_char() {
+        while let Some((c, _)) = self.read_char() {
             if c == '>' {
                 return Ok(state.get_buf());
             }
@@ -1420,14 +1616,13 @@ impl Lexer {
             expand: true,
             ifdef_stack: vec![],
             include_paths: vec![],
-            builtin_modules: crate::BuiltinRegistry::new().builtin_modules(),
         }
     }
 
-    /// Use the builtin modules of a dhall `Context` for slashed-identifier
-    /// lexing (custom builtins with a `/` in their name lex correctly).
-    pub fn with_context(mut self, ctx: &crate::Context) -> Self {
-        self.builtin_modules = ctx.builtins().builtin_modules();
+    /// Retained for `ast.rs`'s call site. The lexer no longer needs the
+    /// builtin registry: `/` always continues a label, so `Natural/fold` and
+    /// a user's `a/b` lex the same way.
+    pub fn with_context(self, _ctx: &crate::Context) -> Self {
         self
     }
 
@@ -1458,66 +1653,67 @@ impl Lexer {
 
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<(SLoc, Tok), Error> {
-        if let Some((sloc, tok)) = self.peeked.take() {
-            return Ok((sloc, tok));
-        }
+        // A loop, not recursion: a `#define M0 M1 …` chain of 50k macros
+        // would otherwise overflow the stack
+        loop {
+            if let Some((sloc, tok)) = self.peeked.take() {
+                return Ok((sloc, tok));
+            }
 
-        let (sloc, tok) = if let Some((sloc, tok)) = self.state.tokqueue.pop_front() {
-            (sloc, tok)
-        } else {
-            if self.files.is_empty() {
-                return Ok((SLoc::unknown(), Tok::EndOfFile));
-            }
-            self.files
-                .last_mut()
-                .unwrap()
-                .next(&mut self.state, &self.builtin_modules)?
-        };
-
-        if !matches!(
-            tok,
-            Tok::SkipMe | Tok::StartOfDirective | Tok::EndOfMacro | Tok::EndOfFile
-        ) {
-            self.state.prev = Some(tok.clone());
-        }
-
-        match tok {
-            Tok::SkipMe => self.next(),
-            Tok::StartOfDirective if self.expand => {
-                self.expand = false;
-                self.directive()?;
-                self.expand = true;
-                self.next()
-            }
-            Tok::EndOfFile if self.files.len() > 1 => {
-                assert!(self.expand);
-                self.files.pop();
-                self.next()
-            }
-            Tok::EndOfMacro => {
-                assert!(self.expand);
-                self.state.macros.pop();
-                self.next()
-            }
-            Tok::Id(id) if let Some(m) = self.state.get_macro(id.as_ref()).cloned() => {
-                if !self.expand {
-                    return Ok((sloc, Tok::Id(id)));
+            let (sloc, tok) = if let Some((sloc, tok)) = self.state.tokqueue.pop_front() {
+                (sloc, tok)
+            } else {
+                if self.files.is_empty() {
+                    return Ok((SLoc::unknown(), Tok::EndOfFile));
                 }
+                self.files.last_mut().unwrap().next(&mut self.state)?
+            };
 
-                if !m.parameters.is_empty() && self.expand_function_macro(id.clone(), &m)? {
-                    return self.next();
-                }
-
-                let mut disabled = HashMap::new();
-                disabled.insert(id, Macro::disabled());
-                self.state.macros.push(disabled);
-                self.state.tokqueue.push_front((m.sloc, Tok::EndOfMacro));
-                for (sloc, tok) in m.value.into_iter().rev() {
-                    self.state.tokqueue.push_front((sloc, tok));
-                }
-                self.next()
+            if !matches!(
+                tok,
+                Tok::SkipMe | Tok::StartOfDirective | Tok::EndOfMacro | Tok::EndOfFile
+            ) {
+                self.state.prev = Some(tok.clone());
             }
-            tok => Ok((sloc, tok)),
+
+            match tok {
+                Tok::SkipMe => continue,
+                Tok::StartOfDirective if self.expand => {
+                    self.expand = false;
+                    self.directive()?;
+                    self.expand = true;
+                    continue;
+                }
+                Tok::EndOfFile if self.files.len() > 1 => {
+                    assert!(self.expand);
+                    self.files.pop();
+                    continue;
+                }
+                Tok::EndOfMacro => {
+                    assert!(self.expand);
+                    self.state.macros.pop();
+                    continue;
+                }
+                Tok::Id(id) if let Some(m) = self.state.get_macro(id.as_ref()).cloned() => {
+                    if !self.expand {
+                        return Ok((sloc, Tok::Id(id)));
+                    }
+
+                    if !m.parameters.is_empty() && self.expand_function_macro(id.clone(), &m)? {
+                        continue;
+                    }
+
+                    let mut disabled = HashMap::new();
+                    disabled.insert(id, Macro::disabled());
+                    self.state.macros.push(disabled);
+                    self.state.tokqueue.push_front((m.sloc, Tok::EndOfMacro));
+                    for (sloc, tok) in m.value.into_iter().rev() {
+                        self.state.tokqueue.push_front((sloc, tok));
+                    }
+                    continue;
+                }
+                tok => return Ok((sloc, tok)),
+            }
         }
     }
 
@@ -2116,6 +2312,8 @@ mod test {
         assert_eq!(toks[0], Tok::NaturalLit(99));
     }
 
+    // `#include` reads the filesystem, so these two only exist with `std`
+    #[cfg(feature = "std")]
     #[test]
     fn include_string() {
         // Test #include with string
@@ -2146,6 +2344,7 @@ mod test {
         assert_eq!(toks[0], Tok::NaturalLit(42));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn include_system() {
         // Test #include with <...>
@@ -2449,32 +2648,321 @@ mod test {
     }
 
     #[test]
-    fn slashed_builtin_identifiers() {
-        // Natural/fold lexes as one identifier
+    fn slashed_identifiers() {
+        // `simple-label-next-char` includes `/`, so a slash always continues
+        // a label — builtin or not
         let toks = lex("Natural/fold");
-        assert_eq!(toks.len(), 1);
-        assert_eq!(toks[0], Tok::Id(Rc::from("Natural/fold")));
+        assert_eq!(toks, vec![Tok::Id(Rc::from("Natural/fold"))]);
 
-        // Chained: List/map applied
         let toks = lex("List/map");
         assert_eq!(toks, vec![Tok::Id(Rc::from("List/map"))]);
 
-        // User identifiers with / are unaffected: divide stays an operator
+        // `a/b` is one label, not a division
+        let toks = lex("a/b");
+        assert_eq!(toks, vec![Tok::Id(Rc::from("a/b"))]);
+
+        // a label may end with `/` (`missingSlashA`)
+        let toks = lex("missing/");
+        assert_eq!(toks, vec![Tok::Id(Rc::from("missing/"))]);
+
+        // whitespace still ends the label, so `/` stays the divide operator
         let toks = lex("a / b");
         assert_eq!(
             toks,
             vec![Tok::Id(Rc::from("a")), Tok::Divide, Tok::Id(Rc::from("b"))]
         );
 
-        // Natural/ alone: / backtracked
-        let toks = lex("Natural/ 1");
+        // a number is not a label, so `1/2` divides
+        let toks = lex("1/2");
         assert_eq!(
             toks,
+            vec![Tok::NaturalLit(1), Tok::Divide, Tok::NaturalLit(2)]
+        );
+    }
+
+    #[test]
+    fn combine_operators() {
+        // `combine = "/\"`, `combine-types = "//\\"`, `prefer = "//"`
+        assert_eq!(
+            lex("x /\\ y"),
+            vec![Tok::Id(Rc::from("x")), Tok::Combine, Tok::Id(Rc::from("y"))]
+        );
+        assert_eq!(
+            lex("x //\\\\ y"),
             vec![
-                Tok::Id(Rc::from("Natural")),
-                Tok::Divide,
-                Tok::NaturalLit(1)
+                Tok::Id(Rc::from("x")),
+                Tok::CombineTypes,
+                Tok::Id(Rc::from("y"))
             ]
         );
+        assert_eq!(
+            lex("x // y"),
+            vec![Tok::Id(Rc::from("x")), Tok::Prefer, Tok::Id(Rc::from("y"))]
+        );
+        // `//` followed by a lambda is prefer, not combine-types
+        assert_eq!(
+            lex("x //\\y -> y"),
+            vec![
+                Tok::Id(Rc::from("x")),
+                Tok::Prefer,
+                Tok::Backslash,
+                Tok::Id(Rc::from("y")),
+                Tok::Arrow,
+                Tok::Id(Rc::from("y"))
+            ]
+        );
+    }
+
+    #[test]
+    fn list_append_at_start_of_line() {
+        // `whsp` includes end-of-line, so `#` may legally start a line
+        assert_eq!(
+            lex("[ 1 ]\n# [ 2 ]"),
+            vec![
+                Tok::LBracket,
+                Tok::NaturalLit(1),
+                Tok::RBracket,
+                Tok::ListAppend,
+                Tok::LBracket,
+                Tok::NaturalLit(2),
+                Tok::RBracket
+            ]
+        );
+        // ... but a known directive name still wins
+        assert_eq!(lex("#define FOO 1\n42"), vec![Tok::NaturalLit(42)]);
+    }
+
+    #[test]
+    fn infinity_and_nan() {
+        assert_eq!(lex("Infinity"), vec![Tok::DoubleLit(f64::INFINITY)]);
+        assert_eq!(lex("-Infinity"), vec![Tok::DoubleLit(f64::NEG_INFINITY)]);
+        assert_eq!(lex("+Infinity"), vec![Tok::DoubleLit(f64::INFINITY)]);
+        assert!(matches!(lex("NaN")[..], [Tok::DoubleLit(n)] if n.is_nan()));
+        // `Infinity/foo` is a label, not `Infinity` followed by `/foo`
+        assert_eq!(lex("Infinity/foo"), vec![Tok::Id(Rc::from("Infinity/foo"))]);
+    }
+
+    #[test]
+    fn radix_naturals() {
+        assert_eq!(lex("0x1A"), vec![Tok::NaturalLit(26)]);
+        assert_eq!(lex("0b101"), vec![Tok::NaturalLit(5)]);
+        assert_eq!(lex("0b1_0_1"), vec![Tok::NaturalLit(5)]);
+        assert_eq!(lex("-0x1A"), vec![Tok::IntegerLit(-26)]);
+        assert_eq!(lex("+0b101"), vec![Tok::IntegerLit(5)]);
+        assert_eq!(lex("-0b11"), vec![Tok::IntegerLit(-3)]);
+        // `i64::MIN`'s magnitude has no positive `i64` twin
+        assert_eq!(lex("-0x8000000000000000"), vec![Tok::IntegerLit(i64::MIN)]);
+    }
+
+    #[test]
+    fn nested_block_comments() {
+        assert_eq!(lex("{- a {- b -} c -} 1"), vec![Tok::NaturalLit(1)]);
+        assert_eq!(lex("{- {- {- -} -} -} 1"), vec![Tok::NaturalLit(1)]);
+        assert_eq!(lex("/* a /* b */ c */ 1"), vec![Tok::NaturalLit(1)]);
+        // an unterminated comment runs to EOF
+        assert_eq!(lex("{- a"), vec![]);
+    }
+
+    #[test]
+    fn comment_columns_count_characters() {
+        // `{- ∀∀∀ -} @`: `@` is the 11th character, not the 17th byte
+        let buf = "{- ∀∀∀ -} @".as_bytes().to_vec();
+        let mut lex = Lexer::new("test.dhall", buf);
+        let (sloc, _) = lex.next().unwrap();
+        assert_eq!(sloc.col, 11);
+    }
+
+    #[test]
+    fn multiline_crlf_is_normalised() {
+        // the lexer only folds CRLF; indentation stripping happens in `ast.rs`
+        assert_eq!(
+            lex("''\nhello\n\r\nthere\n''"),
+            vec![Tok::StrLitMl(Rc::from("\nhello\n\nthere\n"))]
+        );
+    }
+
+    #[test]
+    fn unicode_escape_leading_zeros() {
+        assert_eq!(
+            lex(r#""\u{00000001F574}""#),
+            vec![Tok::StrLit(Rc::from("\u{1F574}"))]
+        );
+        assert_eq!(lex(r#""\u{0000}""#), vec![Tok::StrLit(Rc::from("\0"))]);
+        assert_eq!(lex(r#""\u{43}""#), vec![Tok::StrLit(Rc::from("C"))]);
+        assert_eq!(lex(r#""\u0043""#), vec![Tok::StrLit(Rc::from("C"))]);
+    }
+
+    #[test]
+    fn escaped_solidus() {
+        assert_eq!(lex(r#""a\/b""#), vec![Tok::StrLit(Rc::from("a/b"))]);
+    }
+
+    #[test]
+    fn deep_macro_chain_does_not_overflow() {
+        // `Lexer::next` must iterate, not recurse: 50k nested expansions
+        const DEPTH: usize = 50_000;
+        let mut src = String::from("#define M0 1\n");
+        for i in 1..DEPTH {
+            src.push_str(&format!("#define M{} M{}\n", i, i - 1));
+        }
+        src.push_str(&format!("M{}\n", DEPTH - 1));
+        let mut lex = Lexer::new("test.dhall", src.into_bytes());
+        assert_eq!(lex.next().unwrap().1, Tok::NaturalLit(1));
+    }
+
+    /// Lex `input` and require a `Error::Lex` (or `Error::EndOfFile`)
+    fn lex_err(input: &str) -> Error {
+        let mut lex = Lexer::new("test.dhall", input.as_bytes().to_vec());
+        loop {
+            match lex.next() {
+                Ok((_, Tok::EndOfFile)) => panic!("expected an error, lexed {:?}", input),
+                Ok(_) => continue,
+                Err(e) => return e,
+            }
+        }
+    }
+
+    #[test]
+    fn error_unterminated_constructs() {
+        assert!(matches!(lex_err("\"abc"), Error::Lex(..)));
+        assert!(matches!(lex_err("''abc"), Error::Lex(..)));
+        assert!(matches!(lex_err("`abc"), Error::Lex(..)));
+        assert!(matches!(lex_err("'a'"), Error::Lex(..)));
+        assert!(matches!(lex_err("0x\"abc"), Error::EndOfFile(..)));
+        assert!(matches!(lex_err("0x\"0\""), Error::Lex(..)));
+        assert!(matches!(lex_err("0x\"zz\""), Error::Lex(..)));
+        assert!(matches!(lex_err("0x"), Error::Lex(..)));
+        assert!(matches!(lex_err("0b"), Error::Lex(..)));
+        assert!(matches!(lex_err("0xFFFFFFFFFFFFFFFFF"), Error::Lex(..)));
+        assert!(matches!(lex_err(".."), Error::Lex(..)));
+        assert!(matches!(lex_err("~"), Error::Lex(..)));
+        assert!(matches!(lex_err("\u{1F600}"), Error::Lex(..)));
+    }
+
+    #[test]
+    fn error_string_escapes() {
+        assert!(matches!(lex_err(r#""\q""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u12""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u{""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u{1234567}""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u{D800}""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\uD800""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u{110000}""#), Error::Lex(..)));
+        assert!(matches!(lex_err(r#""\u{zz}""#), Error::Lex(..)));
+    }
+
+    #[test]
+    fn temporal_literals() {
+        assert_eq!(
+            lex("2000-01-01"),
+            vec![Tok::DateLit(Rc::from("2000-01-01"))]
+        );
+        assert_eq!(lex("12:34:56"), vec![Tok::TimeLit(Rc::from("12:34:56"))]);
+        assert_eq!(
+            lex("12:34:56.5"),
+            vec![Tok::TimeLit(Rc::from("12:34:56.5"))]
+        );
+        assert_eq!(lex("+08:00"), vec![Tok::TimeZoneLit(Rc::from("+08:00"))]);
+        assert_eq!(lex("-08:00"), vec![Tok::TimeZoneLit(Rc::from("-08:00"))]);
+        assert_eq!(
+            lex("2000-01-01T12:34:56"),
+            vec![Tok::DateTimeLit(Rc::from("2000-01-01T12:34:56"))]
+        );
+        // `Z` desugars to `+00:00`
+        assert_eq!(
+            lex("2000-01-01T12:34:56Z"),
+            vec![Tok::DateTimeLit(Rc::from("2000-01-01T12:34:56+00:00"))]
+        );
+        assert_eq!(
+            lex("00:00:00Z"),
+            vec![Tok::TimeTzLit(Rc::from("00:00:00+00:00"))]
+        );
+        assert_eq!(
+            lex("12:34:56+08:00"),
+            vec![Tok::TimeTzLit(Rc::from("12:34:56+08:00"))]
+        );
+    }
+
+    #[test]
+    fn import_forms() {
+        assert_eq!(lex("missing"), vec![Tok::Missing]);
+        assert_eq!(lex("env:FOO"), vec![Tok::EnvImport(Rc::from("FOO"))]);
+        assert_eq!(lex("env: FOO"), vec![Tok::EnvImport(Rc::from("FOO"))]);
+        assert_eq!(
+            lex("./a/b.dhall"),
+            vec![Tok::ImportPath(Rc::from("./a/b.dhall"))]
+        );
+        assert_eq!(lex("../a"), vec![Tok::ImportPath(Rc::from("../a"))]);
+        assert_eq!(lex("~/a"), vec![Tok::ImportPath(Rc::from("~/a"))]);
+        assert_eq!(
+            lex("http://example.com/a"),
+            vec![Tok::ImportPath(Rc::from("http://example.com/a"))]
+        );
+        assert_eq!(
+            lex("https://example.com:8080/a"),
+            vec![Tok::ImportPath(Rc::from("https://example.com:8080/a"))]
+        );
+        assert_eq!(
+            lex("sha256:0123456789abcdef"),
+            vec![Tok::ImportHash(Rc::from("0123456789abcdef"))]
+        );
+        // a quoted segment keeps its spaces
+        assert_eq!(lex("./\"a b\""), vec![Tok::ImportPath(Rc::from("./a b"))]);
+        // `env` without a variable name is a plain identifier
+        assert_eq!(lex("env"), vec![Tok::Id(Rc::from("env"))]);
+        assert_eq!(lex("sha256"), vec![Tok::Id(Rc::from("sha256"))]);
+    }
+
+    #[test]
+    fn url_imports() {
+        // `http-raw = scheme "://" authority path-abempty [ "?" query ]`
+        for url in [
+            "https://example.com",
+            "https://example.com/",
+            "https://example.com/foo//bar",
+            "https://example.com/foo?",
+            "https://example.com/foo?a%20b=c%2fd&e+f/?",
+            "https://example.com/a%20b/c%2fd/e+f/g%2dh",
+            "https://127.0.0.1/index.dhall",
+            "https://example.com:1234/foo",
+            "https://john:doe@example.com/foo",
+            "https://[::]/index.dhall",
+            "https://[2001:db8:85a3::8a2e:3.112.115.52]/tutorial.dhall",
+            "https://@[vbc.sdd---78$::0!~0]",
+            "http://[V9.o*.]?/",
+        ] {
+            assert_eq!(lex(url), vec![Tok::ImportPath(Rc::from(url))], "{}", url);
+        }
+        // `#` is list append, not a fragment identifier
+        assert_eq!(
+            lex("https://example.com/foo#bar"),
+            vec![
+                Tok::ImportPath(Rc::from("https://example.com/foo")),
+                Tok::ListAppend,
+                Tok::Id(Rc::from("bar"))
+            ]
+        );
+        // `,` and `)` end the URL so list/record syntax still works
+        assert_eq!(
+            lex("[https://example.com/a, https://example.com/b]"),
+            vec![
+                Tok::LBracket,
+                Tok::ImportPath(Rc::from("https://example.com/a")),
+                Tok::Comma,
+                Tok::ImportPath(Rc::from("https://example.com/b")),
+                Tok::RBracket
+            ]
+        );
+    }
+
+    #[test]
+    fn error_import_forms() {
+        assert!(matches!(lex_err("./\"abc"), Error::EndOfFile(..)));
+        assert!(matches!(lex_err("#include <abc"), Error::Lex(..)));
+        assert!(matches!(lex_err("#include 42"), Error::Lex(..)));
+        assert!(matches!(lex_err("#else"), Error::Lex(..)));
+        assert!(matches!(lex_err("#if x"), Error::Lex(..)));
+        assert!(matches!(lex_err("#define"), Error::Lex(..)));
+        assert!(matches!(lex_err("#define FOO(a b) 1"), Error::Lex(..)));
     }
 }

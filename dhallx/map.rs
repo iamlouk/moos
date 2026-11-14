@@ -203,16 +203,22 @@ fn delete_from(n: &Option<Rc<TreeNode>>, key: &MapKey) -> (Option<Rc<TreeNode>>,
                 )
             }
             Ordering::Equal => {
-                let (rest, _) = match (&t.left, &t.right) {
-                    (None, _) => (t.right.clone(), t.clone()),
+                let rest = match (&t.left, &t.right) {
+                    (None, _) => t.right.clone(),
                     (_, Some(_)) => {
-                        let (r, min) = remove_min(&t.right.as_ref().unwrap());
-                        (
-                            Some(mk(min.key.clone(), min.value.clone(), t.left.clone(), r)),
-                            min,
-                        )
+                        let (r, min) = remove_min(t.right.as_ref().unwrap());
+                        // The spliced node inherits `t`'s children, so
+                        // `remove_min` shortening the right subtree can leave
+                        // it unbalanced: it needs the same rebalance the
+                        // recursive arms do.
+                        Some(rebalance(mk(
+                            min.key.clone(),
+                            min.value.clone(),
+                            t.left.clone(),
+                            r,
+                        )))
                     }
-                    (Some(_), None) => (t.left.clone(), t.clone()),
+                    (Some(_), None) => t.left.clone(),
                 };
                 (rest, true)
             }
@@ -303,27 +309,18 @@ impl PMap {
         collect_in_ref(&self.root, &mut out);
         out
     }
-
-    /// Structural equality of keys plus a value-equality predicate
-    pub fn eq_with(&self, other: &Self, veq: &dyn Fn(&Expr, &Expr) -> bool) -> bool {
-        if self.len != other.len {
-            return false;
-        }
-        self.iter()
-            .into_iter()
-            .zip(other.iter())
-            .all(|((k1, v1), (k2, v2))| k1 == k2 && veq(&v1, &v2))
-    }
 }
 
-/// `Expr` has no `PartialEq` (equality goes through `alpha_eq`), so map
-/// equality compares values by printed form — same interning idea as
-/// `TypePool`
+/// `Expr`'s structural equality ignores `sloc` and compares doubles by bits,
+/// so it is exactly the value equality a map needs.
 impl PartialEq for PMap {
     fn eq(&self, other: &Self) -> bool {
-        self.eq_with(other, &|a, b| {
-            alloc::format!("{}", a) == alloc::format!("{}", b)
-        })
+        self.len == other.len
+            && self
+                .iter_refs()
+                .into_iter()
+                .zip(other.iter_refs())
+                .all(|((k1, v1), (k2, v2))| k1 == k2 && v1 == v2)
     }
 }
 
@@ -331,6 +328,8 @@ impl PartialEq for PMap {
 mod tests {
     use super::*;
     use crate::ast::Expr;
+    use alloc::string::String;
+    use alloc::vec;
 
     fn t(s: &str) -> Rc<Expr> {
         Rc::new(Expr::text(Rc::from(s), crate::SLoc::unknown()))
@@ -410,5 +409,83 @@ mod tests {
         let mut sorted = ks.clone();
         sorted.sort();
         assert_eq!(ks, sorted);
+    }
+
+    /// Deterministic xorshift, so the stress test is reproducible without a
+    /// `rand` dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// Assert the AVL invariants (exact heights, balance factor within ±1) and
+    /// return the subtree height.
+    fn check_avl(n: &Option<Rc<TreeNode>>) -> u8 {
+        let t = match n {
+            None => return 0,
+            Some(t) => t,
+        };
+        let lh = check_avl(&t.left);
+        let rh = check_avl(&t.right);
+        assert_eq!(t.height, 1 + lh.max(rh), "height wrong at {:?}", t.key);
+        let bf = lh as i8 - rh as i8;
+        assert!(bf.abs() <= 1, "balance factor {bf} at {:?}", t.key);
+        t.height
+    }
+
+    #[test]
+    fn delete_keeps_avl_invariants() {
+        // `insert 1,3,4,2` then `delete 3` used to leave node 4 at bf 2: the
+        // spliced node was returned without the rebalance the recursive arms
+        // do.
+        let mut m = PMap::new();
+        for k in [1u64, 3, 4, 2] {
+            m = m.insert(MapKey::Natural(k), t("v"));
+        }
+        m = m.delete(&MapKey::Natural(3));
+        check_avl(&m.root);
+
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let mut m = PMap::new();
+        let mut live: Vec<u64> = Vec::new();
+        for _ in 0..2000 {
+            let k = rng.next() % 128;
+            if rng.next() % 3 == 0 {
+                m = m.delete(&MapKey::Natural(k));
+                live.retain(|&x| x != k);
+            } else {
+                m = m.insert(MapKey::Natural(k), t("v"));
+                if !live.contains(&k) {
+                    live.push(k);
+                }
+            }
+            check_avl(&m.root);
+            assert_eq!(m.len(), live.len());
+        }
+        for k in &live {
+            assert!(m.lookup(&MapKey::Natural(*k)).is_some());
+        }
+    }
+
+    #[test]
+    fn equality_is_structural() {
+        let a = PMap::new()
+            .insert(MapKey::Text(Rc::from("k")), t("1"))
+            .insert(MapKey::Natural(2), t("2"));
+        let b = PMap::new()
+            .insert(MapKey::Natural(2), t("2"))
+            .insert(MapKey::Text(Rc::from("k")), t("1"));
+        assert_eq!(a, b);
+        // Same printed form, different structure: `1` vs `1 + 0` is not
+        // equality, and neither is a different key set.
+        let c = a.insert(MapKey::Natural(2), t("3"));
+        assert_ne!(a, c);
+        assert_ne!(a, a.delete(&MapKey::Natural(2)));
     }
 }

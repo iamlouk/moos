@@ -1,3 +1,3 @@
--- RUN: %dhall --check %lang/tests/alpha-normalization/success/unit/FunctionBindingUnderscoreA.dhall | FileCheck --match-full-lines %s
+-- RUN: %dhall --alpha-normalize %lang/tests/alpha-normalization/success/unit/FunctionBindingUnderscoreA.dhall | FileCheck --match-full-lines %s
 
--- CHECK: {{forall _ : Bool -> Bool}}
+-- CHECK: {{\\_ : Bool -> _}}

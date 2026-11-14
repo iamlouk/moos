@@ -1,3 +1,3 @@
--- RUN: %dhall --check %lang/tests/alpha-normalization/success/unit/FunctionNestedBindingXA.dhall | FileCheck --match-full-lines %s
+-- RUN: %dhall --alpha-normalize %lang/tests/alpha-normalization/success/unit/FunctionNestedBindingXA.dhall | FileCheck --match-full-lines %s
 
--- CHECK: {{forall x : Bool -> forall _ : Natural -> Bool}}
+-- CHECK: {{\\_ : Bool -> \\_ : Natural -> _@1}}
