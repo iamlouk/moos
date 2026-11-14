@@ -1,0 +1,14 @@
+# The earlycon is the PANIC path, so it must be on even when the boot dtb
+# does not ask for it. It used to be an enabler: a dtb without
+# /chosen moos,earlycon (QEMU's built-in one, for instance) booted fine and
+# then printed NOTHING on a panic — a silent wedge.
+#
+# These legs deliberately pass no -dtb, so QEMU supplies its own, which has
+# no moos,* properties. The guest must still reach the shell and still
+# report a panic. x86_64 has no built-in dtb (it always gets ours through
+# fw_cfg), so it is covered by crash.test instead.
+# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-rv64} | %{FileCheck} %s
+# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-arm64} | %{FileCheck} %s
+# CHECK: moosk: shell
+# CHECK: trap:
+# CHECK: PANIC: moos::halt

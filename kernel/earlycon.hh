@@ -2,7 +2,10 @@
  * is up. Arch backends: rv64 = SBI console_putchar (needs OpenSBI),
  * arm64 = direct pl011 polling (works on hvf and tcg); the old
  * semihosting backend was TCG-only, so panics were invisible on hvf.
- * Enabled per boot dtb: /chosen moos,earlycon = "sbi" | "pl011".
+ * ALWAYS enabled — this is the panic path, and a panic that prints
+ * nothing is a silent wedge. /chosen moos,earlycon only selects the
+ * backend ("sbi" | "pl011"); absent or unrecognised means the arch
+ * default, so a foreign dtb (QEMU's built-in one) still panics loudly.
  */
 #ifndef EARLYCON_H
 #define EARLYCON_H
