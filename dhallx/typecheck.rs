@@ -786,9 +786,7 @@ impl<'a> TypeChecker<'a> {
                 }
                 Ok(list_of(&elem_ty))
             }
-            Expr::EmptyList {
-                elem_type: annot, ..
-            } => {
+            Expr::EmptyList { annot, .. } => {
                 let annot_n = self.resolve(annot);
                 match &*annot_n {
                     Expr::ListType { elem_type: _, .. } => Ok(annot_n),

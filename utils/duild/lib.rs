@@ -157,10 +157,12 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
 /// Evaluate a variant file and return its `config` record as JSON.
 /// `utils/dhallconf.py` uses it to read the target config without depending on
 /// the duild build schema.
-// TODO: project `config` before normalizing once the normalizer can skip
-// unforced record fields. `ctx.normalize` forces the whole variant record —
-// `build = moosk.mkBuild {...}` included — so every call pays a full graph
-// evaluation for one small record.
+///
+/// This evaluates the whole variant — `build = moosk.mkBuild {...}` included —
+/// because `normalize` is strict in record fields, so projecting `config`
+/// first would need a lazy normalizer. That costs ~0.5 s, and `dhallconf.py`
+/// reads the `config.json` that `render` writes instead, so this is only the
+/// fallback for a stale cache.
 pub fn config_json(path: &str) -> Result<String, Error> {
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
     let ctx = duild_context();

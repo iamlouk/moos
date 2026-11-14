@@ -192,22 +192,29 @@ pub fn fetch_local_import(
         } else {
             format!("{}/{}", base, path)
         };
+        // `..` cancels a real segment; above the root of a relative path it
+        // stays literal (`./../../x` is `../../x`, not `x`), and above `/` it
+        // is dropped
+        let absolute = joined.starts_with('/');
         let mut out: Vec<&str> = Vec::new();
         for seg in joined.split('/') {
             match seg {
-                "" if out.is_empty() => out.push(""),
                 "" | "." => {}
-                ".." => {
-                    if out.len() > 1 || (out.len() == 1 && !out[0].is_empty()) {
+                ".." => match out.last() {
+                    Some(&last) if last != ".." => {
                         out.pop();
-                    } else if out.is_empty() {
-                        out.push("..");
                     }
-                }
+                    _ if absolute => {}
+                    _ => out.push(".."),
+                },
                 s => out.push(s),
             }
         }
-        out.join("/")
+        let mut joined = out.join("/");
+        if absolute {
+            joined.insert(0, '/');
+        }
+        joined
     };
     match &import.kind {
         ImportKind::Missing => Err(Error::Import(

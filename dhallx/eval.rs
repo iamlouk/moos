@@ -195,7 +195,7 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
         Expr::Not { operand: e, .. }
         | Expr::OptionalSome { value: e, .. }
         | Expr::OptionalNone { elem_type: e, .. }
-        | Expr::EmptyList { elem_type: e, .. } => f(e),
+        | Expr::EmptyList { annot: e, .. } => f(e),
         Expr::Merge {
             handlers,
             union,
@@ -1374,7 +1374,7 @@ pub fn alpha_eq(a: &Expr, b: &Expr) -> bool {
                 Expr::OptionalNone { elem_type: a0, .. },
                 Expr::OptionalNone { elem_type: b0, .. },
             )
-            | (Expr::EmptyList { elem_type: a0, .. }, Expr::EmptyList { elem_type: b0, .. })
+            | (Expr::EmptyList { annot: a0, .. }, Expr::EmptyList { annot: b0, .. })
             | (Expr::ListType { elem_type: a0, .. }, Expr::ListType { elem_type: b0, .. })
             | (
                 Expr::OptionalType { elem_type: a0, .. },
@@ -2071,7 +2071,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         // (`typecheck.rs` expects the full type there)
                         annot.as_ref().map(|a| {
                             Rc::new(Expr::EmptyList {
-                                elem_type: normalize(ctx, a),
+                                annot: normalize(ctx, a),
                                 sloc: sloc.clone(),
                             })
                         })
@@ -2258,11 +2258,11 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
         Expr::Annot { expr, .. } => normalize(ctx, expr),
 
         // `[] : List T` keeps its (normalized) annotation (standard normal form)
-        Expr::EmptyList { elem_type: t, .. } => stuck1(
+        Expr::EmptyList { annot: t, .. } => stuck1(
             node,
             t,
             normalize(ctx, t),
-            |elem_type, sloc| Expr::EmptyList { elem_type, sloc },
+            |annot, sloc| Expr::EmptyList { annot, sloc },
             sloc,
         ),
 
@@ -2608,15 +2608,15 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             let as_elems = |n: &Expr| -> Option<Vec<Rc<Expr>>> {
                 match &*n {
                     Expr::ListLiteral { elems: xs, .. } => Some(xs.clone()),
-                    Expr::EmptyList { elem_type: _, .. } => Some(Vec::new()),
+                    Expr::EmptyList { annot: _, .. } => Some(Vec::new()),
                     _ => None,
                 }
             };
             // `xs # ([] : List T)` -> xs and `([] : List T) # ys` -> ys
-            if matches!(&*r, Expr::EmptyList { elem_type: _, .. }) {
+            if matches!(&*r, Expr::EmptyList { annot: _, .. }) {
                 return l;
             }
-            if matches!(&*l, Expr::EmptyList { elem_type: _, .. }) {
+            if matches!(&*l, Expr::EmptyList { annot: _, .. }) {
                 return r;
             }
             match (as_elems(&l), as_elems(&r)) {
@@ -3710,8 +3710,8 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 elems: elements.iter().map(|e| n(e)).collect(),
                 sloc: SLoc::unknown(),
             },
-            Expr::EmptyList { elem_type: t, .. } => Expr::EmptyList {
-                elem_type: n(t),
+            Expr::EmptyList { annot: t, .. } => Expr::EmptyList {
+                annot: n(t),
                 sloc: SLoc::unknown(),
             },
             Expr::ListType { elem_type: t, .. } => Expr::ListType {

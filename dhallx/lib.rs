@@ -901,7 +901,7 @@ fn as_text(n: &Expr) -> Option<Rc<str>> {
 fn as_list(n: &Expr) -> Option<Vec<Rc<Expr>>> {
     match &n {
         Expr::ListLiteral { elems, .. } => Some(elems.clone()),
-        Expr::EmptyList { elem_type: _, .. } => Some(Vec::new()),
+        Expr::EmptyList { annot: _, .. } => Some(Vec::new()),
         _ => None,
     }
 }
@@ -1436,7 +1436,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
                 })
             });
             let nil = Rc::new(Expr::EmptyList {
-                elem_type: Rc::new(list(a.clone()).as_ref().clone()),
+                annot: Rc::new(list(a.clone()).as_ref().clone()),
                 sloc: u(),
             });
             let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
@@ -1462,7 +1462,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             if elems.is_empty() {
                 // empty result keeps its type: `[] : List { index : Natural, value : a }`
                 return Ok(Rc::new(Expr::EmptyList {
-                    elem_type: Rc::new(list(indexed(args[0].clone())).as_ref().clone()),
+                    annot: Rc::new(list(indexed(args[0].clone())).as_ref().clone()),
                     sloc: u(),
                 }));
             }
@@ -1485,7 +1485,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             let elems = arg_list(args, 1)?;
             if elems.is_empty() {
                 return Ok(Rc::new(Expr::EmptyList {
-                    elem_type: Rc::new(list(args[0].clone()).as_ref().clone()),
+                    annot: Rc::new(list(args[0].clone()).as_ref().clone()),
                     sloc: u(),
                 }));
             }
@@ -1517,7 +1517,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             out.extend(arg_list(args, 2)?);
             if out.is_empty() {
                 return Ok(Rc::new(Expr::EmptyList {
-                    elem_type: list(args[0].clone()),
+                    annot: list(args[0].clone()),
                     sloc: u(),
                 }));
             }
@@ -1972,6 +1972,26 @@ mod tests {
         }
     }
 
+    /// Adding a builtin means three edits (the registry entry, the signature
+    /// in `builtin_sig_code`, the eval arm in `eval_builtin`) and the name
+    /// appears in each. This pins the first two together: a registered builtin
+    /// with no signature arm hits `unreachable!` on first use, and a signature
+    /// whose arity disagrees with the registry silently mis-applies.
+    #[test]
+    fn test_every_registered_builtin_has_a_signature_of_the_right_arity() {
+        let reg = BuiltinRegistry::new();
+        for def in standard_builtins() {
+            let sig = builtin_sig_code(&def.name);
+            let id = reg.lookup(&def.name).expect("registered");
+            assert_eq!(
+                forall_arity(&sig),
+                reg.arity(id),
+                "builtin `{}`: signature arity disagrees with the registry",
+                def.name
+            );
+        }
+    }
+
     #[test]
     fn test_ascii_case_builtins() {
         let ctx = crate::Context::new();
@@ -2384,7 +2404,7 @@ pub mod output {
                 Ok(OutValue::List(out))
             }
             // `[] : List T` is the empty list value once checked
-            Expr::EmptyList { elem_type: _, .. } => Ok(OutValue::List(Vec::new())),
+            Expr::EmptyList { annot: _, .. } => Ok(OutValue::List(Vec::new())),
             // union literal: `< A = v >` -> {"A": v}, bare `< A >` -> "A"
             Expr::UnionLiteral {
                 constructor, value, ..
@@ -2465,9 +2485,7 @@ pub mod output {
             Expr::FieldAccess { .. } => "field access",
             Expr::ProjectByLabels { .. } | Expr::ProjectByType { .. } => "record projection",
             Expr::FieldModification { .. } => "with expression",
-            Expr::ListLiteral { elems: _, .. } | Expr::EmptyList { elem_type: _, .. } => {
-                "list literal"
-            }
+            Expr::ListLiteral { elems: _, .. } | Expr::EmptyList { annot: _, .. } => "list literal",
             Expr::ListType { elem_type: _, .. } => "List type",
             Expr::ListAppend { .. } => "list append",
             Expr::OptionalSome { value: _, .. } => "Some",

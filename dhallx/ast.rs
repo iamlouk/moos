@@ -95,12 +95,14 @@ impl VarDef {
     }
 }
 
-/// Equality ignores the type-checker cache: two binders are equal when the
-/// binding header (name, location, declared type, value) is equal.
+/// Equality ignores the type-checker cache and the source location: two
+/// binders are equal when the binding header (name, declared type, value) is
+/// equal. `Expr`'s `PartialEq` is location-free for the same reason, and the
+/// `a == b` simplifications in `eval.rs` rely on it — comparing `sloc` here
+/// made them silently miss every binder-carrying term.
 impl PartialEq for VarDef {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.sloc == other.sloc
             && self.declared_type == other.declared_type
             && self.value == other.value
     }
@@ -380,9 +382,12 @@ pub enum Expr {
         elems: Vec<Rc<Expr>>,
         sloc: SLoc,
     },
-    /// `[] : List T`
+    /// `[] : List T`. `annot` is the *whole* `List T` type, not the element
+    /// type: the parser stores the annotation as written and the normalizer
+    /// stores the `ListType` wrapper, and `Display`/`typecheck` both expect
+    /// that. (`ListType::elem_type` is the element type.)
     EmptyList {
-        elem_type: Rc<Expr>,
+        annot: Rc<Expr>,
         sloc: SLoc,
     },
     /// `List T` as a type
@@ -793,7 +798,7 @@ impl PartialEq for Expr {
                 },
             ) => a0 == b0 && a1 == b1 && a2 == b2,
             (Expr::ListLiteral { elems: a, .. }, Expr::ListLiteral { elems: b, .. }) => a == b,
-            (Expr::EmptyList { elem_type: a, .. }, Expr::EmptyList { elem_type: b, .. }) => a == b,
+            (Expr::EmptyList { annot: a, .. }, Expr::EmptyList { annot: b, .. }) => a == b,
             (Expr::ListType { elem_type: a, .. }, Expr::ListType { elem_type: b, .. }) => a == b,
             (
                 Expr::ListAppend {
@@ -1760,7 +1765,7 @@ impl Expr {
                 }
                 write!(f, "]")
             }
-            Expr::EmptyList { elem_type: ty, .. } => {
+            Expr::EmptyList { annot: ty, .. } => {
                 write!(f, "[] : ")?;
                 // A parsed annotation is the whole `List T`; a normalized one
                 // is the `ListType` wrapper, whose element type follows `List`
@@ -2094,7 +2099,7 @@ impl Expr {
                 sloc,
             },
             Expr::ListLiteral { elems, .. } => Expr::ListLiteral { elems, sloc },
-            Expr::EmptyList { elem_type, .. } => Expr::EmptyList { elem_type, sloc },
+            Expr::EmptyList { annot, .. } => Expr::EmptyList { annot, sloc },
             Expr::ListType { elem_type, .. } => Expr::ListType { elem_type, sloc },
             Expr::ListAppend { list, element, .. } => Expr::ListAppend {
                 list,
@@ -3465,7 +3470,7 @@ impl Parser {
             if self.consume(Tok::Colon) {
                 let ty = self.do_parse_expr()?;
                 Ok(Expr::EmptyList {
-                    elem_type: Rc::new(ty),
+                    annot: Rc::new(ty),
                     sloc: sloc.clone(),
                 })
             } else {
@@ -3475,7 +3480,7 @@ impl Parser {
                 // checker rejects it instead of the parser.
                 let type_node = Expr::TypeType { sloc: sloc.clone() };
                 Ok(Expr::EmptyList {
-                    elem_type: Rc::new(type_node),
+                    annot: Rc::new(type_node),
                     sloc,
                 })
             }
