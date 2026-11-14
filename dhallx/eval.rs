@@ -3536,12 +3536,25 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
     f: &mut F,
 ) -> Option<Expr> {
     let mut changed = false;
+    let mut mapped = 0usize;
     let out = {
         let mut n = |c: &Rc<Expr>| {
+            mapped += 1;
             let out = f(c);
             changed |= !Rc::ptr_eq(&out, c);
             out
         };
+        // Build the rebuilt node only when a child actually moved: an
+        // already-normal tree must cost no allocations at all.
+        macro_rules! rebuilt {
+            ($e:expr) => {
+                if changed {
+                    Some($e)
+                } else {
+                    None
+                }
+            };
+        }
         match expr {
             Expr::Natural { value: _, .. }
             | Expr::Integer { value: _, .. }
@@ -3568,12 +3581,12 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             | Expr::KindType { .. }
             | Expr::SortType { .. }
             | Expr::EmptyRecord { .. }
-            | Expr::Import { import: _, .. } => expr.clone(),
+            | Expr::Import { import: _, .. } => None,
             // Map values are terms too: map them first, and only rebuild the
             // tree (n node allocations) when one of them actually moved
             Expr::Map { map: m, .. } => {
                 let mut map_changed = false;
-                let mapped: Vec<(crate::map::MapKey, Rc<Expr>)> = m
+                let mapped_entries: Vec<(crate::map::MapKey, Rc<Expr>)> = m
                     .iter_refs()
                     .into_iter()
                     .map(|(k, v)| {
@@ -3583,311 +3596,400 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                     })
                     .collect();
                 if !map_changed {
-                    expr.clone()
+                    None
                 } else {
                     let mut out = crate::map::PMap::new();
-                    for (k, v) in mapped {
+                    for (k, v) in mapped_entries {
                         out = out.insert(k, v);
                     }
-                    Expr::Map {
+                    Some(Expr::Map {
                         map: Rc::new(out),
                         sloc: SLoc::unknown(),
-                    }
+                    })
                 }
             }
-            Expr::App { func, arg, .. } => Expr::App {
-                func: n(func),
-                arg: n(arg),
-                sloc: SLoc::unknown(),
-            },
+            Expr::App { func, arg, .. } => {
+                let (nf, na) = (n(func), n(arg));
+                rebuilt!(Expr::App {
+                    func: nf,
+                    arg: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::If {
                 condition,
                 then_branch,
                 else_branch,
                 ..
-            } => Expr::If {
-                condition: n(condition),
-                then_branch: n(then_branch),
-                else_branch: n(else_branch),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (nc, nt, ne) = (n(condition), n(then_branch), n(else_branch));
+                rebuilt!(Expr::If {
+                    condition: nc,
+                    then_branch: nt,
+                    else_branch: ne,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::Annot {
                 expr,
                 type_annotation,
                 ..
-            } => Expr::Annot {
-                expr: n(expr),
-                type_annotation: n(type_annotation),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (ne, nt) = (n(expr), n(type_annotation));
+                rebuilt!(Expr::Annot {
+                    expr: ne,
+                    type_annotation: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::Assert {
                 expr,
                 type_annotation,
                 ..
-            } => Expr::Assert {
-                expr: n(expr),
-                type_annotation: n(type_annotation),
-                sloc: SLoc::unknown(),
-            },
-            Expr::AssertEquiv { left, right, .. } => Expr::AssertEquiv {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Combine { left, right, .. } => Expr::Combine {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (ne, nt) = (n(expr), n(type_annotation));
+                rebuilt!(Expr::Assert {
+                    expr: ne,
+                    type_annotation: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::Merge {
                 handlers,
                 union,
                 annot,
                 ..
-            } => Expr::Merge {
-                handlers: n(handlers),
-                union: n(union),
-                annot: annot.as_ref().map(|a| n(a)),
-                sloc: SLoc::unknown(),
-            },
-            Expr::ToMap { record, annot, .. } => Expr::ToMap {
-                record: n(record),
-                annot: annot.as_ref().map(|a| n(a)),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Record { fields, .. } => Expr::Record {
-                fields: fields.iter().map(|(k, v)| (k.clone(), n(v))).collect(),
-                sloc: SLoc::unknown(),
-            },
-            Expr::RecordType { fields, .. } => Expr::RecordType {
-                fields: fields.iter().map(|(k, v)| (k.clone(), n(v))).collect(),
-                sloc: SLoc::unknown(),
-            },
-            Expr::FieldAccess { record, field, .. } => Expr::FieldAccess {
-                record: n(record),
-                field: field.clone(),
-                sloc: SLoc::unknown(),
-            },
-            Expr::ProjectByLabels { record, fields, .. } => Expr::ProjectByLabels {
-                record: n(record),
-                fields: fields.clone(),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (nh, nu) = (n(handlers), n(union));
+                let na = annot.as_ref().map(|a| n(a));
+                rebuilt!(Expr::Merge {
+                    handlers: nh,
+                    union: nu,
+                    annot: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::ToMap { record, annot, .. } => {
+                let nr = n(record);
+                let na = annot.as_ref().map(|a| n(a));
+                rebuilt!(Expr::ToMap {
+                    record: nr,
+                    annot: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::Record { fields, .. } => {
+                let nf: Vec<(Rc<str>, Rc<Expr>)> =
+                    fields.iter().map(|(k, v)| (k.clone(), n(v))).collect();
+                rebuilt!(Expr::Record {
+                    fields: nf,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::RecordType { fields, .. } => {
+                let nf: Vec<(Rc<str>, Rc<Expr>)> =
+                    fields.iter().map(|(k, v)| (k.clone(), n(v))).collect();
+                rebuilt!(Expr::RecordType {
+                    fields: nf,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::FieldAccess { record, field, .. } => {
+                let nr = n(record);
+                rebuilt!(Expr::FieldAccess {
+                    record: nr,
+                    field: field.clone(),
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::ProjectByLabels { record, fields, .. } => {
+                let nr = n(record);
+                rebuilt!(Expr::ProjectByLabels {
+                    record: nr,
+                    fields: fields.clone(),
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::ProjectByType {
                 record, selector, ..
-            } => Expr::ProjectByType {
-                record: n(record),
-                selector: n(selector),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (nr, ns) = (n(record), n(selector));
+                rebuilt!(Expr::ProjectByType {
+                    record: nr,
+                    selector: ns,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::FieldModification {
                 record,
                 path,
                 value,
                 ..
-            } => Expr::FieldModification {
-                record: n(record),
-                path: path.clone(),
-                value: n(value),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let (nr, nv) = (n(record), n(value));
+                rebuilt!(Expr::FieldModification {
+                    record: nr,
+                    path: path.clone(),
+                    value: nv,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::ListLiteral {
                 elems: elements, ..
-            } => Expr::ListLiteral {
-                elems: elements.iter().map(|e| n(e)).collect(),
-                sloc: SLoc::unknown(),
-            },
-            Expr::EmptyList { annot: t, .. } => Expr::EmptyList {
-                annot: n(t),
-                sloc: SLoc::unknown(),
-            },
-            Expr::ListType { elem_type: t, .. } => Expr::ListType {
-                elem_type: n(t),
-                sloc: SLoc::unknown(),
-            },
-            Expr::ListAppend { list, element, .. } => Expr::ListAppend {
-                list: n(list),
-                element: n(element),
-                sloc: SLoc::unknown(),
-            },
-            Expr::OptionalSome { value: v, .. } => Expr::OptionalSome {
-                value: n(v),
-                sloc: SLoc::unknown(),
-            },
-            Expr::OptionalNone { elem_type: t, .. } => Expr::OptionalNone {
-                elem_type: n(t),
-                sloc: SLoc::unknown(),
-            },
-            Expr::OptionalType { elem_type: t, .. } => Expr::OptionalType {
-                elem_type: n(t),
-                sloc: SLoc::unknown(),
-            },
+            } => {
+                let ne: Vec<Rc<Expr>> = elements.iter().map(|e| n(e)).collect();
+                rebuilt!(Expr::ListLiteral {
+                    elems: ne,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::EmptyList { annot: t, .. } => {
+                let nt = n(t);
+                rebuilt!(Expr::EmptyList {
+                    annot: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::ListType { elem_type: t, .. } => {
+                let nt = n(t);
+                rebuilt!(Expr::ListType {
+                    elem_type: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::ListAppend { list, element, .. } => {
+                let (nl, ne) = (n(list), n(element));
+                rebuilt!(Expr::ListAppend {
+                    list: nl,
+                    element: ne,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::OptionalSome { value: v, .. } => {
+                let nv = n(v);
+                rebuilt!(Expr::OptionalSome {
+                    value: nv,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::OptionalNone { elem_type: t, .. } => {
+                let nt = n(t);
+                rebuilt!(Expr::OptionalNone {
+                    elem_type: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::OptionalType { elem_type: t, .. } => {
+                let nt = n(t);
+                rebuilt!(Expr::OptionalType {
+                    elem_type: nt,
+                    sloc: SLoc::unknown(),
+                })
+            }
             Expr::UnionLiteral {
                 constructor,
                 value,
                 union_type,
                 ..
-            } => Expr::UnionLiteral {
-                constructor: constructor.clone(),
-                value: value.as_ref().map(|v| n(v)),
-                union_type: n(union_type),
-                sloc: SLoc::unknown(),
-            },
-            Expr::UnionType { alts: variants, .. } => Expr::UnionType {
-                alts: variants
+            } => {
+                let nu = n(union_type);
+                let nv = value.as_ref().map(|v| n(v));
+                rebuilt!(Expr::UnionLiteral {
+                    constructor: constructor.clone(),
+                    value: nv,
+                    union_type: nu,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::UnionType { alts: variants, .. } => {
+                let na: Vec<(Rc<str>, Option<Rc<Expr>>)> = variants
                     .iter()
                     .map(|(k, v)| (k.clone(), v.as_ref().map(|v| n(v))))
-                    .collect(),
-                sloc: SLoc::unknown(),
-            },
-            Expr::CombineTypes { left, right, .. } => Expr::CombineTypes {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
-            Expr::TypeEquiv { left, right, .. } => Expr::TypeEquiv {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Prefer { left, right, .. } => Expr::Prefer {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
-            Expr::TypeApp { tycon, arg, .. } => Expr::TypeApp {
-                tycon: n(tycon),
-                arg: n(arg),
-                sloc: SLoc::unknown(),
-            },
-            Expr::ImportAlt { left, right, .. } => Expr::ImportAlt {
-                left: n(left),
-                right: n(right),
-                sloc: SLoc::unknown(),
-            },
-            Expr::And {
-                left: a, right: b, ..
-            } => Expr::And {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Or {
-                left: a, right: b, ..
-            } => Expr::Or {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Not { operand: a, .. } => Expr::Not {
-                operand: n(a),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Equal {
-                left: a, right: b, ..
-            } => Expr::Equal {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::NotEqual {
-                left: a, right: b, ..
-            } => Expr::NotEqual {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Less {
-                left: a, right: b, ..
-            } => Expr::Less {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::LessOrEqual {
-                left: a, right: b, ..
-            } => Expr::LessOrEqual {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Greater {
-                left: a, right: b, ..
-            } => Expr::Greater {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::GreaterOrEqual {
-                left: a, right: b, ..
-            } => Expr::GreaterOrEqual {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Add {
-                left: a, right: b, ..
-            } => Expr::Add {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Subtract {
-                left: a, right: b, ..
-            } => Expr::Subtract {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Multiply {
-                left: a, right: b, ..
-            } => Expr::Multiply {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Divide {
-                left: a, right: b, ..
-            } => Expr::Divide {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::Modulo {
-                left: a, right: b, ..
-            } => Expr::Modulo {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::TextConcat {
-                left: a, right: b, ..
-            } => Expr::TextConcat {
-                left: n(a),
-                right: n(b),
-                sloc: SLoc::unknown(),
-            },
-            Expr::InterpolatedText { parts, .. } => Expr::InterpolatedText {
-                parts: parts
+                    .collect();
+                rebuilt!(Expr::UnionType {
+                    alts: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::TypeApp { tycon, arg, .. } => {
+                let (nt, na) = (n(tycon), n(arg));
+                rebuilt!(Expr::TypeApp {
+                    tycon: nt,
+                    arg: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::InterpolatedText { parts, .. } => {
+                let np: Vec<InterpolationPart> = parts
                     .iter()
                     .map(|p| match p {
                         InterpolationPart::Text(t) => InterpolationPart::Text(t.clone()),
                         InterpolationPart::Expr(e) => InterpolationPart::Expr(n(e)),
                     })
-                    .collect(),
-                sloc: SLoc::unknown(),
-            },
+                    .collect();
+                rebuilt!(Expr::InterpolatedText {
+                    parts: np,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            // Every remaining variant is a binary operator: `left`/`right`
+            // plus the variant tag, which `expr` still carries.
+            Expr::AssertEquiv { left, right, .. }
+            | Expr::Combine { left, right, .. }
+            | Expr::CombineTypes { left, right, .. }
+            | Expr::TypeEquiv { left, right, .. }
+            | Expr::Prefer { left, right, .. }
+            | Expr::ImportAlt { left, right, .. }
+            | Expr::And { left, right, .. }
+            | Expr::Or { left, right, .. }
+            | Expr::Equal { left, right, .. }
+            | Expr::NotEqual { left, right, .. }
+            | Expr::Less { left, right, .. }
+            | Expr::LessOrEqual { left, right, .. }
+            | Expr::Greater { left, right, .. }
+            | Expr::GreaterOrEqual { left, right, .. }
+            | Expr::Add { left, right, .. }
+            | Expr::Subtract { left, right, .. }
+            | Expr::Multiply { left, right, .. }
+            | Expr::Divide { left, right, .. }
+            | Expr::Modulo { left, right, .. }
+            | Expr::TextConcat { left, right, .. } => {
+                let (nl, nr) = (n(left), n(right));
+                rebuilt!(match expr {
+                    Expr::AssertEquiv { .. } => Expr::AssertEquiv {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Combine { .. } => Expr::Combine {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::CombineTypes { .. } => Expr::CombineTypes {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::TypeEquiv { .. } => Expr::TypeEquiv {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Prefer { .. } => Expr::Prefer {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::ImportAlt { .. } => Expr::ImportAlt {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::And { .. } => Expr::And {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Or { .. } => Expr::Or {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Equal { .. } => Expr::Equal {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::NotEqual { .. } => Expr::NotEqual {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Less { .. } => Expr::Less {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::LessOrEqual { .. } => Expr::LessOrEqual {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Greater { .. } => Expr::Greater {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::GreaterOrEqual { .. } => Expr::GreaterOrEqual {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Add { .. } => Expr::Add {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Subtract { .. } => Expr::Subtract {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Multiply { .. } => Expr::Multiply {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Divide { .. } => Expr::Divide {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::Modulo { .. } => Expr::Modulo {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    Expr::TextConcat { .. } => Expr::TextConcat {
+                        left: nl,
+                        right: nr,
+                        sloc: SLoc::unknown(),
+                    },
+                    _ => unreachable!("binary-operator arm matched a non-binary variant"),
+                })
+            }
+            Expr::Not { operand: a, .. } => {
+                let na = n(a);
+                rebuilt!(Expr::Not {
+                    operand: na,
+                    sloc: SLoc::unknown(),
+                })
+            }
             // Binders are handled by callers that rebuild binders
             Expr::Lambda { .. } | Expr::Forall { .. } | Expr::Let { .. } => {
                 unreachable!("binder expressions must be rebuilt by their callers")
             }
         }
     };
-    if changed {
-        Some(out)
-    } else {
-        None
+    // `any_child` and this match are two parallel enumerations of the same
+    // children. A disagreement drops a subtree from every tree pass that goes
+    // through here, which corrupts terms instead of failing loudly, so check
+    // that they visit the same number of children.
+    #[cfg(debug_assertions)]
+    {
+        let mut visited = 0usize;
+        any_child(expr, &mut |_| {
+            visited += 1;
+            false
+        });
+        debug_assert_eq!(
+            mapped, visited,
+            "map_children mapped {} children but any_child visits {}",
+            mapped, visited
+        );
     }
+    out
 }
 
 #[cfg(test)]
