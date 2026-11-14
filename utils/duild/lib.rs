@@ -33,7 +33,8 @@ pub struct Step {
     pub args: Vec<String>,
     /// Working directory for this step, relative to build/<id>/ (or absolute).
     /// Ninja runs every command from build/<id>/, so a step that needs another
-    /// cwd renders as `cd <dir> && <argv>`.
+    /// cwd renders as `( cd <dir> && <argv> )` — the subshell keeps the dir
+    /// relative to build/<id>/ even when the target chains several steps.
     pub dir: Option<String>,
 }
 
@@ -143,9 +144,7 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
     // the config record is already evaluated, so emitting it here is free —
     // utils/dhallconf.py reads it instead of paying for a second evaluation
     let config = match field(&value, "config") {
-        Ok(cfg) => Some(
-            dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))?,
-        ),
+        Ok(cfg) => Some(dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))?),
         Err(_) => None,
     };
     if timing {
@@ -461,13 +460,16 @@ fn render_argv(s: &Step) -> String {
     out
 }
 
-/// Render one step: `cd <dir> && ` when it has a dir, then the env prefix and
-/// the argv. The `cd` has to come first — `env ... cd <dir>` would run `cd` as
-/// a program and leave the shell where it was.
+/// Render one step: `( cd <dir> && <argv> )` when it has a dir, then the env
+/// prefix and the argv. The `cd` has to come first — `env ... cd <dir>` would
+/// run `cd` as a program and leave the shell where it was. The subshell keeps
+/// every step's `dir` relative to build/<id>/: a bare `cd` would be relative to
+/// the previous step's cwd, so a target chaining two `stepIn "../.."` steps
+/// would climb two levels above the repo.
 fn render_step_with(s: &Step, env_prefix: &str) -> String {
     let argv = format!("{}{}", env_prefix, render_argv(s));
     match &s.dir {
-        Some(dir) => format!("cd {} && {}", sh_quote(dir), argv),
+        Some(dir) => format!("( cd {} && {} )", sh_quote(dir), argv),
         None => argv,
     }
 }
@@ -981,10 +983,30 @@ mod tests {
         };
         assert_eq!(
             render_step_with(&s, ""),
-            "cd '/repo/kernel' && 'clang' '-c' 'a.cc'"
+            "( cd '/repo/kernel' && 'clang' '-c' 'a.cc' )"
         );
         let s = Step { dir: None, ..s };
         assert_eq!(render_step_with(&s, ""), "'clang' '-c' 'a.cc'");
+    }
+
+    /// A step dir is relative to build/<id>/, not to the previous step's cwd:
+    /// chaining two `stepIn "../.."` steps must not climb out of the repo.
+    #[test]
+    fn chained_step_dirs_do_not_accumulate() {
+        let mut v = fixture_variant();
+        let mut t = v.targets[1].clone();
+        let step = Step {
+            exe: "sh".to_string(),
+            args: vec!["-c".to_string(), "true".to_string()],
+            dir: Some("../..".to_string()),
+        };
+        t.cmd = vec![step.clone(), step];
+        v.targets[1] = t;
+        let cmd = render_cmd_env(&v, &v.targets[1], false);
+        assert_eq!(
+            cmd,
+            "( cd '../..' && 'sh' '-c' 'true' ) && ( cd '../..' && 'sh' '-c' 'true' )"
+        );
     }
 
     #[test]
