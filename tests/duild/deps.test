@@ -13,9 +13,6 @@
 ; RUN: cp %S/fixtures/deps/dangling.dhall %S/Output/deps/dangling.dhall
 ; RUN: cp %S/fixtures/deps/stale.dhall %S/Output/deps/stale.dhall
 ; RUN: cp %S/fixtures/deps/typo.dhall %S/Output/deps/typo.dhall
-; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/dangling.dhall
-; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/stale.dhall
-; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/deps/typo.dhall
 
 ; RUN: not %duild --root %S/Output/deps render %S/Output/deps/typo.dhall 2> %t.typo
 ; RUN: FileCheck %s --input-file %t.typo --check-prefix=TYPE

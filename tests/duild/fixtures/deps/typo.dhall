@@ -1,6 +1,8 @@
 -- The point of typed deps: `duild.dep` takes a Target, so a misspelled name is
 -- a type error at evaluation time, not a dangling edge at build time.
-let duild = @DUILD_LIB@
+-- The lit tests copy this fixture to tests/duild/Output/deps/, so the
+-- library import climbs four levels to reach the repo root.
+let duild = ../../../../utils/duild/duild.dhall
 
 let all = duild.targetDefaults // { name = "all", deps = [ duild.dep "app" ] }
 

@@ -1,0 +1,35 @@
+; `duild text` and `duild config` are what the kernel build depends on:
+; config.def and moos.dts are generated files, and utils/dhallconf.py reads the
+; variant's config record as JSON.
+;
+; `text` applies a dhall generator function to a dhall argument expression and
+; prints the resulting Text verbatim — no trailing newline of its own, because
+; the generator already ends the file.
+; RUN: %duild --root %S text %S/fixtures/text/gen.dhall '{ name = "moos", arch = "rv64" }' | FileCheck %s
+; CHECK: config moos for rv64
+; RUN: %duild --root %S text %S/fixtures/text/gen.dhall '{ name = "moos", arch = "rv64" }' | wc -l | FileCheck %s --check-prefix=NL
+; NL: 1
+
+; A generator that does not produce Text is an error, not a silent empty file.
+; RUN: not %duild --root %S text %S/fixtures/text/gen.dhall '{ name = "moos" }' 2> %t.arg
+; RUN: FileCheck %s --input-file %t.arg --check-prefix=ARG
+; ARG: Output error
+
+; A missing generator is an IO error naming the file.
+; RUN: not %duild --root %S text %S/fixtures/text/nope.dhall '{}' 2> %t.nofile
+; RUN: FileCheck %s --input-file %t.nofile --check-prefix=NOFILE
+; NOFILE: IO error: {{.*}}nope.dhall
+
+; `config` prints the variant's config record as JSON.
+; RUN: rm -rf %S/Output/config && mkdir -p %S/Output/config && cp -r %S/fixtures/config/. %S/Output/config
+; RUN: %duild --root %S/Output/config config %S/Output/config/variant.dhall | FileCheck %s --check-prefix=CONFIG
+; CONFIG: "arch":"test"
+; CONFIG: "debug":true
+; CONFIG: "flags":["-O2","-g"]
+; CONFIG: "smp":2
+; CONFIG: "uart":{"base":268435456,"irq":[10]}
+
+; A variant without a config record says so instead of printing `null`.
+; RUN: not %duild --root %S config %S/fixtures/invalid/base.dhall 2> %t.noconfig
+; RUN: FileCheck %s --input-file %t.noconfig --check-prefix=NOCONFIG
+; NOCONFIG: variant: missing field `config`

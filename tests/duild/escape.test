@@ -1,0 +1,35 @@
+; Ninja's lexer: `$` starts an escape, a space separates words and `:` ends the
+; output list. Every path duild emits has to be escaped, or a checkout under
+; ".../My Projects" (or any output containing `:`) produces a manifest that
+; does not parse.
+; RUN: rm -rf %S/Output/escape && mkdir -p %S/Output/escape && cp -r %S/fixtures/escape/. %S/Output/escape
+; RUN: %duild --root %S/Output/escape render %S/Output/escape/variant.dhall
+; RUN: FileCheck %s --input-file %S/Output/escape/build/escape/build.ninja
+
+; A `$` in a description is expanded by ninja unless it is doubled.
+; CHECK: description = copy $$in
+; A run target's rule carries the console pool: the guest needs the terminal,
+; not ninja's buffering.
+; CHECK: rule r_run
+; CHECK:   pool = console
+; CHECK: build all: phony copy
+; The output list ends at an unescaped `:`, and a space would split the path.
+; CHECK: build out$ dir/a$:b.txt: r_copy ../../src/in.txt
+; CHECK:   restat = 1
+; CHECK:   pool = console
+; The alias edge lets deps name the target when its name is not an output.
+; CHECK: build copy: phony out$ dir/a$:b.txt
+; A run target's edge is named after the target and never creates the file.
+; CHECK: build run: r_run copy
+; CHECK: default all
+
+; The manifest parses and the escaped paths resolve: ninja creates "out dir/"
+; and copies into it.
+; RUN: ninja -C %S/Output/escape/build/escape | FileCheck %s --check-prefix=BUILD
+; BUILD: copy $in
+; RUN: FileCheck %s --input-file '%S/Output/escape/build/escape/out dir/a:b.txt' --check-prefix=CONTENT
+; CONTENT: hello from the escape fixture
+
+; A second run has nothing to do.
+; RUN: ninja -C %S/Output/escape/build/escape | FileCheck %s --check-prefix=NOOP
+; NOOP: ninja: no work to do.

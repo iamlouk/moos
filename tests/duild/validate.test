@@ -1,0 +1,53 @@
+; Graph validation: everything duild can reject before ninja ever runs.
+;
+; Each fixture under fixtures/invalid is a valid variant except for the one
+; thing it gets wrong, so the error message is the only thing under test.
+; RUN: rm -rf %S/Output/invalid && mkdir -p %S/Output/invalid && cp -r %S/fixtures/invalid/. %S/Output/invalid
+
+; A target with outputs but no cmd used to panic on the renderer's rule map.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/outputs-no-cmd.dhall 2> %t.nocmd
+; RUN: FileCheck %s --input-file %t.nocmd --check-prefix=NOCMD
+; NOCMD: target `obj/foo.o`: has outputs but no cmd
+
+; Two edges for one path: ninja would say "multiple rules generate foo.o".
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/dup-output.dhall 2> %t.dup
+; RUN: FileCheck %s --input-file %t.dup --check-prefix=DUP
+; DUP: duplicate output `foo.o`
+
+; A target name that is another target's output renders the alias phony edge
+; and the recipe edge for the same path.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/name-collides.dhall 2> %t.collide
+; RUN: FileCheck %s --input-file %t.collide --check-prefix=COLLIDE
+; COLLIDE: target `foo.o`: name collides with an output of target `obj`
+
+; `id` names build/<id>/, so it has to be one path segment.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/bad-id.dhall 2> %t.id
+; RUN: FileCheck %s --input-file %t.id --check-prefix=ID
+; ID: variant id `../escape` must be a single path segment
+
+; A phony edge has no recipe, so recipe-only fields would be dropped.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/phony-fields.dhall 2> %t.phony
+; RUN: FileCheck %s --input-file %t.phony --check-prefix=PHONY
+; PHONY: target `all`: phony target cannot set `restat`
+
+; duild declares no pools, so only ninja's built-in `console` resolves.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/bad-pool.dhall 2> %t.pool
+; RUN: FileCheck %s --input-file %t.pool --check-prefix=POOL
+; POOL: target `app`: undefined pool `link`
+
+; The dhall type is the contract: an unknown field is refused, not ignored.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/unknown-field.dhall 2> %t.unknown
+; RUN: FileCheck %s --input-file %t.unknown --check-prefix=UNKNOWN
+; UNKNOWN: target `app`: unknown field `rspfile`
+
+; A missing field names the record it is missing from.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/missing-field.dhall 2> %t.missing
+; RUN: FileCheck %s --input-file %t.missing --check-prefix=MISSING
+; MISSING: target `obj/foo.o`: missing field `deps`
+
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/missing-default.dhall 2> %t.default
+; RUN: FileCheck %s --input-file %t.default --check-prefix=DEFAULT
+; DEFAULT: default target `nope` not found
+
+; Nothing was written: validation runs before the manifest is rendered.
+; RUN: not test -d %S/Output/invalid/build

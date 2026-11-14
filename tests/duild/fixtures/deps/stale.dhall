@@ -1,7 +1,9 @@
 -- A Dep carries the outputs of the target it was built from. This one was
 -- hand-written with the wrong outputs, which is what a dep built from a stale
 -- copy of a target looks like: the renderer catches it.
-let duild = @DUILD_LIB@
+-- The lit tests copy this fixture to tests/duild/Output/deps/, so the
+-- library import climbs four levels to reach the repo root.
+let duild = ../../../../utils/duild/duild.dhall
 
 let app =
       duild.targetDefaults //

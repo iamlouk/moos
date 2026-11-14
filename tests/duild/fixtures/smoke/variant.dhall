@@ -1,4 +1,6 @@
-let duild = @DUILD_LIB@
+-- The lit tests copy this fixture to tests/duild/Output/<test>/smoke/, so the
+-- library import climbs five levels to reach the repo root.
+let duild = ../../../../../utils/duild/duild.dhall
 
 -- deps are `duild.dep <target>`: a Dep can only be built from a Target value,
 -- so a dep cannot name a target that does not exist

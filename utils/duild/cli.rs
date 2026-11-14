@@ -1,6 +1,6 @@
 //! `duild` CLI: render / build / list / clean for dhall-driven build graphs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -17,14 +17,25 @@ struct Cli {
     cmd: Cmd,
 }
 
+fn cwd() -> Result<PathBuf, duild::Error> {
+    std::env::current_dir().map_err(|e| duild::Error::Io(format!("current directory: {}", e)))
+}
+
 /// Make a possibly-relative path absolute against the caller's cwd
-fn absolutize(p: &PathBuf) -> PathBuf {
+fn absolutize(p: &Path) -> Result<PathBuf, duild::Error> {
     if p.is_absolute() {
-        p.clone()
+        Ok(p.to_path_buf())
     } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(p)
+        Ok(cwd()?.join(p))
+    }
+}
+
+/// `clean` on a directory that is already gone is a no-op, not an error
+fn remove_dir(dir: &Path) -> Result<(), duild::Error> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(duild::Error::Io(format!("{}: {}", dir.display(), e))),
     }
 }
 
@@ -60,101 +71,11 @@ enum Cmd {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
-    // Resolve the variant path against the caller's cwd before switching to
-    // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
-    // variant files are repo-root-relative. `text` is the exception — its
-    // generator is repo-relative, so it is left alone and resolved after the
-    // chdir.
-    let cli = Cli {
-        root: Some(root.clone()),
-        cmd: match cli.cmd {
-            Cmd::Render { variant } => Cmd::Render {
-                variant: absolutize(&variant),
-            },
-            Cmd::Build { variant, targets } => Cmd::Build {
-                variant: absolutize(&variant),
-                targets,
-            },
-            Cmd::List { variant } => Cmd::List {
-                variant: absolutize(&variant),
-            },
-            Cmd::Config { variant } => Cmd::Config {
-                variant: absolutize(&variant),
-            },
-            Cmd::Text { generator, arg } => Cmd::Text { generator, arg },
-            Cmd::Compdb { variant } => Cmd::Compdb {
-                variant: absolutize(&variant),
-            },
-            other => other,
-        },
-    };
-    std::env::set_current_dir(&root).expect("chdir to repo root");
-    let run = || -> Result<String, duild::Error> {
-        match &cli.cmd {
-            Cmd::Render { variant } => {
-                let v = duild::render(&variant.to_string_lossy(), &root)?;
-                Ok(format!(
-                    "rendered build/{}/build.ninja ({} targets)",
-                    v.id,
-                    v.targets.len()
-                ))
-            }
-            Cmd::Build { variant, targets } => {
-                let v = duild::render(&variant.to_string_lossy(), &root)?;
-                let dir = duild::build_dir(&root, &v);
-                let mut cmd = std::process::Command::new("ninja");
-                cmd.arg("-C").arg(&dir);
-                for t in targets {
-                    cmd.arg(t);
-                }
-                let status = cmd
-                    .status()
-                    .map_err(|e| duild::Error::Io(format!("ninja: {}", e)))?;
-                if !status.success() {
-                    std::process::exit(status.code().unwrap_or(1));
-                }
-                Ok(format!("built build/{}", v.id))
-            }
-            Cmd::List { variant } => {
-                let v = duild::load_variant(&variant.to_string_lossy())?;
-                let mut out = format!("variant {} ({} targets):\n", v.id, v.targets.len());
-                for t in &v.targets {
-                    let kind = if t.phony() { "phony" } else { "rule" };
-                    out.push_str(&format!(
-                        "  {:<8} {:<20} outputs={:?}\n",
-                        kind, t.name, t.outputs
-                    ));
-                }
-                Ok(out)
-            }
-            Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
-            Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
-            Cmd::Compdb { variant } => duild::compdb(&variant.to_string_lossy(), &root),
-            Cmd::Clean { variant, all } => {
-                if *all {
-                    let dir = root.join("build");
-                    std::fs::remove_dir_all(&dir)
-                        .map_err(|e| duild::Error::Io(format!("{}", e)))?;
-                    Ok(format!("removed {}", dir.display()))
-                } else {
-                    let variant = variant.clone().ok_or_else(|| {
-                        duild::Error::Graph("clean needs a variant file or --all".to_string())
-                    })?;
-                    let v = duild::load_variant(&variant.to_string_lossy())?;
-                    let dir = duild::build_dir(&root, &v);
-                    std::fs::remove_dir_all(&dir)
-                        .map_err(|e| duild::Error::Io(format!("{}", e)))?;
-                    Ok(format!("removed {}", dir.display()))
-                }
-            }
-        }
-    };
-    match run() {
+    // `text` writes a generated file verbatim: no trailing newline
+    let verbatim = matches!(cli.cmd, Cmd::Text { .. });
+    match run(cli) {
         Ok(msg) => {
-            // `text` writes a generated file verbatim: no trailing newline
-            if matches!(cli.cmd, Cmd::Text { .. }) {
+            if verbatim {
                 print!("{}", msg);
             } else {
                 println!("{}", msg);
@@ -164,6 +85,102 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("duild: {}", e);
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<String, duild::Error> {
+    let root = match &cli.root {
+        Some(r) => absolutize(r)?,
+        None => cwd()?,
+    };
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    // Resolve the variant path against the caller's cwd before switching to
+    // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
+    // variant files are repo-root-relative. `text` is the exception — its
+    // generator is repo-relative, so it is left alone and resolved after the
+    // chdir.
+    let cmd = match cli.cmd {
+        Cmd::Render { variant } => Cmd::Render {
+            variant: absolutize(&variant)?,
+        },
+        Cmd::Build { variant, targets } => Cmd::Build {
+            variant: absolutize(&variant)?,
+            targets,
+        },
+        Cmd::List { variant } => Cmd::List {
+            variant: absolutize(&variant)?,
+        },
+        Cmd::Config { variant } => Cmd::Config {
+            variant: absolutize(&variant)?,
+        },
+        Cmd::Compdb { variant } => Cmd::Compdb {
+            variant: absolutize(&variant)?,
+        },
+        other => other,
+    };
+    std::env::set_current_dir(&root)
+        .map_err(|e| duild::Error::Io(format!("chdir to {}: {}", root.display(), e)))?;
+    match &cmd {
+        Cmd::Render { variant } => {
+            let v = duild::render(&variant.to_string_lossy(), &root)?;
+            Ok(format!(
+                "rendered {}/{}/build.ninja ({} targets)",
+                duild::BUILD_DIR,
+                v.id,
+                v.targets.len()
+            ))
+        }
+        Cmd::Build { variant, targets } => {
+            let v = duild::render(&variant.to_string_lossy(), &root)?;
+            let dir = duild::build_dir(&root, &v);
+            let mut cmd = std::process::Command::new("ninja");
+            cmd.arg("-C").arg(&dir);
+            for t in targets {
+                cmd.arg(t);
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| duild::Error::Io(format!("ninja: {}", e)))?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            Ok(format!("built {}/{}", duild::BUILD_DIR, v.id))
+        }
+        Cmd::List { variant } => {
+            let v = duild::load_variant(&variant.to_string_lossy())?;
+            let mut out = format!("variant {} ({} targets):\n", v.id, v.targets.len());
+            for t in &v.targets {
+                let kind = if t.phony() { "phony" } else { "rule" };
+                out.push_str(&format!(
+                    "  {:<8} {:<20} outputs={:?}\n",
+                    kind, t.name, t.outputs
+                ));
+            }
+            Ok(out)
+        }
+        Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
+        Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
+        Cmd::Compdb { variant } => duild::compdb(&variant.to_string_lossy(), &root),
+        Cmd::Clean { variant, all } => {
+            if *all {
+                if variant.is_some() {
+                    return Err(duild::Error::Graph(
+                        "clean --all removes every variant; drop the variant argument".to_string(),
+                    ));
+                }
+                let dir = root.join(duild::BUILD_DIR);
+                remove_dir(&dir)?;
+                Ok(format!("removed {}", dir.display()))
+            } else {
+                let variant = variant.clone().ok_or_else(|| {
+                    duild::Error::Graph("clean needs a variant file or --all".to_string())
+                })?;
+                let v = duild::load_variant(&variant.to_string_lossy())?;
+                let dir = duild::build_dir(&root, &v);
+                remove_dir(&dir)?;
+                Ok(format!("removed {}", dir.display()))
+            }
         }
     }
 }

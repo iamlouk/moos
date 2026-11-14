@@ -1,5 +1,4 @@
 ; RUN: rm -rf %S/Output/build && mkdir -p %S/Output/build && cp -r %S/fixtures/smoke %S/Output/build/smoke
-; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/build/smoke/variant.dhall
 ; RUN: %duild --root %S/Output/build/smoke build %S/Output/build/smoke/variant.dhall
 ; RUN: test -x %S/Output/build/smoke/build/smoke-release/app
 ; RUN: test -f %S/Output/build/smoke/build/smoke-release/check.stamp
@@ -12,3 +11,17 @@
 
 ; RUN: %duild --root %S/Output/build/smoke clean %S/Output/build/smoke/variant.dhall
 ; RUN: not test -d %S/Output/build/smoke/build/smoke-release
+
+; Cleaning an already-removed variant is a no-op, not an error.
+; RUN: %duild --root %S/Output/build/smoke clean %S/Output/build/smoke/variant.dhall
+
+; `clean --all` drops the whole build/ tree.
+; RUN: %duild --root %S/Output/build/smoke render %S/Output/build/smoke/variant.dhall
+; RUN: %duild --root %S/Output/build/smoke clean --all
+; RUN: not test -d %S/Output/build/smoke/build
+
+; `--all` already means every variant, so naming one as well is a contradiction
+; rather than a silently ignored argument.
+; RUN: not %duild --root %S/Output/build/smoke clean --all %S/Output/build/smoke/variant.dhall 2> %t.cleanall
+; RUN: FileCheck %s --input-file %t.cleanall --check-prefix=CLEANALL
+; CLEANALL: clean --all removes every variant

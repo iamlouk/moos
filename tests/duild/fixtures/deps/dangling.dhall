@@ -1,7 +1,9 @@
 -- `app` is a real target, but it is not in `build.targets`, so the edge has
 -- nothing to point at. The renderer rejects it instead of emitting a ninja
 -- edge to a file nothing produces.
-let duild = @DUILD_LIB@
+-- The lit tests copy this fixture to tests/duild/Output/deps/, so the
+-- library import climbs four levels to reach the repo root.
+let duild = ../../../../utils/duild/duild.dhall
 
 let app =
       duild.targetDefaults //
