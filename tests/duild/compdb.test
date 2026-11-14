@@ -1,7 +1,7 @@
 ; The root compile_commands.json is a relative symlink to the focused
 ; variant's file, so clangd finds it from the repo root and it never goes
 ; stale (duild rewrites build/<id>/compile_commands.json on every render).
-; RUN: mkdir -p %S/Output/compdb && cp -r %S/fixtures/smoke %S/Output/compdb/smoke
+; RUN: rm -rf %S/Output/compdb && mkdir -p %S/Output/compdb && cp -r %S/fixtures/smoke %S/Output/compdb/smoke
 ; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/compdb/smoke/variant.dhall
 ; RUN: %duild --root %S/Output/compdb/smoke compdb %S/Output/compdb/smoke/variant.dhall
 ; RUN: test -L %S/Output/compdb/smoke/compile_commands.json

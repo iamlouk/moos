@@ -1,4 +1,4 @@
-; RUN: mkdir -p %S/Output/render && cp -r %S/fixtures/smoke %S/Output/render/smoke
+; RUN: rm -rf %S/Output/render && mkdir -p %S/Output/render && cp -r %S/fixtures/smoke %S/Output/render/smoke
 ; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/render/smoke/variant.dhall
 ; RUN: %duild --root %S/Output/render/smoke render %S/Output/render/smoke/variant.dhall
 ; RUN: FileCheck %s --input-file %S/Output/render/smoke/build/smoke-release/build.ninja

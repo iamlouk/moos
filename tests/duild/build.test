@@ -1,4 +1,4 @@
-; RUN: mkdir -p %S/Output/build && cp -r %S/fixtures/smoke %S/Output/build/smoke
+; RUN: rm -rf %S/Output/build && mkdir -p %S/Output/build && cp -r %S/fixtures/smoke %S/Output/build/smoke
 ; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/build/smoke/variant.dhall
 ; RUN: %duild --root %S/Output/build/smoke build %S/Output/build/smoke/variant.dhall
 ; RUN: test -x %S/Output/build/smoke/build/smoke-release/app

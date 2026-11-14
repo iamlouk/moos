@@ -8,7 +8,7 @@
 ;
 ; Relocatable: nothing in build.ninja is absolute, so the checkout can be
 ; moved and the build still works.
-; RUN: mkdir -p %S/Output/incremental && cp -r %S/fixtures/smoke %S/Output/incremental/smoke
+; RUN: rm -rf %S/Output/incremental && mkdir -p %S/Output/incremental && cp -r %S/fixtures/smoke %S/Output/incremental/smoke
 ; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/incremental/smoke/variant.dhall
 ; RUN: %duild --root %S/Output/incremental/smoke build %S/Output/incremental/smoke/variant.dhall
 ; RUN: test -x %S/Output/incremental/smoke/build/smoke-release/app
