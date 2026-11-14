@@ -472,7 +472,7 @@ pub unsafe extern "C" fn moos_wasm_global_set(
 #[cfg(all(feature = "kernel", not(test)))]
 mod imp {
     use core::alloc::{GlobalAlloc, Layout};
-    use core::ffi::{c_char, c_void};
+    use core::ffi::c_void;
     use core::sync::atomic::Ordering;
 
     use super::OPS_PTR;
@@ -482,7 +482,7 @@ mod imp {
     extern "C" {
         fn moos_wasm_kmalloc(size: usize, align: usize) -> *mut c_void;
         fn moos_wasm_kfree(ptr: *mut c_void);
-        fn moos_wasm_kpanic(msg: *const c_char) -> !;
+        fn moos_wasm_kpanic(msg: *const u8, len: usize) -> !;
     }
 
     struct KernelAlloc;
@@ -516,7 +516,7 @@ mod imp {
 
     impl Write for PanicBuf<'_> {
         fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            let n = s.len().min(self.buf.len() - self.len - 1);
+            let n = s.len().min(self.buf.len() - self.len);
             self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
             self.len += n;
             Ok(())
@@ -540,7 +540,7 @@ mod imp {
         }
         let _ = write!(w, "{}", info.message());
         let _ = write!(w, "\n");
-        unsafe { moos_wasm_kpanic(w.buf.as_ptr() as *const c_char) }
+        unsafe { moos_wasm_kpanic(w.buf.as_ptr(), w.len) }
     }
 }
 

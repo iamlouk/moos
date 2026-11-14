@@ -28,7 +28,9 @@ void *moos_wasm_kmalloc(size_t size, size_t align) {
   return moosk_alloc_aligned(size, align);
 }
 void moos_wasm_kfree(void *p) { free(p); }
-void moos_wasm_kpanic(const char *msg) { moos::panic("moos-wasm: %s", msg); }
+void moos_wasm_kpanic(const uint8_t *msg, uintptr_t len) {
+  moos::panic("moos-wasm: %v", moosk::strarg{(const char *)msg, (unsigned)len});
+}
 }
 
 namespace moos {

@@ -171,9 +171,12 @@ Features still to be planned out in more detail and implemented:
         character and multi-line command output is one region per line.
         Faults are LOUD (panics with per-cpu dumps) instead of silent
         wedges.
-  - [ ] `printk` always targets `console_boot()`, so a second shell's
-        kernel log (`pr_dbg`/`pr_err`) lands on the FIRST shell's terminal.
-        Routing bug, not interleaving.
+  - [x] `printk` always targets `console_boot()` — a documented limitation,
+        not a bug. A second shell's kernel log (`pr_dbg`/`pr_err`) lands on
+        the FIRST shell's terminal, which is fine: kernel logs belong on the
+        boot console. What must NOT leak is a shell's own command output, and
+        that does not, because `sh_printf(con, ...)` takes the shell's own
+        console. (Interleaving is a separate, solved problem — see above.)
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.
