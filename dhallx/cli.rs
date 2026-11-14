@@ -7,9 +7,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use dhallrs::register_superset_builtins;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
+use dhallrs::register_superset_builtins;
 use dhallrs::Context;
 
 /// A Dhall language implementation: parse, typecheck, normalize, output.
@@ -136,7 +136,14 @@ mod lit {
 
         let llvm_dir = std::env::var("DHALL_LLVM_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| manifest.parent().unwrap().parent().unwrap().join("llvm-project"));
+            .unwrap_or_else(|_| {
+                manifest
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("llvm-project")
+            });
         let lit_py = llvm_dir.join("llvm/utils/lit/lit.py");
         assert!(
             lit_py.exists(),

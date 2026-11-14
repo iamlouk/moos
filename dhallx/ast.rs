@@ -922,7 +922,7 @@ impl Display for Expr {
             Expr::Bool(b) => write!(f, "{}", if *b { "True" } else { "False" }),
             Expr::Bytes(h) => write!(f, "0x\"{}\"", h),
             Expr::Map(m) => {
-                write!(f, "<map " )?;
+                write!(f, "<map ")?;
                 for (i, (k, v)) in m.iter().iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;

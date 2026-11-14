@@ -36,9 +36,20 @@ fn height(n: &Option<Rc<TreeNode>>) -> u8 {
     n.as_ref().map_or(0, |t| t.height)
 }
 
-fn mk(key: MapKey, value: Rc<Node>, left: Option<Rc<TreeNode>>, right: Option<Rc<TreeNode>>) -> Rc<TreeNode> {
+fn mk(
+    key: MapKey,
+    value: Rc<Node>,
+    left: Option<Rc<TreeNode>>,
+    right: Option<Rc<TreeNode>>,
+) -> Rc<TreeNode> {
     let h = 1 + height(&left).max(height(&right));
-    Rc::new(TreeNode { key, value, left, right, height: h })
+    Rc::new(TreeNode {
+        key,
+        value,
+        left,
+        right,
+        height: h,
+    })
 }
 
 fn balance_factor(n: &TreeNode) -> i8 {
@@ -51,7 +62,12 @@ fn rotate_right(n: &Rc<TreeNode>) -> Rc<TreeNode> {
         l.key.clone(),
         l.value.clone(),
         l.left.clone(),
-        Some(mk(n.key.clone(), n.value.clone(), l.right.clone(), n.right.clone())),
+        Some(mk(
+            n.key.clone(),
+            n.value.clone(),
+            l.right.clone(),
+            n.right.clone(),
+        )),
     )
 }
 
@@ -60,7 +76,12 @@ fn rotate_left(n: &Rc<TreeNode>) -> Rc<TreeNode> {
     mk(
         r.key.clone(),
         r.value.clone(),
-        Some(mk(n.key.clone(), n.value.clone(), n.left.clone(), r.left.clone())),
+        Some(mk(
+            n.key.clone(),
+            n.value.clone(),
+            n.left.clone(),
+            r.left.clone(),
+        )),
         r.right.clone(),
     )
 }
@@ -70,7 +91,12 @@ fn rebalance(n: Rc<TreeNode>) -> Rc<TreeNode> {
     if bf > 1 {
         let l = n.left.as_ref().unwrap();
         if balance_factor(l) < 0 {
-            let n = mk(n.key.clone(), n.value.clone(), Some(rotate_left(l)), n.right.clone());
+            let n = mk(
+                n.key.clone(),
+                n.value.clone(),
+                Some(rotate_left(l)),
+                n.right.clone(),
+            );
             rotate_right(&n)
         } else {
             rotate_right(&n)
@@ -78,7 +104,12 @@ fn rebalance(n: Rc<TreeNode>) -> Rc<TreeNode> {
     } else if bf < -1 {
         let r = n.right.as_ref().unwrap();
         if balance_factor(r) > 0 {
-            let n = mk(n.key.clone(), n.value.clone(), n.left.clone(), Some(rotate_right(r)));
+            let n = mk(
+                n.key.clone(),
+                n.value.clone(),
+                n.left.clone(),
+                Some(rotate_right(r)),
+            );
             rotate_left(&n)
         } else {
             rotate_left(&n)
@@ -88,17 +119,37 @@ fn rebalance(n: Rc<TreeNode>) -> Rc<TreeNode> {
     }
 }
 
-fn insert_into(n: &Option<Rc<TreeNode>>, key: MapKey, value: Rc<Node>) -> (Option<Rc<TreeNode>>, bool) {
+fn insert_into(
+    n: &Option<Rc<TreeNode>>,
+    key: MapKey,
+    value: Rc<Node>,
+) -> (Option<Rc<TreeNode>>, bool) {
     match n {
         None => (Some(mk(key, value, None, None)), true),
         Some(t) => match key.cmp(&t.key) {
             Ordering::Less => {
                 let (l, ins) = insert_into(&t.left, key, value);
-                (Some(rebalance(mk(t.key.clone(), t.value.clone(), l, t.right.clone()))), ins)
+                (
+                    Some(rebalance(mk(
+                        t.key.clone(),
+                        t.value.clone(),
+                        l,
+                        t.right.clone(),
+                    ))),
+                    ins,
+                )
             }
             Ordering::Greater => {
                 let (r, ins) = insert_into(&t.right, key, value);
-                (Some(rebalance(mk(t.key.clone(), t.value.clone(), t.left.clone(), r))), ins)
+                (
+                    Some(rebalance(mk(
+                        t.key.clone(),
+                        t.value.clone(),
+                        t.left.clone(),
+                        r,
+                    ))),
+                    ins,
+                )
             }
             Ordering::Equal => (Some(mk(key, value, t.left.clone(), t.right.clone())), false),
         },
@@ -110,7 +161,15 @@ fn remove_min(n: &Rc<TreeNode>) -> (Option<Rc<TreeNode>>, Rc<TreeNode>) {
         None => (n.right.clone(), n.clone()),
         Some(l) => {
             let (rest, min) = remove_min(l);
-            (Some(rebalance(mk(n.key.clone(), n.value.clone(), rest, n.right.clone()))), min)
+            (
+                Some(rebalance(mk(
+                    n.key.clone(),
+                    n.value.clone(),
+                    rest,
+                    n.right.clone(),
+                ))),
+                min,
+            )
         }
     }
 }
@@ -121,18 +180,37 @@ fn delete_from(n: &Option<Rc<TreeNode>>, key: &MapKey) -> (Option<Rc<TreeNode>>,
         Some(t) => match key.cmp(&t.key) {
             Ordering::Less => {
                 let (l, del) = delete_from(&t.left, key);
-                (Some(rebalance(mk(t.key.clone(), t.value.clone(), l, t.right.clone()))), del)
+                (
+                    Some(rebalance(mk(
+                        t.key.clone(),
+                        t.value.clone(),
+                        l,
+                        t.right.clone(),
+                    ))),
+                    del,
+                )
             }
             Ordering::Greater => {
                 let (r, del) = delete_from(&t.right, key);
-                (Some(rebalance(mk(t.key.clone(), t.value.clone(), t.left.clone(), r))), del)
+                (
+                    Some(rebalance(mk(
+                        t.key.clone(),
+                        t.value.clone(),
+                        t.left.clone(),
+                        r,
+                    ))),
+                    del,
+                )
             }
             Ordering::Equal => {
                 let (rest, _) = match (&t.left, &t.right) {
                     (None, _) => (t.right.clone(), t.clone()),
                     (_, Some(_)) => {
                         let (r, min) = remove_min(&t.right.as_ref().unwrap());
-                        (Some(mk(min.key.clone(), min.value.clone(), t.left.clone(), r)), min)
+                        (
+                            Some(mk(min.key.clone(), min.value.clone(), t.left.clone(), r)),
+                            min,
+                        )
                     }
                     (Some(_), None) => (t.left.clone(), t.clone()),
                 };
@@ -189,12 +267,18 @@ impl PMap {
     /// Insert or replace; returns the new map (shares subtrees with `self`)
     pub fn insert(&self, key: MapKey, value: Rc<Node>) -> Self {
         let (root, ins) = insert_into(&self.root, key, value);
-        Self { root, len: self.len + if ins { 1 } else { 0 } }
+        Self {
+            root,
+            len: self.len + if ins { 1 } else { 0 },
+        }
     }
 
     pub fn delete(&self, key: &MapKey) -> Self {
         let (root, del) = delete_from(&self.root, key);
-        Self { root, len: self.len - if del { 1 } else { 0 } }
+        Self {
+            root,
+            len: self.len - if del { 1 } else { 0 },
+        }
     }
 
     /// Right-biased merge: entries of `other` win on key clashes
@@ -237,7 +321,9 @@ impl PMap {
 /// `TypePool`
 impl PartialEq for PMap {
     fn eq(&self, other: &Self) -> bool {
-        self.eq_with(other, &|a, b| alloc::format!("{}", a) == alloc::format!("{}", b))
+        self.eq_with(other, &|a, b| {
+            alloc::format!("{}", a) == alloc::format!("{}", b)
+        })
     }
 }
 
@@ -264,12 +350,18 @@ mod tests {
         let m = m.insert(MapKey::Text(Rc::from("a")), t("1"));
         let m = m.insert(MapKey::Natural(7), t("7"));
         assert_eq!(m.len(), 3);
-        assert_eq!(txt(m.lookup(&MapKey::Text(Rc::from("a"))).unwrap()), txt(&t("1")));
+        assert_eq!(
+            txt(m.lookup(&MapKey::Text(Rc::from("a"))).unwrap()),
+            txt(&t("1"))
+        );
         assert_eq!(txt(m.lookup(&MapKey::Natural(7)).unwrap()), txt(&t("7")));
         assert!(m.lookup(&MapKey::Text(Rc::from("z"))).is_none());
         let m = m.insert(MapKey::Text(Rc::from("a")), t("9"));
         assert_eq!(m.len(), 3);
-        assert_eq!(txt(m.lookup(&MapKey::Text(Rc::from("a"))).unwrap()), txt(&t("9")));
+        assert_eq!(
+            txt(m.lookup(&MapKey::Text(Rc::from("a"))).unwrap()),
+            txt(&t("9"))
+        );
         let m = m.delete(&MapKey::Natural(7));
         assert_eq!(m.len(), 2);
         assert!(m.lookup(&MapKey::Natural(7)).is_none());
@@ -294,7 +386,10 @@ mod tests {
         );
         let m = a.merge(&b);
         assert_eq!(m.len(), 4);
-        assert_eq!(txt(m.lookup(&MapKey::Text(Rc::from("b"))).unwrap()), txt(&t("override")));
+        assert_eq!(
+            txt(m.lookup(&MapKey::Text(Rc::from("b"))).unwrap()),
+            txt(&t("override"))
+        );
     }
 
     #[test]

@@ -80,23 +80,38 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
     let t0 = std::time::Instant::now();
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
     let ctx = duild_context();
-    let node = ctx.parse(path, &src).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    if timing { eprintln!("parse: {:?}", t0.elapsed()); }
+    let node = ctx
+        .parse(path, &src)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing {
+        eprintln!("parse: {:?}", t0.elapsed());
+    }
     let t1 = std::time::Instant::now();
-    let node = ctx.resolve_imports(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    if timing { eprintln!("resolve: {:?}", t1.elapsed()); }
+    let node = ctx
+        .resolve_imports(&node)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing {
+        eprintln!("resolve: {:?}", t1.elapsed());
+    }
     let t2 = std::time::Instant::now();
-    ctx.typecheck(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    if timing { eprintln!("typecheck: {:?}", t2.elapsed()); }
+    ctx.typecheck(&node)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    if timing {
+        eprintln!("typecheck: {:?}", t2.elapsed());
+    }
     let t3 = std::time::Instant::now();
     let value = ctx.normalize(&node);
-    if timing { eprintln!("normalize: {:?}", t3.elapsed()); }
+    if timing {
+        eprintln!("normalize: {:?}", t3.elapsed());
+    }
     if let Some(e) = ctx.take_eval_error() {
         return Err(Error::Dhall(e));
     }
     let v = extract_variant(&value)?;
     validate(&v)?;
-    if timing { eprintln!("total: {:?}", t0.elapsed()); }
+    if timing {
+        eprintln!("total: {:?}", t0.elapsed());
+    }
     Ok(v)
 }
 
@@ -106,9 +121,14 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
 pub fn config_json(path: &str) -> Result<String, Error> {
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
     let ctx = duild_context();
-    let node = ctx.parse(path, &src).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    let node = ctx.resolve_imports(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    ctx.typecheck(&node).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let node = ctx
+        .parse(path, &src)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let node = ctx
+        .resolve_imports(&node)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    ctx.typecheck(&node)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let value = ctx.normalize(&node);
     if let Some(e) = ctx.take_eval_error() {
         return Err(Error::Dhall(e));
@@ -133,8 +153,11 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
         .parse("<arg>", arg)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let term = Node::app(gen_node, arg_node, dhallrs::SLoc::unknown());
-    let term = ctx.resolve_imports(&term).map_err(|e| Error::Dhall(format!("{}", e)))?;
-    ctx.typecheck(&term).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let term = ctx
+        .resolve_imports(&term)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    ctx.typecheck(&term)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let value = ctx.normalize(&term);
     if let Some(e) = ctx.take_eval_error() {
         return Err(Error::Dhall(e));
@@ -221,7 +244,10 @@ fn as_optional_text(node: &Node) -> Result<Option<String>, Error> {
     match &node.expr {
         Expr::OptionalNone(_) => Ok(None),
         Expr::OptionalSome(v) => Ok(Some(as_text(v)?)),
-        _ => Err(Error::Graph(format!("expected Optional Text, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "expected Optional Text, got {}",
+            node
+        ))),
     }
 }
 
@@ -231,9 +257,15 @@ fn as_on_error(node: &Node) -> Result<bool, Error> {
         Expr::UnionLiteral { constructor, .. } => match &**constructor {
             "Stop" => Ok(true),
             "Continue" => Ok(false),
-            other => Err(Error::Graph(format!("unknown onError alternative {}", other))),
+            other => Err(Error::Graph(format!(
+                "unknown onError alternative {}",
+                other
+            ))),
         },
-        _ => Err(Error::Graph(format!("expected onError union, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "expected onError union, got {}",
+            node
+        ))),
     }
 }
 
@@ -274,7 +306,12 @@ fn extract_variant(node: &Node) -> Result<Variant, Error> {
         .map(|n| as_target(n))
         .collect::<Result<Vec<_>, _>>()?;
     let default = as_list_text(field(build, "default")?)?;
-    Ok(Variant { id, root_env, targets, default })
+    Ok(Variant {
+        id,
+        root_env,
+        targets,
+        default,
+    })
 }
 
 // -- validation --
@@ -296,7 +333,10 @@ fn validate(v: &Variant) -> Result<(), Error> {
     for t in &v.targets {
         for d in &t.deps {
             if !names.contains(d) {
-                return Err(Error::Graph(format!("target `{}`: dangling dep `{}`", t.name, d)));
+                return Err(Error::Graph(format!(
+                    "target `{}`: dangling dep `{}`",
+                    t.name, d
+                )));
             }
         }
     }
@@ -367,7 +407,11 @@ fn render_cmd_env(v: &Variant, t: &Target, with_env: bool) -> String {
     let steps: Vec<String> = t.cmd.iter().map(render_step).collect();
     let sep = if t.on_error_stop { " && " } else { " ; " };
     let mut cmd = steps.join(sep);
-    let env = if with_env { effective_env(v, t) } else { Vec::new() };
+    let env = if with_env {
+        effective_env(v, t)
+    } else {
+        Vec::new()
+    };
     if !env.is_empty() {
         let mut prefix = String::from("env");
         for (k, val) in &env {
@@ -425,7 +469,7 @@ pub fn render_ninja(v: &Variant) -> String {
     let mut out = String::new();
     out.push_str("# generated by duild — do not edit\n\n");
     let up = "../../"; // build/<id>/ -> repo root
-    // ninja rule names are limited to [A-Za-z0-9_.-]; target names are paths
+                       // ninja rule names are limited to [A-Za-z0-9_.-]; target names are paths
     let mut used = std::collections::HashSet::new();
     let rules: std::collections::HashMap<&str, String> = v
         .targets
@@ -509,7 +553,11 @@ fn unwrap_sh_c(t: &Target, variant_id: &str) -> Option<(Option<String>, String)>
                     other => segs.push(other),
                 }
             }
-            let rel = if segs[0] == "build" { segs[1..].join("/") } else { segs.join("/") };
+            let rel = if segs[0] == "build" {
+                segs[1..].join("/")
+            } else {
+                segs.join("/")
+            };
             return Some((Some(rel), rest.to_string()));
         }
     }
@@ -524,7 +572,9 @@ fn unwrap_sh_c(t: &Target, variant_id: &str) -> Option<(Option<String>, String)>
 pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, Error> {
     let mut entries = Vec::new();
     for t in &v.targets {
-        let Some(file) = &t.compile_file else { continue };
+        let Some(file) = &t.compile_file else {
+            continue;
+        };
         if t.cmd.is_empty() || t.outputs.is_empty() {
             return Err(Error::Graph(format!(
                 "target `{}` has compileFile but no cmd/outputs",
@@ -617,8 +667,14 @@ pub fn compdb(variant_paths: &[String], repo_root: &Path) -> Result<String, Erro
         }
     }
     let out = serde_json::to_string_pretty(&entries).map_err(|e| Error::Io(format!("{}", e)))?;
-    write_if_changed(&repo_root.join("compile_commands.json"), &format!("{}\n", out))?;
-    Ok(format!("wrote compile_commands.json ({} entries)", entries.len()))
+    write_if_changed(
+        &repo_root.join("compile_commands.json"),
+        &format!("{}\n", out),
+    )?;
+    Ok(format!(
+        "wrote compile_commands.json ({} entries)",
+        entries.len()
+    ))
 }
 
 #[cfg(test)]
@@ -640,9 +696,14 @@ mod tests {
                     deps: vec!["obj".to_string()],
                     inputs: vec!["main.cc".to_string()],
                     outputs: vec!["app".to_string()],
-                    cmd: vec![
-                        Step { exe: "clang++".to_string(), args: vec!["-o".to_string(), "app".to_string(), "../../main.cc".to_string()] },
-                    ],
+                    cmd: vec![Step {
+                        exe: "clang++".to_string(),
+                        args: vec![
+                            "-o".to_string(),
+                            "app".to_string(),
+                            "../../main.cc".to_string(),
+                        ],
+                    }],
                     on_error_stop: true,
                     env: vec![("CXX".to_string(), "clang++".to_string())],
                     description: Some("link app".to_string()),
@@ -653,7 +714,15 @@ mod tests {
                     name: "obj".to_string(),
                     inputs: vec!["main.cc".to_string()],
                     outputs: vec!["main.o".to_string()],
-                    cmd: vec![Step { exe: "clang++".to_string(), args: vec!["-c".to_string(), "../../main.cc".to_string(), "-o".to_string(), "main.o".to_string()] }],
+                    cmd: vec![Step {
+                        exe: "clang++".to_string(),
+                        args: vec![
+                            "-c".to_string(),
+                            "../../main.cc".to_string(),
+                            "-o".to_string(),
+                            "main.o".to_string(),
+                        ],
+                    }],
                     depfile: Some("main.o.d".to_string()),
                     ..Default::default()
                 },
@@ -667,10 +736,16 @@ mod tests {
         assert!(validate(&fixture_variant()).is_ok());
         let mut v = fixture_variant();
         v.targets.push(v.targets[0].clone());
-        assert!(validate(&v).unwrap_err().to_string().contains("duplicate target"));
+        assert!(validate(&v)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate target"));
         let mut v = fixture_variant();
         v.targets[0].deps = vec!["nope".to_string()];
-        assert!(validate(&v).unwrap_err().to_string().contains("dangling dep"));
+        assert!(validate(&v)
+            .unwrap_err()
+            .to_string()
+            .contains("dangling dep"));
         let mut v = fixture_variant();
         v.targets[0].deps = vec!["obj".to_string()];
         v.targets[2].deps = vec!["all".to_string()];
@@ -692,7 +767,8 @@ mod tests {
     #[test]
     fn root_env_child_wins() {
         let mut v = fixture_variant();
-        v.root_env.push(("CXX".to_string(), "root-clang".to_string()));
+        v.root_env
+            .push(("CXX".to_string(), "root-clang".to_string()));
         let t = v.targets.iter().find(|t| t.name == "app").unwrap();
         let env = effective_env(&v, t);
         let cxx = env.iter().find(|(k, _)| k == "CXX").unwrap();
@@ -708,14 +784,17 @@ mod tests {
             exe: "/bin/sh".to_string(),
             args: vec![
                 "-c".to_string(),
-                "cd ../../kernel && /opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app".to_string(),
+                "cd ../../kernel && /opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app"
+                    .to_string(),
             ],
         }];
         v.targets[1] = t;
         let root = Path::new("/repo");
         let cc = render_compile_commands(&v, root).unwrap();
         assert!(cc.contains("\"directory\": \"/repo/kernel\""));
-        assert!(cc.contains("\"command\": \"/opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app\""));
+        assert!(cc.contains(
+            "\"command\": \"/opt/llvm/bin/clang -c main.cc -o /repo/build/test-release/app\""
+        ));
         assert!(cc.contains("\"file\": \"main.cc\""));
     }
 

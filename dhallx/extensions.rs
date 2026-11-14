@@ -12,7 +12,10 @@ use crate::ast::{Node, Parser};
 use crate::{BuiltinDef, Context, Error, GENUINE_SENTINEL};
 
 fn genuine(msg: String) -> Error {
-    Error::EvaluationError(crate::SLoc::unknown(), format!("{}: {}", GENUINE_SENTINEL, msg))
+    Error::EvaluationError(
+        crate::SLoc::unknown(),
+        format!("{}: {}", GENUINE_SENTINEL, msg),
+    )
 }
 
 /// Argument extraction failure is a REFUSAL (the application stays stuck —
@@ -201,7 +204,10 @@ pub fn fetch_local_import(
         out.join("/")
     };
     match &import.kind {
-        ImportKind::Missing => Err(Error::Import(sloc, "`missing` import has no value".to_string())),
+        ImportKind::Missing => Err(Error::Import(
+            sloc,
+            "`missing` import has no value".to_string(),
+        )),
         ImportKind::Env(_) => Err(Error::Import(
             sloc,
             "env: imports are resolved through the Context env lookup".to_string(),
@@ -216,8 +222,9 @@ pub fn fetch_local_import(
                 .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
             match import.mode {
                 Some(ImportMode::Text) => {
-                    let s = String::from_utf8(bytes)
-                        .map_err(|e| Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e)))?;
+                    let s = String::from_utf8(bytes).map_err(|e| {
+                        Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
+                    })?;
                     Ok(Rc::new(Node::text(Rc::from(s.as_str()), sloc)))
                 }
                 Some(ImportMode::Bytes) => {
@@ -225,15 +232,19 @@ pub fn fetch_local_import(
                     for b in &bytes {
                         hex.push_str(&format!("{:02x}", b));
                     }
-                    Ok(Rc::new(Node::new(crate::ast::Expr::Bytes(Rc::from(hex.as_str())), sloc)))
+                    Ok(Rc::new(Node::new(
+                        crate::ast::Expr::Bytes(Rc::from(hex.as_str())),
+                        sloc,
+                    )))
                 }
                 Some(ImportMode::Location) => Err(Error::Import(
                     sloc,
                     "`as Location` imports are not supported yet".to_string(),
                 )),
                 None => {
-                    let src = String::from_utf8(bytes)
-                        .map_err(|e| Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e)))?;
+                    let src = String::from_utf8(bytes).map_err(|e| {
+                        Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e))
+                    })?;
                     // Parse errors propagate as Error::Parse (NOT wrapped in
                     // Error::Import) so `?` (ImportAlt) does not recover them
                     Ok(Rc::new(Parser::parse_with_label_ctx(&full, &src, ctx)?))
@@ -317,10 +328,17 @@ mod tests {
             norm(&ctx, &format!("duild/fs/read \"{root}/a.cc\"")),
             "\"a\""
         );
-        assert_eq!(norm(&ctx, &format!("duild/fs/exists \"{root}/a.cc\"")), "True");
-        assert_eq!(norm(&ctx, &format!("duild/fs/exists \"{root}/nope\"")), "False");
+        assert_eq!(
+            norm(&ctx, &format!("duild/fs/exists \"{root}/a.cc\"")),
+            "True"
+        );
+        assert_eq!(
+            norm(&ctx, &format!("duild/fs/exists \"{root}/nope\"")),
+            "False"
+        );
         // read of a missing file is a loud (genuine) error
-        let node = Parser::parse_source_with_ctx(&format!("duild/fs/read \"{root}/nope\""), &ctx).unwrap();
+        let node =
+            Parser::parse_source_with_ctx(&format!("duild/fs/read \"{root}/nope\""), &ctx).unwrap();
         typecheck(&ctx, &node).unwrap();
         let _ = normalize(&ctx, &node);
         assert!(ctx.take_eval_error().is_some());
@@ -333,20 +351,16 @@ mod tests {
     fn duild_library_typechecks() {
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let lib = manifest.parent().unwrap().join("utils/duild/duild.dhall");
-        let tc = manifest.parent().unwrap().join("utils/duild/toolchains.dhall");
+        let tc = manifest
+            .parent()
+            .unwrap()
+            .join("utils/duild/toolchains.dhall");
         for path in [lib, tc] {
             let src = std::fs::read_to_string(&path).unwrap();
             let ctx = test_ctx();
-            let node = Parser::parse_with_label_ctx(
-                &path.to_string_lossy(),
-                &src,
-                &ctx,
-            )
-            .unwrap();
+            let node = Parser::parse_with_label_ctx(&path.to_string_lossy(), &src, &ctx).unwrap();
             let node = ctx.resolve_imports(&node).unwrap();
             typecheck(&ctx, &node).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
         }
     }
 }
-
-
