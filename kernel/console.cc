@@ -67,13 +67,13 @@ static void tx_region_check(struct console *c, const void *sp,
   struct task *owner = __atomic_load_n(&c->tx.owner, __ATOMIC_ACQUIRE);
   if (!sched_started() || owner == emitter)
     return;
-  const char *sw_where;
+  moosk::strref sw_where;
   moosk::strref sw_prev, sw_next;
   unsigned sw_seq;
   sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
   panic("console: %v outside tx region (owner %v@%p, emitter %v@%p, current "
         "%v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d trap %d inirq %d, "
-        "sp %p, lastsw %v->%v@%u#%u/%s)\n",
+        "sp %p, lastsw %v->%v@%u#%u/%v)\n",
         what, owner ? owner->name->arg() : moosk::strarg{"none", 4},
         (void *)owner,
         emitter ? emitter->name->arg() : moosk::strarg{"none", 4},
@@ -81,7 +81,7 @@ static void tx_region_check(struct console *c, const void *sp,
         (void *)cur, this_cpu()->id, (int)c->tx.busy, c->tx.depth, caller,
         cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
         (int)trap_in_irq(), sp, sw_prev.arg(), sw_next.arg(), this_cpu()->id,
-        sw_seq, sw_where);
+        sw_seq, sw_where.arg());
 }
 
 void con_putc(struct console *c, char ch) {

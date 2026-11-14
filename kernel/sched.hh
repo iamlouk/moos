@@ -49,14 +49,14 @@ struct MOOSK_LOCKABLE sleep_lock {
   bool busy = false;         /* held */
   struct task *owner = NULL; /* holder, recorded with the claim */
   unsigned depth = 0;        /* nested acquires (diagnostics) */
-  const char *name;          /* for tripwire messages */
+  moosk::strref name;        /* for tripwire messages */
 
-  sleep_lock(const char *n = "lock") : name(n) {}
+  sleep_lock(moosk::strref n = "lock") : name(n) {}
 
   /* `where` defaults so guard<sleep_lock> (moosk.hh) can call the no-arg
    * lock()/unlock(); explicit call sites still pass their call-site tag. */
-  void lock(const char *where = "guard") MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
-  void unlock(const char *where = "guard") MOOSK_RELEASE();
+  void lock(moosk::strref where = "guard") MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
+  void unlock(moosk::strref where = "guard") MOOSK_RELEASE();
 };
 
 enum tstate {
@@ -197,7 +197,7 @@ moosk::strref sched_stack_owner(const void *p);
  * points, trap entry, console tx ownership). Once current goes stale the
  * scheduler stops switching and every per-task decision silently acts on
  * the wrong task, so this is the earliest possible catch. */
-void sched_check_current(const char *where);
+void sched_check_current(moosk::strref where);
 struct task *sched_current(void);
 /* The task whose stack contains p (the LIVE-stack owner), NULL if none.
  * Ground truth for "whose code is executing", unlike sched_current(),
@@ -209,7 +209,7 @@ struct task *sched_current(void);
  * fine — the lock/irq state is saved and restored internally. */
 struct task *sched_stack_task(const void *p);
 /* Last context switch on cpu, for tripwire reports. */
-void sched_last_switch(unsigned cpu, const char **where, moosk::strref *prev,
+void sched_last_switch(unsigned cpu, moosk::strref *where, moosk::strref *prev,
                        moosk::strref *next, unsigned *seq);
 void *sched_aspace(void); /* current task's user tables, NULL = kernel */
 void *sched_ctx(void);    /* per-task private context (syscall fs) */

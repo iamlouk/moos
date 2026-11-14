@@ -158,11 +158,11 @@ static void *boot_sp[SMP_MAX_CPUS];
  * a task name outlive its task by one switch. */
 struct sw_rec {
   moosk::refcnt<moosk::string> prev, next; /* shared, never dangling */
-  const char *where;
+  moosk::strref where;
   unsigned seq;
 };
 static struct sw_rec sw_log[SMP_MAX_CPUS];
-static void note_switch(const char *where, per_cpu *pc, struct task *prev,
+static void note_switch(moosk::strref where, per_cpu *pc, struct task *prev,
                         struct task *next) {
   struct sw_rec *r = &sw_log[pc->id];
   /* an EMPTY ref for "no task" (boot/secondary context), never a
@@ -187,15 +187,16 @@ static void note_switch(const char *where, per_cpu *pc, struct task *prev,
  * that — irq depth, idle checks, console tx ownership — acts on the wrong
  * task. That is the "stale current" corruption, and this is the earliest
  * point it can be caught. */
-static void switch_to(const char *where, per_cpu *pc, struct task *prev,
+static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
                       struct task *next, bool *saved) {
   uintptr_t sp = (uintptr_t)next->sp;
   if (sp < (uintptr_t)next->stack || sp >= (uintptr_t)next->stack + STACK_SIZE)
     panic("sched: switch to %v with sp %p outside its stack [%p,%p) "
-          "(from %v, cpu %u, at %s)\n",
+          "(from %v, cpu %u, at %v)\n",
           next->name->arg(), (void *)sp, (void *)next->stack,
           (void *)(next->stack + STACK_SIZE),
-          prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id, where);
+          prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
+          where.arg());
   note_switch(where, pc, prev, next);
   /* prev == NULL is the boot/secondary context: it has no task, so its
    * outgoing sp goes to the per-cpu boot slot (never resumed) */
@@ -235,24 +236,23 @@ static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
  * (reschedule sees prev == next and returns), so every per-task decision
  * — irq depth, idle checks, console tx ownership — silently acts on the
  * wrong task. */
-void sched_check_current(const char *where) MOOSK_NO_TSA;
-void sched_check_current(const char *where) {
+void sched_check_current(moosk::strref where) MOOSK_NO_TSA;
+void sched_check_current(moosk::strref where) {
   per_cpu *pc = this_cpu();
   if (!pc->current)
     return;
   uintptr_t sp = (uintptr_t)&pc;
   if (sp < (uintptr_t)pc->current->stack ||
       sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
-    panic("sched: stale current %v (state %d), real %v (cpu %u, at %s, "
-          "lastsw %v->%v@%u#%u/%s)\n",
+    panic("sched: stale current %v (state %d), real %v (cpu %u, at %v, "
+          "lastsw %v->%v@%u#%u/%v)\n",
           pc->current->name->arg(), (int)pc->current->state,
-          sched_stack_owner(&pc).arg(), pc->id, where,
+          sched_stack_owner(&pc).arg(), pc->id, where.arg(),
           sw_log[pc->id].prev ? sw_log[pc->id].prev->arg()
                               : moosk::strarg{"-", 1},
           sw_log[pc->id].next ? sw_log[pc->id].next->arg()
                               : moosk::strarg{"-", 1},
-          pc->id, sw_log[pc->id].seq,
-          sw_log[pc->id].where ? sw_log[pc->id].where : "-");
+          pc->id, sw_log[pc->id].seq, sw_log[pc->id].where.arg());
 }
 
 static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
@@ -713,7 +713,7 @@ static void sched_snapshot(struct sched_snap *s) {
 static bool dump_pending; /* dump ready to print */
 #endif
 
-static const char *state_name(enum tstate s);
+static moosk::strref state_name(enum tstate s);
 
 #if MOOSK_DEBUG
 /* full scheduler state, for the stall watchdog. Task context only (it
@@ -738,8 +738,8 @@ static void sched_dump_state(void) {
   for (unsigned i = 0; i < s.ncpus; i++)
     DUMP("sched-dump: cpu %u: current %v\n", i, snap_arg(s.cur[i]));
   for (unsigned i = 0; i < s.ntasks; i++)
-    DUMP("sched-dump: task %v: %s wq %p saved %d bkl %d\n",
-         s.tasks[i].name->arg(), state_name((enum tstate)s.tasks[i].state),
+    DUMP("sched-dump: task %v: %v wq %p saved %d bkl %d\n",
+         s.tasks[i].name->arg(), state_name((enum tstate)s.tasks[i].state).arg(),
          s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
   buf[sizeof(buf) - 1] = 0;
@@ -881,7 +881,7 @@ static bool sleep_lock_acquire(void *ctx) MOOSK_REQUIRES(sched_lock) {
   return true;
 }
 
-void sleep_lock::lock(const char *where) {
+void sleep_lock::lock(moosk::strref where) {
   depth++;
   /* the owner is recorded from sched_current(), so a stale current would
    * record the WRONG owner and the tripwires would fire on an innocent
@@ -892,8 +892,8 @@ void sleep_lock::lock(const char *where) {
   /* TRIPWIRE (permanent): re-acquiring a held lock from the task that
    * already holds it self-deadlocks on the waitq. Panic loudly instead. */
   if (prev && prev == cur)
-    panic("%s: recursive lock (task %v, cpu %u, at %s)\n", name,
-          prev->name->arg(), this_cpu()->id, where);
+    panic("%v: recursive lock (task %v, cpu %u, at %v)\n", name.arg(),
+          prev->name->arg(), this_cpu()->id, where.arg());
   if (!started) {
     /* boot ctx: single sequential user. owner stays NULL: the per-cpu
      * current task does not exist yet. */
@@ -917,18 +917,19 @@ void sleep_lock::lock(const char *where) {
   hal::hal_irq_enable();
 }
 
-void sleep_lock::unlock(const char *where) {
+void sleep_lock::unlock(moosk::strref where) {
   struct task *cur = sched_current();
   struct task *own = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
   /* TRIPWIRE (permanent): only the holder may release. A stray unlock
    * clears the flag under the holder's feet, so a second user walks into
    * the middle of its critical section. */
   if (started && own != cur)
-    panic("%s: unlock by non-owner (owner %v@%p, current %v@%p, cpu %u, at "
-          "%s)\n",
-          name, own ? own->name->arg() : moosk::strarg{"none", 4}, (void *)own,
+    panic("%v: unlock by non-owner (owner %v@%p, current %v@%p, cpu %u, at "
+          "%v)\n",
+          name.arg(), own ? own->name->arg() : moosk::strarg{"none", 4},
+          (void *)own,
           cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)cur,
-          this_cpu()->id, where);
+          this_cpu()->id, where.arg());
   depth--;
   if (!started) {
     owner = NULL;
@@ -1194,10 +1195,10 @@ moosk::strref sched_stack_owner(const void *p) {
   return t ? t->name->ref() : moosk::strref("?", 1);
 }
 
-void sched_last_switch(unsigned cpu, const char **where, moosk::strref *prev,
+void sched_last_switch(unsigned cpu, moosk::strref *where, moosk::strref *prev,
                        moosk::strref *next, unsigned *seq) {
   struct sw_rec *r = &sw_log[cpu];
-  *where = r->where ? r->where : "-";
+  *where = r->where;
   *prev = r->prev ? r->prev->ref() : moosk::strref("-", 1);
   *next = r->next ? r->next->ref() : moosk::strref("-", 1);
   *seq = r->seq;
@@ -1239,7 +1240,7 @@ void sched_set_con(struct console *con) {
     cur->con = con;
 }
 
-static const char *state_name(enum tstate s) {
+static moosk::strref state_name(enum tstate s) {
   switch (s) {
   case T_READY:
     return "ready";
@@ -1263,8 +1264,8 @@ SHELL_CMD("ps", "list tasks",
             struct sched_snap s;
             sched_snapshot(&s);
             for (unsigned i = 0; i < s.ntasks; i++)
-              sh_printf(con, "ps: %v %s\n", s.tasks[i].name->arg(),
-                        state_name((enum tstate)s.tasks[i].state));
+              sh_printf(con, "ps: %v %v\n", s.tasks[i].name->arg(),
+                        state_name((enum tstate)s.tasks[i].state).arg());
             return 0;
           });
 
@@ -1276,9 +1277,9 @@ SHELL_CMD("sched", "dump scheduler state",
               sh_printf(con, "sched: cpu %u: current %v\n", i,
                         snap_arg(s.cur[i]));
             for (unsigned i = 0; i < s.ntasks; i++)
-              sh_printf(con, "sched: task %v: %s wq %p saved %d bkl %d\n",
+              sh_printf(con, "sched: task %v: %v wq %p saved %d bkl %d\n",
                         s.tasks[i].name->arg(),
-                        state_name((enum tstate)s.tasks[i].state),
+                        state_name((enum tstate)s.tasks[i].state).arg(),
                         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
             /* one tx region for the whole line: emitting it as one
              * sh_printf per task let another hart's line land inside it */
