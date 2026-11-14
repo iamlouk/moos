@@ -68,13 +68,15 @@ ifneq ($(wildcard $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 QEMU ?= $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 endif
 
-# per-variant QEMU invocation (QEMU/QEMUFLAGS/VSERIALFLAGS) for the
-# interactive targets below; generated from the same dhall config duild
-# builds from (configs/run.dhall). make re-execs after rebuilding it.
-include $(BUILD)/run.mk
-$(BUILD)/run.mk: configs/run.dhall configs/variants/$(CONFIG).dhall $(DUILD)
+# per-variant make variables the build graph does not carry: the interactive
+# QEMU invocation (QEMU/QEMUFLAGS/VSERIALFLAGS) and the host tools the
+# Makefile drives directly (CLANG_FORMAT, HOST_CXX). Generated from the same
+# dhall config duild builds from (configs/vars.dhall); make re-execs after
+# rebuilding it.
+include $(BUILD)/vars.mk
+$(BUILD)/vars.mk: configs/vars.dhall configs/variants/$(CONFIG).dhall $(DUILD)
 	@mkdir -p $(BUILD)
-	$(DUILD_RUN) text configs/run.dhall '(./configs/variants/$(CONFIG).dhall).config' > $@
+	$(DUILD_RUN) text configs/vars.dhall '(./configs/variants/$(CONFIG).dhall).config' > $@
 
 # ---- build (duild) ----
 # every variant builds into build/<id>/; `all` = kernel + dtb + user binaries
@@ -282,7 +284,7 @@ test:
 	@echo "== lit suite ($(LIT_TEST_COUNT) tests) =="
 	MOOS_WASM_BIN=$(WASM_BIN) DHALL_BIN=$(DHALLX) FAT32_BIN=$(FS_BIN) \
 	  DUILD_BIN=$(DUILD) MOOS_LLVM_BIN=$(abspath $(LLVM_BUILD)/bin) \
-	  $(LIT) $(LIT_FLAGS) tests/
+	  MOOS_HOST_CXX=$(HOST_CXX) $(LIT) $(LIT_FLAGS) tests/
 	@echo '== cargo suites (wasm dhallx fs duild, --lib) =='
 	CARGO_TARGET_DIR=$(WASM_DIR) cargo test --lib --manifest-path wasm/Cargo.toml
 	CARGO_TARGET_DIR=$(DHALLX_DIR) cargo test --lib --manifest-path dhallx/Cargo.toml
@@ -295,9 +297,40 @@ test:
 # the fs fixture images, and per-variant kernels, device trees and user bins
 test-build: dhallx duild wasm fs fs-fixtures $(addprefix build-,$(VARIANTS))
 
-fmt:
-	find kernel lib -name '*.cc' -o -name '*.hh' -o -name '*.h' 2>/dev/null | \
-		xargs $(LLVM_BINDIR)/clang-format -i
+# Every hand-written C/C++ file in the tree. deps/ is vendored and stays
+# untouched; build/ is generated.
+FMT_DIRS := kernel lib user utils/clang-tidy-mooskid
+# Rust crates that are ours (dhallx/dhall-lang is a submodule, wasm/wasi and
+# wasm/wasmspec are submodules too — cargo fmt only walks the crate's own
+# module tree, so they are safe).
+FMT_CRATES := dhallx wasm lib/fs utils/duild
+
+fmt: fmt-cxx fmt-rust
+fmt-check: fmt-check-cxx fmt-check-rust
+
+fmt-cxx:
+	@test -x $(CLANG_FORMAT) || \
+		{ echo "fmt-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
+	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
+		xargs -0 $(CLANG_FORMAT) -i
+
+fmt-check-cxx:
+	@test -x $(CLANG_FORMAT) || \
+		{ echo "fmt-check-cxx: CLANG_FORMAT=$(CLANG_FORMAT) is not executable" >&2; exit 1; }
+	find $(FMT_DIRS) \( -name '*.cc' -o -name '*.hh' -o -name '*.h' \) -print0 | \
+		xargs -0 $(CLANG_FORMAT) --dry-run --Werror
+
+fmt-rust:
+	@for c in $(FMT_CRATES); do \
+		echo "  fmt $$c"; \
+		(cd $$c && cargo fmt) || exit 1; \
+	done
+
+fmt-check-rust:
+	@for c in $(FMT_CRATES); do \
+		echo "  fmt-check $$c"; \
+		(cd $$c && cargo fmt --check) || exit 1; \
+	done
 
 clean: duild
 	$(DUILD_RUN) clean configs/variants/$(CONFIG).dhall
@@ -319,5 +352,6 @@ loc:
           run-interactive-aarch64 run-interactive-x86_64 snake snake-aarch64 \
           snake-vnc snake-vnc-aarch64 snake-curses snake-curses-aarch64 \
           compile-commands analyze tidy tidy-plugin gdb lldb size disasm \
-          headers symbols test test-build fmt clean clean-all loc \
+          headers symbols test test-build fmt fmt-check fmt-cxx fmt-rust \
+          fmt-check-cxx fmt-check-rust clean clean-all loc \
           dhallx duild wasm fs fs-fixtures
