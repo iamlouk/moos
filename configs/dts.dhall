@@ -1,7 +1,7 @@
 -- dts.dhall — renders the boot device tree source (dts text) for a target
 -- config. Everything is typed: arch scaffolding is the ArchDts union
 -- (rendered via merge), devices come from the typed cfg.dev record.
--- Usage: printf './configs/dts.dhall ./configs/targets/<target>.dhall\n' | dhallx --text
+-- Usage: duild text configs/dts.dhall '(./configs/variants/<id>.dhall).config'
 let Schema = ./schema.dhall
 let T = ./dts-types.dhall
 

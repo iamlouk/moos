@@ -6,8 +6,8 @@ which makes moosk exit QEMU cleanly via the test device.
 Replaces the old test/run.sh. Usage:
     run-qemu.py <arch> [extra qemu args...] [-share <dir>]
 
-Arch config (qemu binary, flags, dtb) comes from configs/targets/*.dhall
-via utils/dhallconf.py + the in-tree dhallx binary (`make dhallx`).
+Arch config (qemu binary, flags, dtb) comes from configs/variants/*.dhall
+via utils/dhallconf.py + the duild binary (`make duild`).
 """
 import os
 import sys
