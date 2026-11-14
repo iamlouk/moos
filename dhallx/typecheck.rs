@@ -354,29 +354,43 @@ impl<'a> TypeChecker<'a> {
             Expr::Record(fields) => {
                 let mut out: Vec<(Rc<str>, Rc<Node>)> = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
-                    let vt = (*self.infer(value)?).clone();
+                    let vt = self.infer(value)?;
                     match out.iter_mut().find(|(k, _)| k.as_ref() == name.as_ref()) {
-                        // Duplicate key (e.g. from dotted fields): combine the types
+                        // Duplicate key (e.g. from dotted fields): the standard
+                        // desugars `{ x = a, x = b }` to `{ x = a ∧ b }`, so the
+                        // two field types have to combine as record types — `∧`
+                        // rejects non-records and colliding fields
                         Some(entry) => {
-                            let combined = normalize(
-                                self.ctx,
-                                &Rc::new(Node::new(
-                                    Expr::Combine {
-                                        left: entry.1.clone(),
-                                        right: Rc::new(vt),
-                                    },
+                            let combined = combine_record_types(
+                                &normalize(self.ctx, &entry.1),
+                                &normalize(self.ctx, &vt),
+                            )
+                            .ok_or_else(|| {
+                                Error::TypeError(
                                     sloc.clone(),
-                                )),
-                            );
-                            entry.1 = combined;
+                                    format!(
+                                        "duplicate field `{}` does not combine: {} ∧ {}",
+                                        name, entry.1, vt
+                                    ),
+                                )
+                            })?;
+                            entry.1 =
+                                Rc::new(Node::new(Expr::RecordType(combined), SLoc::unknown()));
                         }
-                        None => out.push((name.clone(), Rc::new(vt))),
+                        None => out.push((name.clone(), vt)),
                     }
                 }
                 Ok(t(Expr::RecordType(out), &sloc))
             }
             Expr::EmptyRecord => Ok(t(Expr::RecordType(Vec::new()), &sloc)),
             Expr::RecordType(fields) => {
+                // "If a record type has duplicate fields then it is a type error."
+                if let Some(dup) = first_duplicate(fields.iter().map(|(k, _)| k)) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("record type has duplicate field `{}`", dup),
+                    ));
+                }
                 let kind = self.kind_of_record_fields(fields)?;
                 Ok(t(kind, &sloc))
             }
@@ -391,6 +405,13 @@ impl<'a> TypeChecker<'a> {
 
             // --- Unions ---
             Expr::UnionType(variants) => {
+                // "If two alternatives share the same name then that is a type error."
+                if let Some(dup) = first_duplicate(variants.iter().map(|(k, _)| k)) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("union type has duplicate alternative `{}`", dup),
+                    ));
+                }
                 let mut kind = Expr::TypeType;
                 for (_, payload) in variants {
                     if let Some(payload) = payload {
@@ -518,6 +539,13 @@ impl<'a> TypeChecker<'a> {
 
             // --- Projections ---
             Expr::ProjectByLabels { record, fields } => {
+                // `e.{ x, xs… }` requires `x ∉ { xs… }`
+                if let Some(dup) = first_duplicate(fields.iter()) {
+                    return Err(Error::TypeError(
+                        sloc.clone(),
+                        format!("duplicate projection field `{}`", dup),
+                    ));
+                }
                 let record_ty = self.infer(record)?;
                 let record_ty = normalize(self.ctx, &record_ty);
                 match &record_ty.expr {
@@ -1367,6 +1395,20 @@ fn prefer_record_types(a: &Node, b: &Node) -> Option<Vec<(Rc<str>, Rc<Node>)>> {
         record_type_fields(b)?,
         &mut |_, bv| Some(Rc::new(bv.clone())),
     )
+}
+
+/// The first key that appears more than once, if any. The standard makes
+/// duplicate record-type fields, duplicate union alternatives and duplicate
+/// projection labels type errors.
+fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(keys: I) -> Option<&'a Rc<str>> {
+    let mut seen: Vec<&Rc<str>> = Vec::new();
+    for k in keys {
+        if seen.iter().any(|s| *s == k) {
+            return Some(k);
+        }
+        seen.push(k);
+    }
+    None
 }
 
 /// Display helper for error messages on raw expressions
