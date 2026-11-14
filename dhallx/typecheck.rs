@@ -429,8 +429,8 @@ impl<'a> TypeChecker<'a> {
                 // (the record itself normalizes to a UnionType, of type Type)
                 let union_type_expr: Option<Node> = match &record_ty.expr {
                     Expr::UnionType(_) => Some(record_ty.clone()),
-                    _ => match &normalize(self.ctx, record).expr {
-                        Expr::UnionType(_) => Some(normalize(self.ctx, record)),
+                    _ => match &normalize(self.ctx, &self.resolve_aliases(record)).expr {
+                        Expr::UnionType(_) => Some(normalize(self.ctx, &self.resolve_aliases(record))),
                         _ => None,
                     },
                 };
@@ -676,7 +676,7 @@ impl<'a> TypeChecker<'a> {
                 annot,
             } => {
                 let union_ty = self.infer(union)?;
-                let union_ty = normalize(self.ctx, &union_ty);
+                let union_ty = normalize(self.ctx, &self.resolve_aliases(&union_ty));
                 // `Optional a` merges like the union `< None | Some : a >`
                 let opt_variants;
                 let variants: &[(Rc<str>, Option<Box<Node>>)] = match &union_ty.expr {
@@ -699,7 +699,7 @@ impl<'a> TypeChecker<'a> {
                     }
                 };
                 let handler_ty = self.infer(handlers)?;
-                let handler_ty = normalize(self.ctx, &handler_ty);
+                let handler_ty = normalize(self.ctx, &self.resolve_aliases(&handler_ty));
                 let hfields = match &handler_ty.expr {
                     Expr::RecordType(fields) => fields.clone(),
                     other => {
