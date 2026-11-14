@@ -10,6 +10,12 @@ For each `XxxA.dhall` / `XxxB.dhall` pair in dhall-lang's success suites:
 - parser/success/unit: emit a parse+typecheck smoke test (snapshot of the
   inferred type) for each file.
 
+The three `failure/unit` suites are negative tests: each file must be
+*rejected* (non-zero exit) with an error message. A file the binary accepts is
+a conformance bug, so it is emitted as a plain failing test and reported, never
+as XFAIL — XFAIL is reserved for features this implementation deliberately does
+not have (HTTP imports, CBOR hash verification).
+
 Tests where A currently fails (unsupported feature, import, ...) are emitted
 with `XFAIL: *`; they start passing automatically once the implementation
 catches up. Pairs where A succeeds but disagrees with B are skipped and
@@ -76,16 +82,23 @@ def check_lines(expected):
     return out
 
 
+# `REPO` is already the repo root, so the LLVM checkout is one level up. Getting
+# this wrong is silent and expensive: `emit`'s self-check then fails to find
+# FileCheck and marks every test XFAIL.
 LLVM_BIN = os.environ.get(
     "DHALL_LLVM_BIN",
-    os.path.normpath(os.path.join(REPO, "..", "..", "llvm-project", "build", "rel+deb", "bin")),
+    os.path.normpath(os.path.join(REPO, "..", "llvm-project", "build", "rel+deb", "bin")),
 )
 
 
-def emit(rel_dir, name, run_line, expected, xfail):
+def emit(rel_dir, name, run_line, expected, xfail, reason=None, auto_xfail=True):
     """Write the test, then RUN it exactly like lit does (same command line,
     same FileCheck) and mark XFAIL only if it actually fails — this keeps the
-    suite free of XPASS by construction."""
+    suite free of XPASS by construction.
+
+    `auto_xfail=False` is for negative tests: there a failing command means the
+    binary wrongly *accepted* the input, which must show up as a plain FAIL, not
+    be hidden behind XFAIL."""
     d = os.path.join(OUT, rel_dir)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, name + ".dhall")
@@ -93,7 +106,11 @@ def emit(rel_dir, name, run_line, expected, xfail):
     def write(xfail):
         with open(path, "w") as f:
             if xfail:
+                # lit parses everything after `XFAIL:` as a feature expression,
+                # so the reason has to go on its own comment line
                 f.write("-- XFAIL: *\n")
+                if reason:
+                    f.write("-- NOTE: %s\n" % reason)
             f.write("-- RUN: %s\n\n" % run_line)
             f.write("\n".join(check_lines(expected)) + "\n")
 
@@ -102,7 +119,7 @@ def emit(rel_dir, name, run_line, expected, xfail):
     env = dict(os.environ)
     env["PATH"] = LLVM_BIN + os.pathsep + env.get("PATH", "")
     rc = subprocess.run(cmd, shell=True, capture_output=True, env=env).returncode
-    if rc != 0:
+    if rc != 0 and auto_xfail:
         write(True)
         return path, True
     return path, False
@@ -213,6 +230,46 @@ def gen_parser():
     return stats
 
 
+def gen_failure(sub, out_dir, flags, label):
+    """Emit one negative test per file in a dhall-lang `failure/unit` suite.
+
+    The test asserts the binary rejects the file: `not` inverts the exit code
+    and FileCheck confirms an error was actually reported. A file the binary
+    accepts is a conformance bug, so it is emitted WITHOUT XFAIL and reported —
+    the suite goes red until the checker is fixed.
+    """
+    d = os.path.join(DHALL_LANG, "tests", sub)
+    stats = {"pass": 0, "accepted": 0}
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".dhall"):
+            continue
+        name = fn[:-6]
+        run = "not %%dhall %s %%lang/tests/%s/%s 2>&1 | FileCheck %%s" % (flags, sub, fn)
+        rc, _ = run_dhall(os.path.join(d, fn), *flags.split())
+        if rc == 0:
+            stats["accepted"] += 1
+            print(
+                "ACCEPTED %s %s: the binary accepts a file the standard rejects"
+                % (label, name),
+                file=sys.stderr,
+            )
+        else:
+            stats["pass"] += 1
+        emit(out_dir, name, run, "error", False, auto_xfail=False)
+    return stats
+
+
+def gen_type_inference_failure():
+    return gen_failure(
+        "type-inference/failure/unit", "type-inference-failure", "--check",
+        "type-inference-failure")
+
+
+def gen_parser_failure():
+    return gen_failure(
+        "parser/failure/unit", "parser-failure", "--parse", "parser-failure")
+
+
 def gen_import():
     """dhall-lang's import tests that run locally (no HTTP server, no cache,
     no `as Location`, no hash verification — those are not planned).
@@ -231,13 +288,25 @@ def gen_import():
         is_failure = b is None
         with open(a, encoding="utf-8") as f:
             content = f.read()
-            # needs a remote HTTP server / cache / unsupported `as Location`
-            # / hash verification (CBOR hashing is not planned)
+            # Needs a remote HTTP server / cache / unsupported `as Location`
+            # / hash verification (CBOR hashing is not planned). These are
+            # genuinely unimplemented features, so they are emitted as XFAIL
+            # rather than dropped: the gap stays visible in the suite.
             if "http://" in content or "https://" in content:
                 stats["skipped"] += 1
+                if is_failure:
+                    run = "not %s %%dhall --normalize %%lang/tests/%s/%s 2>&1 | FileCheck %%s" % (
+                        IMPORT_ENV_PREFIX, sub, name + ".dhall")
+                    emit("import-failure", name, run, "error", True,
+                         "no HTTP client: remote imports are not implemented")
                 continue
             if "Cache" in name or "as Location" in content or "HashMismatch" in name:
                 stats["skipped"] += 1
+                if is_failure:
+                    run = "not %s %%dhall --normalize %%lang/tests/%s/%s 2>&1 | FileCheck %%s" % (
+                        IMPORT_ENV_PREFIX, sub, name + ".dhall")
+                    emit("import-failure", name, run, "error", True,
+                         "no CBOR semantic hashing: import integrity checks are not implemented")
                 continue
             fname = name + ".dhall" if is_failure else name + "A.dhall"
             run = "%s %%dhall --normalize %%lang/tests/%s/%s" % (
@@ -277,6 +346,8 @@ def main():
     stats["normalization"] = gen_normalization()
     stats["type-inference"] = gen_type_inference()
     stats["parser"] = gen_parser()
+    stats["type-inference-failure"] = gen_type_inference_failure()
+    stats["parser-failure"] = gen_parser_failure()
     stats["import"] = gen_import()
     for k, v in stats.items():
         print("%s: %s" % (k, v))
