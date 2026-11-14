@@ -33,7 +33,7 @@ let runIn =
           C.defaults
         ⫽ { name, deps, interactive = True, cmd = [ C.stepIn dir exe args ] }
 
-let Boots = { kernel : Dep, user : Dep, wasmCli : Dep, fsCli : Dep }
+let Boots = { all : Dep, kernel : Dep, user : Dep, wasmCli : Dep, fsCli : Dep }
 
 let dhallFmt = "/opt/homebrew/bin/dhall"
 
@@ -236,32 +236,28 @@ in  λ(ctx : C.Ctx) →
               , C.dep (fmtDhall True)
               ]
 
+      let litEnv =
+            Map/fromList
+              Text
+              Text
+              [ { mapKey = "MOOS_WASM_BIN"
+                , mapValue = "build/host/wasm/debug/moos-wasm"
+                }
+              , { mapKey = "DHALL_BIN", mapValue = "build/dhallx/debug/dhall" }
+              , { mapKey = "FAT32_BIN"
+                , mapValue = "build/host/fs/debug/moos-fs"
+                }
+              , { mapKey = "DUILD_BIN", mapValue = "build/duild/release/duild" }
+              , { mapKey = "MOOS_LLVM_BIN", mapValue = C.llvmBuildBin ctx }
+              , { mapKey = "MOOS_HOST_CXX", mapValue = C.hostCxx ctx }
+              ]
+
       let testLit =
               C.defaults
             ⫽ { name = "test-lit"
               , deps = [ boots.kernel, boots.user, boots.wasmCli, boots.fsCli ]
               , interactive = True
-              , env =
-                  Map/fromList
-                    Text
-                    Text
-                    [ { mapKey = "MOOS_WASM_BIN"
-                      , mapValue = "build/host/wasm/debug/moos-wasm"
-                      }
-                    , { mapKey = "DHALL_BIN"
-                      , mapValue = "build/dhallx/debug/dhall"
-                      }
-                    , { mapKey = "FAT32_BIN"
-                      , mapValue = "build/host/fs/debug/moos-fs"
-                      }
-                    , { mapKey = "DUILD_BIN"
-                      , mapValue = "build/duild/release/duild"
-                      }
-                    , { mapKey = "MOOS_LLVM_BIN"
-                      , mapValue = C.llvmBuildBin ctx
-                      }
-                    , { mapKey = "MOOS_HOST_CXX", mapValue = C.cxx ctx }
-                    ]
+              , env = litEnv
               , cmd =
                 [ C.stepIn
                     "../.."
@@ -353,6 +349,49 @@ in  λ(ctx : C.Ctx) →
       let fsFixtures =
             C.phony "fs-fixtures" [ C.dep fat32Fixture, C.dep ext2Fixture ]
 
+      let checkDhall =
+            runIn
+              "../.."
+              "check-dhall"
+              ([] : List Dep)
+              "/bin/sh"
+              [ "-c"
+              ,     "for v in configs/variants/*.dhall; do "
+                ++  C.duildBin
+                ++  " --root . render \"\$v\" > /dev/null || exit 1; done"
+              ]
+
+      let checkLit =
+              C.defaults
+            ⫽ { name = "check-lit"
+              , deps = [ boots.wasmCli, boots.fsCli ]
+              , interactive = True
+              , env = litEnv
+              , cmd =
+                [ C.stepIn
+                    "../.."
+                    (C.llvmTool ctx "llvm-lit")
+                    [ "-v"
+                    , "tests/duild"
+                    , "tests/dhallx"
+                    , "tests/wasm"
+                    , "tests/fat32"
+                    , "tests/ext2"
+                    , "tests/moosk"
+                    ]
+                ]
+              }
+
+      let check =
+            C.phony
+              "check"
+              [ boots.all
+              , boots.wasmCli
+              , boots.fsCli
+              , C.dep checkDhall
+              , C.dep checkLit
+              ]
+
       in  { targets =
               append
                 Target
@@ -379,6 +418,9 @@ in  λ(ctx : C.Ctx) →
                 , fat32Fixture
                 , ext2Fixture
                 , fsFixtures
+                , checkDhall
+                , checkLit
+                , check
                 ]
                 ([] : List Target)
           }

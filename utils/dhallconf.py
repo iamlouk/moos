@@ -27,9 +27,54 @@ def target_names():
     return sorted(names)
 
 
+def _dhall_sources():
+    """Every dhall file the build reads — the freshness check for the cached
+    config. Deliberately coarse: a false "stale" only costs one slow path."""
+    pats = [
+        os.path.join(ROOT, "duild.dhall"),
+        os.path.join(ROOT, "configs", "**", "*.dhall"),
+        os.path.join(ROOT, "kernel", "duild.dhall"),
+        os.path.join(ROOT, "lib", "**", "duild.dhall"),
+        os.path.join(ROOT, "user", "duild.dhall"),
+        os.path.join(ROOT, "wasm", "duild.dhall"),
+        os.path.join(ROOT, "utils", "duild", "*.dhall"),
+    ]
+    for p in pats:
+        yield from glob.glob(p, recursive=True)
+
+
+_newest_dhall = None
+
+
+def _newest_dhall_mtime():
+    global _newest_dhall
+    if _newest_dhall is None:
+        _newest_dhall = max(
+            (os.path.getmtime(p) for p in _dhall_sources() if os.path.exists(p)),
+            default=0.0,
+        )
+    return _newest_dhall
+
+
 def load_target(name):
-    """Evaluate configs/variants/<name>.dhall (type-checked against
-    schema.dhall) and return its `config` record via `duild config`."""
+    """Return the `config` record of configs/variants/<name>.dhall.
+
+    `duild render` writes build/<name>/config.json from the same evaluation
+    that produces build.ninja, so the common path is a file read. Evaluating
+    the variant costs ~15 s — dhallx typechecks and normalizes the whole build
+    graph even though only `config` is wanted — and the test suite asks for the
+    same config once per test, so the cache is what makes the suite usable.
+    Fall back to `duild config` when the cache is missing or older than any
+    dhall source (i.e. someone edited dhall without re-rendering).
+    """
+    cached = os.path.join(build_dir(name), "config.json")
+    if not os.environ.get("MOOS_DHALLCONF_NO_CACHE"):
+        try:
+            if os.path.getmtime(cached) >= _newest_dhall_mtime():
+                with open(cached) as f:
+                    return json.load(f)
+        except (OSError, ValueError):
+            pass
     if not os.path.exists(DUILD):
         sys.exit(f"dhallconf: {DUILD} not found — run `make duild` first")
     r = subprocess.run(

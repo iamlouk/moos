@@ -115,6 +115,8 @@ let llvmBuildBin = λ(ctx : Ctx) → tcLib.llvmBin ctx.tc
 
 let objcopy = λ(ctx : Ctx) → llvmPrefixTool ctx "llvm-objcopy"
 
+let hostCxx = λ(ctx : Ctx) → llvmPrefixTool ctx "clang++"
+
 let dtc = λ(ctx : Ctx) → env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc"
 
 let duildBin = "build/duild/release/duild"
@@ -495,6 +497,7 @@ in  { Ctx
     , llvmTool
     , llvmBuildBin
     , objcopy
+    , hostCxx
     , dtc
     , duildBin
     , duildCmd

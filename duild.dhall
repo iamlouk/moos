@@ -98,7 +98,8 @@ let mkBuild
         let tools =
               ./configs/moosk/tools.dhall
                 ctx
-                { kernel = C.dep kernel.kernel
+                { all = C.dep all
+                , kernel = C.dep kernel.kernel
                 , user = C.dep user.user
                 , wasmCli = C.dep wasm.cli
                 , fsCli = C.dep fs.cli

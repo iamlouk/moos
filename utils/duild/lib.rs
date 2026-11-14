@@ -98,13 +98,15 @@ pub fn duild_context() -> Context {
 
 /// Load + evaluate a variant dhall file into a validated Variant graph
 pub fn load_variant(path: &str) -> Result<Variant, Error> {
-    load_variant_with_inputs(path).map(|(v, _)| v)
+    load_variant_full(path).map(|(v, _, _)| v)
 }
 
-/// Like `load_variant`, plus the canonical paths of every dhall file the
-/// variant transitively imported — the inputs of the build.ninja
-/// regeneration edge.
-pub fn load_variant_with_inputs(path: &str) -> Result<(Variant, Vec<String>), Error> {
+/// Everything one evaluation of a variant file yields: the validated graph,
+/// the canonical paths of every dhall file it transitively imported (the
+/// inputs of the build.ninja regeneration edge), and the variant's `config`
+/// record as JSON when it has one. `config` is the project's target schema,
+/// not part of duild's `Variant`, so a minimal variant may omit it.
+pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<String>), Error> {
     let timing = std::env::var("DUILD_TIMING").is_ok();
     let t0 = std::time::Instant::now();
     let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
@@ -138,10 +140,18 @@ pub fn load_variant_with_inputs(path: &str) -> Result<(Variant, Vec<String>), Er
     }
     let v = extract_variant(&value)?;
     validate(&v)?;
+    // the config record is already evaluated, so emitting it here is free —
+    // utils/dhallconf.py reads it instead of paying for a second evaluation
+    let config = match field(&value, "config") {
+        Ok(cfg) => Some(
+            dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))?,
+        ),
+        Err(_) => None,
+    };
     if timing {
         eprintln!("total: {:?}", t0.elapsed());
     }
-    Ok((v, ctx.imported_files()))
+    Ok((v, ctx.imported_files(), config))
 }
 
 /// Evaluate a variant file and return its `config` record as JSON. The build
@@ -744,7 +754,7 @@ pub fn write_if_changed(path: &Path, content: &str) -> Result<(), Error> {
 
 /// Render a variant into build/<id>/: build.ninja + compile_commands.json
 pub fn render(variant_path: &str, repo_root: &Path) -> Result<Variant, Error> {
-    let (v, mut inputs) = load_variant_with_inputs(variant_path)?;
+    let (v, mut inputs, config) = load_variant_full(variant_path)?;
     // the variant file itself is the root source, not one of its imports
     inputs.insert(0, variant_path.to_string());
     let dir = repo_root.join("build").join(&v.id);
@@ -759,6 +769,14 @@ pub fn render(variant_path: &str, repo_root: &Path) -> Result<Variant, Error> {
     write_if_changed(&dir.join("build.ninja"), &ninja)?;
     let cc = render_compile_commands(&v, repo_root)?;
     write_if_changed(&dir.join("compile_commands.json"), &format!("{}\n", cc))?;
+    // always rewritten (not write_if_changed): utils/dhallconf.py uses its
+    // mtime to decide whether the cached config is still trustworthy, and
+    // nothing in the ninja graph reads it, so a needless write costs nothing
+    if let Some(config) = config {
+        let path = dir.join("config.json");
+        std::fs::write(&path, format!("{}\n", config))
+            .map_err(|e| Error::Io(format!("{}: {}", path.display(), e)))?;
+    }
     Ok(v)
 }
 
