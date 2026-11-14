@@ -250,8 +250,8 @@ impl<'a> TypeChecker<'a> {
                         return Err(Error::TypeError(
                             binder.sloc.clone(),
                             format!(
-                                "let value does not match annotation: expected {}, found {}",
-                                annot, value_ty
+                                "let value does not match annotation: {}",
+                                self.mismatch_detail(&value_ty, annot)
                             ),
                         ));
                     }
@@ -318,8 +318,8 @@ impl<'a> TypeChecker<'a> {
                     return Err(Error::TypeError(
                         sloc,
                         format!(
-                            "annotation mismatch: expression has type {}, annotated {}",
-                            expr_ty, type_annotation
+                            "annotation mismatch: {}",
+                            self.mismatch_detail(&expr_ty, type_annotation)
                         ),
                     ));
                 }
@@ -1189,6 +1189,50 @@ impl<'a> TypeChecker<'a> {
         let s = normalize(self.ctx, &self.resolve_aliases(sub));
         let p = normalize(self.ctx, &self.resolve_aliases(sup));
         self.subtype_of(&s, &p)
+    }
+
+    /// Why `found` fails to be a subtype of `expected`, for an error message.
+    ///
+    /// Printing both types in full is useless on a real config: a `let cfg :
+    /// Schema = ...` mismatch dumps two multi-kilobyte record types and the
+    /// one field that differs is invisible. When both sides are records,
+    /// report the first field path that disagrees instead.
+    fn mismatch_detail(&self, found: &Rc<Node>, expected: &Rc<Node>) -> String {
+        let f = normalize(self.ctx, &self.resolve_aliases(found));
+        let e = normalize(self.ctx, &self.resolve_aliases(expected));
+        match self.subtype_diff(&f, &e, "") {
+            Some(detail) => detail,
+            None => format!("expected {}, found {}", expected, found),
+        }
+    }
+
+    /// First field path where `sub` stops being a subtype of `sup`, with the
+    /// two types at that point. `None` when they agree, or when the top level
+    /// is not a record (the caller then prints both types in full).
+    fn subtype_diff(&self, sub: &Node, sup: &Node, path: &str) -> Option<String> {
+        let (Expr::RecordType(sf), Expr::RecordType(pf)) = (&sub.expr, &sup.expr) else {
+            return if path.is_empty() || self.subtype_of(sub, sup) {
+                None
+            } else {
+                Some(format!("{}: expected {}, found {}", path, sup, sub))
+            };
+        };
+        for (k, sv) in sf {
+            let p = if path.is_empty() {
+                k.to_string()
+            } else {
+                format!("{}.{}", path, k)
+            };
+            match pf.iter().find(|(k2, _)| k2 == k) {
+                Some((_, pv)) => {
+                    if let Some(d) = self.subtype_diff(sv, pv, &p) {
+                        return Some(d);
+                    }
+                }
+                None => return Some(format!("{}: field is missing from the annotation", p)),
+            }
+        }
+        None
     }
 
     /// `is_subtype` on two already-normal types: the recursive cases stay
