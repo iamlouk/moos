@@ -1,3 +1,3 @@
--- RUN: %dhall --normalize %lang/tests/normalization/success/unit/IntegerNegateZeroA.dhall | FileCheck %s
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/IntegerNegateZeroA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{0}}

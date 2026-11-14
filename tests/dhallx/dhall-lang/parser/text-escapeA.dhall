@@ -1,4 +1,4 @@
--- RUN: %dhall --parse %lang/tests/parser/success/text/escapeA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/text/escapeA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{"\$[{]}}
 -- CHECK-NEXT: {{''}}

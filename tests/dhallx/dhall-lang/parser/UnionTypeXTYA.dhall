@@ -1,3 +1,3 @@
--- RUN: %dhall --parse %lang/tests/parser/success/unit/UnionTypeXTYA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/unit/UnionTypeXTYA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{<x : T \| y>}}

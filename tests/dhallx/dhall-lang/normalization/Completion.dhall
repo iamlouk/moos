@@ -1,3 +1,3 @@
--- RUN: %dhall --normalize %lang/tests/normalization/success/unit/CompletionA.dhall | FileCheck %s
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/CompletionA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{[{]=[}]}}

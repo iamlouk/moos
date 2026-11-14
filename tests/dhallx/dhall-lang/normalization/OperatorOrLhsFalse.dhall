@@ -1,3 +1,3 @@
--- RUN: %dhall --normalize %lang/tests/normalization/success/unit/OperatorOrLhsFalseA.dhall | FileCheck %s
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/OperatorOrLhsFalseA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{\\x : Bool -> x}}

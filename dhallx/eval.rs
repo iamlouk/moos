@@ -1741,6 +1741,10 @@ pub fn normalize(ctx: &Context, node: &Rc<Node>) -> Rc<Node> {
                     fields.sort_by(|a, b| a.0.cmp(&b.0));
                     Rc::new(Node::new(Expr::Record(fields), sloc))
                 }
+                // `l₀ ≡ r` rule: judgmentally equal operands collapse to the
+                // left one (`x ⫽ x` -> `x`). Both sides are already normal, so
+                // alpha-equivalence is the whole test.
+                None if alpha_eq(&l, &r) => l,
                 None => Rc::new(Node::new(Expr::Prefer { left: l, right: r }, sloc)),
             }
         }
@@ -2957,6 +2961,24 @@ mod tests {
             &parse("(\\(a : Type) -> List a) Natural"),
             &parse("List Natural")
         ));
+    }
+
+    #[test]
+    fn prefer_equivalent_arguments_collapse() {
+        // `l₀ ≡ r` rule: judgmentally equal operands reduce to the left one.
+        assert_eq!(
+            norm_str("\\(x : { a : Bool }) -> x \u{2afd} x"),
+            "\\x : { a : Bool } -> x"
+        );
+        assert_eq!(
+            norm_str("\\(x : { a : Bool }) -> x \u{2afd} x \u{2afd} x"),
+            "\\x : { a : Bool } -> x"
+        );
+        // Not equal: the merge stays stuck.
+        assert_eq!(
+            norm_str("\\(x : { a : Bool }) -> x \u{2afd} { a = True }"),
+            "\\x : { a : Bool } -> x // { a = True }"
+        );
     }
 
     #[test]

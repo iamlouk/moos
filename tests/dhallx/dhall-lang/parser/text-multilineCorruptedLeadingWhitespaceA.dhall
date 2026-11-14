@@ -1,4 +1,4 @@
--- RUN: %dhall --parse %lang/tests/parser/success/text/multilineCorruptedLeadingWhitespaceA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/text/multilineCorruptedLeadingWhitespaceA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{"hai}}
 -- CHECK-NEXT: {{there}}

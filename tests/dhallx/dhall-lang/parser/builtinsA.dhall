@@ -1,3 +1,3 @@
--- RUN: %dhall --parse %lang/tests/parser/success/builtinsA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/builtinsA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{\[Date / show, Double/show, Integer/clamp, Integer/negate, Integer/show, Integer/toDouble, List/build, List/fold, List/head, List/indexed, List/last, List/length, List/reverse, Natural/build, Natural/even, Natural/fold, Natural/isZero, Natural/odd, Natural/show, Natural/subtract, Natural/toInteger, Text/replace, Text/show, Time/show, TimeZone / show, Bool, Bytes, Date, Double, False, Integer, List, Natural, None, Optional, Text, Time, TimeZone, True\]}}

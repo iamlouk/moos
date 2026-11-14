@@ -1,3 +1,3 @@
--- RUN: %dhall --normalize %lang/tests/normalization/success/unit/DoubleShowA.dhall | FileCheck %s
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/DoubleShowA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{Double/show}}

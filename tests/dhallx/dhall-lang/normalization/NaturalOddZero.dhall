@@ -1,3 +1,3 @@
--- RUN: %dhall --normalize %lang/tests/normalization/success/unit/NaturalOddZeroA.dhall | FileCheck %s
+-- RUN: %dhall --normalize %lang/tests/normalization/success/unit/NaturalOddZeroA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{False}}

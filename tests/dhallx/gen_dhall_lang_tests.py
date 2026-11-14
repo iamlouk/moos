@@ -67,6 +67,10 @@ def fc_escape(line):
 
 
 def check_lines(expected):
+    """One CHECK per output line. The RUN lines pass `--match-full-lines`, so
+    each pattern must match its whole line: an unanchored pattern silently
+    accepts a superset (`{{x}}` matches inside `x // x`), which is how the
+    `x ⫽ x` normalization bug stayed green in its own test."""
     lines = expected.splitlines()
     if not lines:
         return ["-- CHECK: {{.*}}"]
@@ -143,7 +147,7 @@ def gen_normalization():
             continue
         rc_a, out_a = run_dhall(a, "--normalize")
         rc_b, out_b = run_dhall(b, "--normalize")
-        run = "%%dhall --normalize %%lang/tests/%s/%sA.dhall | FileCheck %%s" % (sub, name)
+        run = "%%dhall --normalize %%lang/tests/%s/%sA.dhall | FileCheck --match-full-lines %%s" % (sub, name)
         if rc_a != 0:
             stats["xfail" if emit("normalization", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
@@ -169,7 +173,7 @@ def gen_type_inference():
             continue
         rc_a, out_a = run_dhall(a, "--check")
         rc_b, out_b = run_dhall(b, "--normalize")
-        run = "%%dhall --check %%lang/tests/%s/%sA.dhall | FileCheck %%s" % (sub, name)
+        run = "%%dhall --check %%lang/tests/%s/%sA.dhall | FileCheck --match-full-lines %%s" % (sub, name)
         if rc_a != 0:
             stats["xfail" if emit("type-inference", name, run, out_b or "", True)[1] else "pass"] += 1
         elif rc_b != 0:
@@ -210,7 +214,7 @@ def gen_parser():
                 continue
             # parser tests only need parsing: free type variables must not fail
             rc, out = run_dhall(os.path.join(d, fn), "--parse")
-            run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
+            run = "%%dhall --parse %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (sub, fn)
             if rc != 0:
                 stats["xfail" if emit("parser", name, run, out or "", True)[1] else "pass"] += 1
                 stats["xfail"] += 1
@@ -237,7 +241,7 @@ def gen_alpha_normalization():
                 continue
             name = sub_dir + "-" + fn[:-6]
             rc, out = run_dhall(os.path.join(d, fn), "--check")
-            run = "%%dhall --check %%lang/tests/%s/%s | FileCheck %%s" % (sub, fn)
+            run = "%%dhall --check %%lang/tests/%s/%s | FileCheck --match-full-lines %%s" % (sub, fn)
             if rc != 0:
                 stats["xfail" if emit("alpha-normalization", name, run, out or "", True)[1] else "pass"] += 1
                 stats["xfail"] += 1
@@ -288,7 +292,7 @@ def gen_import():
             else:
                 rc_a, out_a = run_dhall(a, "--normalize", env=env)
                 rc_b, out_b = run_dhall(b, "--normalize", env=env)
-                run += " | FileCheck %s"
+                run += " | FileCheck --match-full-lines %s"
                 if rc_a != 0:
                     stats["xfail" if emit("import", name, run, out_b or "", True)[1] else "pass"] += 1
                 elif rc_b != 0:

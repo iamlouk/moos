@@ -1,4 +1,4 @@
--- RUN: %dhall --parse %lang/tests/parser/success/text/templateA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/text/templateA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{\\record : [{] name : Text, value : Double, taxed_value : Double, in_ca : Bool [}] -> "Hello \$[{]record\.name[}]}}
 -- CHECK-NEXT: {{You have just won \$[{]Double/show record\.value[}] dollars!}}

@@ -1,3 +1,3 @@
--- RUN: %dhall --check %lang/tests/type-inference/success/unit/FunctionTypeKindTermA.dhall | FileCheck %s
+-- RUN: %dhall --check %lang/tests/type-inference/success/unit/FunctionTypeKindTermA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{Type}}

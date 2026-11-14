@@ -1,3 +1,3 @@
--- RUN: %dhall --parse %lang/tests/parser/success/unit/QuotedVariableA.dhall | FileCheck %s
+-- RUN: %dhall --parse %lang/tests/parser/success/unit/QuotedVariableA.dhall | FileCheck --match-full-lines %s
 
 -- CHECK: {{x\+y}}
