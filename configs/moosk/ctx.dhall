@@ -55,6 +55,10 @@ let filterOn =
           (λ(x : Text) → λ(r : List Text) → append Text (if f x then [ x ] else ([] : List Text)) r)
           ([] : List Text)
 
+-- clang's -MMD writes the depfile next to the object with the suffix swapped
+-- (obj/x.o -> obj/x.d), not obj/x.o.d
+let depOf = λ(objRel : Text) → Text/replace ".o" ".d" objRel
+
 -- tool paths from the toolchains record (single source of truth)
 let ClangTC = { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
 let clangOf =
@@ -165,7 +169,7 @@ let ccObj =
                 [ duild.stepIn (ctx.root ++ "/kernel") (cxx ctx)
                     (append Text (kernelFlags ctx) [ "-c", rel, "-o", ctx.b ++ "/" ++ objRel ])
                 ]
-            , depfile = Some (objRel ++ ".d")
+            , depfile = Some (depOf objRel)
             , restat = True
             , compileFile = Some rel
             }
@@ -185,7 +189,7 @@ let asmObj =
                     (append Text ctx.cfg.archflags
                       [ "-MMD", "-MP", "-c", rel, "-o", ctx.b ++ "/" ++ objRel ])
                 ]
-            , depfile = Some (objRel ++ ".d")
+            , depfile = Some (depOf objRel)
             , restat = True
             }
 
@@ -204,7 +208,7 @@ let sharedObj =
                     (append Text (kernelFlags ctx)
                       [ "-c", "../lib/moosk/" ++ n ++ ".cc", "-o", ctx.b ++ "/" ++ objRel ])
                 ]
-            , depfile = Some (objRel ++ ".d")
+            , depfile = Some (depOf objRel)
             , restat = True
             , compileFile = Some ("../lib/moosk/" ++ n ++ ".cc")
             }
