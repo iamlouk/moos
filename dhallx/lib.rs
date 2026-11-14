@@ -1503,7 +1503,9 @@ pub fn resolve_imports(ctx: &Context, node: &Node) -> Result<Rc<Node>, Error> {
         cache: HashMap::new(),
         stack: Vec::new(),
     };
-    c.go(node)
+    // `Node::clone` is shallow (children are `Rc`), so this is one allocation
+    // for the root; everything below it is shared with the caller's tree.
+    c.go(&Rc::new(node.clone()))
 }
 
 struct Ctx<'a> {
@@ -1523,7 +1525,7 @@ fn base_dir(file: &str) -> String {
 }
 
 impl Ctx<'_> {
-    fn go(&mut self, node: &Node) -> Result<Rc<Node>, Error> {
+    fn go(&mut self, node: &Rc<Node>) -> Result<Rc<Node>, Error> {
         let sloc = node.sloc.clone();
         match &node.expr {
             Expr::Import(imp) => self.resolve_one(node, imp),
@@ -1536,29 +1538,49 @@ impl Ctx<'_> {
                 Err(e) => Err(e),
             },
             Expr::Lambda { binder, body } => {
-                let binder = self.remap_binder(binder)?;
-                let body = self.go(body)?;
-                Ok(Rc::new(Node::new(Expr::Lambda { binder, body }, sloc)))
+                let b = self.remap_binder(binder)?;
+                let nb = self.go(body)?;
+                if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nb, body) {
+                    return Ok(Rc::clone(node));
+                }
+                Ok(Rc::new(Node::new(
+                    Expr::Lambda {
+                        binder: b,
+                        body: nb,
+                    },
+                    sloc,
+                )))
             }
             Expr::Forall { binder, body } => {
-                let binder = self.remap_binder(binder)?;
-                let body = Rc::new(self.go(body)?.as_ref().clone());
-                Ok(Rc::new(Node::new(Expr::Forall { binder, body }, sloc)))
+                let b = self.remap_binder(binder)?;
+                let nb = self.go(body)?;
+                if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nb, body) {
+                    return Ok(Rc::clone(node));
+                }
+                Ok(Rc::new(Node::new(
+                    Expr::Forall {
+                        binder: b,
+                        body: nb,
+                    },
+                    sloc,
+                )))
             }
             Expr::Let {
                 binder,
                 value,
                 body,
             } => {
-                let value = self.go(value)?;
-                let mut binder = self.remap_binder(binder)?;
-                Rc::get_mut(&mut binder).unwrap().value = Some(value.clone());
-                let body = Rc::new(self.go(body)?.as_ref().clone());
+                let nv = self.go(value)?;
+                let b = self.remap_binder(binder)?;
+                let nb = self.go(body)?;
+                if Rc::ptr_eq(&b, binder) && Rc::ptr_eq(&nv, value) && Rc::ptr_eq(&nb, body) {
+                    return Ok(Rc::clone(node));
+                }
                 Ok(Rc::new(Node::new(
                     Expr::Let {
-                        binder,
-                        value,
-                        body,
+                        binder: b,
+                        value: nv,
+                        body: nb,
                     },
                     sloc,
                 )))
@@ -1579,14 +1601,14 @@ impl Ctx<'_> {
                 }
                 match new_expr {
                     Some(e) => Ok(Rc::new(Node::new(e, sloc))),
-                    None => Ok(Rc::new(Node::new(other.clone(), sloc))),
+                    None => Ok(Rc::clone(node)),
                 }
             }
         }
     }
 
     /// Fetch one import, then recursively resolve imports inside it
-    fn resolve_one(&mut self, node: &Node, imp: &ImportExpr) -> Result<Rc<Node>, Error> {
+    fn resolve_one(&mut self, node: &Rc<Node>, imp: &ImportExpr) -> Result<Rc<Node>, Error> {
         let base = base_dir(&node.sloc.file);
         let key = format!(
             "{}|{}|{}|{}",
@@ -1685,17 +1707,32 @@ impl Ctx<'_> {
         }
     }
 
-    /// Rebuild a binder with its annotation/value imports resolved
+    /// Rebuild a binder with its annotation/value imports resolved, sharing
+    /// the binder itself when neither changed.
     fn remap_binder(&mut self, binder: &Rc<VarDef>) -> Result<Rc<VarDef>, Error> {
-        let mut b = VarDef::new(binder.name.clone(), binder.sloc.clone());
-        let m = Rc::get_mut(&mut b).unwrap();
-        if let Some(t) = &binder.declared_type {
-            m.declared_type = Some(self.go(t)?);
+        let declared = match &binder.declared_type {
+            Some(t) => Some(self.go(t)?),
+            None => None,
+        };
+        let value = match &binder.value {
+            Some(v) => Some(self.go(v)?),
+            None => None,
+        };
+        let same = |new: &Option<Rc<Node>>, old: &Option<Rc<Node>>| match (new, old) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same(&declared, &binder.declared_type) && same(&value, &binder.value) {
+            return Ok(Rc::clone(binder));
         }
-        if let Some(v) = &binder.value {
-            m.value = Some(self.go(v)?);
-        }
-        Ok(b)
+        Ok(Rc::new(VarDef {
+            name: binder.name.clone(),
+            sloc: binder.sloc.clone(),
+            declared_type: declared,
+            value,
+            ty: core::cell::RefCell::new(None),
+        }))
     }
 }
 
