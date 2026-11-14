@@ -148,7 +148,7 @@ impl<'a> TypeChecker<'a> {
                     .as_ref()
                     .ok_or_else(|| missing_annotation("lambda", &sloc))?;
                 self.check_is_type(annot)?;
-                let annot_n = Rc::new(normalize(self.ctx, &self.resolve_aliases(annot)));
+                let annot_n = normalize(self.ctx, &self.resolve_aliases(annot));
                 *binder.ty.borrow_mut() = Some(annot_n.clone());
                 let body_ty = self.infer(body)?;
                 let binder2 = Rc::new(VarDef {
@@ -324,10 +324,7 @@ impl<'a> TypeChecker<'a> {
                     ));
                 }
                 // resolve let-aliases so `1 : T` has type `Natural`, not `T`
-                Ok(Rc::new(normalize(
-                    self.ctx,
-                    &self.resolve_aliases(type_annotation),
-                )))
+                Ok(normalize(self.ctx, &self.resolve_aliases(type_annotation)))
             }
 
             // --- Forall ---
@@ -339,7 +336,7 @@ impl<'a> TypeChecker<'a> {
                 // validate the domain is a type (its universe is not part of
                 // the forall's kind, per the standard's kinding rule)
                 self.universe_of(annot)?;
-                let annot_n = Rc::new(normalize(self.ctx, annot));
+                let annot_n = normalize(self.ctx, annot);
                 *binder.ty.borrow_mut() = Some(annot_n);
                 let cod_universe = self.universe_of(body)?;
                 // Standard kinding: a forall has kind Type if its codomain
@@ -363,15 +360,15 @@ impl<'a> TypeChecker<'a> {
                         Some(entry) => {
                             let combined = normalize(
                                 self.ctx,
-                                &Node::new(
+                                &Rc::new(Node::new(
                                     Expr::Combine {
                                         left: entry.1.clone(),
                                         right: Rc::new(vt),
                                     },
                                     sloc.clone(),
-                                ),
+                                )),
                             );
-                            entry.1 = Rc::new(combined);
+                            entry.1 = combined;
                         }
                         None => out.push((name.clone(), Rc::new(vt))),
                     }
@@ -426,7 +423,7 @@ impl<'a> TypeChecker<'a> {
                     // Payload declared in the union type: check against it
                     (Some(v), Some((_, Some(payload)))) => {
                         let vt = self.infer(v)?;
-                        if !self.eq_types(&vt, payload.as_ref()) {
+                        if !self.eq_types(&vt, &payload) {
                             return Err(Error::TypeError(
                                 sloc,
                                 format!(
@@ -435,7 +432,7 @@ impl<'a> TypeChecker<'a> {
                                 ),
                             ));
                         }
-                        Ok(Rc::new(ut))
+                        Ok(ut)
                     }
                     // `< A = v >` parsed with a bare alternative: infer the
                     // payload type from the value and return the full union
@@ -449,8 +446,8 @@ impl<'a> TypeChecker<'a> {
                         entry.1 = Some(vt.clone());
                         Ok(t(Expr::UnionType(out), &sloc))
                     }
-                    (None, Some((_, None))) => Ok(Rc::new(ut)),
-                    (None, Some((_, Some(_)))) => Ok(Rc::new(ut)),
+                    (None, Some((_, None))) => Ok(ut),
+                    (None, Some((_, Some(_)))) => Ok(ut),
                     (_, None) => Err(Error::TypeError(
                         sloc,
                         format!("union type has no alternative `{}`", constructor),
@@ -466,7 +463,7 @@ impl<'a> TypeChecker<'a> {
                 let record_ty = normalize(self.ctx, &self.resolve_aliases(&record_ty));
                 // Field selection on a union TYPE yields the constructor
                 // (the record itself normalizes to a UnionType, of type Type)
-                let union_type_expr: Option<Node> = match &record_ty.expr {
+                let union_type_expr: Option<Rc<Node>> = match &record_ty.expr {
                     Expr::UnionType(_) => Some(record_ty.clone()),
                     _ => {
                         let record_n = normalize(self.ctx, &self.resolve_aliases(record));
@@ -484,7 +481,7 @@ impl<'a> TypeChecker<'a> {
                     return match variants.iter().find(|(k, _)| k == field) {
                         // Bare alternative: the constructor is a value of
                         // the union type itself
-                        Some((_, None)) => Ok(Rc::new(union_ty)),
+                        Some((_, None)) => Ok(union_ty),
                         // Constructor: payload -> union; the binder is named
                         // after the alternative, as in the standard
                         Some((_, Some(payload))) => {
@@ -493,7 +490,7 @@ impl<'a> TypeChecker<'a> {
                             Ok(t(
                                 Expr::Forall {
                                     binder,
-                                    body: Rc::new(union_ty),
+                                    body: union_ty,
                                 },
                                 &sloc,
                             ))
@@ -551,7 +548,7 @@ impl<'a> TypeChecker<'a> {
                 let _ = self.infer(record)?;
                 let s = normalize(self.ctx, &self.resolve_aliases(selector));
                 match &s.expr {
-                    Expr::RecordType(_) => Ok(Rc::new(s)),
+                    Expr::RecordType(_) => Ok(s),
                     other => Err(Error::TypeError(
                         sloc,
                         format!("projection by non-record-type {}", func_ty_expr(other)),
@@ -595,9 +592,9 @@ impl<'a> TypeChecker<'a> {
             Expr::EmptyList(annot) => {
                 let annot_n = normalize(self.ctx, &self.resolve_aliases(annot));
                 match &annot_n.expr {
-                    Expr::ListType(_) => Ok(Rc::new(annot_n)),
+                    Expr::ListType(_) => Ok(annot_n),
                     Expr::App { func, .. } if matches!(&func.expr, Expr::Builtin(b) if b.as_ref() == BUILTIN_LIST) => {
-                        Ok(Rc::new(annot_n))
+                        Ok(annot_n)
                     }
                     _ => Err(Error::TypeError(
                         sloc,
@@ -653,7 +650,7 @@ impl<'a> TypeChecker<'a> {
                 match (list_elem(&lt_n), list_elem(&rt_n)) {
                     (Some(le), Some(re)) => {
                         if judgmental_eq(self.ctx, &le, &re) {
-                            Ok(Rc::new(lt_n))
+                            Ok(lt_n)
                         } else {
                             Err(Error::TypeError(
                                 sloc,
@@ -826,7 +823,7 @@ impl<'a> TypeChecker<'a> {
                     (Some(r), None) => Ok(r),
                     (None, Some(a)) => {
                         self.check_is_type(a)?;
-                        Ok(Rc::new(normalize(self.ctx, &self.resolve_aliases(a))))
+                        Ok(normalize(self.ctx, &self.resolve_aliases(a)))
                     }
                     (None, None) => Err(Error::TypeError(
                         sloc,
@@ -870,7 +867,7 @@ impl<'a> TypeChecker<'a> {
                         return match annot {
                             Some(a) => {
                                 self.check_is_type(a)?;
-                                Ok(Rc::new(normalize(self.ctx, a)))
+                                Ok(normalize(self.ctx, a))
                             }
                             None => Err(Error::TypeError(
                                 sloc.clone(),
@@ -998,7 +995,7 @@ impl<'a> TypeChecker<'a> {
                 return Ok(cached.clone());
             }
             if let Some(annot) = &def.declared_type {
-                return Ok(Rc::new(normalize(self.ctx, annot)));
+                return Ok(normalize(self.ctx, annot));
             }
             return Err(Error::TypeError(
                 sloc.clone(),
@@ -1032,7 +1029,7 @@ impl<'a> TypeChecker<'a> {
             .ctx
             .builtin_type_sig(name)
             .ok_or_else(|| Error::TypeError(sloc.clone(), format!("unknown builtin: {}", name)))?;
-        let ty = Rc::new(normalize(self.ctx, &sig));
+        let ty = normalize(self.ctx, &sig);
         self.builtin_cache
             .borrow_mut()
             .insert(name.to_string(), ty.clone());
@@ -1070,8 +1067,8 @@ impl<'a> TypeChecker<'a> {
 
     /// Resolve `Var` nodes whose binder carries a let value (`let T = Natural
     /// in 1 : T`) to that value, so subtype checks see through aliases
-    fn resolve_aliases(&self, node: &Node) -> Node {
-        fn go<'a>(tc: &'a TypeChecker, node: &Node) -> Node {
+    fn resolve_aliases(&self, node: &Rc<Node>) -> Rc<Node> {
+        fn go<'a>(tc: &'a TypeChecker, node: &Rc<Node>) -> Rc<Node> {
             if let Expr::Var(v) = &node.expr {
                 if let Some(def) = &v.def {
                     if let Some(val) = &def.value {
@@ -1082,11 +1079,14 @@ impl<'a> TypeChecker<'a> {
                         // Memoized per binder: the value subtree can be large.
                         let key = Rc::as_ptr(def) as usize;
                         if let Some(cached) = tc.alias_cache.borrow().get(&key) {
-                            return (**cached).clone();
+                            return Rc::clone(cached);
                         }
-                        let resolved = tc.ctx.resolve_imports(val).unwrap_or_else(|_| val.clone());
+                        let resolved = tc
+                            .ctx
+                            .resolve_imports(val)
+                            .unwrap_or_else(|_| Rc::clone(val));
                         let r = normalize(tc.ctx, &go(tc, &normalize(tc.ctx, &resolved)));
-                        tc.alias_cache.borrow_mut().insert(key, Rc::new(r.clone()));
+                        tc.alias_cache.borrow_mut().insert(key, Rc::clone(&r));
                         return r;
                     }
                 }
@@ -1096,23 +1096,23 @@ impl<'a> TypeChecker<'a> {
                 // into binder bodies directly instead
                 Expr::Lambda { binder, body } => {
                     let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
-                    Node::new(
+                    Rc::new(Node::new(
                         Expr::Lambda {
-                            binder: Rc::new(b),
-                            body: Rc::new(go(tc, body)),
+                            binder: b,
+                            body: go(tc, body),
                         },
                         node.sloc.clone(),
-                    )
+                    ))
                 }
                 Expr::Forall { binder, body } => {
                     let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
-                    Node::new(
+                    Rc::new(Node::new(
                         Expr::Forall {
-                            binder: Rc::new(b),
-                            body: Rc::new(go(tc, body)),
+                            binder: b,
+                            body: go(tc, body),
                         },
                         node.sloc.clone(),
-                    )
+                    ))
                 }
                 Expr::Let {
                     binder,
@@ -1120,26 +1120,26 @@ impl<'a> TypeChecker<'a> {
                     body,
                 } => {
                     let b = crate::eval::rebuild_binder(binder, |t| go(tc, t));
-                    Node::new(
+                    Rc::new(Node::new(
                         Expr::Let {
-                            binder: Rc::new(b),
-                            value: Rc::new(go(tc, value)),
-                            body: Rc::new(go(tc, body)),
+                            binder: b,
+                            value: go(tc, value),
+                            body: go(tc, body),
                         },
                         node.sloc.clone(),
-                    )
+                    ))
                 }
-                _ => Node::new(
-                    crate::eval::map_children(&node.expr, &mut |c| go(tc, c)),
-                    node.sloc.clone(),
-                ),
+                _ => match crate::eval::map_children(&node.expr, &mut |c| go(tc, c)) {
+                    Some(e) => Rc::new(Node::new(e, node.sloc.clone())),
+                    None => Rc::clone(node),
+                },
             }
         }
         go(self, node)
     }
 
     /// Judgmental equality with let-alias resolution on both sides
-    fn eq_types(&self, a: &Node, b: &Node) -> bool {
+    fn eq_types(&self, a: &Rc<Node>, b: &Rc<Node>) -> bool {
         // both sides are normalized here, so alpha-equivalence is the whole
         // test: `judgmental_eq` would normalize them a second time
         alpha_eq(
@@ -1149,7 +1149,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Subtype check with union width subtyping: `< A : T >` <: `< A : T | B : U >`
-    fn is_subtype(&self, sub: &Node, sup: &Node) -> bool {
+    fn is_subtype(&self, sub: &Rc<Node>, sup: &Rc<Node>) -> bool {
         let s = normalize(self.ctx, &self.resolve_aliases(sub));
         let p = normalize(self.ctx, &self.resolve_aliases(sup));
         self.subtype_of(&s, &p)
@@ -1214,7 +1214,7 @@ impl<'a> TypeChecker<'a> {
                         entry.1 = Rc::new(value_ty.clone());
                     }
                     Some(entry) => {
-                        let inner_ty = normalize(self.ctx, entry.1.as_ref());
+                        let inner_ty = normalize(self.ctx, &entry.1);
                         let new_inner = self.with_on_type(&inner_ty, rest, value_ty, sloc)?;
                         entry.1 = Rc::new(new_inner);
                     }
@@ -1313,8 +1313,12 @@ fn missing_annotation(what: &str, sloc: &SLoc) -> Error {
     Error::TypeError(sloc.clone(), format!("{} requires a type annotation", what))
 }
 
-fn expect(ctx: &Context, actual: &Node, expected: &Expr, node: &Node) -> Result<(), Error> {
-    if judgmental_eq(ctx, actual, &Node::new(expected.clone(), SLoc::unknown())) {
+fn expect(ctx: &Context, actual: &Rc<Node>, expected: &Expr, node: &Node) -> Result<(), Error> {
+    if judgmental_eq(
+        ctx,
+        actual,
+        &Rc::new(Node::new(expected.clone(), SLoc::unknown())),
+    ) {
         Ok(())
     } else {
         Err(Error::TypeError(

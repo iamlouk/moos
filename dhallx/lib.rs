@@ -385,8 +385,9 @@ impl Context {
         typecheck::typecheck(self, node)
     }
 
-    /// Normalize (fully evaluate) a typechecked expression.
-    pub fn normalize(&self, node: &ast::Node) -> ast::Node {
+    /// Normalize (fully evaluate) a typechecked expression. Returns the input
+    /// allocation itself when the term is already in normal form.
+    pub fn normalize(&self, node: &Rc<ast::Node>) -> Rc<ast::Node> {
         eval::normalize(self, node)
     }
 
@@ -730,11 +731,8 @@ fn bool_lit(b: bool) -> Rc<Node> {
 fn text_lit(s: String) -> Rc<Node> {
     Rc::new(Node::text(Rc::from(s.as_str()), u()))
 }
-fn list_lit(elems: Vec<Node>) -> Rc<Node> {
-    Rc::new(Node::new(
-        Expr::ListLiteral(elems.into_iter().map(Rc::new).collect()),
-        u(),
-    ))
+fn list_lit(elems: Vec<Rc<Node>>) -> Rc<Node> {
+    Rc::new(Node::new(Expr::ListLiteral(elems), u()))
 }
 fn some_lit(v: Rc<Node>) -> Rc<Node> {
     Rc::new(Node::new(Expr::OptionalSome(v.clone()), u()))
@@ -768,19 +766,19 @@ fn as_text(n: &Node) -> Option<Rc<str>> {
     }
 }
 /// List literal elements; `[] : List T` counts as the empty list
-fn as_list(n: &Node) -> Option<Vec<Node>> {
+fn as_list(n: &Node) -> Option<Vec<Rc<Node>>> {
     match &n.expr {
-        Expr::ListLiteral(elems) => Some(elems.iter().map(|e| e.as_ref().clone()).collect()),
+        Expr::ListLiteral(elems) => Some(elems.clone()),
         Expr::EmptyList(_) => Some(Vec::new()),
         _ => None,
     }
 }
 
 /// Apply a lambda to an argument and normalize (beta), if `f` is a lambda.
-fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Node> {
+fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Rc<Node>> {
     if let Expr::Lambda { binder, body } = &f.expr {
         let reduced = crate::eval::subst(body, &binder.name, arg);
-        Some(crate::eval::normalize(ctx, &reduced))
+        Some(crate::eval::normalize(ctx, &Rc::new(reduced)))
     } else {
         None
     }
@@ -788,9 +786,12 @@ fn apply(ctx: &crate::Context, f: &Node, arg: &Node) -> Option<Node> {
 
 /// Apply `f` to `arg`: beta-reduce if `f` is a lambda, otherwise build the
 /// application syntactically (it may stay stuck) and normalize.
-fn apply_or_build(ctx: &crate::Context, f: &Node, arg: &Node) -> Node {
+fn apply_or_build(ctx: &crate::Context, f: &Node, arg: &Node) -> Rc<Node> {
     apply(ctx, f, arg).unwrap_or_else(|| {
-        crate::eval::normalize(ctx, &Node::app(f.clone(), arg.clone(), arg.sloc.clone()))
+        crate::eval::normalize(
+            ctx,
+            &Rc::new(Node::app(f.clone(), arg.clone(), arg.sloc.clone())),
+        )
     })
 }
 
@@ -847,7 +848,7 @@ arg_extractor!(arg_natural, as_natural, u64, "Natural");
 arg_extractor!(arg_integer, as_integer, i64, "Integer");
 arg_extractor!(arg_double, as_double, f64, "Double");
 arg_extractor!(arg_text, as_text, Rc<str>, "Text");
-arg_extractor!(arg_list, as_list, Vec<Node>, "list");
+arg_extractor!(arg_list, as_list, Vec<Rc<Node>>, "list");
 
 /// The standard Dhall builtins, signatures as Rust code. Parameter names are
 /// kept distinct where the standard reuses a name (name-based de Bruijn).
@@ -1087,11 +1088,11 @@ fn node_to_key(node: &Node) -> Result<crate::map::MapKey, Error> {
     }
 }
 
-fn key_to_node(k: &crate::map::MapKey) -> Node {
-    match k {
+fn key_to_node(k: &crate::map::MapKey) -> Rc<Node> {
+    Rc::new(match k {
         crate::map::MapKey::Text(s) => Node::text(s.clone(), u()),
         crate::map::MapKey::Natural(n) => Node::natural(*n, u()),
-    }
+    })
 }
 
 fn map_node(m: crate::map::PMap) -> Rc<Node> {
@@ -1108,11 +1109,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             let some = lambda("x", a.clone(), some_lit);
             let none = app(builtin("None"), a.clone());
             let term = app(app(app(g.clone(), opt(a.clone())), some), none);
-            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+            Ok(crate::eval::normalize(ctx, &term))
         }
         // `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
         "Optional/fold" => match &args[1].expr {
-            Expr::OptionalSome(v) => Ok(Rc::new(apply_or_build(ctx, &args[3], v))),
+            Expr::OptionalSome(v) => Ok(apply_or_build(ctx, &args[3], v)),
             Expr::OptionalNone(_) => Ok(args[4].clone()),
             _ => Err(crate::Error::EvaluationError(
                 u(),
@@ -1123,11 +1124,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         "Natural/fold" => {
             let n = arg_natural(args, 0)?;
             let succ = &args[2];
-            let mut acc = args[3].as_ref().clone();
+            let mut acc = Rc::clone(&args[3]);
             for _ in 0..n {
                 acc = apply_or_build(ctx, succ, &acc);
             }
-            Ok(Rc::new(acc))
+            Ok(acc)
         }
         // `Natural/build g` expands to `g Natural (λ(x : Natural) → x + 1) 0`, built syntactically so it also fires when `g` is stuck.
         "Natural/build" => {
@@ -1139,7 +1140,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 ))
             });
             let term = app(app(app(g.clone(), nat()), succ), nat_lit(0));
-            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+            Ok(crate::eval::normalize(ctx, &term))
         }
         "Natural/isZero" => Ok(bool_lit(arg_natural(args, 0)? == 0)),
         "Natural/even" => Ok(bool_lit(arg_natural(args, 0)? % 2 == 0)),
@@ -1266,7 +1267,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 lambda("as", list(a.clone()), |xs| {
                     Rc::new(Node::new(
                         Expr::ListAppend {
-                            list: Rc::new(list_lit(vec![x.as_ref().clone()]).as_ref().clone()),
+                            list: list_lit(vec![x.clone()]),
                             element: xs.clone(),
                         },
                         u(),
@@ -1278,20 +1279,20 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                 u(),
             ));
             let term = app(app(app(g.clone(), list(a.clone())), cons), nil);
-            Ok(Rc::new(crate::eval::normalize(ctx, &term)))
+            Ok(crate::eval::normalize(ctx, &term))
         }
         "List/length" => Ok(nat_lit(arg_list(args, 1)?.len() as u64)),
         "List/head" => {
             let l = arg_list(args, 1)?;
             match l.first() {
-                Some(e) => Ok(some_lit(Rc::new(e.clone()))),
+                Some(e) => Ok(some_lit(e.clone())),
                 None => Ok(none_lit(args[0].clone())),
             }
         }
         "List/last" => {
             let l = arg_list(args, 1)?;
             match l.last() {
-                Some(e) => Ok(some_lit(Rc::new(e.clone()))),
+                Some(e) => Ok(some_lit(e.clone())),
                 None => Ok(none_lit(args[0].clone())),
             }
         }
@@ -1304,17 +1305,17 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     u(),
                 )));
             }
-            let out: Vec<Node> = elems
+            let out: Vec<Rc<Node>> = elems
                 .iter()
                 .enumerate()
                 .map(|(i, e)| {
-                    Node::new(
+                    Rc::new(Node::new(
                         Expr::Record(vec![
                             (Rc::from("index"), Rc::new(Node::natural(i as u64, u()))),
-                            (Rc::from("value"), Rc::new(e.clone())),
+                            (Rc::from("value"), e.clone()),
                         ]),
                         u(),
-                    )
+                    ))
                 })
                 .collect();
             Ok(list_lit(out))
@@ -1327,7 +1328,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
                     u(),
                 )));
             }
-            let out: Vec<Node> = elems.iter().rev().cloned().collect();
+            let out: Vec<Rc<Node>> = elems.iter().rev().cloned().collect();
             Ok(list_lit(out))
         }
         "List/map" => {
@@ -1344,11 +1345,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
             // back to front. Folding forwards would reverse every
             // non-commutative accumulator (`List/build`'s cons, text joins).
             let f = &args[3];
-            let mut acc = args[4].as_ref().clone();
+            let mut acc = Rc::clone(&args[4]);
             for e in arg_list(args, 1)?.iter().rev() {
                 acc = apply_or_build(ctx, &apply_or_build(ctx, f, e), &acc);
             }
-            Ok(Rc::new(acc))
+            Ok(acc)
         }
         "Natural/toHex" => Ok(text_lit(format!("{:x}", arg_natural(args, 0)?))),
         "Natural/fromHex" => {
@@ -1397,17 +1398,17 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Node>]) -> Result<Rc<Node>
         }
         "Map/toList" => {
             check_key_type(&args[0])?;
-            let elems: Vec<Node> = as_map(&args[2])?
+            let elems: Vec<Rc<Node>> = as_map(&args[2])?
                 .iter()
                 .into_iter()
                 .map(|(k, v)| {
-                    Node::record(
+                    Rc::new(Node::record(
                         vec![
                             (Rc::from("mapKey"), key_to_node(&k)),
-                            (Rc::from("mapValue"), v.as_ref().clone()),
+                            (Rc::from("mapValue"), v.clone()),
                         ],
                         u(),
-                    )
+                    ))
                 })
                 .collect();
             Ok(list_lit(elems))
@@ -1565,18 +1566,21 @@ impl Ctx<'_> {
             other => {
                 let mut err: Option<Error> = None;
                 let new_expr = crate::eval::map_children(other, &mut |c| match self.go(c) {
-                    Ok(n) => n.as_ref().clone(),
+                    Ok(n) => n,
                     Err(e) => {
                         if err.is_none() {
                             err = Some(e);
                         }
-                        c.clone()
+                        Rc::clone(c)
                     }
                 });
                 if let Some(e) = err {
                     return Err(e);
                 }
-                Ok(Rc::new(Node::new(new_expr, sloc)))
+                match new_expr {
+                    Some(e) => Ok(Rc::new(Node::new(e, sloc))),
+                    None => Ok(Rc::new(Node::new(other.clone(), sloc))),
+                }
             }
         }
     }
@@ -1822,7 +1826,7 @@ mod tests {
         let mut ctx = crate::Context::new();
         register_superset_builtins(&mut ctx);
         let norm = |src: &str| {
-            let node = Parser::parse_source_with_ctx(src, &ctx).unwrap();
+            let node = Rc::new(Parser::parse_source_with_ctx(src, &ctx).unwrap());
             typecheck(&ctx, &node).expect("should typecheck");
             format!("{}", crate::eval::normalize(&ctx, &node))
         };
@@ -1849,7 +1853,7 @@ mod tests {
         let mut ctx = crate::Context::new();
         register_superset_builtins(&mut ctx);
         let norm = |src: &str| {
-            let node = Parser::parse_source_with_ctx(src, &ctx).unwrap();
+            let node = Rc::new(Parser::parse_source_with_ctx(src, &ctx).unwrap());
             typecheck(&ctx, &node).expect("should typecheck");
             format!("{}", crate::eval::normalize(&ctx, &node))
         };
@@ -1899,7 +1903,7 @@ mod tests {
             "Some Text \"x\""
         );
         // unsupported key type: loud eval error via the poison slot
-        let node = Parser::parse_source_with_ctx("Map/empty Bool Text", &ctx).unwrap();
+        let node = Rc::new(Parser::parse_source_with_ctx("Map/empty Bool Text", &ctx).unwrap());
         typecheck(&ctx, &node).unwrap();
         let _ = crate::eval::normalize(&ctx, &node);
         assert!(ctx.take_eval_error().is_some());
@@ -1910,8 +1914,10 @@ mod tests {
     fn test_nested_slashed_builtin_lexes() {
         let mut ctx = crate::Context::new();
         register_superset_builtins(&mut ctx);
-        let node = Parser::parse_source_with_ctx("Map/size Text Text (Map/empty Text Text)", &ctx)
-            .unwrap();
+        let node = Rc::new(
+            Parser::parse_source_with_ctx("Map/size Text Text (Map/empty Text Text)", &ctx)
+                .unwrap(),
+        );
         typecheck(&ctx, &node).unwrap();
         assert_eq!(format!("{}", crate::eval::normalize(&ctx, &node)), "0");
     }

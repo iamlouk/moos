@@ -301,7 +301,7 @@ mod tests {
     }
 
     fn norm(ctx: &Context, src: &str) -> String {
-        let node = Parser::parse_source_with_ctx(src, ctx).unwrap();
+        let node = Rc::new(Parser::parse_source_with_ctx(src, ctx).unwrap());
         typecheck(ctx, &node).expect("should typecheck");
         format!("{}", normalize(ctx, &node))
     }
@@ -337,8 +337,9 @@ mod tests {
             "False"
         );
         // read of a missing file is a loud (genuine) error
-        let node =
-            Parser::parse_source_with_ctx(&format!("duild/fs/read \"{root}/nope\""), &ctx).unwrap();
+        let node = Rc::new(
+            Parser::parse_source_with_ctx(&format!("duild/fs/read \"{root}/nope\""), &ctx).unwrap(),
+        );
         typecheck(&ctx, &node).unwrap();
         let _ = normalize(&ctx, &node);
         assert!(ctx.take_eval_error().is_some());

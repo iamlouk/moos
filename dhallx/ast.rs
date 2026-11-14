@@ -1373,11 +1373,8 @@ impl Node {
         )
     }
 
-    pub fn record(fields: Vec<(Rc<str>, Node)>, sloc: SLoc) -> Self {
-        Self::new(
-            Expr::Record(fields.into_iter().map(|(k, v)| (k, Rc::new(v))).collect()),
-            sloc,
-        )
+    pub fn record(fields: Vec<(Rc<str>, Rc<Node>)>, sloc: SLoc) -> Self {
+        Self::new(Expr::Record(fields), sloc)
     }
 
     pub fn field_access(record: Node, field: Rc<str>, sloc: SLoc) -> Self {
@@ -2197,11 +2194,11 @@ impl Parser {
                     alloc::vec![
                         (
                             Rc::from("time"),
-                            Node::new(Expr::TimeLit(time), sloc.clone())
+                            Rc::new(Node::new(Expr::TimeLit(time), sloc.clone()))
                         ),
                         (
                             Rc::from("timeZone"),
-                            Node::new(Expr::TimeZoneLit(tz), sloc.clone())
+                            Rc::new(Node::new(Expr::TimeZoneLit(tz), sloc.clone()))
                         ),
                     ],
                     sloc,
@@ -2789,12 +2786,9 @@ fn dotted_field(name: &Rc<str>, value: &Node) -> String {
 fn nest_dotted(path: &[Rc<str>], value: Node, sloc: &SLoc, is_type: bool) -> Node {
     let mut node = value;
     for label in path.iter().rev() {
-        let fields = vec![(label.clone(), node)];
+        let fields = vec![(label.clone(), Rc::new(node))];
         node = if is_type {
-            Node::new(
-                Expr::RecordType(fields.into_iter().map(|(k, v)| (k, Rc::new(v))).collect()),
-                sloc.clone(),
-            )
+            Node::new(Expr::RecordType(fields), sloc.clone())
         } else {
             Node::record(fields, sloc.clone())
         };
