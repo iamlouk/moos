@@ -177,9 +177,7 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Node) -> bool) -> bool {
         } => f(handlers) || f(union) || annot.as_ref().is_some_and(|a| f(a)),
         Expr::ToMap { record, annot } => f(record) || annot.as_ref().is_some_and(|a| f(a)),
         Expr::Record(fields) | Expr::RecordType(fields) => fields.iter().any(|(_, v)| f(v)),
-        Expr::UnionType(fields) => fields
-            .iter()
-            .any(|(_, v)| v.as_ref().is_some_and(|v| f(v))),
+        Expr::UnionType(fields) => fields.iter().any(|(_, v)| v.as_ref().is_some_and(|v| f(v))),
         Expr::FieldAccess { record, .. } | Expr::ProjectByLabels { record, .. } => f(record),
         Expr::ProjectByType { record, selector } => f(record) || f(selector),
         Expr::FieldModification { record, value, .. } => f(record) || f(value),
@@ -474,36 +472,47 @@ fn chain_index(names: &[Rc<str>]) -> HashMap<Rc<str>, Vec<usize>> {
 /// Which of the chain binders does `node` reference? One scope-aware pass, so
 /// the laziness check costs one traversal for the whole chain instead of one
 /// per binding.
-fn used_bindings(node: &Node, index: &HashMap<Rc<str>, Vec<usize>>, used: &mut [bool]) {
+fn used_bindings(
+    node: &Node,
+    index: &HashMap<Rc<str>, Vec<usize>>,
+    limit: usize,
+    used: &mut [bool],
+) {
     fn go(
         node: &Node,
         index: &HashMap<Rc<str>, Vec<usize>>,
+        limit: usize,
         pushed: &mut Vec<Rc<str>>,
         used: &mut [bool],
     ) {
         match &node.expr {
             Expr::Var(v) => {
                 if let Some(positions) = index.get(&v.name) {
+                    // only the binders before `limit` are in scope here: a
+                    // value can reference the bindings before it, never a later
+                    // one, so a same-name binder further down the chain must not
+                    // capture the reference
+                    let in_scope = positions.partition_point(|&p| p < limit);
                     let shadow = pushed.iter().filter(|n| **n == v.name).count();
-                    if v.index >= shadow && v.index < shadow + positions.len() {
-                        used[positions[positions.len() - 1 - (v.index - shadow)]] = true;
+                    if v.index >= shadow && v.index < shadow + in_scope {
+                        used[positions[in_scope - 1 - (v.index - shadow)]] = true;
                     }
                 }
             }
             Expr::Lambda { binder, body } => {
                 if let Some(t) = &binder.declared_type {
-                    go(t, index, pushed, used);
+                    go(t, index, limit, pushed, used);
                 }
                 pushed.push(binder.name.clone());
-                go(body, index, pushed, used);
+                go(body, index, limit, pushed, used);
                 pushed.pop();
             }
             Expr::Forall { binder, body } => {
                 if let Some(t) = &binder.declared_type {
-                    go(t, index, pushed, used);
+                    go(t, index, limit, pushed, used);
                 }
                 pushed.push(binder.name.clone());
-                go(body, index, pushed, used);
+                go(body, index, limit, pushed, used);
                 pushed.pop();
             }
             Expr::Let {
@@ -512,22 +521,22 @@ fn used_bindings(node: &Node, index: &HashMap<Rc<str>, Vec<usize>>, used: &mut [
                 body,
             } => {
                 if let Some(t) = &binder.declared_type {
-                    go(t, index, pushed, used);
+                    go(t, index, limit, pushed, used);
                 }
-                go(value, index, pushed, used);
+                go(value, index, limit, pushed, used);
                 pushed.push(binder.name.clone());
-                go(body, index, pushed, used);
+                go(body, index, limit, pushed, used);
                 pushed.pop();
             }
             other => {
                 any_child(other, &mut |c| {
-                    go(c, index, pushed, used);
+                    go(c, index, limit, pushed, used);
                     false
                 });
             }
         }
     }
-    go(node, index, &mut Vec::new(), used);
+    go(node, index, limit, &mut Vec::new(), used);
 }
 
 /// Inline a whole chain of `let` bindings in one traversal.
@@ -564,10 +573,12 @@ fn go_many(
                 let b = &bindings[pos];
                 let mut value = b.value.clone();
                 for m in &b.free {
-                    let mut d = pushed.iter().filter(|n| *n == m).count();
-                    if let Some(ps) = index.get(m) {
-                        d += ps.iter().filter(|&&p| p > pos).count();
-                    }
+                    // `value` was written in the chain's scope, so its free
+                    // `m` counts only binders outside the chain: the chain
+                    // binders are removed by this substitution, so they do not
+                    // add depth. Only the binders pushed while walking the body
+                    // now sit between the occurrence and that outside binder.
+                    let d = pushed.iter().filter(|n| *n == m).count();
                     if d > 0 {
                         value = shift(&value, d, m);
                     }
@@ -1050,19 +1061,24 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         Expr::Let { .. } => {
             let mut chain: Vec<(&Rc<VarDef>, &Node)> = Vec::new();
             let mut cur = node;
-            while let Expr::Let { binder, value, body } = &cur.expr {
+            while let Expr::Let {
+                binder,
+                value,
+                body,
+            } = &cur.expr
+            {
                 chain.push((binder, value.as_ref()));
                 cur = body;
             }
             let names: Vec<Rc<str>> = chain.iter().map(|(b, _)| b.name.clone()).collect();
             let index = chain_index(&names);
             let mut used = vec![false; names.len()];
-            used_bindings(cur, &index, &mut used);
+            used_bindings(cur, &index, names.len(), &mut used);
             // a used binding's value can reference the bindings before it, so
             // usage propagates outwards: walk the chain innermost first
             for i in (0..chain.len()).rev() {
                 if used[i] {
-                    used_bindings(chain[i].1, &index, &mut used);
+                    used_bindings(chain[i].1, &index, i, &mut used);
                 }
             }
             let mut bindings: Vec<LetBinding> = Vec::new();
