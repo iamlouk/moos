@@ -39,9 +39,6 @@ struct moosk_arena {
  * buddy lock held: it must not allocate from this allocator. */
 bool moosk_arena_provider(struct moosk_arena *out, size_t min_size);
 
-/* explicit registration (optional; lazy via provider on first use) */
-void moosk_alloc_init(void *base, size_t size);
-
 /* arenas currently backing the allocator, for introspection */
 struct moosk_arena_stats {
   size_t total_bytes; /* sum over all arenas */

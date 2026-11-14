@@ -437,8 +437,15 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   }
   case MOOSK_SYS_ENV_SET: {
     long rc = ustr_check((const void *)a0, (size_t)a1);
-    if (!rc)
-      rc = ustr_check((const void *)a2, (size_t)a3);
+    if (rc)
+      return rc;
+    /* A NULL or zero-length value means "remove the key". This has to be
+     * decided BEFORE the value's range check: uvirt_check rejects NULL, so
+     * checking first made env removal unreachable from a user task (it
+     * worked from the shell, which calls task_env_set directly). */
+    if (!a2 || !a3)
+      return task_env_set(sched_current(), user_str(a0, a1), moosk::strref());
+    rc = ustr_check((const void *)a2, (size_t)a3);
     if (rc)
       return rc;
     return task_env_set(sched_current(), user_str(a0, a1), user_str(a2, a3));

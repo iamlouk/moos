@@ -302,6 +302,19 @@ static int t_env(void) {
     moosk_printf("env: list failed rc=%ld\n", rc);
     return 1;
   }
+  /* removal from a user task: a NULL/zero-length value means "remove".
+   * This used to return EFAULT because the value's range check ran first
+   * and uvirt_check rejects NULL, so only the shell could remove a key. */
+  if (moosk_env_set("LOCAL", moosk::strref()) ||
+      moosk_env_get("LOCAL", val, sizeof(val)) != MOOSK_ENOENT) {
+    moosk_puts("env: remove failed\n");
+    return 1;
+  }
+  /* removing an absent key is ENOENT, not a silent success */
+  if (moosk_env_set("LOCAL", moosk::strref()) != MOOSK_ENOENT) {
+    moosk_puts("env: remove of absent key failed\n");
+    return 1;
+  }
   moosk_puts("env: ok\n");
   return 0;
 }

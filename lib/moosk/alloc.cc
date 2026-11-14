@@ -79,12 +79,6 @@ static int grow(size_t min_size) MOOSK_REQUIRES(&buddy_lock) {
   return add_arena(a.base, a.size);
 }
 
-void moosk_alloc_init(void *base, size_t size) {
-  moosk::guard<moosk::spinlock> g(&buddy_lock);
-  buddy.narenas = 0;
-  add_arena(base, size);
-}
-
 void moosk_arena_stats(struct moosk_arena_stats *out) {
   moosk::guard<moosk::spinlock> g(&buddy_lock);
   out->count = buddy.narenas;
@@ -99,6 +93,16 @@ static int order_for(size_t n) {
   while ((size_t)1 << o < n && o < ORDER_CAP)
     o++;
   return o;
+}
+
+/* n + extra, or false if that would wrap. A wrapped size computes a
+ * too-small order, so the caller gets a block far smaller than it asked
+ * for and its writes run off the end of it. */
+static bool size_add(size_t n, size_t extra, size_t *out) {
+  if (n > (size_t)-1 - extra)
+    return false;
+  *out = n + extra;
+  return true;
 }
 
 /* First arena with a free block of order o, split down to o. Reports the
@@ -266,7 +270,10 @@ static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
 
   unsigned ai = 0;
   if (align <= 16) { /* header keeps small aligns for free */
-    int o = order_for(n + HDR);
+    size_t need;
+    if (!size_add(n, HDR, &need))
+      return 0;
+    int o = order_for(need);
     struct bhdr *h = (struct bhdr *)alloc_block(o, &ai);
     if (!h)
       return 0;
@@ -281,7 +288,10 @@ static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
   }
 
   /* big align: reserve slack so the aligned pointer stays in-block */
-  int o = order_for(n + HDR + align);
+  size_t need;
+  if (!size_add(n, HDR, &need) || !size_add(need, align, &need))
+    return 0;
+  int o = order_for(need);
   while ((size_t)1 << o < align)
     o++;
   uint8_t *block = (uint8_t *)alloc_block(o, &ai);
