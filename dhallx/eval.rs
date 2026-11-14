@@ -12,6 +12,8 @@ use alloc::format;
 #[cfg(not(feature = "std"))]
 use alloc::string::ToString;
 
+use hashbrown::HashMap;
+
 use crate::ast::{Expr, InterpolationPart, Node, Var, VarDef};
 use crate::Context;
 use crate::SLoc;
@@ -58,49 +60,16 @@ pub fn free_in(node: &Node, name: &str) -> bool {
                 let d = depth + usize::from(binder.name.as_ref() == name);
                 go(body, name, d)
             }
-            other => children(other).any(|c| go(c, name, depth)),
+            other => any_child(other, &mut |c| go(c, name, depth)),
         }
     }
     go(node, name, 0)
 }
 
-/// Would `subst(node, name, value)` insert `value` anywhere? (An occurrence
-/// `V(name, 0)` not under a same-name binder.)
-fn subst_inserts(node: &Node, name: &str) -> bool {
-    fn go(node: &Node, name: &str) -> bool {
-        match &node.expr {
-            Expr::Var(v) => v.name.as_ref() == name && v.index == 0,
-            Expr::Lambda { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            Expr::Forall { binder, body } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            Expr::Let {
-                binder,
-                value,
-                body,
-            } => {
-                binder.declared_type.as_ref().is_some_and(|t| go(t, name))
-                    || go(value, name)
-                    || (binder.name.as_ref() != name && go(body, name))
-            }
-            other => children(other).any(|c| go(c, name)),
-        }
-    }
-    go(node, name)
-}
-
-/// Iterate over a node's direct children
-fn children<'a>(expr: &'a Expr) -> impl Iterator<Item = &'a Node> {
-    let mut vec: Vec<&'a Node> = Vec::new();
-    collect_children(expr, &mut vec);
-    vec.into_iter()
-}
-
-fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
+/// Visit each direct child of `expr` until `f` returns true; returns whether
+/// the walk stopped early. Allocation-free: every tree pass goes through here,
+/// and building a `Vec` per node dominated the profiles.
+fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Node) -> bool) -> bool {
     match expr {
         Expr::Natural(_)
         | Expr::Integer(_)
@@ -127,26 +96,24 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::KindType
         | Expr::SortType
         | Expr::EmptyRecord
-        | Expr::Import(_) => {
-            let _ = expr;
-        }
+        | Expr::Import(_) => false,
         // Map values are terms too: tree passes must see inside the leaf
-        Expr::Map(m) => {
-            for (_, v) in m.iter_refs() {
-                out.push(v.as_ref());
-            }
-        }
+        Expr::Map(m) => m.iter_refs().into_iter().any(|(_, v)| f(v.as_ref())),
         Expr::Lambda { binder, body } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(body);
+            f(body)
         }
         Expr::Forall { binder, body } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(body);
+            f(body)
         }
         Expr::Let {
             binder,
@@ -154,38 +121,26 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
             body,
         } => {
             if let Some(t) = &binder.declared_type {
-                out.push(t);
+                if f(t) {
+                    return true;
+                }
             }
-            out.push(value);
-            out.push(body);
+            f(value) || f(body)
         }
-        Expr::App { func, arg } => {
-            out.push(func);
-            out.push(arg);
-        }
+        Expr::App { func, arg } => f(func) || f(arg),
         Expr::If {
             condition,
             then_branch,
             else_branch,
-        } => {
-            out.push(condition);
-            out.push(then_branch);
-            out.push(else_branch);
-        }
+        } => f(condition) || f(then_branch) || f(else_branch),
         Expr::Annot {
             expr,
             type_annotation,
-        } => {
-            out.push(expr);
-            out.push(type_annotation);
         }
-        Expr::Assert {
+        | Expr::Assert {
             expr,
             type_annotation,
-        } => {
-            out.push(expr);
-            out.push(type_annotation);
-        }
+        } => f(expr) || f(type_annotation),
         Expr::AssertEquiv { left, right }
         | Expr::Combine { left, right }
         | Expr::CombineTypes { left, right }
@@ -212,76 +167,34 @@ fn collect_children<'a>(expr: &'a Expr, out: &mut Vec<&'a Node>) {
         | Expr::Multiply(left, right)
         | Expr::Divide(left, right)
         | Expr::Modulo(left, right)
-        | Expr::TextConcat(left, right) => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::Not(e) | Expr::OptionalSome(e) | Expr::OptionalNone(e) | Expr::EmptyList(e) => {
-            out.push(e);
-        }
+        | Expr::TextConcat(left, right)
+        | Expr::ImportAlt { left, right } => f(left) || f(right),
+        Expr::Not(e) | Expr::OptionalSome(e) | Expr::OptionalNone(e) | Expr::EmptyList(e) => f(e),
         Expr::Merge {
             handlers,
             union,
             annot,
-        } => {
-            out.push(handlers);
-            out.push(union);
-            if let Some(a) = annot {
-                out.push(a);
-            }
-        }
-        Expr::ToMap { record, annot } => {
-            out.push(record);
-            if let Some(a) = annot {
-                out.push(a);
-            }
-        }
-        Expr::Record(fields) | Expr::RecordType(fields) => {
-            for (_, v) in fields {
-                out.push(v);
-            }
-        }
-        Expr::UnionType(fields) => {
-            for (_, v) in fields {
-                if let Some(v) = v {
-                    out.push(v);
-                }
-            }
-        }
-        Expr::FieldAccess { record, .. } => out.push(record),
-        Expr::ProjectByLabels { record, .. } => out.push(record),
-        Expr::ProjectByType { record, selector } => {
-            out.push(record);
-            out.push(selector);
-        }
-        Expr::FieldModification { record, value, .. } => {
-            out.push(record);
-            out.push(value);
-        }
-        Expr::ListLiteral(elements) => {
-            for e in elements {
-                out.push(e);
-            }
-        }
-        Expr::ListType(e) | Expr::OptionalType(e) => out.push(e),
+        } => f(handlers) || f(union) || annot.as_ref().is_some_and(|a| f(a)),
+        Expr::ToMap { record, annot } => f(record) || annot.as_ref().is_some_and(|a| f(a)),
+        Expr::Record(fields) | Expr::RecordType(fields) => fields.iter().any(|(_, v)| f(v)),
+        Expr::UnionType(fields) => fields.iter().any(|(_, v)| v.as_ref().is_some_and(|v| f(v))),
+        Expr::FieldAccess { record, .. } | Expr::ProjectByLabels { record, .. } => f(record),
+        Expr::ProjectByType { record, selector } => f(record) || f(selector),
+        Expr::FieldModification { record, value, .. } => f(record) || f(value),
+        Expr::ListLiteral(elements) => elements.iter().any(|e| f(e)),
+        Expr::ListType(e) | Expr::OptionalType(e) => f(e),
         Expr::UnionLiteral {
             value, union_type, ..
-        } => {
-            out.push(union_type);
-            if let Some(v) = value {
-                out.push(v);
-            }
-        }
-        Expr::ImportAlt { left, right } => {
-            out.push(left);
-            out.push(right);
-        }
+        } => f(union_type) || value.as_ref().is_some_and(|v| f(v)),
         Expr::InterpolatedText(parts) => {
             for p in parts {
                 if let InterpolationPart::Expr(e) = p {
-                    out.push(e);
+                    if f(e) {
+                        return true;
+                    }
                 }
             }
+            false
         }
     }
 }
@@ -331,9 +244,10 @@ fn free_names(node: &Node) -> Vec<Rc<str>> {
                 binders.pop();
             }
             other => {
-                for c in children(other) {
+                any_child(other, &mut |c| {
                     go(c, binders, out);
-                }
+                    false
+                });
             }
         }
     }
@@ -532,6 +446,221 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
         }
     }
     go(node, name, value, &free)
+}
+
+// Let-chain inlining
+
+/// A `let` binding ready to be inlined: its value is normalized and already
+/// substituted for the bindings that precede it in the chain.
+struct LetBinding {
+    name: Rc<str>,
+    value: Node,
+    /// Names free in `value`: a binder with one of these names between an
+    /// occurrence and the binding site needs `value` shifted.
+    free: Vec<Rc<str>>,
+}
+
+/// Positions in a `let` chain of each binder name, outermost first.
+fn chain_index(names: &[Rc<str>]) -> HashMap<Rc<str>, Vec<usize>> {
+    let mut index: HashMap<Rc<str>, Vec<usize>> = HashMap::new();
+    for (i, name) in names.iter().enumerate() {
+        index.entry(name.clone()).or_default().push(i);
+    }
+    index
+}
+
+/// Which of the chain binders does `node` reference? One scope-aware pass, so
+/// the laziness check costs one traversal for the whole chain instead of one
+/// per binding.
+fn used_bindings(
+    node: &Node,
+    index: &HashMap<Rc<str>, Vec<usize>>,
+    limit: usize,
+    used: &mut [bool],
+) {
+    fn go(
+        node: &Node,
+        index: &HashMap<Rc<str>, Vec<usize>>,
+        limit: usize,
+        pushed: &mut Vec<Rc<str>>,
+        used: &mut [bool],
+    ) {
+        match &node.expr {
+            Expr::Var(v) => {
+                if let Some(positions) = index.get(&v.name) {
+                    // only the binders before `limit` are in scope here: a
+                    // value can reference the bindings before it, never a later
+                    // one, so a same-name binder further down the chain must not
+                    // capture the reference
+                    let in_scope = positions.partition_point(|&p| p < limit);
+                    let shadow = pushed.iter().filter(|n| **n == v.name).count();
+                    if v.index >= shadow && v.index < shadow + in_scope {
+                        used[positions[in_scope - 1 - (v.index - shadow)]] = true;
+                    }
+                }
+            }
+            Expr::Lambda { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, limit, pushed, used);
+                }
+                pushed.push(binder.name.clone());
+                go(body, index, limit, pushed, used);
+                pushed.pop();
+            }
+            Expr::Forall { binder, body } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, limit, pushed, used);
+                }
+                pushed.push(binder.name.clone());
+                go(body, index, limit, pushed, used);
+                pushed.pop();
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+            } => {
+                if let Some(t) = &binder.declared_type {
+                    go(t, index, limit, pushed, used);
+                }
+                go(value, index, limit, pushed, used);
+                pushed.push(binder.name.clone());
+                go(body, index, limit, pushed, used);
+                pushed.pop();
+            }
+            other => {
+                any_child(other, &mut |c| {
+                    go(c, index, limit, pushed, used);
+                    false
+                });
+            }
+        }
+    }
+    go(node, index, limit, &mut Vec::new(), used);
+}
+
+/// Inline a whole chain of `let` bindings in one traversal.
+///
+/// `bindings` is the chain, outermost first, with each value already
+/// normalized and already substituted for the bindings before it. This is
+/// equivalent to calling `subst` once per binding from the innermost out, but
+/// repeated substitution copies the body once per binding — quadratic in the
+/// length of a `let` chain.
+fn subst_many(node: &Node, bindings: &[LetBinding]) -> Node {
+    let index = chain_index(&bindings.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+    go_many(node, bindings, &index, &mut Vec::new())
+}
+
+fn go_many(
+    node: &Node,
+    bindings: &[LetBinding],
+    index: &HashMap<Rc<str>, Vec<usize>>,
+    pushed: &mut Vec<Rc<str>>,
+) -> Node {
+    let sloc = node.sloc.clone();
+    match &node.expr {
+        Expr::Var(v) => {
+            let positions = index.get(&v.name);
+            let count = positions.map_or(0, |p| p.len());
+            // same-name binders pushed while walking the body shadow the chain
+            let shadow = pushed.iter().filter(|n| **n == v.name).count();
+            if v.index < shadow {
+                // bound by a binder we pushed: nothing is removed between the
+                // occurrence and it, so the index is unchanged
+                node.clone()
+            } else if v.index < shadow + count {
+                let pos = positions.unwrap()[count - 1 - (v.index - shadow)];
+                let b = &bindings[pos];
+                let mut value = b.value.clone();
+                for m in &b.free {
+                    // `value` was written in the chain's scope, so its free
+                    // `m` counts only binders outside the chain: the chain
+                    // binders are removed by this substitution, so they do not
+                    // add depth. Only the binders pushed while walking the body
+                    // now sit between the occurrence and that outside binder.
+                    let d = pushed.iter().filter(|n| *n == m).count();
+                    if d > 0 {
+                        value = shift(&value, d, m);
+                    }
+                }
+                value
+            } else if count == 0 {
+                node.clone()
+            } else {
+                // free, or bound above the chain: the chain binders of this
+                // name are gone, so the index drops by their count
+                Node::new(
+                    Var {
+                        name: v.name.clone(),
+                        index: v.index - count,
+                        def: v.def.clone(),
+                    }
+                    .into_expr(),
+                    sloc,
+                )
+            }
+        }
+        Expr::Lambda { binder, body } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            Node::new(
+                Expr::Lambda {
+                    binder: Rc::new(rebind(binder, declared)),
+                    body: Rc::new(body),
+                },
+                sloc,
+            )
+        }
+        Expr::Forall { binder, body } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            Node::new(
+                Expr::Forall {
+                    binder: Rc::new(rebind(binder, declared)),
+                    body: Box::new(body),
+                },
+                sloc,
+            )
+        }
+        Expr::Let {
+            binder,
+            value,
+            body,
+        } => {
+            let declared = binder
+                .declared_type
+                .as_ref()
+                .map(|t| Rc::new(go_many(t, bindings, index, pushed)));
+            let value = Rc::new(go_many(value, bindings, index, pushed));
+            pushed.push(binder.name.clone());
+            let body = go_many(body, bindings, index, pushed);
+            pushed.pop();
+            let mut b = rebind(binder, declared);
+            b.value = Some(value.clone());
+            Node::new(
+                Expr::Let {
+                    binder: Rc::new(b),
+                    value,
+                    body: Box::new(body),
+                },
+                sloc,
+            )
+        }
+        other => Node::new(
+            map_children(other, &mut |c| go_many(c, bindings, index, pushed)),
+            sloc,
+        ),
+    }
 }
 
 /// Re-link `Var.def` pointers to the enclosing binder (tree-rebuilding passes
@@ -763,7 +892,7 @@ fn contains_fix_app(ctx: &Context, node: &Node) -> bool {
             || matches!(&cur.expr, Expr::Var(v) if v.def.is_none() && &*v.name == "fix")
     }
     fn go(node: &Node) -> bool {
-        is_fix_spine(node) || children(&node.expr).any(go)
+        is_fix_spine(node) || any_child(&node.expr, &mut go)
     }
     go(node)
 }
@@ -925,19 +1054,51 @@ pub fn normalize(ctx: &Context, node: &Node) -> Node {
         }
 
         // Let inlining: normalize the value once before substituting
-        // (confluence); unused values stay dropped unnormalized (lazy)
-        Expr::Let {
-            binder,
-            value,
-            body,
-        } => {
-            if subst_inserts(body, &binder.name) {
-                let value = normalize(ctx, value);
-                let reduced = subst(body, &binder.name, &value);
-                normalize(ctx, &reduced)
-            } else {
-                normalize(ctx, body)
+        // (confluence); unused values stay dropped unnormalized (lazy).
+        // The whole chain of nested `let`s is inlined in one traversal:
+        // substituting one binding at a time copies the body once per
+        // binding, which is quadratic in the length of the chain.
+        Expr::Let { .. } => {
+            let mut chain: Vec<(&Rc<VarDef>, &Node)> = Vec::new();
+            let mut cur = node;
+            while let Expr::Let {
+                binder,
+                value,
+                body,
+            } = &cur.expr
+            {
+                chain.push((binder, value.as_ref()));
+                cur = body;
             }
+            let names: Vec<Rc<str>> = chain.iter().map(|(b, _)| b.name.clone()).collect();
+            let index = chain_index(&names);
+            let mut used = vec![false; names.len()];
+            used_bindings(cur, &index, names.len(), &mut used);
+            // a used binding's value can reference the bindings before it, so
+            // usage propagates outwards: walk the chain innermost first
+            for i in (0..chain.len()).rev() {
+                if used[i] {
+                    used_bindings(chain[i].1, &index, i, &mut used);
+                }
+            }
+            let mut bindings: Vec<LetBinding> = Vec::new();
+            for (i, (binder, value)) in chain.iter().enumerate() {
+                if !used[i] {
+                    continue;
+                }
+                let value = subst_many(value, &bindings);
+                let value = normalize(ctx, &value);
+                bindings.push(LetBinding {
+                    name: binder.name.clone(),
+                    free: free_names(&value),
+                    value,
+                });
+            }
+            if bindings.is_empty() {
+                return normalize(ctx, cur);
+            }
+            let body = subst_many(cur, &bindings);
+            normalize(ctx, &body)
         }
 
         // Record projection
@@ -2154,6 +2315,17 @@ impl Var {
 /// value), producing a fresh `VarDef`.
 pub(crate) fn rebuild_binder<F: Fn(&Node) -> Node>(binder: &VarDef, f: F) -> VarDef {
     remap_binder(binder, binder.name.clone(), binder.sloc.clone(), f)
+}
+
+/// Rebuild a binder with a new declared type, dropping the type-checker cache.
+fn rebind(binder: &VarDef, declared_type: Option<Rc<Node>>) -> VarDef {
+    VarDef {
+        name: binder.name.clone(),
+        sloc: binder.sloc.clone(),
+        declared_type,
+        value: binder.value.clone(),
+        ty: core::cell::RefCell::new(None),
+    }
 }
 
 /// Rebuild a binder under a new name/location with its declared type mapped
