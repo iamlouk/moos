@@ -48,7 +48,10 @@ make snake-curses  # renders in this terminal (ANSI), arrow keys from here
 Agents may tick off TODO items in this file.
 
 - [x] Migration to C++ (See coding style), I started `moosk.hh` as a initial stdlib, may need to extended and also add e.g. new/delete based on the allocator.
-  - [ ] Add a semi-generic moosk specific dense hashmap impl. with closed addressing.
+  - [x] Add a semi-generic moosk specific dense hashmap impl. with closed addressing.
+        (`moosk::hmap` — DenseMap-style: linear probing, 1-bit-per-slot
+        occupancy bitset, power-of-two capacity, Algorithm R deletion.
+        Host-compiled header test in tests/moosk/hmap.cc.)
   - [ ] Use C++ and `moosk.hh` types e.g. in elf.cc and sched.cc (e.g.: task name, env vars, paths like the cwd, etc should all be strref or string)...
 - [ ] Makefile cleanups
   - [x] Dedup stuff between the sub-Makefiles like compiler flags (`-O2 -g -std=c11` should go into the common config, and lets incr. to `c23`).
@@ -155,13 +158,29 @@ Features still to be planned out in more detail and implemented:
   - [x] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
         wakeups vs cross-hart ISRs); all waitq users must use it, never
         check-then-`sched_wait` in separate sections.
-  - [ ] Remaining SMP/rare faults: arm64 -smp 4 console output occasionally
-        interleaves. Faults are LOUD (panics with per-cpu dumps) instead of
-        silent wedges. (The rv64 -smp 4 shell wedge no longer reproduces.)
+  - [x] arm64 -smp 4 console interleaving (2026-11-14): the tx lock was
+        never broken — a byte-level probe found no split line in the whole
+        arm64 suite, 30+ smp.test runs, 20 boot-only -smp 4 runs and a
+        two-shell stress. The real defects were that `con_puts` had no
+        tx-region tripwire at all (silent interleave instead of a panic),
+        that a region is ONE call so multi-call lines (panic, `sched`'s
+        ready list, `rng`'s hex dump) were never atomic, and that arm64
+        PL011 skipped the TX-completion wait in trap context, so every
+        user-task `write()` busy-polled the fifo instead of sleeping.
+        Remaining, by design: the echoed input line is one `con_putc` per
+        character and multi-line command output is one region per line.
+        Faults are LOUD (panics with per-cpu dumps) instead of silent
+        wedges.
+  - [ ] `printk` always targets `console_boot()`, so a second shell's
+        kernel log (`pr_dbg`/`pr_err`) lands on the FIRST shell's terminal.
+        Routing bug, not interleaving.
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
   - [ ] Task "inheritance" of the default console, current working directory, etc.
-  - [ ] Tasks get/inherit env. variables.
+  - [x] Tasks get/inherit env. variables. (`struct task::env` = growable
+        `moosk::buf<task_env>` of owning `moosk::string` pairs, inherited on
+        spawn, seeded from dhall `extra`; shell `env`/`env -u` +
+        MOOSK_SYS_ENV_GET/SET/LIST.)
   - [ ] A basic super simple capability system
   - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
 - [ ] More WASI, more syscalls.
