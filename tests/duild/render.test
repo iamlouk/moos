@@ -15,5 +15,15 @@
 ; CHECK: default all
 
 ; RUN: FileCheck %s --input-file %S/Output/render/smoke/build/smoke-release/compile_commands.json --check-prefix=CC
-; CC: "command": "'cc' '-o' 'build/smoke-release/app' 'src/main.cc'"
-; CC: "file": "src/main.cc"
+; `directory` is the recipe's cwd (build/<id>/), and both the argv and the
+; source are spelled relative to it, so the checkout can be moved.
+; CC: "arguments": [
+; CC-NEXT: "cc",
+; CC-NEXT: "-o",
+; CC-NEXT: "app",
+; CC-NEXT: "../../src/main.cc"
+; CC-NEXT: ],
+; CC: "command": "'cc' '-o' 'app' '../../src/main.cc'"
+; CC: "directory": "{{.*}}/build/smoke-release"
+; CC: "file": "../../src/main.cc"
+; CC: "output": "app"

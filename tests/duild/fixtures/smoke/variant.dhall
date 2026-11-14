@@ -18,7 +18,7 @@ in  { id = "smoke-release"
                 , cmd = [ duild.step "cc" [ "-o", "app", "../../src/main.cc" ] ]
                 , env = Map/fromList Text Text [ { mapKey = "WHO", mapValue = "duild" } ]
                 , description = Some "link app"
-                , compileFile = Some "src/main.cc"
+                , compileFile = Some "../../src/main.cc"
                 }
             , duild.targetDefaults //
                 { name = "check"

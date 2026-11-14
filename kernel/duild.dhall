@@ -51,8 +51,6 @@ in  λ(ctx : C.Ctx) →
       let sObjs = map Text Target (C.sharedObj ctx) sharedNames
       let objs = append Target kObjs (append Target aObjs sObjs)
       let objRels = map Target Text (λ(t : Target) → t.name) objs
-      let objsAbs = map Text Text (λ(o : Text) → ctx.b ++ "/" ++ o) objRels
-
       let link =
             C.defaults //
               { name = "moosk"
@@ -60,13 +58,15 @@ in  λ(ctx : C.Ctx) →
               , inputs = [ "kernel/arch/" ++ arch ++ "/linker.ld" ]
               , outputs = [ "moosk" ]
               , cmd =
-                  [ C.stepIn (ctx.root ++ "/kernel") (C.ld ctx)
+                  [ C.step (C.ld ctx)
                       (C.append Text ctx.cfg.ldarchflags
                         (C.append Text
-                          [ "-Tarch/" ++ arch ++ "/linker.ld", "-o", ctx.b ++ "/moosk" ]
-                          (C.append Text objsAbs
-                            [ ctx.b ++ "/wasm-kernel/libmoos_wasm.a"
-                            , ctx.b ++ "/fs-kernel/libmoos_fs.a"
+                          [ "-T" ++ C.src ctx ("kernel/arch/" ++ arch ++ "/linker.ld")
+                          , "-o", "moosk"
+                          ]
+                          (C.append Text objRels
+                            [ "wasm-kernel/libmoos_wasm.a"
+                            , "fs-kernel/libmoos_fs.a"
                             ])))
                   ]
               }
@@ -81,8 +81,8 @@ in  λ(ctx : C.Ctx) →
                   , deps = [ "moosk" ]
                   , outputs = [ "moosk.bin" ]
                   , cmd =
-                      [ C.stepIn (ctx.root ++ "/kernel") (C.objcopy ctx)
-                          [ "-O", "binary", ctx.b ++ "/moosk", ctx.b ++ "/moosk.bin" ]
+                      [ C.step (C.objcopy ctx)
+                          [ "-O", "binary", "moosk", "moosk.bin" ]
                       ]
                   }
               ] : List Target

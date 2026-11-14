@@ -44,7 +44,7 @@ in  λ(ctx : C.Ctx) →
       let runInteractive =
             runTarget "run-interactive" [ "kernel", "dtb", "user" ]
               (append Text
-                (append Text (C.qemuFlags ctx q.smp) [ "-dtb", ctx.b ++ "/moos.dtb" ])
+                (append Text (C.qemuFlags ctx q.smp) [ "-dtb", "moos.dtb" ])
                 (append Text (C.shareFlags ctx) q.vserialflags))
 
       -- snake in a QEMU GUI window: the virtio-gpu scanout is the cocoa
@@ -64,11 +64,11 @@ in  λ(ctx : C.Ctx) →
                   [ "-smp", "1", "-m", q.mem ])
                 (append Text
                   (append Text (C.map Text Text (C.substBuild ctx) q.kernelArgs)
-                              [ "-dtb", ctx.b ++ "/moos.dtb"
+                              [ "-dtb", "moos.dtb"
                               , "-append", "run-wasm /bin/snake-wasm.wasm"
                               ])
                   (append Text (C.shareFlags ctx)
-                              [ "-monitor", "unix:" ++ ctx.b ++ "/snake-mon.sock,server=on,wait=off" ]))
+                              [ "-monitor", "unix:snake-mon.sock,server=on,wait=off" ]))
 
       let snakeDeps = [ "kernel", "dtb", "user" ]
 
@@ -85,7 +85,7 @@ in  λ(ctx : C.Ctx) →
       -- file so it does not clobber the curses screen
       let snakeCurses =
             runTarget "snake-curses" snakeDeps
-              (snakeArgv [ "-display", "curses", "-serial", "file:" ++ ctx.b ++ "/snake-serial.log" ])
+              (snakeArgv [ "-display", "curses", "-serial", "file:snake-serial.log" ])
 
       -- QEMU suspended with the gdbstub on localhost:1234; attach with
       -- `make lldb` (or any gdb/lldb speaking the remote protocol)

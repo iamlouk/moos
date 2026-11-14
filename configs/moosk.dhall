@@ -9,13 +9,12 @@
 -- builds the Ctx, folds those lists together, and adds the generated files and
 -- the top-level phonies.
 --
--- Byte-identical-artifact convention: compile/link recipes run via
--- `cd <root>/<dir> && <tool> <flags> -c <dir-relative-src> -o <abs-out>`,
--- exactly mirroring the legacy Makefiles (DWARF comp_dir/file paths must
--- match; verified: the -o path does NOT affect object bytes, source
--- spelling and comp_dir DO). Ninja itself runs with cwd = build/<id>/;
--- inputs are repo-root-relative (renderer prefixes ../../), outputs are
--- build-dir-relative.
+-- Path convention: ninja runs every recipe with cwd = build/<id>/, so recipes
+-- spell repo files as `../../<repo-relative>` and build outputs bare. Nothing
+-- in build.ninja is absolute, so the checkout can be moved and the build still
+-- works. This is also what makes the build incremental: clang's -MMD depfile
+-- names its target exactly as `-o` spelled it, and ninja discards a depfile
+-- whose target does not match the edge output.
 
 let duild = ../utils/duild/duild.dhall
 let tcLib = ../utils/duild/toolchains.dhall
@@ -36,19 +35,12 @@ let Args =
       { id : Text
       , cfg : Schema
       , tc : duild.Toolchains
-      , root : Text
       }
 
 -- Build the full moosk target graph for one variant
 let mkBuild : Args -> duild.Build =
       λ(a : Args) →
-        let ctx =
-              { id = a.id
-              , cfg = a.cfg
-              , tc = a.tc
-              , root = a.root
-              , b = a.root ++ "/build/" ++ a.id
-              } : C.Ctx
+        let ctx = { id = a.id, cfg = a.cfg, tc = a.tc, root = C.up } : C.Ctx
 
         -- dhall-generated files: the generator is a dhall function over the
         -- target config, which lives inside the variant file (so the

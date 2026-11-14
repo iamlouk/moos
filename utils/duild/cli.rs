@@ -64,8 +64,9 @@ fn main() -> ExitCode {
     let root = std::fs::canonicalize(&root).unwrap_or(root);
     // Resolve the variant path against the caller's cwd before switching to
     // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
-    // variant files are repo-root-relative, and DUILD_ROOT lets variant dhall
-    // spell absolute paths (byte-identical compiler invocations).
+    // variant files are repo-root-relative. `text` is the exception — its
+    // generator is repo-relative, so it is left alone and resolved after the
+    // chdir.
     let cli = Cli {
         root: Some(root.clone()),
         cmd: match cli.cmd {
@@ -82,10 +83,7 @@ fn main() -> ExitCode {
             Cmd::Config { variant } => Cmd::Config {
                 variant: absolutize(&variant),
             },
-            Cmd::Text { generator, arg } => Cmd::Text {
-                generator: absolutize(&generator),
-                arg,
-            },
+            Cmd::Text { generator, arg } => Cmd::Text { generator, arg },
             Cmd::Compdb { variant } => Cmd::Compdb {
                 variant: absolutize(&variant),
             },
@@ -93,7 +91,6 @@ fn main() -> ExitCode {
         },
     };
     std::env::set_current_dir(&root).expect("chdir to repo root");
-    std::env::set_var("DUILD_ROOT", &root);
     let run = || -> Result<String, duild::Error> {
         match &cli.cmd {
             Cmd::Render { variant } => {

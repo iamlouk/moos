@@ -14,7 +14,7 @@ in  λ(ctx : C.Ctx) →
                   , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc19___rust_alloc_zeroed"
                   , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc26___rust_alloc_error_handler"
                   , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc17rust_begin_unwind"
-                  , ctx.b ++ "/fs-kernel/libmoos_fs.a"
+                  , "fs-kernel/libmoos_fs.a"
                   ]
             ]
 

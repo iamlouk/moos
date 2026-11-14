@@ -4,6 +4,13 @@
 -- Split out of configs/moosk.dhall so kernel/, lib/moosk/, user/, wasm/ and
 -- lib/fs/ can each own their part of the graph: dhall has no import cycles, so
 -- the directory files import this, and configs/moosk.dhall imports both.
+--
+-- Path convention: ninja runs every command with cwd = build/<id>/, so every
+-- path in a recipe is relative to that directory. Repo files are spelled
+-- `../../<repo-relative>` (ctx.root ++ "/" ++ p, or C.src), build outputs are
+-- bare (`obj/config.o`). Nothing in build.ninja is absolute, so the checkout
+-- can be moved and the build still works. The one exception is the host
+-- toolchain (clang, ld.lld, cargo, ...), which is a property of the machine.
 let duild = ../../utils/duild/duild.dhall
 let tcLib = ../../utils/duild/toolchains.dhall
 let Schema = ../schema.dhall
@@ -11,15 +18,20 @@ let Schema = ../schema.dhall
 let Target = duild.Target
 let Step = duild.Step
 
--- What a per-directory file gets: the variant's config and toolchains, the
--- repo root, and the variant's absolute build dir.
+-- The repo root as seen from build/<id>/. Every recipe starts there.
+let up = "../.."
+
+-- What a per-directory file gets: the variant's config and toolchains, and the
+-- repo root. `root` is relative (`../..`), never absolute.
 let Ctx =
       { id : Text
       , cfg : Schema
       , tc : duild.Toolchains
       , root : Text
-      , b : Text
       }
+
+-- a repo-relative path as a recipe sees it: C.src ctx "kernel" = "../../kernel"
+let src = λ(ctx : Ctx) → λ(p : Text) → ctx.root ++ "/" ++ p
 
 -- argv steps (see utils/duild/duild.dhall)
 let step = duild.step
@@ -76,15 +88,19 @@ let ld = λ(ctx : Ctx) → (clangOf ctx.tc).ld
 let ar = λ(ctx : Ctx) → (clangOf ctx.tc).ar
 let objcopy = λ(ctx : Ctx) → tcLib.llvmPrefixBin ctx.tc ++ "/llvm-objcopy"
 let dtc = λ(ctx : Ctx) → env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc"
-let duildBin = λ(ctx : Ctx) → ctx.root ++ "/build/duild/release/duild"
+-- the duild binary, repo-relative: an input of every generated file, and the
+-- generator the `generated` recipe runs
+let duildBin = "build/duild/release/duild"
+let duildCmd = λ(ctx : Ctx) → src ctx duildBin
 let arch = λ(ctx : Ctx) → ctx.cfg.arch
 
 -- QEMU argv. The schema keeps the machine/device flags, the cpu/memory counts
 -- and the image arguments apart so the interactive targets can vary them
 -- without string surgery on a single command line.
 let qemuBinary = λ(ctx : Ctx) → ctx.cfg.qemu.binary
--- `$(BUILD)` in the schema's qemu args is the variant's build dir
-let substBuild = λ(ctx : Ctx) → λ(s : Text) → Text/replace "$(BUILD)" ctx.b s
+-- `$(BUILD)` in the schema's qemu args is the variant's build dir, which is
+-- the recipe's cwd, so it renders as `.`
+let substBuild = λ(ctx : Ctx) → λ(s : Text) → Text/replace "$(BUILD)" "." s
 let qemuFlags =
       λ(ctx : Ctx) →
       λ(smp : Natural) →
@@ -95,7 +111,7 @@ let qemuFlags =
 -- the 9p share carrying tests/fixture (the userspace bins duild links into it)
 let shareFlags =
       λ(ctx : Ctx) →
-        [ "-fsdev", "local,id=fsdev0,path=" ++ ctx.root ++ "/tests/fixture,security_model=none"
+        [ "-fsdev", "local,id=fsdev0,path=" ++ src ctx "tests/fixture" ++ ",security_model=none"
         , "-device", "virtio-9p-device,fsdev=fsdev0,mount_tag=share"
         ]
 -- drop every occurrence of a flag from an argv list
@@ -124,22 +140,25 @@ let cxxstd =
       ]
 let commonCxx =
       λ(ctx : Ctx) → append Text [ "-std=c++23" ] (append Text (baseflags ctx) cxxstd)
+-- include roots are spelled from build/<id>/: `-I.` is the build dir (config.def,
+-- wasm.h, fs.h), the rest are repo directories
 let kernelFlags =
       λ(ctx : Ctx) →
         append Text
           (append Text (commonCxx ctx) ctx.cfg.archflags)
           [ "-flto=thin", "-MMD", "-MP", "-DMOOSK_DEBUG=" ++ dbg ctx
           , "-Wthread-safety", "-DCBINDGEN_FEATURE_KERNEL"
-          , "-Iarch/" ++ arch ctx, "-I.", "-I" ++ ctx.b, "-I../lib/moosk"
+          , "-I" ++ src ctx ("kernel/arch/" ++ arch ctx), "-I" ++ src ctx "kernel"
+          , "-I.", "-I" ++ src ctx "lib/moosk"
           ]
 let libFlags =
       λ(ctx : Ctx) →
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
-          [ "-Og", "-Wthread-safety", "-I..", "-I." ]
+          [ "-Og", "-Wthread-safety", "-I" ++ src ctx "lib", "-I" ++ src ctx "lib/moosk" ]
 let userFlags =
       λ(ctx : Ctx) →
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
-          [ "-Wthread-safety", "-I../lib/moosk" ]
+          [ "-Wthread-safety", "-I" ++ src ctx "lib/moosk" ]
 let rustflags =
       λ(ctx : Ctx) →
         if    arch ctx == "x86_64"
@@ -153,8 +172,7 @@ let rustOf =
 let rustTarget = λ(ctx : Ctx) → (rustOf ctx).target
 let cargo = λ(ctx : Ctx) → (rustOf ctx).cargo
 
--- one kernel C++ compile edge; srcRepo is repo-root-relative, the recipe runs
--- from kernel/ so DWARF comp_dir/source spelling match the old Makefile
+-- one kernel C++ compile edge; srcRepo is repo-root-relative
 let ccObj =
       λ(ctx : Ctx) →
       λ(srcRepo : Text) →
@@ -166,12 +184,13 @@ let ccObj =
             , inputs = [ srcRepo ]
             , outputs = [ objRel ]
             , cmd =
-                [ duild.stepIn (ctx.root ++ "/kernel") (cxx ctx)
-                    (append Text (kernelFlags ctx) [ "-c", rel, "-o", ctx.b ++ "/" ++ objRel ])
+                [ duild.step (cxx ctx)
+                    (append Text (kernelFlags ctx)
+                      [ "-c", src ctx srcRepo, "-o", objRel ])
                 ]
             , depfile = Some (depOf objRel)
             , restat = True
-            , compileFile = Some rel
+            , compileFile = Some (src ctx srcRepo)
             }
 
 let asmObj =
@@ -185,37 +204,40 @@ let asmObj =
             , inputs = [ srcRepo ]
             , outputs = [ objRel ]
             , cmd =
-                [ duild.stepIn (ctx.root ++ "/kernel") (cc ctx)
+                [ duild.step (cc ctx)
                     (append Text ctx.cfg.archflags
-                      [ "-MMD", "-MP", "-c", rel, "-o", ctx.b ++ "/" ++ objRel ])
+                      [ "-MMD", "-MP", "-c", src ctx srcRepo, "-o", objRel ])
                 ]
             , depfile = Some (depOf objRel)
             , restat = True
             }
 
--- shared lib/moosk sources compiled from kernel/ with ../lib/moosk/ paths
+-- shared lib/moosk sources compiled with the kernel's flags
 let sharedObj =
       λ(ctx : Ctx) →
       λ(n : Text) →
         let objRel = "obj/shared/" ++ n ++ ".o"
+        let srcRepo = "lib/moosk/" ++ n ++ ".cc"
         in  duild.targetDefaults //
             { name = objRel
             , deps = [ "config.def", "wasm.h", "fs.h" ]
-            , inputs = [ "lib/moosk/" ++ n ++ ".cc" ]
+            , inputs = [ srcRepo ]
             , outputs = [ objRel ]
             , cmd =
-                [ duild.stepIn (ctx.root ++ "/kernel") (cxx ctx)
+                [ duild.step (cxx ctx)
                     (append Text (kernelFlags ctx)
-                      [ "-c", "../lib/moosk/" ++ n ++ ".cc", "-o", ctx.b ++ "/" ++ objRel ])
+                      [ "-c", src ctx srcRepo, "-o", objRel ])
                 ]
             , depfile = Some (depOf objRel)
             , restat = True
-            , compileFile = Some ("../lib/moosk/" ++ n ++ ".cc")
+            , compileFile = Some (src ctx srcRepo)
             }
 
 -- a dhall-generated file: the generator is a dhall function over the target
 -- config, which lives inside the variant file (so the evaluation needs duild's
--- builtins, not plain dhallx)
+-- builtins, not plain dhallx). `--root` is the repo root as the recipe sees it;
+-- duild chdirs there, so the generator and the `(./configs/...)` argument are
+-- both repo-relative.
 let generated =
       λ(ctx : Ctx) →
       λ(generator : Text) →
@@ -229,18 +251,20 @@ let generated =
                 , "configs/base.dhall"
                 , "configs/moosk.dhall"
                 , variantFile
-                , duildBin ctx
+                , duildBin
                 ]
             , outputs = [ out ]
             , cmd =
-                [ shIn ctx.root
-                    ( duildBin ctx ++ " --root . text " ++ generator
-                      ++ " '(./" ++ variantFile ++ ").config' > " ++ ctx.b ++ "/" ++ out
+                [ sh
+                    ( duildCmd ctx ++ " --root " ++ ctx.root ++ " text " ++ generator
+                      ++ " '(./" ++ variantFile ++ ").config' > " ++ out
                     )
                 ]
             }
 
--- cbindgen kernel header with the freestanding/extern-C post-process
+-- cbindgen kernel header with the freestanding/extern-C post-process.
+-- cbindgen takes the crate directory as its positional argument, so it runs
+-- from the build dir like everything else.
 let cbindgenHeader =
       λ(ctx : Ctx) →
       λ(dir : Text) →
@@ -251,14 +275,16 @@ let cbindgenHeader =
         , inputs = [ dir ++ "/kernel.rs", dir ++ "/Cargo.toml", dir ++ "/cbindgen.toml" ]
         , outputs = [ out ]
         , cmd =
-            [ shIn (ctx.root ++ "/" ++ dir)
-                ( "cbindgen --config cbindgen.toml --crate " ++ crate
-                  ++ " --output " ++ ctx.b ++ "/" ++ out ++ ".raw"
+            [ sh
+                ( "cbindgen " ++ src ctx dir
+                  ++ " --config " ++ src ctx (dir ++ "/cbindgen.toml")
+                  ++ " --crate " ++ crate
+                  ++ " --output " ++ out ++ ".raw"
                   ++ " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'"
                   ++ " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' "
-                  ++ ctx.b ++ "/" ++ out ++ ".raw > " ++ ctx.b ++ "/" ++ out
-                  ++ " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ ctx.b ++ "/" ++ out
-                  ++ " && rm " ++ ctx.b ++ "/" ++ out ++ ".raw"
+                  ++ out ++ ".raw > " ++ out
+                  ++ " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ out
+                  ++ " && rm " ++ out ++ ".raw"
                 )
             ]
         }
@@ -280,18 +306,18 @@ let rustStaticlib =
             , outputs = [ outRel ]
             , env =
                 Map/fromList Text Text
-                  [ { mapKey = "CARGO_TARGET_DIR", mapValue = ctx.b ++ "/" ++ outDir }
+                  [ { mapKey = "CARGO_TARGET_DIR", mapValue = outDir }
                   , { mapKey = "RUSTFLAGS", mapValue = join (rustflags ctx) }
                   ]
             , cmd =
                 [ duild.step (cargo ctx)
                     [ "build", "--release", "--no-default-features", "--features", "kernel"
                     , "--target", rustTarget ctx
-                    , "--manifest-path", ctx.root ++ "/" ++ dir ++ "/Cargo.toml"
+                    , "--manifest-path", src ctx (dir ++ "/Cargo.toml")
                     ]
                 , duild.step "cp"
-                    [ ctx.b ++ "/" ++ outDir ++ "/" ++ rustTarget ctx ++ "/release/lib" ++ crate ++ ".a"
-                    , ctx.b ++ "/" ++ outRel
+                    [ outDir ++ "/" ++ rustTarget ctx ++ "/release/lib" ++ crate ++ ".a"
+                    , outRel
                     ]
                 ]
             }
@@ -309,8 +335,8 @@ let phony =
       λ(deps : List Text) →
         duild.targetDefaults // { name = name, deps = deps }
 
-in  { Ctx, sh, shIn, step, stepIn, append, map, join, filterOn, glob, exists, defaults, Target, Step
-    , cc, cxx, ld, ar, objcopy, dtc, duildBin, arch
+in  { Ctx, up, src, sh, shIn, step, stepIn, append, map, join, filterOn, glob, exists, defaults, Target, Step
+    , cc, cxx, ld, ar, objcopy, dtc, duildBin, duildCmd, arch
     , qemuBinary, substBuild, qemuFlags, shareFlags, dropFlag
     , kernelFlags, libFlags, userFlags, rustflags, rustTarget, cargo
     , ccObj, asmObj, sharedObj, generated, cbindgenHeader, rustStaticlib, phony

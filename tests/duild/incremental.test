@@ -1,0 +1,38 @@
+; The build is incremental and relocatable.
+;
+; Incremental: clang's -MMD depfile names its target exactly as `-o` spelled
+; it, and ninja throws away a depfile whose target does not match the edge
+; output — which silently made every edge dirty on every run. Recipes now run
+; from build/<id>/ with relative paths, so the depfile matches and the
+; prerequisites resolve.
+;
+; Relocatable: nothing in build.ninja is absolute, so the checkout can be
+; moved and the build still works.
+; RUN: mkdir -p %S/Output/incremental && cp -r %S/fixtures/smoke %S/Output/incremental/smoke
+; RUN: sed -i '' 's|@DUILD_LIB@|%S/../../utils/duild/duild.dhall|' %S/Output/incremental/smoke/variant.dhall
+; RUN: %duild --root %S/Output/incremental/smoke build %S/Output/incremental/smoke/variant.dhall
+; RUN: test -x %S/Output/incremental/smoke/build/smoke-release/app
+
+; A second run has nothing to do.
+; RUN: ninja -C %S/Output/incremental/smoke/build/smoke-release | FileCheck %s --check-prefix=NOOP
+; NOOP: ninja: no work to do.
+
+; Touching the source rebuilds exactly the edge that consumes it.
+; RUN: touch %S/Output/incremental/smoke/src/main.cc
+; RUN: ninja -C %S/Output/incremental/smoke/build/smoke-release | FileCheck %s --check-prefix=REBUILD
+; REBUILD: link app
+; RUN: ninja -C %S/Output/incremental/smoke/build/smoke-release | FileCheck %s --check-prefix=NOOP
+
+; No absolute path from the checkout leaks into the manifest.
+; RUN: not grep -F '%S/Output/incremental/smoke' %S/Output/incremental/smoke/build/smoke-release/build.ninja
+; RUN: FileCheck %s --input-file %S/Output/incremental/smoke/build/smoke-release/build.ninja --check-prefix=PATHS
+; PATHS: command = env WHO='duild' 'cc' '-o' 'app' '../../src/main.cc'
+; PATHS: build app: r_app ../../src/main.cc
+
+; Move the whole checkout: the manifest still resolves, and a rebuild after
+; the move compiles from the new location.
+; RUN: mv %S/Output/incremental/smoke %S/Output/incremental/moved
+; RUN: ninja -C %S/Output/incremental/moved/build/smoke-release | FileCheck %s --check-prefix=NOOP
+; RUN: touch %S/Output/incremental/moved/src/main.cc
+; RUN: ninja -C %S/Output/incremental/moved/build/smoke-release | FileCheck %s --check-prefix=REBUILD
+; RUN: test -x %S/Output/incremental/moved/build/smoke-release/app

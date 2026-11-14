@@ -17,11 +17,13 @@ in  λ(ctx : C.Ctx) →
               , inputs = [ "lib/moosk/" ++ n ++ ".cc" ]
               , outputs = [ "lib/" ++ n ++ ".o" ]
               , cmd =
-                  [ C.stepIn (ctx.root ++ "/lib/moosk") (C.cxx ctx)
+                  [ C.step (C.cxx ctx)
                       (C.append Text (C.libFlags ctx)
-                        [ "-c", n ++ ".cc", "-o", ctx.b ++ "/lib/" ++ n ++ ".o" ])
+                        [ "-c", C.src ctx ("lib/moosk/" ++ n ++ ".cc")
+                        , "-o", "lib/" ++ n ++ ".o"
+                        ])
                   ]
-              , compileFile = Some (n ++ ".cc")
+              , compileFile = Some (C.src ctx ("lib/moosk/" ++ n ++ ".cc"))
               }
 
       let objs = map Text Target obj names
@@ -32,9 +34,9 @@ in  λ(ctx : C.Ctx) →
             , deps = map Target Text (λ(t : Target) → t.name) objs
             , outputs = [ "lib/libmoosk.a" ]
             , cmd =
-                [ C.stepIn (ctx.root ++ "/lib/moosk") (C.ar ctx)
-                    (C.append Text [ "rcs", ctx.b ++ "/lib/libmoosk.a" ]
-                      (map Text Text (λ(n : Text) → ctx.b ++ "/lib/" ++ n ++ ".o") names))
+                [ C.step (C.ar ctx)
+                    (C.append Text [ "rcs", "lib/libmoosk.a" ]
+                      (map Text Text (λ(n : Text) → "lib/" ++ n ++ ".o") names))
                 ]
             }
 

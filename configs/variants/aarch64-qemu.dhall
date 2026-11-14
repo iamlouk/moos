@@ -108,8 +108,6 @@ let cfg : Schema =
                 }
           : ../schema.dhall
 
-let root = env:DUILD_ROOT as Text
-
 -- host LLVM: Homebrew install (clang/lld/llvm-*) + the llvm-project build
 -- tree (lit/FileCheck/not). Host properties, overridable per machine.
 let llvmPrefix = "/opt/homebrew/opt/llvm"
@@ -136,5 +134,5 @@ let toolchains : duild.Toolchains =
 in  { id = "aarch64-qemu"
     , config = cfg
     , toolchains = toolchains
-    , build = moosk.mkBuild { id = "aarch64-qemu", cfg = cfg, tc = toolchains, root = root }
+    , build = moosk.mkBuild { id = "aarch64-qemu", cfg = cfg, tc = toolchains }
     } : moosk.MooskVariant

@@ -9,7 +9,7 @@
 ; RUN: FileCheck %s --input-file %S/Output/compdb/smoke/compile_commands.json --check-prefix=CC
 
 ; LINK: build/smoke-release/compile_commands.json
-; CC: "file": "src/main.cc"
+; CC: "file": "../../src/main.cc"
 
 ; Re-running replaces the link instead of failing on an existing one.
 ; RUN: %duild --root %S/Output/compdb/smoke compdb %S/Output/compdb/smoke/variant.dhall
