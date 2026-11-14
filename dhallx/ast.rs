@@ -1242,50 +1242,17 @@ impl Display for Expr {
     }
 }
 
-/// A node in the Dhall AST: `sloc`, optional `typ` (checked type), the
-/// `normalized` flag, and `expr`.
+/// A node in the Dhall AST: `sloc` and `expr`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub sloc: SLoc,
-    pub typ: Option<Rc<Node>>,
-    pub normalized: bool,
     pub expr: Expr,
 }
 
 impl Node {
-    /// Create a new node with no type yet
+    /// Create a new node
     pub fn new(expr: Expr, sloc: SLoc) -> Self {
-        Self {
-            sloc,
-            typ: None,
-            normalized: false,
-            expr,
-        }
-    }
-
-    /// Create a new node with a specific type
-    pub fn with_type(expr: Expr, sloc: SLoc, typ: Rc<Node>) -> Self {
-        Self {
-            sloc,
-            typ: Some(typ),
-            normalized: false,
-            expr,
-        }
-    }
-
-    /// Check if this node's type is unchecked
-    pub fn is_unchecked(&self) -> bool {
-        self.typ.is_none()
-    }
-
-    /// Set the type of this node
-    pub fn set_type(&mut self, typ: Rc<Node>) {
-        self.typ = Some(typ);
-    }
-
-    /// Set the normalized flag
-    pub fn set_normalized(&mut self, normalized: bool) {
-        self.normalized = normalized;
+        Self { sloc, expr }
     }
 
     pub fn natural(value: u64, sloc: SLoc) -> Self {
@@ -2862,7 +2829,6 @@ mod tests {
         let sloc = SLoc::unknown();
         let node = Node::natural(42, sloc.clone());
 
-        assert!(node.is_unchecked());
         assert!(matches!(node.expr, Expr::Natural(42)));
         assert_eq!(node.sloc.file, sloc.file);
     }
