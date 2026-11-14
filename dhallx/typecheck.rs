@@ -1655,10 +1655,11 @@ fn list_elem(list_ty: &Expr) -> Option<Rc<Expr>> {
     }
 }
 
-/// Fields of a record type, if `n` is one
-fn record_type_fields(n: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
+/// Fields of a record type, if `n` is one; borrowed so the merge below does
+/// not copy the list first
+fn record_type_fields(n: &Expr) -> Option<&[(Rc<str>, Rc<Expr>)]> {
     match &n {
-        Expr::RecordType { fields: f, .. } => Some(f.clone()),
+        Expr::RecordType { fields: f, .. } => Some(f),
         _ => None,
     }
 }
@@ -1677,7 +1678,7 @@ fn prefer_record_types(a: &Expr, b: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
     crate::eval::merge_fields(
         record_type_fields(a)?,
         record_type_fields(b)?,
-        &mut |_, bv| Some(Rc::new(bv.clone())),
+        &mut |_, bv| Some(Rc::clone(bv)),
     )
 }
 

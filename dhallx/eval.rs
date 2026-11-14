@@ -2486,17 +2486,15 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 || matches!(&*r, Expr::RecordType { fields: _, .. })
             {
                 let lf = match &*l {
-                    Expr::RecordType { fields: f, .. } => Some(f.clone()),
+                    Expr::RecordType { fields: f, .. } => Some(f),
                     _ => None,
                 };
                 let rf = match &*r {
-                    Expr::RecordType { fields: f, .. } => Some(f.clone()),
+                    Expr::RecordType { fields: f, .. } => Some(f),
                     _ => None,
                 };
                 if let (Some(lf), Some(rf)) = (lf, rf) {
-                    if let Some(fields) =
-                        merge_fields(lf, rf, &mut |_, rv| Some(Rc::new(rv.clone())))
-                    {
+                    if let Some(fields) = merge_fields(lf, rf, &mut |_, rv| Some(Rc::clone(rv))) {
                         let mut fields = fields;
                         fields.sort_by(|a, b| a.0.cmp(&b.0));
                         return Rc::new(Expr::RecordType {
@@ -3178,20 +3176,24 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 }
 
 /// Merge `right` into `left`; `overlap` combines shared keys (`None` =
-/// stuck). Shared by record and record-type combine/prefer.
+/// stuck). Shared by record and record-type combine/prefer. Takes slices so a
+/// caller that only borrows a field list does not copy it first, and hands
+/// `overlap` the `Rc`s so a caller that keeps one side can share it.
 pub(crate) fn merge_fields(
-    mut left: Vec<(Rc<str>, Rc<Expr>)>,
-    right: Vec<(Rc<str>, Rc<Expr>)>,
-    overlap: &mut dyn FnMut(&Expr, &Expr) -> Option<Rc<Expr>>,
+    left: &[(Rc<str>, Rc<Expr>)],
+    right: &[(Rc<str>, Rc<Expr>)],
+    overlap: &mut dyn FnMut(&Rc<Expr>, &Rc<Expr>) -> Option<Rc<Expr>>,
 ) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
+    let mut out = left.to_vec();
     for (name, r_value) in right {
-        if let Some(entry) = left.iter_mut().find(|(k, _)| *k == name) {
-            entry.1 = overlap(entry.1.as_ref(), &r_value)?;
+        if let Some(entry) = out.iter_mut().find(|(k, _)| k == name) {
+            let merged = overlap(&entry.1, r_value)?;
+            entry.1 = merged;
         } else {
-            left.push((name, r_value));
+            out.push((name.clone(), Rc::clone(r_value)));
         }
     }
-    Some(left)
+    Some(out)
 }
 
 /// Are the keys strictly increasing? A normal-form field list is sorted and
@@ -3303,23 +3305,23 @@ fn combine_type_fields(
     op: fn(Rc<Expr>, Rc<Expr>) -> Expr,
 ) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
     let lf = match &**l {
-        Expr::RecordType { fields: f, .. } => f.clone(),
+        Expr::RecordType { fields: f, .. } => f,
         _ => return None,
     };
     let rf = match &**r {
-        Expr::RecordType { fields: f, .. } => f.clone(),
+        Expr::RecordType { fields: f, .. } => f,
         _ => return None,
     };
     if lf.is_empty() {
-        return Some(rf);
+        return Some(rf.to_vec());
     }
     if rf.is_empty() {
-        return Some(lf);
+        return Some(lf.to_vec());
     }
     merge_fields(lf, rf, &mut |lv, rv| {
         Some(normalize(
             ctx,
-            &Rc::new(op(Rc::new(lv.clone()), Rc::new(rv.clone())).with_sloc(lv.sloc().clone())),
+            &Rc::new(op(Rc::clone(lv), Rc::clone(rv)).with_sloc(lv.sloc().clone())),
         ))
     })
 }
@@ -3333,8 +3335,8 @@ fn combine_records(l: &Expr, r: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
     if matches!(r, Expr::EmptyRecord { .. }) {
         return record_fields(l).map(<[_]>::to_vec);
     }
-    let l_fields = record_fields(l)?.to_vec();
-    let r_fields = record_fields(r)?.to_vec();
+    let l_fields = record_fields(l)?;
+    let r_fields = record_fields(r)?;
     merge_fields(l_fields, r_fields, &mut |lv, rv| {
         // Overlapping: both must be records, merged recursively
         combine_records(lv, rv).map(|m| {
@@ -3382,11 +3384,9 @@ fn merge_values(ctx: &Context, handlers: &Rc<Expr>, union: &Rc<Expr>) -> Option<
 
 /// Right-biased shallow merge of two record literals (`//`)
 fn prefer_records(l: &Expr, r: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
-    merge_fields(
-        record_fields(l)?.to_vec(),
-        record_fields(r)?.to_vec(),
-        &mut |_, rv| Some(Rc::new(rv.clone())),
-    )
+    merge_fields(record_fields(l)?, record_fields(r)?, &mut |_, rv| {
+        Some(Rc::clone(rv))
+    })
 }
 
 /// Apply `record with path = value` to a record literal's field list
@@ -4743,7 +4743,7 @@ mod tests {
         let left = vec![(Rc::from("a"), nat(1)), (Rc::from("b"), nat(2))];
         let right = vec![(Rc::from("b"), nat(20)), (Rc::from("c"), nat(30))];
         // Right wins on a clash, new keys append
-        let out = merge_fields(left, right, &mut |_, r| Some(Rc::new(r.clone())))
+        let out = merge_fields(&left, &right, &mut |_, r| Some(Rc::clone(r)))
             .expect("no overlap failure");
         let printed: Vec<String> = out.iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(
@@ -4757,7 +4757,7 @@ mod tests {
         // `None` from `overlap` fails the whole merge
         let left = vec![(Rc::from("a"), nat(1))];
         let right = vec![(Rc::from("a"), nat(2))];
-        assert!(merge_fields(left, right, &mut |_, _| None).is_none());
+        assert!(merge_fields(&left, &right, &mut |_, _| None).is_none());
     }
 
     #[test]
