@@ -1133,29 +1133,19 @@ void bkl_guest_end(void) {
 
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
  * and leave the trap unwound on its stack; other tasks must not see
- * that depth. Boot context (no current task) uses its own counter. */
-static uint32_t boot_trap_depth;
-
+ * that depth. Boot context has no task, so there is nothing to record. */
 void sched_trap_begin(void) {
   struct task *cur = this_cpu()->current;
   if (cur)
     cur->trap_depth++;
-  else
-    boot_trap_depth++;
 }
 
 void sched_trap_end(void) {
   struct task *cur = this_cpu()->current;
   if (cur)
     cur->trap_depth--;
-  else
-    boot_trap_depth--;
 }
 
-bool sched_in_trap(void) {
-  struct task *cur = this_cpu()->current;
-  return cur ? cur->trap_depth != 0 : boot_trap_depth != 0;
-}
 bool sched_started(void) { return started; }
 
 /* which task's stack contains p? used by the stale-current tripwires
@@ -1290,10 +1280,15 @@ SHELL_CMD("sched", "dump scheduler state",
                         s.tasks[i].name->arg(),
                         state_name((enum tstate)s.tasks[i].state),
                         s.tasks[i].wq, s.tasks[i].saved, s.tasks[i].bkl);
-            sh_printf(con, "sched: ready:");
-            for (unsigned i = 0; i < s.nready; i++)
-              sh_printf(con, " %v", snap_arg(s.ready[i]));
-            sh_printf(con, "\n");
+            /* one tx region for the whole line: emitting it as one
+             * sh_printf per task let another hart's line land inside it */
+            {
+              moosk::guard<sleep_lock> g(&con->tx);
+              sh_printf_locked(con, "sched: ready:");
+              for (unsigned i = 0; i < s.nready; i++)
+                sh_printf_locked(con, " %v", snap_arg(s.ready[i]));
+              sh_printf_locked(con, "\n");
+            }
             return 0;
           });
 

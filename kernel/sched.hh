@@ -163,7 +163,6 @@ void sched_wake_all(struct waitq *w) MOOSK_NONNULL(1);
 /* Trap nesting, so drivers can poll instead of sleep inside irqs. */
 void sched_trap_begin(void);
 void sched_trap_end(void);
-bool sched_in_trap(void);
 
 /* False in contexts that must never block on a waitq: no current task
  * (boot/secondary bring-up) or the per-cpu idle task. Callers spin on

@@ -36,6 +36,14 @@ void sh_printf(struct console *con, const char *fmt, ...) {
   va_end(ap);
 }
 
+/* printf on the given shell console with the caller's tx region held */
+void sh_printf_locked(struct console *con, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vprintf_out(con_emit, con, fmt, ap);
+  va_end(ap);
+}
+
 #define LINE_MAX 256
 #define MAX_ARGS 16
 

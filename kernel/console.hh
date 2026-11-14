@@ -34,12 +34,6 @@ struct console {
   uintptr_t base;
   struct waitq rx_wq;   /* blocked con_getc() readers */
   struct sleep_lock tx; /* tx region: sleeping lock, see sched.hh */
-  /* depth of "emitting WITHOUT the tx region" (printk from IRQ context
-   * only: an ISR cannot sleep). con_putc accepts a byte outside a tx
-   * region only while this is non-zero, so the tripwire tests the
-   * CALLER'S DECISION instead of re-deriving it from trap state that a
-   * task switch can change mid-emit. */
-  unsigned nolock_depth;
 };
 
 /* boot console (channel 0); printk target */
@@ -66,7 +60,11 @@ unsigned con_rx_drops(struct console *c) MOOSK_NO_BLOCK;
  * Print regions take it RAII-style as moosk::guard<sleep_lock>(&c->tx).
  * printk skips it in IRQ context only (an ISR cannot sleep); a syscall
  * trap CAN sleep and takes it, otherwise a user task's debug line
- * interleaves with the shell's output on another hart. */
+ * interleaves with the shell's output on another hart.
+ *
+ * The region is ONE call: a logical line or block emitted as several
+ * con_putc/con_puts/sh_printf calls is NOT atomic, so anything that
+ * prints a multi-part line must format it first and emit it once. */
 /* irq entry for channel c's device: drain + wake readers (never blocks) */
 void console_rx_isr_con(struct console *c) MOOSK_NO_BLOCK;
 /* inject one input byte into channel c (rx_push op) + wake readers */

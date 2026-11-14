@@ -144,9 +144,6 @@ SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)",
               return 0;
             }
             vrng_read(b, n);
-            sh_printf(con, "moosk: rng %u bytes:", n);
-            for (uint32_t i = 0; i < n; i++)
-              sh_printf(con, " %02x", b[i]);
             /* spinlock with irqs off: the isr takes pool_lock too */
             hal_irq_disable();
             uint64_t ti;
@@ -155,7 +152,15 @@ SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)",
               ti = total_in;
             }
             hal_irq_enable();
-            sh_printf(con, " (total %lu)\n", (unsigned long)ti);
+            /* one tx region for the whole line: emitting it as one
+             * sh_printf per byte let another hart's line land inside it */
+            {
+              moosk::guard<sleep_lock> g(&con->tx);
+              sh_printf_locked(con, "moosk: rng %u bytes:", n);
+              for (uint32_t i = 0; i < n; i++)
+                sh_printf_locked(con, " %02x", b[i]);
+              sh_printf_locked(con, " (total %lu)\n", (unsigned long)ti);
+            }
             return 0;
           });
 

@@ -30,8 +30,13 @@ struct shell_cmd {
 
 /* run an interactive shell on console channel con */
 void shell_run(struct console *con);
-/* printf on the given console, tx-locked */
+/* printf on the given console, tx-locked (one tx region per call) */
 void sh_printf(struct console *con, const char *fmt, ...);
+/* printf on the given console with the caller's tx region already held:
+ * a line emitted as several sh_printf calls is NOT atomic (see
+ * console.hh), so a multi-part line takes the region once and uses this */
+void sh_printf_locked(struct console *con, const char *fmt, ...)
+    MOOSK_REQUIRES(&con->tx);
 
 } /* namespace moos */
 

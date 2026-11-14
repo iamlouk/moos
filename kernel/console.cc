@@ -45,42 +45,53 @@ moosk::strref console_name(void) {
   return consoles[0].ops ? consoles[0].ops->name : "none";
 }
 
-void con_putc(struct console *c, char ch) {
-  /* TRIPWIRE (permanent): a byte emitted outside a tx region owned by
-   * the EMITTING task interleaves with another hart's line. The emitter
-   * is identified by the LIVE STACK owner, not sched_current():
-   * pick_next_locked publishes pc->current BEFORE the context switch, so
-   * in that window sched_current() transiently names another task while
-   * the old stack is still executing — comparing against it false-fired
-   * here (the rv64 -smp 4 echo_c flake). The live stack is ground truth.
-   * IRQ context is exempt (an ISR cannot sleep, see printk) and so is
-   * the pre-scheduler boot context (tx.owner stays NULL there). */
+/* TRIPWIRE (permanent): a byte emitted outside a tx region owned by the
+ * EMITTING task interleaves with another hart's line. The emitter is
+ * identified by the LIVE STACK owner, not sched_current():
+ * pick_next_locked publishes pc->current BEFORE the context switch, so in
+ * that window sched_current() transiently names another task while the old
+ * stack is still executing — comparing against it false-fired here (the
+ * rv64 -smp 4 echo_c flake). The live stack is ground truth.
+ *
+ * Every console entry point that reaches the driver must run this, not just
+ * con_putc: con_puts used to bypass it entirely, so an unlocked caller
+ * interleaved silently instead of panicking. IRQ context never gets here
+ * (printk defers there, see printk.cc) and neither does the pre-scheduler
+ * boot context (tx.owner stays NULL, and sched_stack_task finds no task). */
+static void tx_region_check(struct console *c, const void *sp,
+                            moosk::strref what, void *caller) MOOSK_NO_TSA;
+static void tx_region_check(struct console *c, const void *sp,
+                            moosk::strref what, void *caller) {
   struct task *cur = sched_current();
-  struct task *emitter = sched_stack_task(&ch);
+  struct task *emitter = sched_stack_task(sp);
   struct task *owner = __atomic_load_n(&c->tx.owner, __ATOMIC_ACQUIRE);
-  if (sched_started() && !__atomic_load_n(&c->nolock_depth, __ATOMIC_ACQUIRE) &&
-      owner != emitter) {
-    const char *sw_where;
-    moosk::strref sw_prev, sw_next;
-    unsigned sw_seq;
-    sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
-    panic("console: putc '%c' outside tx region (owner %v@%p, emitter "
-          "%v@%p, current %v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d "
-          "trap %d inirq %d, sp %p, lastsw %v->%v@%u#%u/%s)\n",
-          ch, owner ? owner->name->arg() : moosk::strarg{"none", 4},
-          (void *)owner,
-          emitter ? emitter->name->arg() : moosk::strarg{"none", 4},
-          (void *)emitter, cur ? cur->name->arg() : moosk::strarg{"none", 4},
-          (void *)cur, this_cpu()->id, (int)c->tx.busy, c->tx.depth,
-          __builtin_return_address(0), cur ? (int)cur->irq_depth : -1,
-          cur ? (int)cur->trap_depth : -1, (int)trap_in_irq(), (void *)&ch,
-          sw_prev.arg(), sw_next.arg(), this_cpu()->id, sw_seq, sw_where);
-  }
+  if (!sched_started() || owner == emitter)
+    return;
+  const char *sw_where;
+  moosk::strref sw_prev, sw_next;
+  unsigned sw_seq;
+  sched_last_switch(this_cpu()->id, &sw_where, &sw_prev, &sw_next, &sw_seq);
+  panic("console: %v outside tx region (owner %v@%p, emitter %v@%p, current "
+        "%v@%p, cpu %u, busy %d, depth %u, caller %p, irq %d trap %d inirq %d, "
+        "sp %p, lastsw %v->%v@%u#%u/%s)\n",
+        what, owner ? owner->name->arg() : moosk::strarg{"none", 4},
+        (void *)owner,
+        emitter ? emitter->name->arg() : moosk::strarg{"none", 4},
+        (void *)emitter, cur ? cur->name->arg() : moosk::strarg{"none", 4},
+        (void *)cur, this_cpu()->id, (int)c->tx.busy, c->tx.depth, caller,
+        cur ? (int)cur->irq_depth : -1, cur ? (int)cur->trap_depth : -1,
+        (int)trap_in_irq(), sp, sw_prev.arg(), sw_next.arg(), this_cpu()->id,
+        sw_seq, sw_where);
+}
+
+void con_putc(struct console *c, char ch) {
+  tx_region_check(c, &ch, moosk::strref(&ch, 1), __builtin_return_address(0));
   if (c->ops)
     c->ops->putc(c->base, ch);
 }
 
 void con_puts(struct console *c, moosk::strref s) {
+  tx_region_check(c, &s, s, __builtin_return_address(0));
   if (c->ops)
     c->ops->puts(c->base, s);
 }

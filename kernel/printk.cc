@@ -83,7 +83,7 @@ void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap) {
 }
 
 /* The tx lock is taken CONDITIONALLY (never from IRQ context — an ISR
- * cannot sleep; the nolock_depth tripwire in con_putc is the runtime
+ * cannot sleep; the tx-region tripwire in console.cc is the runtime
  * backstop for that path), which -Wthread-safety cannot express, so
  * this entry is excluded from the analysis. */
 void printk(const char *fmt, ...) MOOSK_NO_TSA;
@@ -117,19 +117,27 @@ void panic(const char *fmt, ...) {
    * the regular console path takes locks and sleeps (con_tx_lock ->
    * sched_wait_until -> sched_lock), so a panic fired from inside ANY
    * lock holder — its own reporter included — would deadlock silently
-   * before printing a single character. A garbled line beats a wedge. */
+   * before printing a single character. A garbled line beats a wedge.
+   *
+   * ONE earlycon_puts for the whole line: the earlycon bypasses the
+   * console tx region, so emitting "PANIC: ", the message and "\n" as
+   * three calls let another hart's console line land in the middle of
+   * the panic report. */
+  constexpr moosk::strref prefix = "PANIC: ";
   char buf[256];
+  unsigned n = 0;
+  for (unsigned i = 0; i < prefix.size(); i++)
+    buf[n++] = prefix[i];
   va_start(ap, fmt);
-  int n = moosk_vsnprintf(buf, sizeof(buf), fmt, ap);
+  int m = moosk_vsnprintf(buf + n, sizeof(buf) - n, fmt, ap);
   va_end(ap);
-  if (n < 0)
-    n = 0;
-  if ((size_t)n >= sizeof(buf))
-    n = (int)sizeof(buf) - 1;
-
-  earlycon_puts("PANIC: ");
-  earlycon_puts(moosk::strref(buf, (unsigned)n));
-  earlycon_puts("\n");
+  if (m < 0)
+    m = 0;
+  if ((size_t)m >= sizeof(buf) - n)
+    m = (int)(sizeof(buf) - n) - 1;
+  n += (unsigned)m;
+  buf[n++] = '\n';
+  earlycon_puts(moosk::strref(buf, n));
 
   hal::hal_irq_disable();
   for (;;)
