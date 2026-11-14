@@ -47,6 +47,12 @@ enum Cmd {
     Config {
         variant: PathBuf,
     },
+    /// Apply a dhall generator function to a dhall argument expression and
+    /// print the resulting Text (generated files: config.def, moos.dts)
+    Text {
+        generator: PathBuf,
+        arg: String,
+    },
     /// Remove build/<id>/ (or all of build/ with --all)
     Clean {
         variant: Option<PathBuf>,
@@ -70,6 +76,10 @@ fn main() -> ExitCode {
             Cmd::Build { variant, targets } => Cmd::Build { variant: absolutize(&variant), targets },
             Cmd::List { variant } => Cmd::List { variant: absolutize(&variant) },
             Cmd::Config { variant } => Cmd::Config { variant: absolutize(&variant) },
+            Cmd::Text { generator, arg } => Cmd::Text {
+                generator: absolutize(&generator),
+                arg,
+            },
             other => other,
         },
     };
@@ -108,6 +118,7 @@ fn main() -> ExitCode {
             Ok(out)
         }
         Cmd::Config { variant } => duild::config_json(&variant.to_string_lossy()),
+        Cmd::Text { generator, arg } => duild::text_of(&generator.to_string_lossy(), arg),
         Cmd::Clean { variant, all } => {
             if *all {
                 let dir = root.join("build");
@@ -127,7 +138,12 @@ fn main() -> ExitCode {
     };
     match run() {
         Ok(msg) => {
-            println!("{}", msg);
+            // `text` writes a generated file verbatim: no trailing newline
+            if matches!(cli.cmd, Cmd::Text { .. }) {
+                print!("{}", msg);
+            } else {
+                println!("{}", msg);
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

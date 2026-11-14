@@ -2189,6 +2189,31 @@ pub mod output {
         serde_json::to_string(&value).map_err(|e| Error::Output(node.sloc.clone(), e.to_string()))
     }
 
+    /// Render a `Text` value as plain text (no quotes, no escaping).
+    pub fn to_text(node: &Node) -> Result<String, Error> {
+        let bad = || {
+            Error::Output(
+                node.sloc.clone(),
+                "cannot print non-Text value with --text".to_string(),
+            )
+        };
+        match &node.expr {
+            Expr::Text(s) => Ok(s.to_string()),
+            // already normalized: no embedded expressions remain
+            Expr::InterpolatedText(parts) => {
+                let mut s = String::new();
+                for part in parts {
+                    match part {
+                        InterpolationPart::Text(t) => s.push_str(t),
+                        InterpolationPart::Expr(_) => return Err(bad()),
+                    }
+                }
+                Ok(s)
+            }
+            _ => Err(bad()),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;

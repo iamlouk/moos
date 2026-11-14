@@ -76,7 +76,7 @@ let mkBuild : Args -> duild.Build =
         let ar = clang.ar
         let objcopy = tcLib.llvmPrefixBin tc ++ "/llvm-objcopy"
         let dtc = env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc"
-        let dhallx = root ++ "/build/dhallx/debug/dhall"
+        let duildBin = root ++ "/build/duild/release/duild"
         let arch = cfg.arch
 
         -- flags, mirroring configs/mk.dhall + kernel|lib/moosk|user Makefiles
@@ -205,37 +205,29 @@ let mkBuild : Args -> duild.Build =
         let objRels = map Target Text (λ(t : Target) → t.name) allObjTargets
         let objsAbs = join (map Text Text (λ(o : Text) → b ++ "/" ++ o) objRels)
 
-        -- generated dhall-driven files
-        let configDef =
-              duild.targetDefaults //
-                { name = "config.def"
-                , inputs =
-                    [ "configs/def.dhall", "configs/schema.dhall", "configs/base.dhall"
-                    , "configs/targets/" ++ id ++ ".dhall", "build/dhallx/debug/dhall"
-                    ]
-                , outputs = [ "config.def" ]
-                , cmd =
-                    [ sh
-                        ( "cd " ++ root ++ " && printf './configs/def.dhall ./configs/targets/"
-                          ++ id ++ ".dhall\\n' | " ++ dhallx ++ " --text > " ++ b ++ "/config.def"
-                        )
-                    ]
-                }
-        let dts =
-              duild.targetDefaults //
-                { name = "moos.dts"
-                , inputs =
-                    [ "configs/dts.dhall", "configs/schema.dhall", "configs/base.dhall"
-                    , "configs/targets/" ++ id ++ ".dhall", "build/dhallx/debug/dhall"
-                    ]
-                , outputs = [ "moos.dts" ]
-                , cmd =
-                    [ sh
-                        ( "cd " ++ root ++ " && printf './configs/dts.dhall ./configs/targets/"
-                          ++ id ++ ".dhall\\n' | " ++ dhallx ++ " --text > " ++ b ++ "/moos.dts"
-                        )
-                    ]
-                }
+        -- generated dhall-driven files: the generator is a dhall function over
+        -- the target config, which lives inside the variant file (so the
+        -- evaluation needs duild's builtins, not plain dhallx)
+        let variantFile = "configs/variants/" ++ id ++ ".dhall"
+        let genInputs =
+              [ "configs/schema.dhall", "configs/base.dhall", "configs/moosk.dhall"
+              , variantFile, duildBin
+              ]
+        let generated =
+              λ(generator : Text) → λ(out : Text) →
+                duild.targetDefaults //
+                  { name = out
+                  , inputs = append Text [ generator ] genInputs
+                  , outputs = [ out ]
+                  , cmd =
+                      [ sh
+                          ( "cd " ++ root ++ " && " ++ duildBin ++ " --root . text " ++ generator
+                            ++ " '(./" ++ variantFile ++ ").config' > " ++ b ++ "/" ++ out
+                          )
+                      ]
+                  }
+        let configDef = generated "configs/def.dhall" "config.def"
+        let dts = generated "configs/dts.dhall" "moos.dts"
         let dtb =
               duild.targetDefaults //
                 { name = "moos.dtb"

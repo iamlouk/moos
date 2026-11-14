@@ -7,11 +7,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use dhallrs::ast::Expr;
 use dhallrs::register_superset_builtins;
 #[cfg(feature = "std")]
 use dhallrs::output::{to_json, to_yaml};
-use dhallrs::{Context, Error, SLoc};
+use dhallrs::Context;
 
 /// A Dhall language implementation: parse, typecheck, normalize, output.
 #[derive(Parser)]
@@ -112,30 +111,8 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
         return Ok(format!("{}\n", value));
     }
     if cli.text {
-        return match &value.expr {
-            // no trailing newline: `dhall text` prints the raw text as-is
-            Expr::Text(s) => Ok(s.to_string()),
-            Expr::InterpolatedText(parts) => {
-                // already normalized: no embedded expressions remain
-                let mut s = String::new();
-                for part in parts {
-                    match part {
-                        dhallrs::ast::InterpolationPart::Text(t) => s.push_str(t),
-                        dhallrs::ast::InterpolationPart::Expr(_) => {
-                            return Err(Error::Output(
-                                value.sloc.clone(),
-                                "cannot print non-Text value with --text".to_string(),
-                            ))
-                        }
-                    }
-                }
-                Ok(s)
-            }
-            _ => Err(Error::Output(
-                value.sloc.clone(),
-                "cannot print non-Text value with --text".to_string(),
-            )),
-        };
+        // no trailing newline: `dhall text` prints the raw text as-is
+        return dhallrs::output::to_text(&value);
     }
     if cli.json {
         to_json(&value)

@@ -117,6 +117,31 @@ pub fn config_json(path: &str) -> Result<String, Error> {
     dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))
 }
 
+/// Evaluate `(<generator>) (<arg>)` and return the resulting `Text`. Generated
+/// files (config.def, moos.dts) are dhall functions over a target config, and
+/// the config lives inside a variant file that uses the `duild/*` builtins, so
+/// plain dhallx cannot produce them. `arg` is a dhall expression, resolved
+/// against the repo root — e.g. `(./configs/variants/rv64-qemu.dhall).config`.
+pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
+    let ctx = duild_context();
+    let gen_src = std::fs::read_to_string(generator)
+        .map_err(|e| Error::Io(format!("{}: {}", generator, e)))?;
+    let gen_node = ctx
+        .parse(generator, &gen_src)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let arg_node = ctx
+        .parse("<arg>", arg)
+        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let term = Node::app(gen_node, arg_node, dhallrs::SLoc::unknown());
+    let term = ctx.resolve_imports(&term).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    ctx.typecheck(&term).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    let value = ctx.normalize(&term);
+    if let Some(e) = ctx.take_eval_error() {
+        return Err(Error::Dhall(e));
+    }
+    dhallrs::output::to_text(&value).map_err(|e| Error::Dhall(format!("{}", e)))
+}
+
 // -- extraction from the normalized node --
 
 fn field<'n>(node: &'n Node, name: &str) -> Result<&'n Node, Error> {
@@ -359,6 +384,16 @@ fn render_cmd(v: &Variant, t: &Target) -> String {
     render_cmd_env(v, t, true)
 }
 
+/// A repo-root-relative input as a path from build/<id>/; absolute inputs
+/// (host tools such as the duild binary) are already unambiguous.
+fn repo_path(up: &str, input: &str) -> String {
+    if Path::new(input).is_absolute() {
+        input.to_string()
+    } else {
+        format!("{}{}", up, input)
+    }
+}
+
 /// Ninja rule name for a target: only `[A-Za-z0-9_.-]` is allowed, so path
 /// separators and anything else become `_`; collisions get a numeric suffix.
 fn rule_name(name: &str, used: &mut std::collections::HashSet<String>) -> String {
@@ -416,8 +451,8 @@ pub fn render_ninja(v: &Variant) -> String {
         }
         let outs: Vec<String> = t.outputs.iter().map(|o| o.clone()).collect();
         let mut deps: Vec<String> = t.deps.clone();
-        deps.extend(t.inputs.iter().map(|i| format!("{}{}", up, i)));
-        let impls: Vec<String> = t.implicit_inputs.iter().map(|i| format!("{}{}", up, i)).collect();
+        deps.extend(t.inputs.iter().map(|i| repo_path(up, i)));
+        let impls: Vec<String> = t.implicit_inputs.iter().map(|i| repo_path(up, i)).collect();
         let mut edge = format!("build {}: {}", outs.join(" "), rules[t.name.as_str()]);
         if !deps.is_empty() {
             edge.push_str(&format!(" {}", deps.join(" ")));
