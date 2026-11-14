@@ -1533,15 +1533,23 @@ impl Parser {
         parser
     }
 
-    /// Build a variable use: link to the nearest same-name enclosing binder
-    /// (index 0 at parse time; substitution/shift raise it later).
+    /// Build a variable use: link to the `index`-th enclosing same-name
+    /// binder, counting from the innermost. `x` is `x@0`; `x@n` in the source
+    /// sets `index` directly, and substitution/shift adjust it from there.
+    fn make_var_indexed(&self, name: Rc<str>, index: usize) -> Var {
+        let def = self
+            .binders
+            .iter()
+            .rev()
+            .filter(|b| b.name == name)
+            .nth(index)
+            .cloned();
+        Var { name, index, def }
+    }
+
+    /// Build a variable use for a bare name (`x`, i.e. `x@0`)
     fn make_var(&self, name: Rc<str>) -> Var {
-        let def = self.binders.iter().rev().find(|b| b.name == name).cloned();
-        Var {
-            name,
-            index: 0,
-            def,
-        }
+        self.make_var_indexed(name, 0)
     }
 
     /// Push a binder onto the scope stack
@@ -2313,7 +2321,28 @@ impl Parser {
             }
             Some(Tok::Id(name)) => {
                 self.advance();
-                Ok(Node::new(Expr::Var(self.make_var(name.clone())), sloc))
+                // `x@n` selects the n-th enclosing binder named `x`
+                // (name-based de Bruijn); a bare `x` is `x@0`.
+                let index = if self.consume(Tok::At) {
+                    match self.current_cloned() {
+                        Some(Tok::NaturalLit(n)) => {
+                            self.advance();
+                            usize::try_from(n).unwrap_or(usize::MAX)
+                        }
+                        _ => {
+                            return Err(Error::Parse(
+                                self.sloc(),
+                                "expected a natural number after `@`".to_string(),
+                            ))
+                        }
+                    }
+                } else {
+                    0
+                };
+                Ok(Node::new(
+                    Expr::Var(self.make_var_indexed(name.clone(), index)),
+                    sloc,
+                ))
             }
             Some(Tok::Some) => {
                 self.advance();

@@ -338,7 +338,11 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
     // iff `n` is in this set — an O(1) check instead of a `free_in` walk per
     // binder.
     let free = free_names(value);
-    fn go(node: &Node, name: &str, value: &Node, free: &[Rc<str>]) -> Node {
+    // `depth` counts the same-name binders crossed so far, so the target is
+    // `V(name, depth)` rather than `V(name, 0)`. A binder named `name` hides
+    // index `depth` but not the outer occurrences that `x@n` still reaches:
+    // `(\(x : T) -> \(x : T) -> x@1) a b` must substitute `a` for `x@1`.
+    fn go(node: &Node, name: &str, value: &Node, free: &[Rc<str>], depth: usize) -> Node {
         let sloc = node.sloc.clone();
         // shift `value` under a non-shadowing binder iff its name is free in it
         let under = |binder_name: &Rc<str>| {
@@ -350,9 +354,9 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
         };
         match &node.expr {
             Expr::Var(v) => {
-                if v.name.as_ref() != name {
+                if v.name.as_ref() != name || v.index < depth {
                     node.clone()
-                } else if v.index == 0 {
+                } else if v.index == depth {
                     value.clone()
                 } else {
                     Node::new(
@@ -368,22 +372,24 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
             }
             Expr::Lambda { binder, body } => {
                 if binder.name.as_ref() == name {
-                    // Shadowed: only the annotation can still see `name`
-                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, value, free)));
+                    // The binder shadows index `depth`; the body still sees the
+                    // outer `name` one index further out.
+                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, value, free, depth)));
+                    let shifted = under(&binder.name);
                     Node::new(
                         Expr::Lambda {
                             binder: b,
-                            body: Rc::clone(body),
+                            body: Rc::new(go(body, name, &shifted, free, depth + 1)),
                         },
                         sloc,
                     )
                 } else {
                     let shifted = under(&binder.name);
-                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, &shifted, free)));
+                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, &shifted, free, depth)));
                     Node::new(
                         Expr::Lambda {
                             binder: b,
-                            body: Rc::new(go(body, name, &shifted, free)),
+                            body: Rc::new(go(body, name, &shifted, free, depth)),
                         },
                         sloc,
                     )
@@ -391,21 +397,22 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
             }
             Expr::Forall { binder, body } => {
                 if binder.name.as_ref() == name {
-                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, value, free)));
+                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, value, free, depth)));
+                    let shifted = under(&binder.name);
                     Node::new(
                         Expr::Forall {
                             binder: b,
-                            body: Rc::clone(body),
+                            body: Rc::new(go(body, name, &shifted, free, depth + 1)),
                         },
                         sloc,
                     )
                 } else {
                     let shifted = under(&binder.name);
-                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, &shifted, free)));
+                    let b = rebuild_binder(binder, |t| Rc::new(go(t, name, &shifted, free, depth)));
                     Node::new(
                         Expr::Forall {
                             binder: b,
-                            body: Rc::new(go(body, name, &shifted, free)),
+                            body: Rc::new(go(body, name, &shifted, free, depth)),
                         },
                         sloc,
                     )
@@ -417,41 +424,42 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
                 body,
             } => {
                 if binder.name.as_ref() == name {
-                    let v2 = Rc::new(go(let_value, name, value, free));
+                    let v2 = Rc::new(go(let_value, name, value, free, depth));
                     let b = rebuild_let_binder(binder, v2.clone(), |t| {
-                        Rc::new(go(t, name, value, free))
+                        Rc::new(go(t, name, value, free, depth))
                     });
+                    let shifted = under(&binder.name);
                     Node::new(
                         Expr::Let {
                             binder: b,
                             value: v2,
-                            body: Rc::clone(body),
+                            body: Rc::new(go(body, name, &shifted, free, depth + 1)),
                         },
                         sloc,
                     )
                 } else {
                     let shifted = under(&binder.name);
-                    let v2 = Rc::new(go(let_value, name, &shifted, free));
+                    let v2 = Rc::new(go(let_value, name, &shifted, free, depth));
                     let b = rebuild_let_binder(binder, v2.clone(), |t| {
-                        Rc::new(go(t, name, &shifted, free))
+                        Rc::new(go(t, name, &shifted, free, depth))
                     });
                     Node::new(
                         Expr::Let {
                             binder: b,
                             value: v2,
-                            body: Rc::new(go(body, name, &shifted, free)),
+                            body: Rc::new(go(body, name, &shifted, free, depth)),
                         },
                         sloc,
                     )
                 }
             }
-            other => match map_children(other, &mut |c| Rc::new(go(c, name, value, free))) {
+            other => match map_children(other, &mut |c| Rc::new(go(c, name, value, free, depth))) {
                 Some(e) => Node::new(e, sloc),
                 None => node.clone(),
             },
         }
     }
-    go(node, name, value, &free)
+    go(node, name, value, &free, 0)
 }
 
 // Let-chain inlining
@@ -460,7 +468,11 @@ pub fn subst(node: &Node, name: &str, value: &Node) -> Node {
 /// substituted for the bindings that precede it in the chain.
 struct LetBinding {
     name: Rc<str>,
-    value: Rc<Node>,
+    /// `None` for a binder the body never references. Its value is not
+    /// normalized (laziness), but the binder keeps its slot: removing it
+    /// still shifts the de Bruijn index of every same-name reference that
+    /// passes over it, so the chain's shape has to stay intact.
+    value: Option<Rc<Node>>,
     /// Names free in `value`: a binder with one of these names between an
     /// occurrence and the binding site needs `value` shifted.
     free: Vec<Rc<str>>,
@@ -581,7 +593,13 @@ fn go_many(
             } else if v.index < shadow + count {
                 let pos = positions.unwrap()[count - 1 - (v.index - shadow)];
                 let b = &bindings[pos];
-                let mut value = Rc::clone(&b.value);
+                // `used_bindings` marked every binder a reference reaches, so
+                // a slot we get here is always filled
+                let mut value = Rc::clone(
+                    b.value
+                        .as_ref()
+                        .expect("a referenced chain binder is always kept"),
+                );
                 for m in &b.free {
                     // `value` was written in the chain's scope, so its free
                     // `m` counts only binders outside the chain: the chain
@@ -1121,20 +1139,22 @@ pub fn normalize(ctx: &Context, node: &Rc<Node>) -> Rc<Node> {
                     used_bindings(chain[i].1, &index, i, &mut used);
                 }
             }
-            let mut bindings: Vec<LetBinding> = Vec::new();
+            let mut bindings: Vec<LetBinding> = Vec::with_capacity(chain.len());
             for (i, (binder, value)) in chain.iter().enumerate() {
                 if !used[i] {
+                    bindings.push(LetBinding {
+                        name: binder.name.clone(),
+                        value: None,
+                        free: Vec::new(),
+                    });
                     continue;
                 }
                 let value = normalize(ctx, &subst_many(value, &bindings));
                 bindings.push(LetBinding {
                     name: binder.name.clone(),
                     free: free_names(&value),
-                    value,
+                    value: Some(value),
                 });
-            }
-            if bindings.is_empty() {
-                return normalize(ctx, cur);
             }
             normalize(ctx, &subst_many(cur, &bindings))
         }
