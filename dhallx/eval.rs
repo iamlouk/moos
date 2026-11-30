@@ -82,9 +82,12 @@ pub fn free_in(node: &Expr, name: &str) -> bool {
 }
 
 /// Visit each direct child of `expr` until `f` returns true; returns whether
-/// the walk stopped early. Allocation-free: every tree pass goes through here,
-/// and building a `Vec` per node dominated the profiles.
-fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
+/// the walk stopped early. This is THE enumeration of child fields: every
+/// visiting tree pass goes through here, and `map_children`'s debug
+/// cross-check counts its own match against this one, so a variant added to
+/// `Expr` must be added here exactly once. Allocation-free: building a `Vec`
+/// per node dominated the profiles.
+fn try_for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>) -> bool) -> bool {
     match expr {
         Expr::Natural { .. }
         | Expr::Integer { .. }
@@ -113,7 +116,7 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
         | Expr::EmptyRecord { .. }
         | Expr::Import { .. } => false,
         // Map values are terms too: tree passes must see inside the leaf
-        Expr::Map { map: m, .. } => m.iter_refs().into_iter().any(|(_, v)| f(v.as_ref())),
+        Expr::Map { map: m, .. } => m.iter_refs().into_iter().any(|(_, v)| f(v)),
         Expr::Lambda { binder, body, .. } => {
             if let Some(t) = &binder.declared_type {
                 if f(t) {
@@ -199,13 +202,13 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
             union,
             annot,
             ..
-        } => f(handlers) || f(union) || annot.as_ref().is_some_and(|a| f(a)),
-        Expr::ToMap { record, annot, .. } => f(record) || annot.as_ref().is_some_and(|a| f(a)),
+        } => f(handlers) || f(union) || annot.as_ref().is_some_and(f),
+        Expr::ToMap { record, annot, .. } => f(record) || annot.as_ref().is_some_and(f),
         Expr::Record { fields, .. } | Expr::RecordType { fields, .. } => {
             fields.iter().any(|(_, v)| f(v))
         }
         Expr::UnionType { alts: fields, .. } => {
-            fields.iter().any(|(_, v)| v.as_ref().is_some_and(|v| f(v)))
+            fields.iter().any(|(_, v)| v.as_ref().is_some_and(&mut *f))
         }
         Expr::FieldAccess { record, .. } | Expr::ProjectByLabels { record, .. } => f(record),
         Expr::ProjectByType {
@@ -214,11 +217,11 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
         Expr::FieldModification { record, value, .. } => f(record) || f(value),
         Expr::ListLiteral {
             elems: elements, ..
-        } => elements.iter().any(|e| f(e)),
+        } => elements.iter().any(f),
         Expr::ListType { elem_type: e, .. } | Expr::OptionalType { elem_type: e, .. } => f(e),
         Expr::UnionLiteral {
             value, union_type, ..
-        } => f(union_type) || value.as_ref().is_some_and(|v| f(v)),
+        } => f(union_type) || value.as_ref().is_some_and(f),
         Expr::InterpolatedText { parts, .. } => {
             for p in parts {
                 if let InterpolationPart::Expr(e) = p {
@@ -230,6 +233,19 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
             false
         }
     }
+}
+
+/// Visit every direct child of `expr` (non-short-circuiting).
+fn for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>)) {
+    try_for_each_child(expr, &mut |c| {
+        f(c);
+        false
+    });
+}
+
+/// `&Expr`-yielding shorthand for the visiting passes.
+fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
+    try_for_each_child(expr, &mut |c| f(c))
 }
 
 // Shifting
@@ -3935,20 +3951,17 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             }
         }
     };
-    // `any_child` and this match are two parallel enumerations of the same
-    // children. A disagreement drops a subtree from every tree pass that goes
-    // through here, which corrupts terms instead of failing loudly, so check
-    // that they visit the same number of children.
+    // This match and `try_for_each_child` are two parallel enumerations of the
+    // same children. A disagreement drops a subtree from every tree pass that
+    // goes through here, which corrupts terms instead of failing loudly, so
+    // check that they visit the same number of children.
     #[cfg(debug_assertions)]
     {
         let mut visited = 0usize;
-        any_child(expr, &mut |_| {
-            visited += 1;
-            false
-        });
+        for_each_child(expr, &mut |_| visited += 1);
         debug_assert_eq!(
             mapped, visited,
-            "map_children mapped {} children but any_child visits {}",
+            "map_children mapped {} children but try_for_each_child visits {}",
             mapped, visited
         );
     }
