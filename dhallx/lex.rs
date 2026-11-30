@@ -258,11 +258,23 @@ impl Tok {
     }
 }
 
+/// A comment captured by the lexer (used by `dhall --format` to re-emit
+/// comments the AST itself does not carry): byte offset and 1-based line of
+/// the comment start, plus the full text including `--` / `{- -}` delimiters.
+#[derive(Clone, Debug)]
+pub struct Comment {
+    pub offset: usize,
+    pub line: usize,
+    pub text: String,
+}
+
 /// File being lexed
 pub struct File {
     sloc: SLoc,
     data: Vec<u8>,
     pos: usize,
+    /// Comments skipped while lexing this file, in source order
+    comments: Vec<Comment>,
 }
 
 /// Macro definition for preprocessor support
@@ -443,6 +455,8 @@ impl File {
                 // Single-line comments: `--` only. (`//` is the prefer
                 // operator in Dhall, not a comment.)
                 b'-' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
+                    let start = self.pos;
+                    let line = self.sloc.line as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     // count characters, not bytes: `sloc.col` is a column
@@ -453,19 +467,44 @@ impl File {
                             break;
                         }
                     }
+                    // the loop consumed the trailing newline (1 byte)
+                    let end = if self.data.get(self.pos.wrapping_sub(1)) == Some(&b'\n') {
+                        self.pos - 1
+                    } else {
+                        self.pos
+                    };
+                    self.comments.push(Comment {
+                        offset: start,
+                        line,
+                        text: String::from_utf8_lossy(&self.data[start..end]).into_owned(),
+                    });
                     continue;
                 }
                 // Multi-line comments: {- -} or /* */
                 b'{' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
+                    let start = self.pos;
+                    let line = self.sloc.line as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     self.skip_block_comment(b"{-", b"-}");
+                    self.comments.push(Comment {
+                        offset: start,
+                        line,
+                        text: String::from_utf8_lossy(&self.data[start..self.pos]).into_owned(),
+                    });
                     continue;
                 }
                 b'/' if self.data.get(self.pos + 1).cloned() == Some(b'*') => {
+                    let start = self.pos;
+                    let line = self.sloc.line as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     self.skip_block_comment(b"/*", b"*/");
+                    self.comments.push(Comment {
+                        offset: start,
+                        line,
+                        text: String::from_utf8_lossy(&self.data[start..self.pos]).into_owned(),
+                    });
                     continue;
                 }
                 _ => return false,
@@ -1626,6 +1665,7 @@ impl Lexer {
                 sloc: SLoc::new(path, 1, 1),
                 data,
                 pos: 0,
+                comments: Vec::new(),
             }],
             peeked: None,
             expand: true,
@@ -1639,6 +1679,18 @@ impl Lexer {
     /// a user's `a/b` lex the same way.
     pub fn with_context(self, _ctx: &crate::Context) -> Self {
         self
+    }
+
+    /// All comments skipped while lexing (every file, `#include`s included),
+    /// sorted by byte offset. Consumed by `dhall --format`.
+    pub fn comments(&self) -> Vec<Comment> {
+        let mut all: Vec<Comment> = self
+            .files
+            .iter()
+            .flat_map(|f| f.comments.iter().cloned())
+            .collect();
+        all.sort_by_key(|c| c.offset);
+        all
     }
 
     pub fn def(&mut self, sloc: SLoc, name: &str, value: &[Tok]) {
@@ -1843,6 +1895,7 @@ impl Lexer {
                             sloc: SLoc::new(&label, 1, 1),
                             data: data.into_bytes(),
                             pos: 0,
+                            comments: Vec::new(),
                         });
                         return Ok(());
                     }

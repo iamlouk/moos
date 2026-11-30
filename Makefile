@@ -101,7 +101,8 @@ KNOWN := all test clean clean-all compile-commands dhallx duild \
 FORWARD := $(filter-out $(KNOWN),$(MAKECMDGOALS))
 ifneq ($(FORWARD),)
 .PHONY: $(FORWARD)
-$(FORWARD): duild
+# dhallx too: the fmt-dhall target formats with the in-tree `dhall --format`
+$(FORWARD): duild dhallx
 	@$(DUILD_RUN) build configs/variants/$(CONFIG).dhall $@
 endif
 

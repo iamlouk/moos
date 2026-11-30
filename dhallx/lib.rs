@@ -14,6 +14,7 @@ pub mod ast;
 pub mod eval;
 #[cfg(feature = "std")]
 pub mod extensions;
+pub mod fmt;
 pub mod lex;
 pub mod map;
 pub mod typecheck;

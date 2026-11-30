@@ -50,6 +50,21 @@ struct Cli {
     #[arg(long, value_name = "SET")]
     builtins: Option<String>,
 
+    /// Pretty-print the parsed expression in canonical form (comments are
+    /// re-emitted on their own lines); skips typechecking
+    #[arg(long)]
+    format: bool,
+
+    /// With `--format`: exit nonzero when the input is not already in
+    /// canonical form (for `make fmt-check`)
+    #[arg(long, requires = "format")]
+    format_check: bool,
+
+    /// With `--format`: write the result back to the input file instead of
+    /// stdout (requires a file argument)
+    #[arg(long, requires = "format")]
+    in_place: bool,
+
     /// Input file (reads stdin if omitted)
     file: Option<PathBuf>,
 }
@@ -108,6 +123,36 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
 
     if cli.parse {
         return Ok(format!("{}\n", node));
+    }
+
+    if cli.format {
+        let formatted = dhallrs::fmt::format_source(path, source, ctx)?;
+        if cli.format_check {
+            let same = formatted.trim_end_matches('\n') == source.trim_end_matches('\n');
+            return if same {
+                Ok(String::new())
+            } else {
+                Err(dhallrs::Error::Output(
+                    dhallrs::SLoc::new(path, 0, 0),
+                    format!(
+                        "{} is not formatted (run `dhall --format --in-place`)",
+                        path
+                    ),
+                ))
+            };
+        }
+        if cli.in_place {
+            let file = cli.file.as_ref().ok_or_else(|| {
+                dhallrs::Error::Output(
+                    dhallrs::SLoc::new(path, 0, 0),
+                    "--in-place requires a file argument".to_string(),
+                )
+            })?;
+            std::fs::write(file, &formatted)
+                .map_err(|e| dhallrs::Error::IO(dhallrs::SLoc::new(path, 0, 0), e.to_string()))?;
+            return Ok(String::new());
+        }
+        return Ok(formatted);
     }
 
     if cli.alpha_normalize {

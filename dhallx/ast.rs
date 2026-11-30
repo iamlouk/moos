@@ -1284,7 +1284,13 @@ fn strip_multiline_indent(parts: Vec<InterpolationPart>) -> Vec<InterpolationPar
 impl Display for InterpolationPart {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            InterpolationPart::Text(s) => write!(f, "{}", s),
+            InterpolationPart::Text(s) => {
+                if ESCAPE_TEXT.load(core::sync::atomic::Ordering::Relaxed) {
+                    write!(f, "{}", escape_text(s))
+                } else {
+                    write!(f, "{}", s)
+                }
+            }
             InterpolationPart::Expr(node) => write!(f, "${{{}}}", node),
         }
     }
@@ -1293,7 +1299,7 @@ impl Display for InterpolationPart {
 /// Printing precedence, mirroring the parser's operator chain: a child is
 /// parenthesized when its own level is looser than the context's.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Prec {
+pub enum Prec {
     /// literals, variables, records, lists, `(e)`
     Atom,
     /// `.x`, `.{ x }`, `.(T)`
@@ -1337,7 +1343,7 @@ enum Prec {
 impl Prec {
     /// The next tighter level: the right operand of a left-associative
     /// operator must bind at least this tightly to print without parens.
-    fn tighter(self) -> Self {
+    pub fn tighter(self) -> Self {
         match self {
             Prec::Atom => Prec::Atom,
             Prec::Select => Prec::Atom,
@@ -1359,6 +1365,46 @@ impl Prec {
             Prec::Equiv => Prec::ImportAlt,
             Prec::Lowest => Prec::Equiv,
         }
+    }
+}
+
+/// Escape a text chunk for printing inside a double-quoted string, so the
+/// output re-parses to the same value (`"`, `\`, `$`, and control chars).
+/// When set, `Display`/`to_prec_string` escape text literals so the output
+/// re-parses (`"`, `\`, `$`, control chars). `Display` proper keeps the raw
+/// form (the dhall-lang conformance expectations encode it); only the
+/// `--format` pretty-printer's one-line renderer sets the flag.
+static ESCAPE_TEXT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Escape a text chunk for printing inside a double-quoted string.
+pub(crate) fn escape_text(s: &str) -> alloc::string::String {
+    let mut out = alloc::string::String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&alloc::format!("\\u{{{:x}}}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Print the record side of a projection. Imports need explicit parens:
+/// `(./x.dhall).f` — bare `./x.dhall.f` would lex as one longer import path.
+fn fmt_projection_record(record: &Expr, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    if matches!(record, Expr::Import { .. } | Expr::ImportAlt { .. }) {
+        write!(f, "(")?;
+        record.fmt_prec(Prec::Lowest, f)?;
+        write!(f, ")")
+    } else {
+        record.fmt_prec(Prec::Select, f)
     }
 }
 
@@ -1387,6 +1433,23 @@ impl Display for Expr {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.fmt_prec(Prec::Lowest, f)
     }
+}
+
+/// `self` rendered on one line, parenthesized when its own precedence is
+/// looser than `parent` — the `--format` pretty-printer's one-line fallback.
+pub fn to_prec_string(e: &Expr, parent: Prec) -> alloc::string::String {
+    struct PrecDisplay<'a>(&'a Expr, Prec);
+    impl core::fmt::Display for PrecDisplay<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            self.0.fmt_prec(self.1, f)
+        }
+    }
+    use alloc::string::ToString;
+    use core::sync::atomic::Ordering;
+    ESCAPE_TEXT.store(true, Ordering::Relaxed);
+    let s = PrecDisplay(e, parent).to_string();
+    ESCAPE_TEXT.store(false, Ordering::Relaxed);
+    s
 }
 
 impl Expr {
@@ -1470,6 +1533,12 @@ impl Expr {
         }
     }
 
+    /// Whether this node must be parenthesized when printed at `parent`
+    /// (its own precedence is looser than the context's).
+    pub fn needs_parens(&self, parent: Prec) -> bool {
+        self.prec() > parent
+    }
+
     /// Render this expression, parenthesizing it when its own precedence is
     /// looser than `parent`'s.
     fn fmt_prec(&self, parent: Prec, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -1518,7 +1587,13 @@ impl Expr {
                 }
                 write!(f, ">")
             }
-            Expr::Text { value: s, .. } => write!(f, "\"{}\"", s),
+            Expr::Text { value: s, .. } => {
+                if ESCAPE_TEXT.load(core::sync::atomic::Ordering::Relaxed) {
+                    write!(f, "\"{}\"", escape_text(s))
+                } else {
+                    write!(f, "\"{}\"", s)
+                }
+            }
             Expr::TimeLit { value: t, .. } => write!(f, "{}", t),
             Expr::DateLit { value: d, .. } => write!(f, "{}", d),
             Expr::TimeZoneLit { value: z, .. } => write!(f, "{}", z),
@@ -1715,13 +1790,13 @@ impl Expr {
 
             // Field access
             Expr::FieldAccess { record, field, .. } => {
-                record.fmt_prec(Prec::Select, f)?;
+                fmt_projection_record(record, f)?;
                 write!(f, ".{}", field)
             }
 
             // Projections
             Expr::ProjectByLabels { record, fields, .. } => {
-                record.fmt_prec(Prec::Select, f)?;
+                fmt_projection_record(record, f)?;
                 write!(f, ".{{ ")?;
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -1734,7 +1809,7 @@ impl Expr {
             Expr::ProjectByType {
                 record, selector, ..
             } => {
-                record.fmt_prec(Prec::Select, f)?;
+                fmt_projection_record(record, f)?;
                 write!(f, ".(")?;
                 selector.fmt_prec(Prec::Lowest, f)?;
                 write!(f, ")")
@@ -3777,6 +3852,20 @@ impl Parser {
     /// Parse a Dhall expression from a token stream (convenience method)
     pub fn parse_expr(tokens: Vec<(SLoc, Tok)>) -> Result<Expr, Error> {
         Parser::parse_expr_from_tokens(tokens)
+    }
+
+    /// Like [`Parser::parse_with_label_ctx`], but also returns the comments
+    /// the lexer skipped (for `dhall --format`, which re-emits them).
+    pub fn parse_with_label_ctx_trivia(
+        label: &str,
+        source: &str,
+        ctx: &crate::Context,
+    ) -> Result<(Expr, Vec<crate::lex::Comment>), Error> {
+        let buf = source.as_bytes().to_vec();
+        let lexer = Lexer::new(label, buf).with_context(ctx);
+        let mut parser = Parser::from_lexer(lexer);
+        let expr = parser.do_parse_file()?;
+        Ok((expr, parser.lexer.comments()))
     }
 }
 
