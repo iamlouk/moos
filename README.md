@@ -72,7 +72,9 @@ Agents may tick off TODO items in this file.
       sched_guard is scoped_lockable, task/waitq/list fields guarded_by(sched_lock),
       con_tx_lock/unlock + p9_lock/unlock + mm_lock/unlock propagate the capability;
       boot/IRQ/tripwire paths marked MOOSK_NO_TSA (runtime tripwires stay the backstop).
-      - [ ] Enable for the userspace lib/builds too (annotations already shared).
+      - [x] Enable for the userspace lib/builds too (annotations already shared).
+        Already the case: `userFlags`/`libFlags` in configs/moosk/ctx.dhall carry
+        `-Wthread-safety` and `-Werror` is in the shared `warnflags`.
 - [ ] Shell improvements
   - [x] `cd` works strangely, and I think using arrow keys breaks command parsing (`moosk: unknown command 'bye'`).
   - [x] Show the CWD in the prompt.
