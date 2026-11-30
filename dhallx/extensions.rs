@@ -47,15 +47,21 @@ fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
 /// Glob a pattern like `kernel/arch/*/*.cc` or `kernel/**/*.cc` (`*` matches
 /// within one path segment, `**` any depth). Returns sorted matching paths,
 /// spelled like the pattern (relative stays relative).
-fn glob(pattern: &str) -> Result<Vec<String>, Error> {
+fn glob(ctx: &Context, pattern: &str) -> Result<Vec<String>, Error> {
     let segs: Vec<&str> = pattern.split('/').collect();
     let mut out = Vec::new();
-    walk(&segs, 0, String::new(), &mut out)?;
+    walk(ctx, &segs, 0, String::new(), &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn walk(segs: &[&str], i: usize, prefix: String, out: &mut Vec<String>) -> Result<(), Error> {
+fn walk(
+    ctx: &Context,
+    segs: &[&str],
+    i: usize,
+    prefix: String,
+    out: &mut Vec<String>,
+) -> Result<(), Error> {
     if i == segs.len() {
         out.push(prefix);
         return Ok(());
@@ -63,28 +69,28 @@ fn walk(segs: &[&str], i: usize, prefix: String, out: &mut Vec<String>) -> Resul
     let seg = segs[i];
     if seg == "**" {
         // `**` matches zero or more directories
-        walk(segs, i + 1, prefix.clone(), out)?;
+        walk(ctx, segs, i + 1, prefix.clone(), out)?;
         let dir = if prefix.is_empty() { "." } else { &prefix };
-        for entry in read_dir(dir)? {
+        for entry in read_dir(ctx, dir)? {
             let p = join_seg(&prefix, &entry);
             if is_dir(&p) {
-                walk(segs, i, p, out)?;
+                walk(ctx, segs, i, p, out)?;
             }
         }
         return Ok(());
     }
     let dir = if prefix.is_empty() { "." } else { &prefix };
     if seg.contains('*') {
-        for entry in read_dir(dir)? {
+        for entry in read_dir(ctx, dir)? {
             if wildcard_match(seg, &entry) {
                 let p = join_seg(&prefix, &entry);
-                walk(segs, i + 1, p, out)?;
+                walk(ctx, segs, i + 1, p, out)?;
             }
         }
     } else {
         let p = join_seg(&prefix, seg);
         if std::path::Path::new(&p).exists() {
-            walk(segs, i + 1, p, out)?;
+            walk(ctx, segs, i + 1, p, out)?;
         }
     }
     Ok(())
@@ -104,7 +110,10 @@ fn join_seg(prefix: &str, seg: &str) -> String {
     }
 }
 
-fn read_dir(dir: &str) -> Result<Vec<String>, Error> {
+fn read_dir(ctx: &Context, dir: &str) -> Result<Vec<String>, Error> {
+    // every directory walked is a graph input: adding/removing a file in it
+    // changes the glob result without changing any dhall file
+    ctx.record_glob_dir(dir);
     let rd = std::fs::read_dir(dir)
         .map_err(|e| genuine(format!("duild/fs/glob: cannot read dir {}: {}", dir, e)))?;
     let mut out = Vec::new();
@@ -140,11 +149,11 @@ fn wildcard_match(pat: &str, s: &str) -> bool {
     go(&p, &t)
 }
 
-fn duild_eval(_ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>, Error> {
+fn duild_eval(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>, Error> {
     match name {
         "duild/fs/glob" => {
             let pat = arg_text(name, args, 0)?;
-            let matches = glob(&pat)?;
+            let matches = glob(ctx, &pat)?;
             Ok(list_lit(matches.into_iter().map(text_lit).collect()))
         }
         "duild/fs/read" => {
@@ -339,6 +348,15 @@ mod tests {
         assert_eq!(
             norm(&ctx, &format!("duild/fs/glob \"{root}/**/*.cc\"")),
             format!("[\"{root}/a.cc\", \"{root}/b.cc\", \"{root}/sub/deep/d.cc\"]")
+        );
+        // every directory the walks read is recorded, deduped
+        assert_eq!(
+            ctx.glob_dirs(),
+            vec![
+                root.clone(),
+                format!("{root}/sub"),
+                format!("{root}/sub/deep")
+            ]
         );
         assert_eq!(
             norm(&ctx, &format!("duild/fs/read \"{root}/a.cc\"")),

@@ -39,15 +39,18 @@ fn remove_dir(dir: &Path) -> Result<(), duild::Error> {
     }
 }
 
-/// Write a ninja depfile for `deps` (absolute paths) next to `path`, with the
+/// Write a ninja depfile for `deps` (absolute paths) at `path`, with the
 /// dependencies spelled relative to the depfile's directory. Ninja runs from
 /// the build dir and the depfile lives there, so the paths stay valid when the
-/// whole repo is moved.
+/// whole repo is moved. The Makefile target is the edge OUTPUT — the depfile
+/// path minus its `.d` suffix (ninja discards a depfile that does not mention
+/// the output, which would leave the edge permanently dirty).
 fn write_depfile(path: &Path, deps: &[String], root: &Path) -> Result<(), duild::Error> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().unwrap_or_default();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let target = name.strip_suffix(".d").unwrap_or(&name);
     let mut out = String::new();
-    out.push_str(&name.to_string_lossy());
+    out.push_str(target);
     out.push(':');
     for d in deps {
         let rel = pathdiff(dir, &root.join(d));

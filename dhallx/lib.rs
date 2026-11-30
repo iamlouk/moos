@@ -288,6 +288,12 @@ pub struct Context {
     /// context, in resolution order. Embedders that generate build files need
     /// it to declare their inputs (duild: build.ninja depends on its dhall).
     imported_files: RefCell<Vec<String>>,
+    /// Directories read by glob-style extension builtins (`duild/fs/glob`),
+    /// deduped, in read order. Adding or removing a file in one of them
+    /// changes the glob result without touching any imported file, so
+    /// embedders that generate build files must declare them as inputs too
+    /// (a directory's mtime changes exactly when its entries do).
+    glob_dirs: RefCell<Vec<String>>,
 }
 
 impl Default for Context {
@@ -309,6 +315,7 @@ impl Context {
             eval_error: RefCell::new(None),
             import_cache: RefCell::new(HashMap::new()),
             imported_files: RefCell::new(Vec::new()),
+            glob_dirs: RefCell::new(Vec::new()),
         }
     }
 
@@ -317,6 +324,20 @@ impl Context {
     /// import).
     pub fn imported_files(&self) -> Vec<String> {
         self.imported_files.borrow().clone()
+    }
+
+    /// Directories read by glob-style extension builtins so far, deduped, in
+    /// read order.
+    pub fn glob_dirs(&self) -> Vec<String> {
+        self.glob_dirs.borrow().clone()
+    }
+
+    /// Record a directory a glob-style builtin read (deduped).
+    pub fn record_glob_dir(&self, dir: &str) {
+        let mut seen = self.glob_dirs.borrow_mut();
+        if !seen.iter().any(|d| d == dir) {
+            seen.push(dir.to_string());
+        }
     }
 
     /// Attach embedder-specific state (read by custom builtin eval arms)

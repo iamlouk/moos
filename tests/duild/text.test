@@ -43,13 +43,14 @@
 ; RUN: FileCheck %s --input-file %t.dep/out --check-prefix=DEPOUT
 ; DEPOUT: config moos for rv64
 ; RUN: FileCheck %s --input-file %t.dep/build/x/gen.d --check-prefix=DEP
-; DEP: gen.d:
+; DEP: gen:
 ; DEP-SAME: ../../gen.dhall
 ; DEP-NOT: {{/}}
 
-; The target name is the depfile's own basename (ninja ignores it, but a wrong
-; one would be a lie), and the depfile is written even when the generator
-; imports nothing beyond itself.
+; The depfile's Makefile target is the edge OUTPUT — the depfile basename
+; minus its `.d` suffix. Ninja discards a depfile that does not mention the
+; output, which would leave the edge permanently dirty. The depfile is
+; written even when the generator imports nothing beyond itself.
 ; RUN: %duild --root %t.dep text %t.dep/gen.dhall '{ name = "a", arch = "b" }' --depfile %t.dep/build/x/other.d > /dev/null
 ; RUN: FileCheck %s --input-file %t.dep/build/x/other.d --check-prefix=DEPNAME
-; DEPNAME: other.d:
+; DEPNAME: other:

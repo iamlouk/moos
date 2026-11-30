@@ -104,10 +104,12 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
 }
 
 /// Everything one evaluation of a variant file yields: the validated graph,
-/// the canonical paths of every dhall file it transitively imported (the
-/// inputs of the build.ninja regeneration edge), and the variant's `config`
-/// record as JSON when it has one. `config` is the project's target schema,
-/// not part of duild's `Variant`, so a minimal variant may omit it.
+/// the inputs of the build.ninja regeneration edge (the canonical paths of
+/// every dhall file it transitively imported, plus every directory a
+/// `duild/fs/glob` walked — adding a source file there changes the graph
+/// without changing any dhall file), and the variant's `config` record as
+/// JSON when it has one. `config` is the project's target schema, not part
+/// of duild's `Variant`, so a minimal variant may omit it.
 pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<String>), Error> {
     let timing = std::env::var("DUILD_TIMING").is_ok();
     let t0 = std::time::Instant::now();
@@ -151,7 +153,9 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
     if timing {
         eprintln!("total: {:?}", t0.elapsed());
     }
-    Ok((v, ctx.imported_files(), config))
+    let mut inputs = ctx.imported_files();
+    inputs.extend(ctx.glob_dirs());
+    Ok((v, inputs, config))
 }
 
 /// Evaluate a variant file and return its `config` record as JSON.
@@ -192,8 +196,9 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
 }
 
 /// `text_of`, plus the canonical paths of every dhall file the generator and
-/// its argument transitively imported. A generated target declares these as a
-/// ninja depfile instead of hand-maintaining its `inputs` list.
+/// its argument transitively imported and every directory a `duild/fs/glob`
+/// walked. A generated target declares these as a ninja depfile instead of
+/// hand-maintaining its `inputs` list.
 pub fn text_of_with_deps(generator: &str, arg: &str) -> Result<(String, Vec<String>), Error> {
     let ctx = duild_context();
     let gen_src = std::fs::read_to_string(generator)
@@ -219,6 +224,7 @@ pub fn text_of_with_deps(generator: &str, arg: &str) -> Result<(String, Vec<Stri
     // `imported_files`; its own imports are.
     let mut deps = vec![generator.to_string()];
     deps.extend(ctx.imported_files());
+    deps.extend(ctx.glob_dirs());
     Ok((text, deps))
 }
 
