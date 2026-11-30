@@ -1,0 +1,16 @@
+# capability system: the tests binary inherits CAP_ALL from the shell,
+# spawns fine, then irreversibly drops CAP_SPAWN (spawn -> EPERM) and
+# CAP_THREAD (thread_create -> EPERM).
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests caps\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests caps\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests caps\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# CHECK: caps: get=3
+# CHECK-DAG: caps: spawn id={{[0-9]+}}
+# CHECK-DAG: Hello from user!
+# CHECK: caps: wait=0
+# CHECK: caps: spawn-denied=-1
+# CHECK: caps: thread-denied=-1
+# CHECK: caps: ok

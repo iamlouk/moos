@@ -35,6 +35,8 @@
 #define MOOSK_SYS_FUTEX_WAIT 21
 #define MOOSK_SYS_FUTEX_WAKE 22
 #define MOOSK_SYS_THREAD_CREATE 23
+#define MOOSK_SYS_CAP_GET 24
+#define MOOSK_SYS_CAP_DROP 25
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -245,6 +247,17 @@ static inline long moosk_thread_create(void *entry, uint64_t arg,
                                        void *ustack_top) {
   return moosk_syscall4(MOOSK_SYS_THREAD_CREATE, (long)(uintptr_t)entry,
                         (long)arg, (long)(uintptr_t)ustack_top, 0);
+}
+
+/* Capability mask of the calling task (MOOSK_CAP_* bits; inherited on
+ * spawn/thread, kernel tasks hold all). */
+static inline long moosk_cap_get(void) {
+  return moosk_syscall4(MOOSK_SYS_CAP_GET, 0, 0, 0, 0);
+}
+
+/* Irreversibly drop the given capability bits; returns the new mask. */
+static inline long moosk_cap_drop(uint64_t mask) {
+  return moosk_syscall4(MOOSK_SYS_CAP_DROP, (long)mask, 0, 0, 0);
 }
 
 static inline void moosk_exit(long code) {

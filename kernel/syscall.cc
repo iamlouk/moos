@@ -499,6 +499,8 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
         return rc;
       argv[i] = ua[i];
     }
+    if (!(sched_current()->caps & MOOSK_CAP_SPAWN))
+      return MOOSK_EPERM;
     struct task *t = NULL;
     rc = elf_run(user_str(a0, a1), (int)a3, argv, &t);
     /* elf_run creates the child held (wait=true), so the reaper cannot
@@ -533,12 +535,23 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     uintptr_t top = (uintptr_t)a2;
     if ((top & 15) || uvirt_check((void *)(top - 0x1000), 0x1000))
       return MOOSK_EINVAL; /* misaligned or outside the user window */
+    if (!(sched_current()->caps & MOOSK_CAP_THREAD))
+      return MOOSK_EPERM;
     struct task *t = task_create_thread("thread", sched_current()->aspace,
                                         (uintptr_t)a0, (uintptr_t)a1, top,
                                         true);
     /* born held (wait=true), so the reaper cannot free it before a
      * joiner shows up and ->id is stable to read here */
     return t ? (long)t->id : MOOSK_ENOMEM;
+  }
+  case MOOSK_SYS_CAP_GET:
+    return (long)sched_current()->caps;
+  case MOOSK_SYS_CAP_DROP: {
+    /* irreversible: bits only ever go away (caps is a plain u64 that
+     * only shrinks, so no lock is needed) */
+    struct task *cur = sched_current();
+    cur->caps &= ~(uint64_t)a0;
+    return (long)cur->caps;
   }
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);

@@ -207,7 +207,10 @@ Features still to be planned out in more detail and implemented:
         `moosk::buf<task_env>` of owning `moosk::string` pairs, inherited on
         spawn, seeded from dhall `extra`; shell `env`/`env -u` +
         MOOSK_SYS_ENV_GET/SET/LIST.)
-  - [ ] A basic super simple capability system
+  - [x] A basic super simple capability system. Per-task `caps` mask (`MOOSK_CAP_*` in moosk.hh),
+        inherited on spawn/thread (kernel tasks hold all), checked by SPAWN (CAP_SPAWN) and
+        THREAD_CREATE (CAP_THREAD), irreversibly droppable via `MOOSK_SYS_CAP_DROP` (25) +
+        readable via CAP_GET (24); `tests/kernel/caps.test`.
   - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
 - [ ] More WASI, more syscalls.
   - [ ] To be decided which WASI parts and syscalls exactly...

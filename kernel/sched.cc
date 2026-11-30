@@ -483,6 +483,7 @@ int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
   if (!t)
     return MOOSK_ENOMEM;
+  t->caps = MOOSK_CAP_ALL; /* kernel tasks are trusted */
   task_env_inherit(t); /* copies strings: allocates, so outside the lock */
   hal::hal_irq_disable();
   {
@@ -774,6 +775,8 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
     return NULL;
   t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
   task_env_inherit(t);      /* inherit the spawning task's env config */
+  struct task *creator = sched_current();
+  t->caps = creator ? creator->caps : 0; /* caps inherit like env */
 
   hal::hal_irq_disable();
   {
@@ -808,6 +811,8 @@ struct task *task_create_thread(moosk::strref name, void *aspace,
     return NULL;
   t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
   task_env_inherit(t);      /* inherit the spawning task's env config */
+  struct task *creator = sched_current();
+  t->caps = creator ? creator->caps : 0; /* caps inherit like env */
 
   hal::hal_irq_disable();
   {

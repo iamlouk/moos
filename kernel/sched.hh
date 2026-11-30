@@ -106,6 +106,10 @@ struct task {
    * tables only for the owner, handing ownership to another live sharer
    * if any (see sched_aspace_handoff). */
   bool owns_aspace = false;
+  /* capability mask (MOOSK_CAP_*), inherited on spawn/thread; kernel
+   * tasks hold MOOSK_CAP_ALL. Only ever shrinks (CAP_DROP is
+   * irreversible), so a plain read needs no lock. */
+  uint64_t caps = 0;
   void *userframe = nullptr;     /* first-entry trapframe (user tasks) */
   void *ctx = nullptr;           /* per-task private data (syscall fs ctx) */
   uint8_t *stack = nullptr;      /* heap block of STACK_SIZE */

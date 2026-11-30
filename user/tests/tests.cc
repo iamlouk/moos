@@ -11,6 +11,7 @@
  *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
  *   tests threads         - thread in the same aspace: mutex/futex/join
  *   tests tmpfs           - in-memory FS at /tmp: mkdir/write/stat/read
+ *   tests caps            - capability mask: inherit, drop, EPERM gates
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -308,6 +309,48 @@ static int t_tmpfs(void) {
   return 0;
 }
 
+/* caps: per-task capability mask inherited from the shell (CAP_ALL=3).
+ * spawn allowed -> drop CAP_SPAWN -> spawn EPERM -> drop CAP_THREAD ->
+ * thread_create EPERM -> mask is 0 and the drop is irreversible. */
+static int t_caps(int argc, const moosk::strref *argv) {
+  (void)argc;
+  long caps = moosk_cap_get();
+  if (caps != MOOSK_CAP_ALL) {
+    moosk_printf("caps: get=%ld (want %lu)\n", caps, MOOSK_CAP_ALL);
+    return 1;
+  }
+  moosk_printf("caps: get=%ld\n", caps);
+  /* spawn is allowed while we hold CAP_SPAWN */
+  moosk::strref av[2] = {argv[0], moosk::strref("hello")};
+  long id = moosk_spawn(argv[0], av, 2);
+  if (id < 0) {
+    moosk_printf("caps: spawn failed: %ld\n", id);
+    return 1;
+  }
+  moosk_printf("caps: spawn id=%ld\n", id);
+  moosk_printf("caps: wait=%ld\n", moosk_wait(id));
+  /* irreversible drop: spawn must now fail with EPERM */
+  if (moosk_cap_drop(MOOSK_CAP_SPAWN) != (long)(MOOSK_CAP_ALL & ~MOOSK_CAP_SPAWN) ||
+      moosk_spawn(argv[0], av, 2) != MOOSK_EPERM) {
+    moosk_puts("caps: spawn not denied after drop\n");
+    return 1;
+  }
+  moosk_puts("caps: spawn-denied=-1\n");
+  if (moosk_cap_drop(MOOSK_CAP_THREAD) != 0 ||
+      moosk_thread_create((void *)t_hello, 0, (void *)0x60000000) !=
+          MOOSK_EPERM) {
+    moosk_puts("caps: thread not denied after drop\n");
+    return 1;
+  }
+  moosk_puts("caps: thread-denied=-1\n");
+  if (moosk_cap_get() != 0) {
+    moosk_puts("caps: drop not irreversible\n");
+    return 1;
+  }
+  moosk_puts("caps: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -366,7 +409,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex|threads|tmpfs)\n");
+               "spawn|mutex|threads|tmpfs|caps)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -399,6 +442,8 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_threads();
   if (argv[1] == "tmpfs")
     return t_tmpfs();
+  if (argv[1] == "caps")
+    return t_caps(argc, argv);
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
