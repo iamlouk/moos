@@ -31,10 +31,6 @@ const TIME_ZONE_FIELD: &str = "timeZone";
 /// Binder name of the anonymous `A -> B` forall, fixed by the standard
 const ANON_BINDER: &str = "_";
 
-/// URL schemes that make an import remote rather than local
-const HTTP_SCHEME: &str = "http://";
-const HTTPS_SCHEME: &str = "https://";
-
 /// The `using` keyword introducing an HTTP import's headers import
 const USING_KEYWORD: &str = "using";
 
@@ -2966,6 +2962,7 @@ impl Parser {
                     | Tok::LBracket
                     | Tok::LBrace
                     | Tok::ImportPath(_)
+                    | Tok::RemoteImport(_)
                     | Tok::EnvImport(_)
                     | Tok::Missing
             )
@@ -3335,14 +3332,12 @@ impl Parser {
             }
             Some(Tok::ImportPath(p)) => {
                 self.advance();
-                // TODO: the lexer already knows the scheme; give remote paths
-                // their own token so this prefix sniffing can go away.
-                let kind = if p.starts_with(HTTP_SCHEME) || p.starts_with(HTTPS_SCHEME) {
-                    ImportKind::Remote(p.clone())
-                } else {
-                    ImportKind::Local(p.clone())
-                };
-                self.parse_import(kind, sloc)
+                self.parse_import(ImportKind::Local(p.clone()), sloc)
+            }
+            Some(Tok::RemoteImport(p)) => {
+                self.advance();
+                // the lexer already sniffed the scheme
+                self.parse_import(ImportKind::Remote(p.clone()), sloc)
             }
             Some(Tok::EnvImport(v)) => {
                 self.advance();

@@ -116,9 +116,12 @@ pub enum Tok {
     Combine,
     VBar,
     ImportAlt,
-    /// A full path import: `./x.dhall`, `../x`, `/x`, `~/x`, `http://…`
+    /// A local path import: `./x.dhall`, `../x`, `/x`, `~/x`
     /// (quoted segments already unquoted)
     ImportPath(Rc<str>),
+    /// A remote URL import: `http://…`, `https://…` (the lexer sniffs the
+    /// scheme, so the parser does not have to)
+    RemoteImport(Rc<str>),
     /// `env:VAR`
     EnvImport(Rc<str>),
     /// `missing`
@@ -211,6 +214,7 @@ impl Display for Tok {
             ListAppend => "#",
             ImportAlt => "?",
             ImportPath(p) => return write!(f, "{}", &**p),
+            RemoteImport(p) => return write!(f, "{}", &**p),
             EnvImport(v) => return write!(f, "env:{}", &**v),
             Missing => "missing",
             ImportHash(h) => return write!(f, "sha256:{}", &**h),
@@ -1597,7 +1601,7 @@ impl File {
                 self.read_char();
                 state.buf.push(c);
             }
-            return Ok((sloc, Tok::ImportPath(state.get_buf())));
+            return Ok((sloc, Self::import_path_tok(state.get_buf())));
         }
         loop {
             match self.peek_char() {
@@ -1627,7 +1631,16 @@ impl File {
             }
         }
         let path = state.get_buf();
-        Ok((sloc, Tok::ImportPath(path)))
+        Ok((sloc, Self::import_path_tok(path)))
+    }
+
+    /// Classify a lexed import path: remote URLs get their own token.
+    fn import_path_tok(path: Rc<str>) -> Tok {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            Tok::RemoteImport(path)
+        } else {
+            Tok::ImportPath(path)
+        }
     }
 
     // Parse everything after the `<` in `#include <...>`
@@ -2964,11 +2977,11 @@ mod test {
         assert_eq!(lex("~/a"), vec![Tok::ImportPath(Rc::from("~/a"))]);
         assert_eq!(
             lex("http://example.com/a"),
-            vec![Tok::ImportPath(Rc::from("http://example.com/a"))]
+            vec![Tok::RemoteImport(Rc::from("http://example.com/a"))]
         );
         assert_eq!(
             lex("https://example.com:8080/a"),
-            vec![Tok::ImportPath(Rc::from("https://example.com:8080/a"))]
+            vec![Tok::RemoteImport(Rc::from("https://example.com:8080/a"))]
         );
         assert_eq!(
             lex("sha256:0123456789abcdef"),
@@ -2999,13 +3012,13 @@ mod test {
             "https://@[vbc.sdd---78$::0!~0]",
             "http://[V9.o*.]?/",
         ] {
-            assert_eq!(lex(url), vec![Tok::ImportPath(Rc::from(url))], "{}", url);
+            assert_eq!(lex(url), vec![Tok::RemoteImport(Rc::from(url))], "{}", url);
         }
         // `#` is list append, not a fragment identifier
         assert_eq!(
             lex("https://example.com/foo#bar"),
             vec![
-                Tok::ImportPath(Rc::from("https://example.com/foo")),
+                Tok::RemoteImport(Rc::from("https://example.com/foo")),
                 Tok::ListAppend,
                 Tok::Id(Rc::from("bar"))
             ]
@@ -3015,9 +3028,9 @@ mod test {
             lex("[https://example.com/a, https://example.com/b]"),
             vec![
                 Tok::LBracket,
-                Tok::ImportPath(Rc::from("https://example.com/a")),
+                Tok::RemoteImport(Rc::from("https://example.com/a")),
                 Tok::Comma,
-                Tok::ImportPath(Rc::from("https://example.com/b")),
+                Tok::RemoteImport(Rc::from("https://example.com/b")),
                 Tok::RBracket
             ]
         );
