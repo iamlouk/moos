@@ -158,7 +158,12 @@ Features still to be planned out in more detail and implemented:
           allocators — enforced via the moosk_alloc_may_alloc_check hook).
         - vserial_isr acks FIRST: a level-triggered line that is not
           acked re-raises forever (interrupt storm, total livelock).
-  - [ ] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
+  - [x] Sync. primitives like mutexes and condition variables for tasks (both kernel tasks and user-space ones through the syscall interface).
+        Kernel tasks: `sleep_lock` (waitq mutex) + `sched_wait_until` for condvars. User-space: futex syscalls
+        (`MOOSK_SYS_FUTEX_WAIT/WAKE` 21/22, keyed by (aspace, word addr), value check + enqueue in one sched_lock
+        section, optional timeout via the tick path) + `moosk::Mutex`/`moosk::Condvar` in `lib/moosk/moosk/sync.hh`;
+        `tests/kernel/mutex.test`. Threads (shared aspace) are still open, so the cross-thread wake path is
+        covered only via the timeout/EAGAIN paths today.
   - [x] arm64 SMP (QEMU virt, GICv3: PSCI CPU_ON, per-cpu redistributor,
         SGI resched IPI, tpidr_el1 per-cpu register, BKL trap hooks).
   - [ ] x86_64 SMP (stubs only; SIPI/LAPIC).

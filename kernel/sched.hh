@@ -151,6 +151,16 @@ int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
  * when it exists but is not the caller's child. Wait exactly once per
  * spawned id. */
 long sched_wait_task_id(uint64_t id) MOOSK_MAY_BLOCK;
+/* Userspace futex (syscall backend): block on a 32-bit user word until
+ * woken or its value changes. Returns 0 when woken, -MOOSK_EAGAIN when
+ * *word != expected (checked atomically with the enqueue), -MOOSK_ETIMEDOUT
+ * when timeout_ms (0 = forever) elapsed first. The word is keyed by the
+ * caller's address space, so two tasks never share a futex. */
+long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
+                      uint32_t timeout_ms) MOOSK_MAY_BLOCK;
+/* Wake up to n waiters (n < 0: all) on the futex at addr in aspace;
+ * returns how many were woken. */
+long sched_futex_wake(void *aspace, uintptr_t addr, long n);
 void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w until pred(ctx) holds. The pred check and the

@@ -8,7 +8,9 @@
  *   tests poll            - moosk_poll readiness + timeout (no busy wait)
  *   tests printf          - %v length-prefixed string conversion
  *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
+ *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
  */
+#include <moosk/sync.hh>
 #include <moosk/syscall.hh>
 
 #include "moosk.hh" /* moosk::string (%v test) */
@@ -155,6 +157,54 @@ static int t_spawn(int argc, const moosk::strref *argv) {
   return code < 0 ? 1 : 0;
 }
 
+/* mutex/condvar over the futex syscalls. Single-threaded, so the
+ * blocking paths are exercised via the timeout (a futex wait that is
+ * never woken must come back ETIMEDOUT after ~timeout) and the
+ * value-mismatch path (EAGAIN, no sleeping at all); wake-with-no-
+ * waiters must return 0. The woken-by-another-thread path needs
+ * threads (README) and is not covered here. */
+static int t_mutex(void) {
+  moosk::Mutex m;
+  m.lock();
+  if (m.try_lock()) { /* held by us: try_lock must fail */
+    moosk_puts("mutex: try_lock on held mutex succeeded\n");
+    return 1;
+  }
+  m.unlock();
+  if (!m.try_lock()) {
+    moosk_puts("mutex: try_lock on free mutex failed\n");
+    return 1;
+  }
+  m.unlock();
+
+  volatile uint32_t word = 7;
+  /* wrong expected value: EAGAIN without blocking */
+  if (moosk_futex_wait(&word, 8, 0) != MOOSK_EAGAIN) {
+    moosk_puts("mutex: wrong-expected wait did not return EAGAIN\n");
+    return 1;
+  }
+  /* never woken, timeout 50ms: must sleep and come back ETIMEDOUT */
+  long t0 = moosk_now_ms();
+  long rc = moosk_futex_wait(&word, 7, 50);
+  long dt = moosk_now_ms() - t0;
+  if (rc != MOOSK_ETIMEDOUT || dt < 45 || dt > 5000) {
+    moosk_printf("mutex: timeout wait: rc=%ld dt=%ld (want %d)\n", rc, dt,
+                 MOOSK_ETIMEDOUT);
+    return 1;
+  }
+  /* wake with no waiters: 0 */
+  if (moosk_futex_wake(&word, 1) != 0 || moosk_futex_wake(&word, -1) != 0) {
+    moosk_puts("mutex: wake with no waiters != 0\n");
+    return 1;
+  }
+  /* condvar notify with no waiters is a no-op */
+  moosk::Condvar cv;
+  cv.notify_one();
+  cv.notify_all();
+  moosk_puts("mutex: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -185,6 +235,8 @@ static int t_badptr(void) {
       {"env-list", moosk_env_list((char *)high, 8)},
       {"config-get", moosk_config_get(moosk::strref(low, 4), buf, sizeof(buf))},
       {"config-set", moosk_config_set(moosk::strref(low, 4), "1")},
+      {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
+      {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
@@ -210,7 +262,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn)\n");
+               "spawn|mutex)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -237,6 +289,8 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_printf();
   if (argv[1] == "spawn")
     return t_spawn(argc, argv);
+  if (argv[1] == "mutex")
+    return t_mutex();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

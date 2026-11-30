@@ -22,6 +22,7 @@
 #include "shell.hh"
 #include "smp.hh"
 #include "syscall.hh"
+#include "time.hh"
 #include "trap.hh"
 #include "trapframe.hh"
 #include "util.hh"
@@ -40,6 +41,9 @@ static struct task *tasks_all_tail MOOSK_GUARDED_BY(sched_lock);
 /* next value for task::id; handed out under sched_lock in
  * task_link_locked, so ids are unique and never reused */
 static uint64_t next_task_id = 1;
+/* like sched_wake_all but wakes at most n waiters (n < 0: all); returns
+ * the number woken. Defined with the wake helpers; used by the futexes. */
+static long sched_wake_n(struct waitq *w, long n);
 static struct task *dead MOOSK_GUARDED_BY(sched_lock);
 static struct task *ready MOOSK_GUARDED_BY(sched_lock);
 /* tail of the ready list, so ready_push_tail is O(1) (sched_lock held) */
@@ -605,6 +609,84 @@ long sched_wait_task_id(uint64_t id) {
   return sched_wait_task(t); /* manages its own irq state */
 }
 
+/* ---- userspace futexes ----
+ * Wait/wake on a 32-bit word in a user address space, keyed by
+ * (aspace, addr) so two tasks never share a futex even at the same VA.
+ * Hash buckets each hold one waitq. The value check and the enqueue
+ * happen in ONE sched_lock section (sched_wait_until) and a waker only
+ * touches tasks already on the bucket list, so a wake cannot slip
+ * between check and enqueue — no lost wakeups. The kernel never writes
+ * the word; userspace changes it before FUTEX_WAKE, so a woken waiter
+ * that re-checks a changed value reports EAGAIN and its retry loop
+ * (mutex/condvar) simply runs again. */
+#define FUTEX_NBUCKET 64
+static struct waitq futex_buckets[FUTEX_NBUCKET];
+static struct waitq *futex_bucket(const void *aspace, uintptr_t addr) {
+  uint32_t h = (uint32_t)(uintptr_t)aspace ^ (uint32_t)(addr >> 2);
+  h *= 2654435761u;
+  return &futex_buckets[(h ^ (h >> 16)) % FUTEX_NBUCKET];
+}
+
+struct futex_ctx {
+  volatile uint32_t *word;
+  uint32_t expected;
+  struct task *self;
+  uint64_t deadline_ms;  /* wall clock (time_uptime_ms); 0 = no timeout */
+  uint64_t deadline_ticks; /* tick wake for the above; may fire early
+                            * under SMP (ticks++ runs per hart), the pred
+                            * re-checks the wall clock and re-arms */
+  bool mismatch, timed_out;
+};
+
+/* pred: runs under sched_lock in the WAITER's own context (its address
+ * space is active there), so the user word can be read directly. */
+static bool futex_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
+  struct futex_ctx *c = (struct futex_ctx *)vctx;
+  if (c->deadline_ms) {
+    /* (re-)arm the tick wake every pass: wake_one_locked clears
+     * wake_tick, so after an early wake we must arm it again */
+    c->self->wake_tick = c->deadline_ticks;
+    if (time_uptime_ms() >= c->deadline_ms) {
+      c->timed_out = true;
+      return true;
+    }
+  }
+  if (__atomic_load_n(c->word, __ATOMIC_ACQUIRE) != c->expected) {
+    c->mismatch = true;
+    return true;
+  }
+  return false;
+}
+
+long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
+                      uint32_t timeout_ms) {
+  struct task *cur = sched_current();
+  struct futex_ctx ctx = {word, expected, cur, 0, 0, false, false};
+  if (timeout_ms) {
+    ctx.deadline_ms = time_uptime_ms() + timeout_ms;
+    ctx.deadline_ticks =
+        ticks + (timeout_ms + sched_tick_ms - 1) / sched_tick_ms;
+  }
+  struct waitq *w = futex_bucket(cur->aspace, (uintptr_t)word);
+  hal::hal_irq_disable();
+  sched_wait_until(w, futex_pred, &ctx);
+  hal::hal_irq_enable();
+  if (ctx.mismatch)
+    return MOOSK_EAGAIN;
+  if (ctx.timed_out)
+    return MOOSK_ETIMEDOUT;
+  return 0;
+}
+
+long sched_futex_wake(void *aspace, uintptr_t addr, long n) {
+  /* sched_wake_n's sched_guard requires irqs off (same rule as
+   * sched_wake_all); the syscall path runs with irqs enabled */
+  hal::hal_irq_disable();
+  long rc = sched_wake_n(futex_bucket(aspace, addr), n);
+  hal::hal_irq_enable();
+  return rc;
+}
+
 /* first entry of a fresh task: current is us */
 void task_trampoline(void) {
   hal::hal_irq_enable();
@@ -919,6 +1001,9 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   for (;;) {
     {
       sched_guard g;
+      /* a fresh enqueue is untimed; a pred that wants a timeout re-arms
+       * wake_tick itself (futex with timeout, see sched_futex_wait) */
+      prev->wake_tick = 0;
       if (pred(ctx))
         return; /* irqs still off */
       /* commit: check + enqueue are ONE critical section, so a waker
@@ -1016,20 +1101,52 @@ void sleep_lock::unlock(moosk::strref where) {
   hal::hal_irq_enable();
 }
 
+/* move one waitq waiter to the ready list (sched_lock held) */
+static void wake_one_locked(struct task *t) MOOSK_REQUIRES(sched_lock) {
+  t->next = NULL;
+  t->wq = NULL;
+  t->wake_tick = 0; /* a timed wait that got woken is no longer timed */
+  t->state = T_READY;
+  if (t->is_idle) /* idles never leave their cpu (see idle_new) */
+    panic("sched: idle task woken onto the shared ready list\n");
+  ready_push_tail(t);
+}
+
 /* sched_wake_all variant for callers already holding sched_lock */
 static void wake_locked(struct waitq *w) MOOSK_REQUIRES(sched_lock) {
   struct task *t = w->head;
   w->head = NULL;
   while (t) {
     struct task *n = t->next;
-    t->next = NULL;
-    t->wq = NULL;
-    t->state = T_READY;
-    if (t->is_idle) /* idles never leave their cpu (see idle_new) */
-      panic("sched: idle task woken onto the shared ready list\n");
-    ready_push_tail(t);
+    wake_one_locked(t);
     t = n;
   }
+}
+
+/* wake up to n waiters of w (n < 0: all); returns the number woken
+ * (sched_lock held) */
+static long wake_n_locked(struct waitq *w, long n) MOOSK_REQUIRES(sched_lock) {
+  long count = 0;
+  struct task **pp = &w->head;
+  while (*pp && (n < 0 || count < n)) {
+    struct task *t = *pp;
+    *pp = t->next;
+    wake_one_locked(t);
+    count++;
+  }
+  return count;
+}
+
+/* like sched_wake_all but wakes at most n waiters (n < 0: all); returns
+ * the number woken */
+static long sched_wake_n(struct waitq *w, long n) {
+  long rc;
+  {
+    sched_guard g;
+    rc = wake_n_locked(w, n);
+  }
+  kick_others();
+  return rc;
 }
 
 void sched_wake_all(struct waitq *w) {
@@ -1125,6 +1242,24 @@ void sched_tick(void) {
         ready_push_tail(t);
       } else {
         pp = &t->next;
+      }
+    }
+
+    /* timed waitq waiters (futex with timeout): wake_tick is armed by
+     * the wait pred under sched_lock and cleared at every enqueue, so
+     * only tasks that explicitly asked for a timeout have it set here.
+     * Unlink from the waitq and wake like any other waiter; the pred
+     * re-run after the wake reports ETIMEDOUT. */
+    for (struct task *t = tasks_all; t; t = t->allnext) {
+      if (t->state == T_WAIT && t->wake_tick && ticks >= t->wake_tick) {
+        struct waitq *w = t->wq;
+        struct task **qq = &w->head;
+        while (*qq && *qq != t)
+          qq = &(*qq)->next;
+        if (*qq) {
+          *qq = t->next;
+          wake_one_locked(t);
+        }
       }
     }
 

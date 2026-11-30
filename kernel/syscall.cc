@@ -507,6 +507,21 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   }
   case MOOSK_SYS_WAIT:
     return sched_wait_task_id((uint64_t)a0);
+  case MOOSK_SYS_FUTEX_WAIT: {
+    /* a0 = user futex word, a1 = expected value, a2 = timeout_ms (0 =
+     * forever); the word is only ever READ here, never written */
+    long rc = uvirt_check((const void *)a0, sizeof(uint32_t));
+    if (rc)
+      return rc;
+    return sched_futex_wait((volatile uint32_t *)a0, (uint32_t)a1,
+                            (uint32_t)a2);
+  }
+  case MOOSK_SYS_FUTEX_WAKE: {
+    long rc = uvirt_check((const void *)a0, sizeof(uint32_t));
+    if (rc)
+      return rc;
+    return sched_futex_wake(sched_current()->aspace, (uintptr_t)a0, a1);
+  }
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;

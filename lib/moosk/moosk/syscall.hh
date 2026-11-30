@@ -32,6 +32,8 @@
 #define MOOSK_SYS_TIME 13
 #define MOOSK_SYS_SPAWN 19
 #define MOOSK_SYS_WAIT 20
+#define MOOSK_SYS_FUTEX_WAIT 21
+#define MOOSK_SYS_FUTEX_WAKE 22
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -210,6 +212,24 @@ static inline long moosk_spawn(moosk::strref path, const moosk::strref *argv,
  * already-reaped id, MOOSK_EPERM for a task that is not our child). */
 static inline long moosk_wait(long id) {
   return moosk_syscall4(MOOSK_SYS_WAIT, id, 0, 0, 0);
+}
+
+/* Futex: block on a 32-bit word in the caller's address space until its
+ * value changes or it is woken. Returns 0 when woken, -MOOSK_EAGAIN when
+ * *word != expected (checked atomically with the enqueue — no lost
+ * wakeups), -MOOSK_ETIMEDOUT when timeout_ms (0 = forever) elapsed first,
+ * -MOOSK_EFAULT for a bad pointer. The word is never written by the
+ * kernel; userspace changes it before waking. */
+static inline long moosk_futex_wait(volatile uint32_t *word, uint32_t expected,
+                                    uint32_t timeout_ms) {
+  return moosk_syscall4(MOOSK_SYS_FUTEX_WAIT, (long)(uintptr_t)word,
+                        (long)expected, (long)timeout_ms, 0);
+}
+
+/* Wake up to n waiters (n < 0: all) blocked on the word; returns how many
+ * were woken. */
+static inline long moosk_futex_wake(volatile uint32_t *word, long n) {
+  return moosk_syscall4(MOOSK_SYS_FUTEX_WAKE, (long)(uintptr_t)word, n, 0, 0);
 }
 
 static inline void moosk_exit(long code) {
