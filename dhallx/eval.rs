@@ -3990,6 +3990,27 @@ mod tests {
     }
 
     #[test]
+    fn any_payload() {
+        let mut ctx = Context::new();
+        crate::register_superset_builtins(&mut ctx);
+        let norm = |s: &str| {
+            let node = Parser::parse_source_with_ctx(s, &ctx).expect("parse failed");
+            format!("{}", normalize(&ctx, &Rc::new(node)))
+        };
+        // `Any/from` stays an opaque application spine; args still normalize
+        assert_eq!(norm("Any/from Natural (1 + 1)"), "Any/from Natural 2");
+        // `Any/to` unpacks on a subtype payload, `None` on a mismatch, and
+        // stays stuck on a non-payload argument
+        assert_eq!(norm("Any/to Natural (Any/from Natural 1)"), "Some 1");
+        assert_eq!(norm("Any/to Natural (Any/from Text \"x\")"), "None Natural");
+        assert_eq!(
+            norm("Any/to { a : Natural, b : Text } (Any/from { a : Natural } { a = 1 })"),
+            "Some { a = 1 }"
+        );
+        assert_eq!(norm("Any/to Natural 1"), "Any/to Natural 1");
+    }
+
+    #[test]
     fn let_inlining() {
         assert_eq!(norm_str("let x = 42 in x"), "42");
         assert_eq!(norm_str("let x = 1 in let y = 2 in x + y"), "3");

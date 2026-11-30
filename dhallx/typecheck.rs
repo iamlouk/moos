@@ -28,6 +28,8 @@ const RANK_SORT: u8 = 2;
 const BUILTIN_NONE: &str = "None";
 const BUILTIN_SOME: &str = "Some";
 const SHOW_CONSTRUCTOR: &str = "showConstructor";
+/// The superset `Any` top type (dhallx extension)
+pub(crate) const BUILTIN_ANY: &str = "Any";
 /// Field names of the `toMap` result entry type
 const MAP_KEY_FIELD: &str = "mapKey";
 const MAP_VALUE_FIELD: &str = "mapValue";
@@ -1502,6 +1504,10 @@ impl<'a> TypeChecker<'a> {
     /// inside the normalized trees, so nothing here needs normalizing again.
     fn subtype_of(&self, s: &Expr, p: &Expr) -> bool {
         match (s, p) {
+            // `Any` is a top type: every type is a subtype of it. It is only
+            // a subtype of itself, which the fallthrough `alpha_eq` covers
+            // (builtins compare by name).
+            (_, Expr::Builtin { name, .. }) if name.as_ref() == BUILTIN_ANY => true,
             (Expr::UnionType { alts: sv, .. }, Expr::UnionType { alts: pv, .. }) => {
                 sv.iter()
                     .all(|(k, sp)| match pv.iter().find(|(k2, _)| k2 == k) {
@@ -1702,6 +1708,12 @@ pub fn typecheck(ctx: &Context, node: &Expr) -> Result<Rc<Expr>, Error> {
 /// `typecheck` for a caller that already holds the tree behind an `Rc`: the
 /// re-link walk shares every subtree it does not have to touch, so this avoids
 /// copying the whole expression first.
+/// `sub <: sup` for two closed, already-normal types — used by builtin eval
+/// (`Any/to`) which runs inside `eval_builtin` without a live checker.
+pub(crate) fn is_subtype(ctx: &Context, sub: &Rc<Expr>, sup: &Rc<Expr>) -> bool {
+    TypeChecker::new(ctx).is_subtype(sub, sup)
+}
+
 pub fn typecheck_rc(ctx: &Context, node: &Rc<Expr>) -> Result<Rc<Expr>, Error> {
     // Re-link Var.def pointers once up front so the Let arm can infer the
     // body in place (def-based variable lookup) instead of substituting the
@@ -1834,6 +1846,35 @@ mod tests {
         assert_eq!(ty_str("3.14"), "Double");
         assert_eq!(ty_str("True"), "Bool");
         assert_eq!(ty_str("\"hi\""), "Text");
+    }
+
+    #[test]
+    fn any_top_type() {
+        let mut ctx = Context::new();
+        crate::register_superset_builtins(&mut ctx);
+        let ty = |s: &str| {
+            let node = Parser::parse_source_with_ctx(s, &ctx).expect("parse failed");
+            format!("{}", typecheck(&ctx, &node).expect("typecheck failed"))
+        };
+        let err = |s: &str| {
+            let node = Parser::parse_source_with_ctx(s, &ctx).expect("parse failed");
+            format!(
+                "{}",
+                typecheck(&ctx, &node).expect_err("expected type error")
+            )
+        };
+        // `Any : Type`; every type is a subtype of it, so any value checks
+        // against an `Any` annotation
+        assert_eq!(ty("Any"), "Type");
+        assert_eq!(ty("List Any"), "Type");
+        assert_eq!(ty("Any/from Natural 1"), "Any");
+        assert_eq!(
+            ty("Any/to Natural (Any/from Natural 1)"),
+            "Optional Natural"
+        );
+        // ...but `Any` is only a subtype of itself
+        assert!(err("let x : Natural = Any/from Natural 1 in x")
+            .contains("let value does not match annotation"));
     }
 
     #[test]

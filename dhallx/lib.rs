@@ -1224,6 +1224,12 @@ fn builtin_sig_code(name: &str) -> Rc<Expr> {
         "Natural/toHex" => arr(nat(), text_t()),
         "Natural/fromHex" => arr(text_t(), opt(nat())),
         "fix" => forall("a", ty(), |a| arr(arr(a.clone(), a.clone()), a)),
+        // Superset `Any` top type: `Any : Type`, `Any/from A v` packs a value
+        // with its type, `Any/to A x` unpacks it when the payload type is a
+        // subtype of `A`.
+        "Any" => ty(),
+        "Any/from" => forall("A", ty(), |a| arr(a.clone(), builtin("Any"))),
+        "Any/to" => forall("A", ty(), |a| arr(builtin("Any"), opt(a))),
         _ => unreachable!("not a standard/superset builtin: {}", name),
     }
 }
@@ -1697,6 +1703,34 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
         }
         // Catch-all: hand embedder-registered builtins (e.g. `duild/*`) to the
         // custom eval hook; without one the application stays stuck
+        // `Any/to A x`: `Some v` when `x` is an `Any/from T v` payload whose
+        // type `T` is a subtype of `A`, else `None A`. `Any/from` itself has
+        // NO eval semantics on purpose — the stuck application spine is the
+        // opaque payload, so the payload type survives normalization.
+        "Any/to" => {
+            let refusal =
+                || Error::EvaluationError(u(), "Any/to: expected an Any payload".to_string());
+            match &*args[1] {
+                Expr::App { func, arg: val, .. } => match &**func {
+                    Expr::App {
+                        func: head,
+                        arg: ty,
+                        ..
+                    } => match &**head {
+                        Expr::Builtin { name, .. } if name.as_ref() == "Any/from" => {
+                            if crate::typecheck::is_subtype(ctx, ty, &args[0]) {
+                                Ok(some_lit(val.clone()))
+                            } else {
+                                Ok(none_lit(args[0].clone()))
+                            }
+                        }
+                        _ => Err(refusal()),
+                    },
+                    _ => Err(refusal()),
+                },
+                _ => Err(refusal()),
+            }
+        }
         _ => match &ctx.custom_eval {
             Some(f) => f(ctx, name, args),
             None => Err(Error::EvaluationError(
@@ -1726,6 +1760,12 @@ pub fn register_superset_builtins(ctx: &mut crate::Context) {
     ctx.register_builtin(BuiltinDef::function("Map/fromList"));
     ctx.register_builtin(BuiltinDef::function("Map/keys"));
     ctx.register_builtin(BuiltinDef::function("Map/size"));
+    // Superset `Any` top type: `Any/from A v` packs `v : A` opaquely (the
+    // stuck application spine is the normal form), `Any/to A x` unpacks it
+    // as `Optional A`. Every type is a subtype of `Any`.
+    ctx.register_builtin(BuiltinDef::type_former("Any"));
+    ctx.register_builtin(BuiltinDef::function("Any/from"));
+    ctx.register_builtin(BuiltinDef::function("Any/to"));
 }
 
 /// Resolve all imports in `node` via `ctx`'s callbacks. Fetched once (cached
