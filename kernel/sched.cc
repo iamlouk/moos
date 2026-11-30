@@ -37,6 +37,9 @@ namespace moos {
 
 static struct task *tasks_all MOOSK_GUARDED_BY(sched_lock);
 static struct task *tasks_all_tail MOOSK_GUARDED_BY(sched_lock);
+/* next value for task::id; handed out under sched_lock in
+ * task_link_locked, so ids are unique and never reused */
+static uint64_t next_task_id = 1;
 static struct task *dead MOOSK_GUARDED_BY(sched_lock);
 static struct task *ready MOOSK_GUARDED_BY(sched_lock);
 /* tail of the ready list, so ready_push_tail is O(1) (sched_lock held) */
@@ -348,6 +351,8 @@ static struct task *task_new(moosk::strref name) {
 /* link a freshly allocated task into the all-tasks list.
  * Call with sched_lock held. */
 static void task_link_locked(struct task *t) MOOSK_REQUIRES(sched_lock) {
+  t->id = next_task_id++;
+  t->parent = sched_current(); /* NULL only before the scheduler runs */
   t->allnext = NULL;
   if (tasks_all_tail)
     tasks_all_tail->allnext = t;
@@ -570,6 +575,34 @@ int sched_wait_task(struct task *t) {
   sched_wait_until(&t->exit_wq, exited_pred, &we);
   hal::hal_irq_enable();
   return we.code;
+}
+
+/* WAIT syscall: block until the child with numeric id exits. The lookup
+ * and the reaper-hold flip happen in ONE sched_lock section, so the task
+ * cannot be reaped (== freed) between the two. Children created by the
+ * SPAWN syscall are born held (elf_run passes wait=true), so the id the
+ * spawner got back stays valid until this wait releases the hold; wait
+ * exactly once per id. */
+long sched_wait_task_id(uint64_t id) {
+  struct task *t = NULL;
+  long rc = 0;
+  hal::hal_irq_disable();
+  {
+    sched_guard g;
+    for (t = tasks_all; t; t = t->allnext)
+      if (t->id == id)
+        break;
+    if (!t)
+      rc = MOOSK_ENOENT;
+    else if (t->parent != sched_current())
+      rc = MOOSK_EPERM;
+    else
+      t->hold = true; /* reaper must not free t before we wait on it */
+  }
+  hal::hal_irq_enable();
+  if (rc)
+    return rc;
+  return sched_wait_task(t); /* manages its own irq state */
 }
 
 /* first entry of a fresh task: current is us */

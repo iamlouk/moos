@@ -7,6 +7,7 @@
  *   tests mm              - anonymous mmap + mmap-backed malloc
  *   tests poll            - moosk_poll readiness + timeout (no busy wait)
  *   tests printf          - %v length-prefixed string conversion
+ *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
  */
 #include <moosk/syscall.hh>
 
@@ -129,6 +130,31 @@ static int t_poll(void) {
   return 0;
 }
 
+/* spawn: run argv[2] as a child task, wait for its exit code by id.
+ * The child inherits cwd/env/console; its stdout lands on the same
+ * console between our "id" and "exit" lines. */
+static int t_spawn(int argc, const moosk::strref *argv) {
+  if (argc < 3) {
+    moosk_puts("spawn: need a path\n");
+    return 1;
+  }
+  long id = moosk_spawn(argv[2], argv + 2, argc - 2);
+  if (id < 0) {
+    moosk_printf("spawn: failed: %ld\n", id);
+    return 1;
+  }
+  moosk_printf("spawn: id=%ld\n", id);
+  long code = moosk_wait(id);
+  moosk_printf("spawn: exit=%ld\n", code);
+  /* an id that was never handed out must come back as MOOSK_ENOENT */
+  if (moosk_wait(424242) != MOOSK_ENOENT) {
+    moosk_puts("spawn: bogus id accepted\n");
+    return 1;
+  }
+  moosk_puts("spawn: ok\n");
+  return code < 0 ? 1 : 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -183,7 +209,8 @@ static int t_printf(void) {
 extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
-               "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf)\n");
+               "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
+               "spawn)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -208,6 +235,8 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_badptr();
   if (argv[1] == "printf")
     return t_printf();
+  if (argv[1] == "spawn")
+    return t_spawn(argc, argv);
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

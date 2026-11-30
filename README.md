@@ -85,7 +85,9 @@ Agents may tick off TODO items in this file.
   - [ ] Allow running (optionally) WASM apps in user-space (still WASI iface).
   - [x] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
         The kernel include dir. can be removed completely, even the error codes and syscall IDs should be in `lib/moosk`.
-  - [ ] Add syscall function to run another task binary (no fork or exec individually, only both at once).
+  - [x] Add syscall function to run another task binary (no fork or exec individually, only both at once).
+        `spawn`/`wait` syscalls (IDs 19/20): a user task loads and runs another user ELF as a child task and
+        collects its exit code by numeric task id (`moosk_spawn`/`moosk_wait` in `lib/moosk/moosk/syscall.hh`).
   - [x] For the arch. specific stuff like the HAL or the `mach_*` functions there should be a common header,
         with arch specific impls. (lowers the risk of depending on arch specific impl. details).
 - [ ] WASM

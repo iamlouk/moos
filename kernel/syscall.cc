@@ -8,6 +8,7 @@
 
 #include "config.hh"
 #include "console.hh"
+#include "elf.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
@@ -34,6 +35,10 @@ namespace moos {
  * alias kernel memory even though that map is shared into task spaces */
 #define USER_VA_BASE 0x50000000UL /* user/user.ld */
 #define USER_VA_TOP (MMAP_BASE + MMAP_MAX)
+
+/* SPAWN argv cap: the kernel copies the user argv array into a stack
+ * array of strref pairs (16 B each) before handing it to the loader */
+#define SPAWN_ARGV_MAX 32
 
 /* TRUST BOUNDARY: validate [p, p+len) against the user window before
  * the kernel dereferences a user pointer. Overflow-safe (len is checked
@@ -474,6 +479,34 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     }
     return (long)used;
   }
+  case MOOSK_SYS_SPAWN: {
+    /* a0/a1 = path (ptr, len); a2 = user argv array of strref pairs
+     * (16 B each: ptr, u32 len, u32 pad); a3 = argc. Returns the new
+     * task's id (> 0) or a negative errno. */
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    if (rc)
+      return rc;
+    if (a3 < 1 || a3 > SPAWN_ARGV_MAX)
+      return MOOSK_E2BIG;
+    rc = uvirt_check((const void *)a2, (size_t)a3 * sizeof(moosk::strref));
+    if (rc)
+      return rc;
+    const moosk::strref *ua = (const moosk::strref *)a2;
+    moosk::strref argv[SPAWN_ARGV_MAX];
+    for (long i = 0; i < a3; i++) {
+      rc = ustr_check(ua[i].data(), ua[i].size());
+      if (rc)
+        return rc;
+      argv[i] = ua[i];
+    }
+    struct task *t = NULL;
+    rc = elf_run(user_str(a0, a1), (int)a3, argv, &t);
+    /* elf_run creates the child held (wait=true), so the reaper cannot
+     * free it before a waiter shows up and ->id is stable to read here */
+    return rc ? rc : (long)t->id;
+  }
+  case MOOSK_SYS_WAIT:
+    return sched_wait_task_id((uint64_t)a0);
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;

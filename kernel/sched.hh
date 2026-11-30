@@ -85,6 +85,13 @@ struct task {
    * (switch log, ps/sched introspection) takes another, so a snapshot
    * never aliases a task that another hart is about to free. */
   moosk::refcnt<moosk::string> name;
+  /* Numeric handle for the SPAWN/WAIT syscalls. Immutable once the task
+   * is linked, so it can be read without sched_lock — but only on a task
+   * that cannot be reaped (a held/zombie one), see sched_wait_task_id. */
+  uint64_t id = 0;
+  /* Spawner, set at link time; WAIT accepts a task only from its parent.
+   * Guarded by sched_lock like the list links. */
+  struct task *parent MOOSK_GUARDED_BY(sched_lock) = nullptr;
   moosk::string init_cwd;            /* cwd inherited by spawned user tasks */
   moosk::fn<void(struct task *)> fn; /* entry; captures any arg */
   void *sp = nullptr; /* saved stack pointer, arch switch frame */
@@ -139,6 +146,11 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+/* block until the child with numeric id exits; returns its exit code,
+ * -MOOSK_ENOENT when no task (live or zombie) has the id, -MOOSK_EPERM
+ * when it exists but is not the caller's child. Wait exactly once per
+ * spawned id. */
+long sched_wait_task_id(uint64_t id) MOOSK_MAY_BLOCK;
 void sched_run(void) __attribute__((noreturn));
 
 /* Block current task on w until pred(ctx) holds. The pred check and the

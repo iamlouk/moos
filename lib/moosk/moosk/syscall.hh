@@ -30,6 +30,8 @@
 #define MOOSK_SYS_ENV_SET 17
 #define MOOSK_SYS_ENV_LIST 18
 #define MOOSK_SYS_TIME 13
+#define MOOSK_SYS_SPAWN 19
+#define MOOSK_SYS_WAIT 20
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -188,6 +190,26 @@ static inline long moosk_env_set(moosk::strref key, moosk::strref value) {
 static inline long moosk_env_list(char *buf, size_t cap) {
   return moosk_syscall4(MOOSK_SYS_ENV_LIST, (long)(uintptr_t)buf, (long)cap, 0,
                         0);
+}
+
+/* Spawn another user ELF as a child task (no separate fork/exec: the
+ * loader builds the child's address space and argv in one go). argv is
+ * the child's argv[] — a plain array of (ptr, len) pairs, NOT
+ * NUL-terminated strings; argv[0] doubles as the task name. Returns the
+ * child's task id (> 0) or a negative MOOSK_E* code. The child is a
+ * zombie until waited: every spawn must be paired with exactly one
+ * moosk_wait on the returned id. */
+static inline long moosk_spawn(moosk::strref path, const moosk::strref *argv,
+                               long argc) {
+  return moosk_syscall4(MOOSK_SYS_SPAWN, (long)(uintptr_t)path.data(),
+                        (long)path.size(), (long)(uintptr_t)argv, argc);
+}
+
+/* Block until the child spawned with this id exits; returns its exit
+ * code, or a negative MOOSK_E* code (MOOSK_ENOENT for an unknown or
+ * already-reaped id, MOOSK_EPERM for a task that is not our child). */
+static inline long moosk_wait(long id) {
+  return moosk_syscall4(MOOSK_SYS_WAIT, id, 0, 0, 0);
 }
 
 static inline void moosk_exit(long code) {

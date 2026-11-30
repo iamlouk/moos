@@ -1,0 +1,25 @@
+# spawn/wait syscalls: a user task runs another user ELF via SPAWN and
+# collects its exit code via WAIT (task id handle). Covers a successful
+# child (exit code 0 propagated), a failing child (exit code 1), and a
+# nonexistent path (loader MOOSK_ENOENT surfaces to the spawner).
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests spawn /bin/rv64/tests hello\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests spawn /bin/arm64/tests hello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests spawn /bin/x86_64/tests hello\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests spawn /bin/rv64/tests nosuchcmd\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=FAIL
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests spawn /nope\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=ENOENT
+# the child runs concurrently with the parent, so its output may appear
+# before or after the parent's "spawn: id=" line -> CHECK-DAG
+# OK-DAG: spawn: id={{[0-9]+}}
+# OK-DAG: Hello from user!
+# OK: spawn: exit=0
+# OK: spawn: ok
+# FAIL-DAG: tests: unknown subcommand
+# FAIL-DAG: spawn: id={{[0-9]+}}
+# FAIL: spawn: exit=1
+# FAIL: spawn: ok
+# ENOENT: spawn: failed: -2
