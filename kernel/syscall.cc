@@ -522,6 +522,24 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
       return rc;
     return sched_futex_wake(sched_current()->aspace, (uintptr_t)a0, a1);
   }
+  case MOOSK_SYS_THREAD_CREATE: {
+    /* a0 = entry (user VA), a1 = arg (the entry's a0), a2 = top of a
+     * caller-mmap'd user stack. The thread shares OUR address space;
+     * futexes therefore work across threads. Returns the thread's task
+     * id (> 0), joinable with exactly one MOOSK_SYS_WAIT. */
+    long rc = uvirt_check((const void *)a0, 1); /* entry in user window */
+    if (rc)
+      return rc;
+    uintptr_t top = (uintptr_t)a2;
+    if ((top & 15) || uvirt_check((void *)(top - 0x1000), 0x1000))
+      return MOOSK_EINVAL; /* misaligned or outside the user window */
+    struct task *t = task_create_thread("thread", sched_current()->aspace,
+                                        (uintptr_t)a0, (uintptr_t)a1, top,
+                                        true);
+    /* born held (wait=true), so the reaper cannot free it before a
+     * joiner shows up and ->id is stable to read here */
+    return t ? (long)t->id : MOOSK_ENOMEM;
+  }
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;
@@ -543,7 +561,10 @@ void task_do_exit(int code) {
   }
   void *aspace = sched_aspace(); /* the task's user tables (may leak-free
                                   * only after the map is switched off) */
-  if (aspace) {
+  /* Only the OWNER destroys the tables; if live threads still share
+   * them, ownership was handed to one of them (sched_aspace_handoff)
+   * and the last sharer destroys them on its own exit. */
+  if (aspace && sched_current()->owns_aspace && !sched_aspace_handoff(aspace)) {
     hal::aspace_switch(NULL);
     hal::aspace_destroy(aspace);
   }

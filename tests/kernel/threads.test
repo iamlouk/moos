@@ -1,0 +1,11 @@
+# threads: MOOSK_SYS_THREAD_CREATE runs a thread in the caller's address
+# space. The test creates a thread that must block on a held mutex
+# (cross-thread futex), then wakes it, observes the thread's shared-
+# memory write, and joins it via WAIT (exit code 7).
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests threads\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests threads\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests threads\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# CHECK: threads: ok

@@ -34,6 +34,7 @@
 #define MOOSK_SYS_WAIT 20
 #define MOOSK_SYS_FUTEX_WAIT 21
 #define MOOSK_SYS_FUTEX_WAKE 22
+#define MOOSK_SYS_THREAD_CREATE 23
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -230,6 +231,20 @@ static inline long moosk_futex_wait(volatile uint32_t *word, uint32_t expected,
  * were woken. */
 static inline long moosk_futex_wake(volatile uint32_t *word, long n) {
   return moosk_syscall4(MOOSK_SYS_FUTEX_WAKE, (long)(uintptr_t)word, n, 0, 0);
+}
+
+/* Create a thread in the CURRENT address space: memory (and therefore
+ * futex words) is shared with the caller. entry is void (*)(uint64_t)
+ * — arg lands in the entry's a0. ustack_top is the top of a caller-
+ * mmap'd user stack (the kernel 16-aligns it down). Returns the
+ * thread's task id (> 0) or a negative MOOSK_E*; join with exactly one
+ * moosk_wait. The thread does not own the address space (it is freed
+ * when the last task sharing it exits). v1: fd table/cwd/env stay
+ * per-task, only the memory is shared. */
+static inline long moosk_thread_create(void *entry, uint64_t arg,
+                                       void *ustack_top) {
+  return moosk_syscall4(MOOSK_SYS_THREAD_CREATE, (long)(uintptr_t)entry,
+                        (long)arg, (long)(uintptr_t)ustack_top, 0);
 }
 
 static inline void moosk_exit(long code) {

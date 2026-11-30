@@ -9,6 +9,7 @@
  *   tests printf          - %v length-prefixed string conversion
  *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
  *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
+ *   tests threads         - thread in the same aspace: mutex/futex/join
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -205,6 +206,59 @@ static int t_mutex(void) {
   return 0;
 }
 
+/* threads: MOOSK_SYS_THREAD_CREATE shares the address space, so the
+ * thread's writes are visible here and futex wake works across threads.
+ * Deterministic: main holds the mutex BEFORE creating the thread, so
+ * the thread's lock() must block on the futex until main's unlock. */
+static moosk::Mutex t_m;
+static volatile uint32_t t_ev, t_shared;
+
+static void thread_fn(uint64_t arg) {
+  (void)arg;
+  t_m.lock(); /* blocks until main's unlock wakes the futex */
+  __atomic_store_n(&t_shared, 1, __ATOMIC_RELEASE);
+  t_m.unlock();
+  __atomic_store_n(&t_ev, 1, __ATOMIC_RELEASE);
+  moosk_futex_wake(&t_ev, -1);
+  moosk_exit(7); /* thread exit code, collected by the join */
+}
+
+static int t_threads(void) {
+  char *stk = (char *)moosk_mmap(NULL, 0x10000,
+                                 MOOSK_PROT_READ | MOOSK_PROT_WRITE,
+                                 MOOSK_MAP_ANON);
+  if ((long)stk <= 0) {
+    moosk_puts("threads: mmap failed\n");
+    return 1;
+  }
+  t_m.lock(); /* held before the create: the thread must block on it */
+  long id = moosk_thread_create((void *)thread_fn, 0, stk + 0x10000);
+  if (id < 0) {
+    moosk_printf("threads: create failed: %ld\n", id);
+    return 1;
+  }
+  t_m.unlock(); /* wakes the thread; it acquires, sets shared + ev */
+  long t0 = moosk_now_ms();
+  long rc = moosk_futex_wait(&t_ev, 0, 2000); /* EAGAIN once ev == 1 */
+  long dt = moosk_now_ms() - t0;
+  if (rc != MOOSK_EAGAIN || dt > 1500) {
+    moosk_printf("threads: cross-thread wake: rc=%ld dt=%ld (want %d, fast)\n",
+                 rc, dt, MOOSK_EAGAIN);
+    return 1;
+  }
+  if (__atomic_load_n(&t_shared, __ATOMIC_ACQUIRE) != 1) {
+    moosk_puts("threads: shared memory not visible\n");
+    return 1;
+  }
+  long code = moosk_wait(id); /* join */
+  if (code != 7) {
+    moosk_printf("threads: join: %ld (want 7)\n", code);
+    return 1;
+  }
+  moosk_puts("threads: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -237,6 +291,7 @@ static int t_badptr(void) {
       {"config-set", moosk_config_set(moosk::strref(low, 4), "1")},
       {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
       {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
+      {"thread-create", moosk_thread_create((void *)low, 0, (void *)0x60000000)},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
@@ -262,7 +317,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex)\n");
+               "spawn|mutex|threads)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -291,6 +346,8 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_spawn(argc, argv);
   if (argv[1] == "mutex")
     return t_mutex();
+  if (argv[1] == "threads")
+    return t_threads();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

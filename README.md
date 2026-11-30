@@ -190,7 +190,12 @@ Features still to be planned out in more detail and implemented:
         that does not, because `sh_printf(con, ...)` takes the shell's own
         console. (Interleaving is a separate, solved problem — see above.)
 - [ ] Improved Tasks (slowly going in the POSIX direction)
-  - [ ] Tasks that can share a memory space (basically threads)
+  - [x] Tasks that can share a memory space (basically threads).
+        `MOOSK_SYS_THREAD_CREATE` (23): a task in the caller's address space with a caller-mmap'd
+        user stack; entry gets its arg in a0; join via WAIT. aspace ownership: only the creating
+        task owns the tables (`owns_aspace`), `sched_aspace_handoff` passes ownership to a live
+        sharer on exit. Futexes are keyed by aspace, so Mutex/Condvar work across threads
+        (`tests/kernel/threads.test`). v1: fd table/cwd/env stay per-task.
   - [x] Task "inheritance" of the default console, current working directory, etc.
         (`task_create_user` copies cwd into `init_cwd`, env via `task_env_inherit`, and the console via
         `t->con = sched_con()` — fd 0-2 resolve through `sched_con()`). Proven two levels deep through

@@ -101,6 +101,11 @@ struct task {
   uint32_t run_ticks = 0;  /* ticks run without yielding (stall watchdog) */
   struct console *con = nullptr; /* interactive console (shell tasks) */
   void *aspace = nullptr;        /* user page tables; NULL = kernel map */
+  /* true only for the task that created ->aspace (a spawned process).
+   * Threads share the aspace but never own it: sys_exit destroys the
+   * tables only for the owner, handing ownership to another live sharer
+   * if any (see sched_aspace_handoff). */
+  bool owns_aspace = false;
   void *userframe = nullptr;     /* first-entry trapframe (user tasks) */
   void *ctx = nullptr;           /* per-task private data (syscall fs ctx) */
   uint8_t *stack = nullptr;      /* heap block of STACK_SIZE */
@@ -143,6 +148,18 @@ int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
                               bool wait);
+/* thread: a task SHARING the creator's address space. ustack_top is the
+ * top of a caller-mmap'd user stack; the entry gets arg in its a0.
+ * owns_aspace stays false; join with sched_wait_task_id like a spawned
+ * task (born held when wait=true). */
+struct task *task_create_thread(moosk::strref name, void *aspace,
+                                uintptr_t entry, uintptr_t arg,
+                                uintptr_t ustack_top, bool wait);
+/* called from sys_exit when the exiting task owns its aspace: if other
+ * live tasks still share it (threads), hand ownership to one of them
+ * (and clear ours) and return true — the caller must NOT destroy the
+ * tables then. Returns false when the caller may destroy them now. */
+bool sched_aspace_handoff(void *aspace);
 void sched_task_exit(int code) __attribute__((noreturn));
 /* block until t exits (foreground children); returns t's exit code */
 int sched_wait_task(struct task *t) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;

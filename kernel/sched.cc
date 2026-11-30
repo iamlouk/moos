@@ -781,6 +781,7 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
     task_link_locked(t);
     t->hold = wait; /* reaper holds it for sched_wait_task */
     t->aspace = aspace;
+    t->owns_aspace = true; /* this task created the tables (elf_run) */
     t->con = sched_con(); /* inherit the spawning shell's console */
     t->fn = user_trampoline;
     t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
@@ -794,6 +795,58 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
   hal::hal_irq_enable();
   kick_others();
   return t;
+}
+
+/* thread: same as task_create_user but the address space is the
+ * creator's (shared, not owned) and the user stack is caller-provided.
+ * The entry convention is void fn(uint64_t arg) — arg lands in a0. */
+struct task *task_create_thread(moosk::strref name, void *aspace,
+                                uintptr_t entry, uintptr_t arg,
+                                uintptr_t ustack_top, bool wait) {
+  struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
+  if (!t)
+    return NULL;
+  t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
+  task_env_inherit(t);      /* inherit the spawning task's env config */
+
+  hal::hal_irq_disable();
+  {
+    sched_guard g;
+    task_link_locked(t);
+    t->hold = wait; /* reaper holds it for sched_wait_task_id */
+    t->aspace = aspace;      /* shared with the creator */
+    t->owns_aspace = false;  /* the creator's task owns the tables */
+    t->con = sched_con();    /* inherit the spawning task's console */
+    t->fn = user_trampoline;
+    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
+    hal::user_tf_init((struct trapframe *)t->userframe, entry,
+                      ustack_top & ~15UL, arg, 0);
+    t->state = T_READY;
+    t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
+    ready_push_tail(t);
+    t->saved = true;
+  }
+  hal::hal_irq_enable();
+  kick_others();
+  return t;
+}
+
+bool sched_aspace_handoff(void *aspace) {
+  struct task *cur = sched_current();
+  bool handed = false;
+  hal::hal_irq_disable();
+  {
+    sched_guard g;
+    for (struct task *t = tasks_all; t; t = t->allnext)
+      if (t != cur && t->aspace == aspace && !t->exited) {
+        t->owns_aspace = true;
+        cur->owns_aspace = false;
+        handed = true;
+        break;
+      }
+  }
+  hal::hal_irq_enable();
+  return handed;
 }
 
 /* ---- introspection snapshot ----
