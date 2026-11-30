@@ -37,7 +37,7 @@ fn text_lit(s: String) -> Rc<Expr> {
 fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
     Rc::new(
         crate::ast::Expr::ListLiteral {
-            elems: elems.into_iter().map(|e| e.clone()).collect(),
+            elems: elems.into_iter().collect(),
             sloc: SLoc::unknown(),
         }
         .with_sloc(crate::SLoc::unknown()),

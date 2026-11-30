@@ -16,8 +16,11 @@ use crate::fs::FileSystem;
 use crate::Error;
 
 /// Engine version string (NUL-terminated).
+///
+/// # Safety
+/// `len`, when non-null, must point to a writable `usize`.
 #[no_mangle]
-pub extern "C" fn moos_fs_version(len: *mut usize) -> *const u8 {
+pub unsafe extern "C" fn moos_fs_version(len: *mut usize) -> *const u8 {
     static V: &[u8] = concat!("moos-fs ", env!("CARGO_PKG_VERSION")).as_bytes();
     if !len.is_null() {
         unsafe { *len = V.len() };

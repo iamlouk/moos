@@ -872,10 +872,7 @@ fn text_lit(s: String) -> Rc<Expr> {
     Rc::new(Expr::text(Rc::from(s.as_str()), u()))
 }
 fn list_lit(elems: Vec<Rc<Expr>>) -> Rc<Expr> {
-    Rc::new(Expr::ListLiteral {
-        elems: elems,
-        sloc: u(),
-    })
+    Rc::new(Expr::ListLiteral { elems, sloc: u() })
 }
 fn some_lit(v: Rc<Expr>) -> Rc<Expr> {
     Rc::new(Expr::OptionalSome {
@@ -937,7 +934,7 @@ fn as_text(n: &Expr) -> Option<Rc<str>> {
 fn as_list(n: &Expr) -> Option<Vec<Rc<Expr>>> {
     match &n {
         Expr::ListLiteral { elems, .. } => Some(elems.clone()),
-        Expr::EmptyList { annot: _, .. } => Some(Vec::new()),
+        Expr::EmptyList { .. } => Some(Vec::new()),
         _ => None,
     }
 }
@@ -1310,7 +1307,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
         // `Optional/fold A opt O f z`: `f v` for `Some v`, `z` for `None`.
         "Optional/fold" => match &*args[1] {
             Expr::OptionalSome { value: v, .. } => Ok(apply_or_build(ctx, &args[3], v)),
-            Expr::OptionalNone { elem_type: _, .. } => Ok(args[4].clone()),
+            Expr::OptionalNone { .. } => Ok(args[4].clone()),
             _ => Err(crate::Error::EvaluationError(
                 u(),
                 "Optional/fold: expected Some or None".to_string(),
@@ -1433,10 +1430,7 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
                             )));
                         }
                         push_repl(&mut parts, repl);
-                        Ok(Rc::new(Expr::InterpolatedText {
-                            parts: parts,
-                            sloc: u(),
-                        }))
+                        Ok(Rc::new(Expr::InterpolatedText { parts, sloc: u() }))
                     }
                     None => Ok(args[2].clone()),
                 };
@@ -1461,17 +1455,14 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
                     }
                 }
             }
-            Ok(Rc::new(Expr::InterpolatedText {
-                parts: parts,
-                sloc: u(),
-            }))
+            Ok(Rc::new(Expr::InterpolatedText { parts, sloc: u() }))
         }
         // `showConstructor e` for a union literal / `Some` / `None`: the constructor name as text
         "showConstructor" => {
             let name = match &*args[0] {
                 Expr::UnionLiteral { constructor, .. } => constructor.clone(),
-                Expr::OptionalSome { value: _, .. } => Rc::from("Some"),
-                Expr::OptionalNone { elem_type: _, .. } => Rc::from("None"),
+                Expr::OptionalSome { .. } => Rc::from("Some"),
+                Expr::OptionalNone { .. } => Rc::from("None"),
                 _ => {
                     return Err(crate::Error::EvaluationError(
                         u(),
@@ -1855,7 +1846,7 @@ impl Ctx<'_> {
                 Ok(Rc::new(Expr::Lambda {
                     binder: b,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 }))
             }
             Expr::Forall { binder, body, .. } => {
@@ -1867,7 +1858,7 @@ impl Ctx<'_> {
                 Ok(Rc::new(Expr::Forall {
                     binder: b,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 }))
             }
             Expr::Let {
@@ -1886,7 +1877,7 @@ impl Ctx<'_> {
                     binder: b,
                     value: nv,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 }))
             }
             other => {
@@ -2105,7 +2096,7 @@ mod tests {
             let name = reg.name(id);
             assert!(matches!(
                 reg.resolve_free_name(name),
-                Some(Expr::Builtin { name: _, .. })
+                Some(Expr::Builtin { .. })
             ));
         }
     }
@@ -2200,7 +2191,7 @@ mod tests {
         );
         assert!(matches!(
             ctx.resolve_free_name("Natural/fold"),
-            Some(Expr::Builtin { name: _, .. })
+            Some(Expr::Builtin { .. })
         ));
         assert_eq!(ctx.resolve_free_name("x"), None);
     }
@@ -2542,7 +2533,7 @@ pub mod output {
                 Ok(OutValue::List(out))
             }
             // `[] : List T` is the empty list value once checked
-            Expr::EmptyList { annot: _, .. } => Ok(OutValue::List(Vec::new())),
+            Expr::EmptyList { .. } => Ok(OutValue::List(Vec::new())),
             // union literal: `< A = v >` -> {"A": v}, bare `< A >` -> "A"
             Expr::UnionLiteral {
                 constructor, value, ..
@@ -2555,7 +2546,7 @@ pub mod output {
             },
             // Some x / None T: the optional wrapper is transparent in output
             Expr::OptionalSome { value, .. } => node_to_value(value),
-            Expr::OptionalNone { elem_type: _, .. } => Ok(OutValue::Null),
+            Expr::OptionalNone { .. } => Ok(OutValue::Null),
             // Bare `None` (e.g. in `None : Optional Natural`) is also a null value
             Expr::Builtin { name, .. } if name.as_ref() == "None" => Ok(OutValue::Null),
             // Interpolated text without embedded expressions is just text;
@@ -2585,19 +2576,19 @@ pub mod output {
     /// Short human-readable name of an expression kind, for error messages
     fn expr_kind(expr: &Expr) -> String {
         let name = match expr {
-            Expr::Natural { value: _, .. } => "natural literal",
-            Expr::Integer { value: _, .. } => "integer literal",
-            Expr::Double { value: _, .. } => "double literal",
-            Expr::Bool { value: _, .. } => "bool literal",
-            Expr::Text { value: _, .. } => "text literal",
-            Expr::Bytes { value: _, .. } => "bytes literal",
-            Expr::Map { map: _, .. } => "map",
-            Expr::TimeLit { value: _, .. } => "time literal",
-            Expr::DateLit { value: _, .. } => "date literal",
-            Expr::TimeZoneLit { value: _, .. } => "time zone literal",
-            Expr::DateTimeLit { value: _, .. } => "date-time literal",
-            Expr::Var { var: _, .. } => "variable",
-            Expr::Builtin { name: _, .. } => "builtin",
+            Expr::Natural { .. } => "natural literal",
+            Expr::Integer { .. } => "integer literal",
+            Expr::Double { .. } => "double literal",
+            Expr::Bool { .. } => "bool literal",
+            Expr::Text { .. } => "text literal",
+            Expr::Bytes { .. } => "bytes literal",
+            Expr::Map { .. } => "map",
+            Expr::TimeLit { .. } => "time literal",
+            Expr::DateLit { .. } => "date literal",
+            Expr::TimeZoneLit { .. } => "time zone literal",
+            Expr::DateTimeLit { .. } => "date-time literal",
+            Expr::Var { .. } => "variable",
+            Expr::Builtin { .. } => "builtin",
             Expr::NaturalType { .. }
             | Expr::IntegerType { .. }
             | Expr::DoubleType { .. }
@@ -2618,27 +2609,27 @@ pub mod output {
             Expr::Combine { .. } => "combine",
             Expr::Merge { .. } => "merge",
             Expr::ToMap { .. } => "toMap",
-            Expr::Record { fields: _, .. } | Expr::EmptyRecord { .. } => "record literal",
-            Expr::RecordType { fields: _, .. } => "record type",
+            Expr::Record { .. } | Expr::EmptyRecord { .. } => "record literal",
+            Expr::RecordType { .. } => "record type",
             Expr::FieldAccess { .. } => "field access",
             Expr::ProjectByLabels { .. } | Expr::ProjectByType { .. } => "record projection",
             Expr::FieldModification { .. } => "with expression",
-            Expr::ListLiteral { elems: _, .. } | Expr::EmptyList { annot: _, .. } => "list literal",
-            Expr::ListType { elem_type: _, .. } => "List type",
+            Expr::ListLiteral { .. } | Expr::EmptyList { .. } => "list literal",
+            Expr::ListType { .. } => "List type",
             Expr::ListAppend { .. } => "list append",
-            Expr::OptionalSome { value: _, .. } => "Some",
-            Expr::OptionalNone { elem_type: _, .. } => "None",
-            Expr::OptionalType { elem_type: _, .. } => "Optional type",
+            Expr::OptionalSome { .. } => "Some",
+            Expr::OptionalNone { .. } => "None",
+            Expr::OptionalType { .. } => "Optional type",
             Expr::UnionLiteral { .. } => "union literal",
-            Expr::UnionType { alts: _, .. } => "union type",
+            Expr::UnionType { .. } => "union type",
             Expr::CombineTypes { .. } => "combineTypes",
             Expr::TypeEquiv { .. } => "type equivalence",
             Expr::Prefer { .. } => "prefer",
             Expr::TypeApp { .. } => "type application",
-            Expr::Import { import: _, .. } | Expr::ImportAlt { .. } => "import",
+            Expr::Import { .. } | Expr::ImportAlt { .. } => "import",
             Expr::And { .. } => "&&",
             Expr::Or { .. } => "||",
-            Expr::Not { operand: _, .. } => "!",
+            Expr::Not { .. } => "!",
             Expr::Equal { .. } | Expr::NotEqual { .. } => "equality",
             Expr::Less { .. }
             | Expr::LessOrEqual { .. }
@@ -2650,7 +2641,7 @@ pub mod output {
             Expr::Divide { .. } => "/",
             Expr::Modulo { .. } => "%",
             Expr::TextConcat { .. } => "++",
-            Expr::InterpolatedText { parts: _, .. } => "interpolated text",
+            Expr::InterpolatedText { .. } => "interpolated text",
         };
         name.to_string()
     }

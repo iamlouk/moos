@@ -914,7 +914,7 @@ pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, 
             "output": output,
         }));
     }
-    Ok(serde_json::to_string_pretty(&entries).map_err(|e| Error::Io(format!("{}", e)))?)
+    serde_json::to_string_pretty(&entries).map_err(|e| Error::Io(format!("{}", e)))
 }
 
 /// Write `content` to `path` only when it differs (keeps ninja from
@@ -1084,9 +1084,11 @@ mod tests {
     }
 
     /// Every rejection `validate` owns, one variant each.
+    type Case = (&'static str, Box<dyn Fn(&mut Variant)>);
+
     #[test]
     fn validate_rejects_broken_graphs() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Variant)>)> = vec![
+        let cases: Vec<Case> = vec![
             (
                 "single path segment",
                 Box::new(|v| v.id = "../x".to_string()),

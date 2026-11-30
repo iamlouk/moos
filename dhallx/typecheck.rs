@@ -184,13 +184,16 @@ fn cmax(a: &Expr, b: &Expr) -> Expr {
     }
 }
 
+/// Memoized alias resolutions, keyed by binder identity: the key holds the
+/// binder alive (a bare address could be reused by a later binder and hand
+/// back the wrong alias), the value caches `Var` -> def.value.
+type AliasCache = core::cell::RefCell<HashMap<usize, (Rc<VarDef>, Rc<Expr>)>>;
+
 pub struct TypeChecker<'a> {
     ctx: &'a Context,
-    /// Memoized alias resolutions, keyed by binder identity, so resolving
-    /// `Var` -> def.value is O(1) after the first time. The key holds the
-    /// binder alive: a bare address could be reused by a later binder and
-    /// hand back the wrong alias.
-    alias_cache: core::cell::RefCell<HashMap<usize, (Rc<VarDef>, Rc<Expr>)>>,
+    /// Memoized alias resolutions, so resolving `Var` -> def.value is O(1)
+    /// after the first time.
+    alias_cache: AliasCache,
     /// Normalized builtin signatures, keyed by builtin name: a signature is a
     /// constant, so it is normalized once per check rather than once per
     /// occurrence of the builtin.
@@ -227,21 +230,21 @@ impl<'a> TypeChecker<'a> {
         let sloc = node.sloc().clone();
         match &node {
             // --- Literals ---
-            Expr::Natural { value: _, .. } => Ok(Rc::new(ty_nat())),
-            Expr::Integer { value: _, .. } => Ok(Rc::new(ty_int())),
-            Expr::Double { value: _, .. } => Ok(Rc::new(ty_double())),
-            Expr::Bool { value: _, .. } => Ok(Rc::new(ty_bool())),
-            Expr::Text { value: _, .. } => Ok(Rc::new(ty_text())),
-            Expr::Bytes { value: _, .. } => Ok(Rc::new(ty_bytes())),
+            Expr::Natural { .. } => Ok(Rc::new(ty_nat())),
+            Expr::Integer { .. } => Ok(Rc::new(ty_int())),
+            Expr::Double { .. } => Ok(Rc::new(ty_double())),
+            Expr::Bool { .. } => Ok(Rc::new(ty_bool())),
+            Expr::Text { .. } => Ok(Rc::new(ty_text())),
+            Expr::Bytes { .. } => Ok(Rc::new(ty_bytes())),
             // defensive: unreachable today — the parser never produces Map
             // values (only `Map/*` builtins during normalization)
-            Expr::Map { map: _, .. } => Err(Error::TypeError(
+            Expr::Map { .. } => Err(Error::TypeError(
                 sloc.clone(),
                 "internal: Map value reached the typechecker".to_string(),
             )),
-            Expr::TimeLit { value: _, .. } => Ok(Rc::new(ty_time())),
-            Expr::DateLit { value: _, .. } => Ok(Rc::new(ty_date())),
-            Expr::TimeZoneLit { value: _, .. } => Ok(Rc::new(ty_timezone())),
+            Expr::TimeLit { .. } => Ok(Rc::new(ty_time())),
+            Expr::DateLit { .. } => Ok(Rc::new(ty_date())),
+            Expr::TimeZoneLit { .. } => Ok(Rc::new(ty_timezone())),
             Expr::DateTimeLit { value: raw, .. } => {
                 // a date-time literal's type is the record type of its parts.
                 // TODO: `eval::datetime_record` owns this split; share it once
@@ -631,11 +634,11 @@ impl<'a> TypeChecker<'a> {
                 // Field selection on a union TYPE yields the constructor
                 // (the record itself normalizes to a UnionType, of type Type)
                 let union_type_expr: Option<Rc<Expr>> = match &*record_ty {
-                    Expr::UnionType { alts: _, .. } => Some(record_ty.clone()),
+                    Expr::UnionType { .. } => Some(record_ty.clone()),
                     _ => {
                         let record_n = self.resolve(record);
                         match &*record_n {
-                            Expr::UnionType { alts: _, .. } => Some(record_n),
+                            Expr::UnionType { .. } => Some(record_n),
                             _ => None,
                         }
                     }
@@ -808,7 +811,7 @@ impl<'a> TypeChecker<'a> {
             Expr::EmptyList { annot, .. } => {
                 let annot_n = self.resolve(annot);
                 match &*annot_n {
-                    Expr::ListType { elem_type: _, .. } => Ok(annot_n),
+                    Expr::ListType { .. } => Ok(annot_n),
                     _ => Err(Error::TypeError(
                         sloc,
                         "empty list annotation must be a List type".to_string(),
@@ -924,8 +927,7 @@ impl<'a> TypeChecker<'a> {
                 // Type-level: both operands normalize to record types themselves
                 let l = normalize(self.ctx, left);
                 let r = normalize(self.ctx, right);
-                if matches!(&*l, Expr::RecordType { fields: _, .. })
-                    && matches!(&*r, Expr::RecordType { fields: _, .. })
+                if matches!(&*l, Expr::RecordType { .. }) && matches!(&*r, Expr::RecordType { .. })
                 {
                     let combined = combine_record_types(&l, &r).ok_or_else(|| {
                         Error::TypeError(
@@ -1191,7 +1193,7 @@ impl<'a> TypeChecker<'a> {
             }
 
             // --- Unresolved imports (resolve_imports must run first) ---
-            Expr::Import { import: _, .. } | Expr::ImportAlt { .. } => Err(Error::TypeError(
+            Expr::Import { .. } | Expr::ImportAlt { .. } => Err(Error::TypeError(
                 sloc,
                 "unresolved import — run Context::resolve_imports first".to_string(),
             )),
@@ -1342,7 +1344,7 @@ impl<'a> TypeChecker<'a> {
     /// Resolve `Var` nodes whose binder carries a let value (`let T = Natural
     /// in 1 : T`) to that value, so subtype checks see through aliases
     fn resolve_aliases(&self, node: &Rc<Expr>) -> Rc<Expr> {
-        fn go<'a>(tc: &'a TypeChecker, node: &Rc<Expr>) -> Rc<Expr> {
+        fn go(tc: &TypeChecker, node: &Rc<Expr>) -> Rc<Expr> {
             if let Expr::Var { var: v, .. } = &**node {
                 if let Some(def) = &v.def {
                     if let Some(val) = &def.value {
@@ -1402,7 +1404,7 @@ impl<'a> TypeChecker<'a> {
                         sloc: node.sloc().clone(),
                     })
                 }
-                _ => match crate::eval::map_children(&**node, &mut |c| go(tc, c)) {
+                _ => match crate::eval::map_children(node, &mut |c| go(tc, c)) {
                     Some(e) => Rc::new(e.with_sloc(node.sloc().clone())),
                     None => Rc::clone(node),
                 },
@@ -1499,7 +1501,7 @@ impl<'a> TypeChecker<'a> {
     /// `is_subtype` on two already-normal types: the recursive cases stay
     /// inside the normalized trees, so nothing here needs normalizing again.
     fn subtype_of(&self, s: &Expr, p: &Expr) -> bool {
-        match (&*s, &*p) {
+        match (s, p) {
             (Expr::UnionType { alts: sv, .. }, Expr::UnionType { alts: pv, .. }) => {
                 sv.iter()
                     .all(|(k, sp)| match pv.iter().find(|(k2, _)| k2 == k) {
@@ -1685,14 +1687,9 @@ fn prefer_record_types(a: &Expr, b: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 /// The first key that appears more than once, if any. The standard makes
 /// duplicate record-type fields, duplicate union alternatives and duplicate
 /// projection labels type errors.
-fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(keys: I) -> Option<&'a Rc<str>> {
+fn first_duplicate<'a, I: Iterator<Item = &'a Rc<str>>>(mut keys: I) -> Option<&'a Rc<str>> {
     let mut seen: HashSet<&str> = HashSet::new();
-    for k in keys {
-        if !seen.insert(k.as_ref()) {
-            return Some(k);
-        }
-    }
-    None
+    keys.find(|&k| !seen.insert(k.as_ref())).map(|v| v as _)
 }
 
 /// Convenience: parse-free entry point is not provided here; use

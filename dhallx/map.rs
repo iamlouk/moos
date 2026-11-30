@@ -456,7 +456,7 @@ mod tests {
         let mut live: Vec<u64> = Vec::new();
         for _ in 0..2000 {
             let k = rng.next() % 128;
-            if rng.next() % 3 == 0 {
+            if rng.next().is_multiple_of(3) {
                 m = m.delete(&MapKey::Natural(k));
                 live.retain(|&x| x != k);
             } else {

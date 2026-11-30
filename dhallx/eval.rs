@@ -86,22 +86,22 @@ pub fn free_in(node: &Expr, name: &str) -> bool {
 /// and building a `Vec` per node dominated the profiles.
 fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
     match expr {
-        Expr::Natural { value: _, .. }
-        | Expr::Integer { value: _, .. }
-        | Expr::Double { value: _, .. }
-        | Expr::Bool { value: _, .. }
-        | Expr::Text { value: _, .. }
-        | Expr::Bytes { value: _, .. }
-        | Expr::TimeLit { value: _, .. }
-        | Expr::DateLit { value: _, .. }
-        | Expr::TimeZoneLit { value: _, .. }
-        | Expr::DateTimeLit { value: _, .. }
+        Expr::Natural { .. }
+        | Expr::Integer { .. }
+        | Expr::Double { .. }
+        | Expr::Bool { .. }
+        | Expr::Text { .. }
+        | Expr::Bytes { .. }
+        | Expr::TimeLit { .. }
+        | Expr::DateLit { .. }
+        | Expr::TimeZoneLit { .. }
+        | Expr::DateTimeLit { .. }
         | Expr::BytesType { .. }
         | Expr::TimeType { .. }
         | Expr::DateType { .. }
         | Expr::TimeZoneType { .. }
-        | Expr::Var { var: _, .. }
-        | Expr::Builtin { name: _, .. }
+        | Expr::Var { .. }
+        | Expr::Builtin { .. }
         | Expr::NaturalType { .. }
         | Expr::IntegerType { .. }
         | Expr::DoubleType { .. }
@@ -111,7 +111,7 @@ fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
         | Expr::KindType { .. }
         | Expr::SortType { .. }
         | Expr::EmptyRecord { .. }
-        | Expr::Import { import: _, .. } => false,
+        | Expr::Import { .. } => false,
         // Map values are terms too: tree passes must see inside the leaf
         Expr::Map { map: m, .. } => m.iter_refs().into_iter().any(|(_, v)| f(v.as_ref())),
         Expr::Lambda { binder, body, .. } => {
@@ -302,7 +302,7 @@ pub fn shift(node: &Expr, d: usize, name: &str) -> Expr {
                 if v.name.as_ref() == name && v.index >= depth {
                     Expr::Var {
                         var: v.clone().shifted(d),
-                        sloc: sloc,
+                        sloc,
                     }
                 } else {
                     node.clone()
@@ -314,7 +314,7 @@ pub fn shift(node: &Expr, d: usize, name: &str) -> Expr {
                 Expr::Lambda {
                     binder: b,
                     body: Rc::new(go(body, d, name, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Forall { binder, body, .. } => {
@@ -323,7 +323,7 @@ pub fn shift(node: &Expr, d: usize, name: &str) -> Expr {
                 Expr::Forall {
                     binder: b,
                     body: Rc::new(go(body, d, name, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Let {
@@ -339,7 +339,7 @@ pub fn shift(node: &Expr, d: usize, name: &str) -> Expr {
                     binder: b,
                     value: v2,
                     body: Rc::new(go(body, d, name, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             other => match map_children(other, &mut |c| Rc::new(go(c, d, name, depth))) {
@@ -430,7 +430,7 @@ pub fn subst(node: &Expr, name: &str, value: &Expr) -> Expr {
                 Expr::Lambda {
                     binder: b,
                     body: Rc::new(go(body, name, &shifted, free, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Forall { binder, body, .. } => {
@@ -440,7 +440,7 @@ pub fn subst(node: &Expr, name: &str, value: &Expr) -> Expr {
                 Expr::Forall {
                     binder: b,
                     body: Rc::new(go(body, name, &shifted, free, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Let {
@@ -461,7 +461,7 @@ pub fn subst(node: &Expr, name: &str, value: &Expr) -> Expr {
                     binder: b,
                     value: v2,
                     body: Rc::new(go(body, name, &shifted, free, nd)),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             other => match map_children(other, &mut |c| Rc::new(go(c, name, value, free, depth))) {
@@ -654,7 +654,7 @@ fn go_many(
             Rc::new(Expr::Lambda {
                 binder: b,
                 body: nb,
-                sloc: sloc,
+                sloc,
             })
         }
         Expr::Forall { binder, body, .. } => {
@@ -671,7 +671,7 @@ fn go_many(
             Rc::new(Expr::Forall {
                 binder: b,
                 body: nb,
-                sloc: sloc,
+                sloc,
             })
         }
         Expr::Let {
@@ -695,7 +695,7 @@ fn go_many(
                 binder: b,
                 value: nv,
                 body: nb,
-                sloc: sloc,
+                sloc,
             })
         }
         other => {
@@ -771,7 +771,7 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 Rc::new(Expr::Lambda {
                     binder: b,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Expr::Forall { binder, body, .. } => {
@@ -786,7 +786,7 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 Rc::new(Expr::Forall {
                     binder: b,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             Expr::Let {
@@ -810,7 +810,7 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                     binder: b,
                     value: nv,
                     body: nb,
-                    sloc: sloc,
+                    sloc,
                 })
             }
             other => match map_children(other, &mut |c| go(c, binders)) {
@@ -869,7 +869,7 @@ pub fn alpha_normalize(node: &Expr) -> Expr {
                 Expr::Lambda {
                     binder: b,
                     body: Rc::new(body),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Forall { binder, body, .. } => {
@@ -880,7 +880,7 @@ pub fn alpha_normalize(node: &Expr) -> Expr {
                 Expr::Forall {
                     binder: b,
                     body: Rc::new(body),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             Expr::Let {
@@ -898,7 +898,7 @@ pub fn alpha_normalize(node: &Expr) -> Expr {
                     binder: b,
                     value: v2,
                     body: Rc::new(body),
-                    sloc: sloc,
+                    sloc,
                 }
             }
             // Locations are scrubbed here, so an unchanged child set still
@@ -1609,11 +1609,11 @@ fn contains_fix_app(ctx: &Context, node: &Expr) -> bool {
     // in spine length) finds nothing the plain walk does not. `has_fix` is
     // true, so a free `fix` var resolves to the builtin.
     fn is_fix_head(node: &Expr) -> bool {
-        matches!(&*node, Expr::Builtin { name, .. } if name.as_ref() == BUILTIN_FIX)
-            || matches!(&*node, Expr::Var { var: v, .. } if v.def.is_none() && &*v.name == BUILTIN_FIX)
+        matches!(node, Expr::Builtin { name, .. } if name.as_ref() == BUILTIN_FIX)
+            || matches!(node, Expr::Var { var: v, .. } if v.def.is_none() && &*v.name == BUILTIN_FIX)
     }
     fn go(node: &Expr) -> bool {
-        is_fix_head(node) || any_child(&node, &mut go)
+        is_fix_head(node) || any_child(node, &mut go)
     }
     go(node)
 }
@@ -1850,7 +1850,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     &Rc::new(Expr::FieldAccess {
                         record: inner.clone(),
                         field: field.clone(),
-                        sloc: sloc,
+                        sloc,
                     }),
                 ),
                 Expr::Combine { left, right, .. } | Expr::Prefer { left, right, .. } => {
@@ -1869,8 +1869,8 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                             }
                         }
                     };
-                    let l_fields = record_fields(&left);
-                    let r_fields = record_fields(&right);
+                    let l_fields = record_fields(left);
+                    let r_fields = record_fields(right);
                     // left literal contains the field: keep only that field
                     // on the left — the result is already normal (the other
                     // side is abstract), so return it directly
@@ -1884,7 +1884,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                             return Rc::new(Expr::FieldAccess {
                                 record: Rc::new(op(single, right.clone()).with_sloc(sloc.clone())),
                                 field: field.clone(),
-                                sloc: sloc,
+                                sloc,
                             });
                         }
                     }
@@ -1904,7 +1904,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                             return Rc::new(Expr::FieldAccess {
                                 record: Rc::new(op(left.clone(), single).with_sloc(sloc.clone())),
                                 field: field.clone(),
-                                sloc: sloc,
+                                sloc,
                             });
                         }
                     }
@@ -1916,7 +1916,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         &Rc::new(Expr::FieldAccess {
                             record: inner.clone(),
                             field: field.clone(),
-                            sloc: sloc,
+                            sloc,
                         }),
                     )
                 }
@@ -1937,7 +1937,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         constructor: field.clone(),
                         value: None,
                         union_type: r,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
                 _ => stuck(),
@@ -1959,7 +1959,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                             return Rc::new(Expr::ProjectByLabels {
                                 record: r,
                                 fields: fields.clone(),
-                                sloc: sloc,
+                                sloc,
                             })
                         }
                     };
@@ -1968,7 +1968,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     {
                         return Rc::new(Expr::DateTimeLit {
                             value: raw.clone(),
-                            sloc: sloc,
+                            sloc,
                         });
                     }
                     let kept: Vec<(Rc<str>, Rc<Expr>)> = parts
@@ -1976,12 +1976,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         .filter(|(k, _)| fields.iter().any(|f| f == k))
                         .collect();
                     if kept.is_empty() {
-                        Rc::new(Expr::EmptyRecord { sloc: sloc })
+                        Rc::new(Expr::EmptyRecord { sloc })
                     } else {
-                        Rc::new(Expr::Record {
-                            fields: kept,
-                            sloc: sloc,
-                        })
+                        Rc::new(Expr::Record { fields: kept, sloc })
                     }
                 }
                 // projecting a record literal keeps the selected fields
@@ -1994,12 +1991,9 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         .cloned()
                         .collect();
                     if kept.is_empty() {
-                        Rc::new(Expr::EmptyRecord { sloc: sloc })
+                        Rc::new(Expr::EmptyRecord { sloc })
                     } else {
-                        Rc::new(Expr::Record {
-                            fields: kept,
-                            sloc: sloc,
-                        })
+                        Rc::new(Expr::Record { fields: kept, sloc })
                     }
                 }
                 // skip an inner projection: `t.{ ys… }.{ xs… }` ⇥ `t.{ xs… }`
@@ -2008,13 +2002,13 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     &Rc::new(Expr::ProjectByLabels {
                         record: inner.clone(),
                         fields: fields.clone(),
-                        sloc: sloc,
+                        sloc,
                     }),
                 ),
                 // distribute over a right-biased merge whose right operand is
                 // a record literal: `l ⫽ { rs… }` projected by xs…
-                Expr::Prefer { left, right, .. } if record_fields(&right).is_some() => {
-                    let rs = record_fields(&right).expect("guarded by the match arm");
+                Expr::Prefer { left, right, .. } if record_fields(right).is_some() => {
+                    let rs = record_fields(right).expect("guarded by the match arm");
                     let ks: Vec<Rc<str>> = rs.iter().map(|(k, _)| k.clone()).collect();
                     let kept_r: Vec<Rc<str>> =
                         fields.iter().filter(|f| ks.contains(f)).cloned().collect();
@@ -2035,7 +2029,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         &Rc::new(Expr::Prefer {
                             left: proj_l,
                             right: proj_r,
-                            sloc: sloc,
+                            sloc,
                         }),
                     )
                 }
@@ -2047,7 +2041,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     // standard rule and it loses information: `t.{ x } ⫽ r`
                     // can merge, `t.x ⫽ r` cannot.
                     if sorted.is_empty() {
-                        return Rc::new(Expr::EmptyRecord { sloc: sloc });
+                        return Rc::new(Expr::EmptyRecord { sloc });
                     }
                     if Rc::ptr_eq(&r, record) && sorted == *fields {
                         return Rc::clone(node);
@@ -2055,7 +2049,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     Rc::new(Expr::ProjectByLabels {
                         record: r,
                         fields: sorted,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
             }
@@ -2075,7 +2069,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         &Rc::new(Expr::ProjectByLabels {
                             record: r,
                             fields: names,
-                            sloc: sloc,
+                            sloc,
                         }),
                     )
                 }
@@ -2086,7 +2080,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     Rc::new(Expr::ProjectByType {
                         record: r,
                         selector: s,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
             }
@@ -2126,7 +2120,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                             })
                             .collect();
                         Some(Rc::new(Expr::ListLiteral {
-                            elems: elems,
+                            elems,
                             sloc: sloc.clone(),
                         }))
                     }
@@ -2148,7 +2142,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     Rc::new(Expr::ToMap {
                         record: r,
                         annot: na,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
             }
@@ -2179,7 +2173,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         handlers: h,
                         union: u,
                         annot: na,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
             }
@@ -2265,7 +2259,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         condition: c,
                         then_branch: t,
                         else_branch: e,
-                        sloc: sloc,
+                        sloc,
                     })
                 }
             }
@@ -2309,25 +2303,16 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 (Expr::Record { fields, .. }, Some(PathComponent::Label(_))) => {
                     let mut fields = fields.clone();
                     with_insert(ctx, &mut fields, path, v, &sloc);
-                    Rc::new(Expr::Record {
-                        fields: fields,
-                        sloc: sloc,
-                    })
+                    Rc::new(Expr::Record { fields, sloc })
                 }
                 (Expr::EmptyRecord { .. }, Some(PathComponent::Label(_))) => {
                     let mut fields = Vec::new();
                     with_insert(ctx, &mut fields, path, v, &sloc);
-                    Rc::new(Expr::Record {
-                        fields: fields,
-                        sloc: sloc,
-                    })
+                    Rc::new(Expr::Record { fields, sloc })
                 }
                 (Expr::OptionalSome { value: inner, .. }, Some(PathComponent::DescendOptional)) => {
                     if path.len() == 1 {
-                        Rc::new(Expr::OptionalSome {
-                            value: v,
-                            sloc: sloc,
-                        })
+                        Rc::new(Expr::OptionalSome { value: v, sloc })
                     } else {
                         let sub = Rc::new(Expr::FieldModification {
                             record: inner.clone(),
@@ -2337,7 +2322,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                         });
                         Rc::new(Expr::OptionalSome {
                             value: normalize(ctx, &sub),
-                            sloc: sloc,
+                            sloc,
                         })
                     }
                 }
@@ -2346,7 +2331,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     Some(PathComponent::DescendOptional),
                 ) => Rc::new(Expr::OptionalNone {
                     elem_type: ty.clone(),
-                    sloc: sloc,
+                    sloc,
                 }),
                 _ => stuck(),
             }
@@ -2366,32 +2351,18 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 return r;
             }
             // type-level combine on record types
-            if matches!(&*l, Expr::RecordType { fields: _, .. })
-                || matches!(&*r, Expr::RecordType { fields: _, .. })
-            {
+            if matches!(&*l, Expr::RecordType { .. }) || matches!(&*r, Expr::RecordType { .. }) {
                 if let Some(fields) = combine_type_fields(ctx, &l, &r, |a, b| Expr::Combine {
                     left: a,
                     right: b,
                     sloc: SLoc::unknown(),
                 }) {
-                    return normalize(
-                        ctx,
-                        &Rc::new(Expr::RecordType {
-                            fields: fields,
-                            sloc: sloc,
-                        }),
-                    );
+                    return normalize(ctx, &Rc::new(Expr::RecordType { fields, sloc }));
                 }
             }
             match combine_records(&l, &r) {
                 // re-normalize so merged/sorted fields recurse properly
-                Some(fields) => normalize(
-                    ctx,
-                    &Rc::new(Expr::Record {
-                        fields: fields,
-                        sloc: sloc,
-                    }),
-                ),
+                Some(fields) => normalize(ctx, &Rc::new(Expr::Record { fields, sloc })),
                 None => stuck(
                     node,
                     left,
@@ -2413,13 +2384,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 right: b,
                 sloc: SLoc::unknown(),
             }) {
-                Some(fields) => normalize(
-                    ctx,
-                    &Rc::new(Expr::RecordType {
-                        fields: fields,
-                        sloc: sloc,
-                    }),
-                ),
+                Some(fields) => normalize(ctx, &Rc::new(Expr::RecordType { fields, sloc })),
                 None => stuck(
                     node,
                     left,
@@ -2445,10 +2410,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     })
                 })
                 .collect();
-            Rc::new(Expr::ListLiteral {
-                elems: elems,
-                sloc: sloc,
-            })
+            Rc::new(Expr::ListLiteral { elems, sloc })
         }
 
         // Record literals: normalize fields, sort by key, merge duplicates
@@ -2471,10 +2433,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 return Rc::clone(node);
             }
             out.sort_by(|a, b| a.0.cmp(&b.0));
-            Rc::new(Expr::UnionType {
-                alts: out,
-                sloc: sloc,
-            })
+            Rc::new(Expr::UnionType { alts: out, sloc })
         }
 
         // Right-biased (shallow) prefer on literals
@@ -2482,9 +2441,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             let l = normalize(ctx, left);
             let r = normalize(ctx, right);
             // shallow right-biased merge on record types
-            if matches!(&*l, Expr::RecordType { fields: _, .. })
-                || matches!(&*r, Expr::RecordType { fields: _, .. })
-            {
+            if matches!(&*l, Expr::RecordType { .. }) || matches!(&*r, Expr::RecordType { .. }) {
                 let lf = match &*l {
                     Expr::RecordType { fields: f, .. } => Some(f),
                     _ => None,
@@ -2497,10 +2454,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                     if let Some(fields) = merge_fields(lf, rf, &mut |_, rv| Some(Rc::clone(rv))) {
                         let mut fields = fields;
                         fields.sort_by(|a, b| a.0.cmp(&b.0));
-                        return Rc::new(Expr::RecordType {
-                            fields: fields,
-                            sloc: sloc,
-                        });
+                        return Rc::new(Expr::RecordType { fields, sloc });
                     }
                 }
             }
@@ -2517,10 +2471,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             match prefer_records(&l, &r) {
                 Some(mut fields) => {
                     fields.sort_by(|a, b| a.0.cmp(&b.0));
-                    Rc::new(Expr::Record {
-                        fields: fields,
-                        sloc: sloc,
-                    })
+                    Rc::new(Expr::Record { fields, sloc })
                 }
                 // `l₀ ≡ r` rule: judgmentally equal operands collapse to the
                 // left one (`x ⫽ x` -> `x`). Both sides are already normal, so
@@ -2578,26 +2529,23 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             let l = normalize(ctx, list);
             let r = normalize(ctx, element);
             let as_elems = |n: &Expr| -> Option<Vec<Rc<Expr>>> {
-                match &*n {
+                match n {
                     Expr::ListLiteral { elems: xs, .. } => Some(xs.clone()),
-                    Expr::EmptyList { annot: _, .. } => Some(Vec::new()),
+                    Expr::EmptyList { .. } => Some(Vec::new()),
                     _ => None,
                 }
             };
             // `xs # ([] : List T)` -> xs and `([] : List T) # ys` -> ys
-            if matches!(&*r, Expr::EmptyList { annot: _, .. }) {
+            if matches!(&*r, Expr::EmptyList { .. }) {
                 return l;
             }
-            if matches!(&*l, Expr::EmptyList { annot: _, .. }) {
+            if matches!(&*l, Expr::EmptyList { .. }) {
                 return r;
             }
             match (as_elems(&l), as_elems(&r)) {
                 (Some(mut xs), Some(ys)) => {
                     xs.extend(ys);
-                    Rc::new(Expr::ListLiteral {
-                        elems: xs,
-                        sloc: sloc,
-                    })
+                    Rc::new(Expr::ListLiteral { elems: xs, sloc })
                 }
                 _ => stuck(
                     node,
@@ -2625,7 +2573,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.checked_add(*y).unwrap_or(u64::MAX),
-                        sloc: sloc,
+                        sloc,
                     })
                 }
                 // `0 + x` / `x + 0` -> x
@@ -2651,7 +2599,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.saturating_sub(*y),
-                        sloc: sloc,
+                        sloc,
                     })
                 }
                 // `x - 0` -> x
@@ -2676,15 +2624,12 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
                 (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) => {
                     Rc::new(Expr::Natural {
                         value: x.checked_mul(*y).unwrap_or(u64::MAX),
-                        sloc: sloc,
+                        sloc,
                     })
                 }
                 // `0 * x` / `x * 0` -> 0, `1 * x` / `x * 1` -> x
                 (Expr::Natural { value: 0, .. }, _) | (_, Expr::Natural { value: 0, .. }) => {
-                    Rc::new(Expr::Natural {
-                        value: 0,
-                        sloc: sloc,
-                    })
+                    Rc::new(Expr::Natural { value: 0, sloc })
                 }
                 (Expr::Natural { value: 1, .. }, _) => nb,
                 (_, Expr::Natural { value: 1, .. }) => na,
@@ -2780,8 +2725,10 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             a,
             b,
             sloc,
-            false,
-            |x, y| x && y,
+            &BoolOp {
+                absorbing: false,
+                op: |x, y| x && y,
+            },
             |left, right, sloc| Expr::And { left, right, sloc },
         ),
         Expr::Or {
@@ -2792,17 +2739,16 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             a,
             b,
             sloc,
-            true,
-            |x, y| x || y,
+            &BoolOp {
+                absorbing: true,
+                op: |x, y| x || y,
+            },
             |left, right, sloc| Expr::Or { left, right, sloc },
         ),
         Expr::Not { operand: orig, .. } => {
             let a = normalize(ctx, orig);
             match &*a {
-                Expr::Bool { value: x, .. } => Rc::new(Expr::Bool {
-                    value: !x,
-                    sloc: sloc,
-                }),
+                Expr::Bool { value: x, .. } => Rc::new(Expr::Bool { value: !x, sloc }),
                 Expr::Not { operand: inner, .. } => inner.clone(),
                 _ => stuck1(
                     node,
@@ -2852,7 +2798,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             if let Some(r) = lit_eq {
                 return Rc::new(Expr::Bool {
                     value: if negate { !r } else { r },
-                    sloc: sloc,
+                    sloc,
                 });
             }
             // Symbolic rules: `x == x` -> True (`x != x` -> False), and
@@ -2860,7 +2806,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             if a == b {
                 return Rc::new(Expr::Bool {
                     value: !negate,
-                    sloc: sloc,
+                    sloc,
                 });
             }
             // `x == True` / `x != False` project `x`; the other two negate it
@@ -2906,7 +2852,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             Rc::new(Expr::Lambda {
                 binder: b,
                 body: nb,
-                sloc: sloc,
+                sloc,
             })
         }
         Expr::Forall { binder, body, .. } => {
@@ -2922,7 +2868,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
             Rc::new(Expr::Forall {
                 binder: b,
                 body: nb,
-                sloc: sloc,
+                sloc,
             })
         }
 
@@ -2940,10 +2886,7 @@ pub fn normalize(ctx: &Context, node: &Rc<Expr>) -> Rc<Expr> {
 fn could_be_bool(n: &Expr) -> bool {
     !matches!(
         &n,
-        Expr::Natural { value: _, .. }
-            | Expr::Integer { value: _, .. }
-            | Expr::Double { value: _, .. }
-            | Expr::Text { value: _, .. }
+        Expr::Natural { .. } | Expr::Integer { .. } | Expr::Double { .. } | Expr::Text { .. }
     )
 }
 
@@ -2951,11 +2894,11 @@ fn could_be_bool(n: &Expr) -> bool {
 fn could_be_record(n: &Expr) -> bool {
     !matches!(
         &n,
-        Expr::Natural { value: _, .. }
-            | Expr::Integer { value: _, .. }
-            | Expr::Double { value: _, .. }
-            | Expr::Text { value: _, .. }
-            | Expr::Bool { value: _, .. }
+        Expr::Natural { .. }
+            | Expr::Integer { .. }
+            | Expr::Double { .. }
+            | Expr::Text { .. }
+            | Expr::Bool { .. }
     )
 }
 
@@ -2975,7 +2918,7 @@ fn nat_binop(
     let nb = normalize(ctx, b);
     if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*na, &*nb) {
         if let Some(value) = op(*x, *y) {
-            return Rc::new(Expr::Natural { value, sloc: sloc });
+            return Rc::new(Expr::Natural { value, sloc });
         }
     }
     stuck(node, a, b, na, nb, rebuild, sloc)
@@ -3062,25 +3005,33 @@ fn nat_cmp(
     if let (Expr::Natural { value: x, .. }, Expr::Natural { value: y, .. }) = (&*na, &*nb) {
         return Rc::new(Expr::Bool {
             value: op(*x, *y),
-            sloc: sloc,
+            sloc,
         });
     }
     stuck(node, a, b, na, nb, rebuild, sloc)
 }
 
-/// Normalize a binary boolean operator. `absorbing` is the value that wins
-/// against anything (`false` for `&&`, `true` for `||`); its negation is the
-/// identity, which projects the other operand when that could be a `Bool`.
+/// The constant-folding rules of a binary boolean operator: `absorbing` is
+/// the value that wins against anything (`false` for `&&`, `true` for `||`);
+/// its negation is the identity, which projects the other operand when that
+/// could be a `Bool`. `op` folds two literal operands.
+struct BoolOp {
+    absorbing: bool,
+    op: fn(bool, bool) -> bool,
+}
+
+/// Normalize a binary boolean operator.
 fn bool_binop(
     ctx: &Context,
     node: &Rc<Expr>,
     a: &Rc<Expr>,
     b: &Rc<Expr>,
     sloc: SLoc,
-    absorbing: bool,
-    op: fn(bool, bool) -> bool,
+    spec: &BoolOp,
     rebuild: impl Fn(Rc<Expr>, Rc<Expr>, SLoc) -> Expr,
 ) -> Rc<Expr> {
+    let absorbing = spec.absorbing;
+    let op = spec.op;
     let na = normalize(ctx, a);
     let nb = normalize(ctx, b);
     let lit = |n: &Expr| match n {
@@ -3090,13 +3041,13 @@ fn bool_binop(
     if let (Some(x), Some(y)) = (lit(&na), lit(&nb)) {
         return Rc::new(Expr::Bool {
             value: op(x, y),
-            sloc: sloc,
+            sloc,
         });
     }
     if lit(&na) == Some(absorbing) || lit(&nb) == Some(absorbing) {
         return Rc::new(Expr::Bool {
             value: absorbing,
-            sloc: sloc,
+            sloc,
         });
     }
     let identity = !absorbing;
@@ -3176,14 +3127,22 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 }
 
 /// Merge `right` into `left`; `overlap` combines shared keys (`None` =
-/// stuck). Shared by record and record-type combine/prefer. Takes slices so a
-/// caller that only borrows a field list does not copy it first, and hands
-/// `overlap` the `Rc`s so a caller that keeps one side can share it.
+/// Record literal fields, as stored in `Expr::Record`.
+pub(crate) type RecordFields = Vec<(Rc<str>, Rc<Expr>)>;
+
+/// Merges the two values of a field present on both sides of a `⫽`;
+/// `None` leaves the merge stuck. Shared by record and record-type
+/// combine/prefer.
+pub(crate) type OverlapFn<'a> = dyn FnMut(&Rc<Expr>, &Rc<Expr>) -> Option<Rc<Expr>> + 'a;
+
+/// Merge two field lists right-biased. Takes slices so a caller that only
+/// borrows a field list does not copy it first, and hands `overlap` the
+/// `Rc`s so a caller that keeps one side can share it.
 pub(crate) fn merge_fields(
     left: &[(Rc<str>, Rc<Expr>)],
     right: &[(Rc<str>, Rc<Expr>)],
-    overlap: &mut dyn FnMut(&Rc<Expr>, &Rc<Expr>) -> Option<Rc<Expr>>,
-) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
+    overlap: &mut OverlapFn,
+) -> Option<RecordFields> {
     let mut out = left.to_vec();
     for (name, r_value) in right {
         if let Some(entry) = out.iter_mut().find(|(k, _)| k == name) {
@@ -3353,13 +3312,13 @@ fn combine_records(l: &Expr, r: &Expr) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 /// apply it to the payload. `Optional` values behave as the union
 /// `< None | Some : a >`. Returns `None` when the merge stays stuck.
 fn merge_values(ctx: &Context, handlers: &Rc<Expr>, union: &Rc<Expr>) -> Option<Rc<Expr>> {
-    let hfields = record_fields(&**handlers)?;
+    let hfields = record_fields(handlers)?;
     let (name, payload): (Rc<str>, Option<&Rc<Expr>>) = match &**union {
         Expr::UnionLiteral {
             constructor, value, ..
         } => (constructor.clone(), value.as_ref()),
         Expr::OptionalSome { value: v, .. } => (Rc::from(UNION_SOME), Some(v)),
-        Expr::OptionalNone { elem_type: _, .. } => (Rc::from(UNION_NONE), None),
+        Expr::OptionalNone { .. } => (Rc::from(UNION_NONE), None),
         _ => return None,
     };
     let (_, handler) = hfields.iter().find(|(k, _)| *k == name)?;
@@ -3457,9 +3416,9 @@ impl Var {
 fn map_binder<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
     binder: &Rc<VarDef>,
     value: Option<Rc<Expr>>,
-    mut f: F,
+    f: F,
 ) -> Rc<VarDef> {
-    let declared = binder.declared_type.as_ref().map(|t| f(t));
+    let declared = binder.declared_type.as_ref().map(f);
     let same = |new: &Option<Rc<Expr>>, old: &Option<Rc<Expr>>| match (new, old) {
         (Some(a), Some(b)) => Rc::ptr_eq(a, b),
         (None, None) => true,
@@ -3520,7 +3479,7 @@ fn remap_binder<F: Fn(&Rc<Expr>) -> Rc<Expr>>(
     Rc::new(VarDef {
         name,
         sloc,
-        declared_type: binder.declared_type.as_ref().map(|t| f(t)),
+        declared_type: binder.declared_type.as_ref().map(f),
         value,
         ty: core::cell::RefCell::new(None),
     })
@@ -3560,22 +3519,22 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             };
         }
         match expr {
-            Expr::Natural { value: _, .. }
-            | Expr::Integer { value: _, .. }
-            | Expr::Double { value: _, .. }
-            | Expr::Bool { value: _, .. }
-            | Expr::Text { value: _, .. }
-            | Expr::Bytes { value: _, .. }
-            | Expr::TimeLit { value: _, .. }
-            | Expr::DateLit { value: _, .. }
-            | Expr::TimeZoneLit { value: _, .. }
-            | Expr::DateTimeLit { value: _, .. }
+            Expr::Natural { .. }
+            | Expr::Integer { .. }
+            | Expr::Double { .. }
+            | Expr::Bool { .. }
+            | Expr::Text { .. }
+            | Expr::Bytes { .. }
+            | Expr::TimeLit { .. }
+            | Expr::DateLit { .. }
+            | Expr::TimeZoneLit { .. }
+            | Expr::DateTimeLit { .. }
             | Expr::BytesType { .. }
             | Expr::TimeType { .. }
             | Expr::DateType { .. }
             | Expr::TimeZoneType { .. }
-            | Expr::Var { var: _, .. }
-            | Expr::Builtin { name: _, .. }
+            | Expr::Var { .. }
+            | Expr::Builtin { .. }
             | Expr::NaturalType { .. }
             | Expr::IntegerType { .. }
             | Expr::DoubleType { .. }
@@ -3585,7 +3544,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             | Expr::KindType { .. }
             | Expr::SortType { .. }
             | Expr::EmptyRecord { .. }
-            | Expr::Import { import: _, .. } => None,
+            | Expr::Import { .. } => None,
             // Map values are terms too: map them first, and only rebuild the
             // tree (n node allocations) when one of them actually moved
             Expr::Map { map: m, .. } => {
@@ -3665,7 +3624,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 ..
             } => {
                 let (nh, nu) = (n(handlers), n(union));
-                let na = annot.as_ref().map(|a| n(a));
+                let na = annot.as_ref().map(&mut n);
                 rebuilt!(Expr::Merge {
                     handlers: nh,
                     union: nu,
@@ -3675,7 +3634,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             }
             Expr::ToMap { record, annot, .. } => {
                 let nr = n(record);
-                let na = annot.as_ref().map(|a| n(a));
+                let na = annot.as_ref().map(&mut n);
                 rebuilt!(Expr::ToMap {
                     record: nr,
                     annot: na,
@@ -3741,7 +3700,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             Expr::ListLiteral {
                 elems: elements, ..
             } => {
-                let ne: Vec<Rc<Expr>> = elements.iter().map(|e| n(e)).collect();
+                let ne: Vec<Rc<Expr>> = elements.iter().map(&mut n).collect();
                 rebuilt!(Expr::ListLiteral {
                     elems: ne,
                     sloc: SLoc::unknown(),
@@ -3797,7 +3756,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 ..
             } => {
                 let nu = n(union_type);
-                let nv = value.as_ref().map(|v| n(v));
+                let nv = value.as_ref().map(&mut n);
                 rebuilt!(Expr::UnionLiteral {
                     constructor: constructor.clone(),
                     value: nv,
@@ -3808,7 +3767,7 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             Expr::UnionType { alts: variants, .. } => {
                 let na: Vec<(Rc<str>, Option<Rc<Expr>>)> = variants
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.as_ref().map(|v| n(v))))
+                    .map(|(k, v)| (k.clone(), v.as_ref().map(&mut n)))
                     .collect();
                 rebuilt!(Expr::UnionType {
                     alts: na,
@@ -4250,7 +4209,7 @@ mod tests {
         assert_eq!(norm_str("Natural"), "Natural");
         // `List Natural` reduces to the ListType value form
         let n = normalize(&ctx, &parse("List Natural"));
-        assert!(matches!(&*n, Expr::ListType { elem_type: _, .. }));
+        assert!(matches!(&*n, Expr::ListType { .. }));
     }
 
     #[test]
@@ -4441,7 +4400,7 @@ mod tests {
 
         // Free variable in the argument survives substitution under binders
         let n = normalize(&ctx, &parse("(\\(y : Natural) -> y) x"));
-        assert!(matches!(&*n, Expr::Var { var: _, .. }));
+        assert!(matches!(&*n, Expr::Var { .. }));
     }
 
     /// `norm_str` with the superset builtins (`Map/*`, `duild/*`) registered
