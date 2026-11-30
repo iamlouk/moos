@@ -3094,7 +3094,10 @@ fn record_fields(expr: &Expr) -> Option<&[(Rc<str>, Rc<Expr>)]> {
 /// Split a date-time literal's raw text into its record form:
 /// `{ date, time }` plus `timeZone` when a `±HH:MM` suffix is present.
 /// Returns None when the literal is malformed.
-fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
+/// Split a `YYYY-MM-DDTHH:MM:SS[.frac][±HH:MM]` literal into
+/// `(date, time, timezone)`; `None` when malformed. Shared by
+/// [`datetime_record`] (record value) and the typechecker (record type).
+pub(crate) fn datetime_split(raw: &str) -> Option<(&str, &str, Option<&str>)> {
     let b = raw.as_bytes();
     if b.len() < 19 || b[10] != b'T' {
         return None;
@@ -3111,8 +3114,17 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
         time_end = n;
     }
     let has_tz = time_end < b.len();
-    let date = Rc::from(&raw[..10]);
-    let time = Rc::from(&raw[11..time_end]);
+    Some((
+        &raw[..10],
+        &raw[11..time_end],
+        has_tz.then_some(&raw[time_end..]),
+    ))
+}
+
+fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
+    let (date_s, time_s, tz_s) = datetime_split(raw)?;
+    let date = Rc::from(date_s);
+    let time = Rc::from(time_s);
     let mut fields: Vec<(Rc<str>, Rc<Expr>)> = vec![
         (
             Rc::from(DATE_FIELD),
@@ -3129,8 +3141,8 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
             }),
         ),
     ];
-    if has_tz {
-        let tz = Rc::from(&raw[time_end..]);
+    if let Some(tz_s) = tz_s {
+        let tz = Rc::from(tz_s);
         fields.push((
             Rc::from(TIME_ZONE_FIELD),
             Rc::new(Expr::TimeZoneLit {

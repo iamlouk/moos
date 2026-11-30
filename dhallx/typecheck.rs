@@ -37,8 +37,6 @@ const MAP_VALUE_FIELD: &str = "mapValue";
 const FIELD_DATE: &str = "date";
 const FIELD_TIME: &str = "time";
 const FIELD_TIMEZONE: &str = "timeZone";
-/// Length of the `YYYY-MM-DD` prefix of a date-time literal
-const DATE_PREFIX_LEN: usize = 10;
 
 // Location-free type constructors. Types are location-free by design: no
 // error path reads a type's sloc, so every type node the checker builds
@@ -248,13 +246,10 @@ impl<'a> TypeChecker<'a> {
             Expr::DateLit { .. } => Ok(Rc::new(ty_date())),
             Expr::TimeZoneLit { .. } => Ok(Rc::new(ty_timezone())),
             Expr::DateTimeLit { value: raw, .. } => {
-                // a date-time literal's type is the record type of its parts.
-                // TODO: `eval::datetime_record` owns this split; share it once
-                // it is `pub(crate)` instead of scanning the raw text twice.
-                let has_tz = raw
-                    .char_indices()
-                    .skip(DATE_PREFIX_LEN)
-                    .any(|(_, c)| c == '+' || c == '-');
+                // a date-time literal's type is the record type of its parts;
+                // the split itself is shared with eval (datetime_split)
+                let has_tz =
+                    crate::eval::datetime_split(raw).is_some_and(|(_, _, tz)| tz.is_some());
                 let mut fields: Vec<(Rc<str>, Rc<Expr>)> = vec![
                     (Rc::from(FIELD_DATE), Rc::new(ty_date())),
                     (Rc::from(FIELD_TIME), Rc::new(ty_time())),
