@@ -251,35 +251,45 @@ let rustTarget = λ(ctx : Ctx) → (rustOf ctx).target
 
 let cargo = λ(ctx : Ctx) → (rustOf ctx).cargo
 
--- A C++ object compiled with the kernel flags; `objRel` is the output path
--- relative to the build dir, `srcRepo` the source path relative to the repo
+-- One object-file target: compile `srcRepo` (repo-relative) with `compiler`
+-- and `flags` into `objRel` (build-dir-relative), with a header depfile.
+let obj =
+      λ(ctx : Ctx) →
+      λ(compiler : Text) →
+      λ(flags : List Text) →
+      λ(deps : List Dep) →
+      λ(srcRepo : Text) →
+      λ(objRel : Text) →
+      λ(compileFile : Optional Text) →
+            duild.targetDefaults
+          ⫽ { name = objRel
+            , deps = deps
+            , inputs = [ srcRepo ]
+            , outputs = [ objRel ]
+            , cmd =
+              [ duild.step
+                  compiler
+                  ( append Text flags [ "-c", src ctx srcRepo, "-o", objRel ] )
+              ]
+            , depfile = Some (depOf objRel)
+            , restat = True
+            , compileFile = compileFile
+            }
+
+-- A C++ object compiled with the kernel flags
 let cxxObj =
       λ(ctx : Ctx) →
       λ(shared : Shared) →
       λ(srcRepo : Text) →
       λ(objRel : Text) →
-            duild.targetDefaults
-          ⫽ { name = objRel
-            , deps =
-              [ dep shared.configDef
-              , dep shared.wasmHeader
-              , dep shared.fsHeader
-              ]
-            , inputs = [ srcRepo ]
-            , outputs = [ objRel ]
-            , cmd =
-              [ duild.step
-                  (cxx ctx)
-                  ( append
-                      Text
-                      (kernelFlags ctx)
-                      [ "-c", src ctx srcRepo, "-o", objRel ]
-                  )
-              ]
-            , depfile = Some (depOf objRel)
-            , restat = True
-            , compileFile = Some (src ctx srcRepo)
-            }
+            obj
+              ctx
+              (cxx ctx)
+              (kernelFlags ctx)
+              [ dep shared.configDef, dep shared.wasmHeader, dep shared.fsHeader ]
+              srcRepo
+              objRel
+              (Some (src ctx srcRepo))
 
 let ccObj =
       λ(ctx : Ctx) →
@@ -299,23 +309,14 @@ let asmObj =
 
         let objRel = "obj/" ++ Text/replace ".S" ".o" rel
 
-        in    duild.targetDefaults
-            ⫽ { name = objRel
-              , deps = [ dep shared.configDef ]
-              , inputs = [ srcRepo ]
-              , outputs = [ objRel ]
-              , cmd =
-                [ duild.step
-                    (cc ctx)
-                    ( append
-                        Text
-                        ctx.cfg.archflags
-                        [ "-MMD", "-MP", "-c", src ctx srcRepo, "-o", objRel ]
-                    )
-                ]
-              , depfile = Some (depOf objRel)
-              , restat = True
-              }
+        in    obj
+                ctx
+                (cc ctx)
+                (append Text ctx.cfg.archflags [ "-MMD", "-MP" ])
+                [ dep shared.configDef ]
+                srcRepo
+                objRel
+                (None Text)
 
 let sharedObj =
       λ(ctx : Ctx) →
@@ -495,6 +496,8 @@ in  { Ctx
     , rustflags
     , rustTarget
     , cargo
+    , obj
+    , cxxObj
     , ccObj
     , asmObj
     , sharedObj
