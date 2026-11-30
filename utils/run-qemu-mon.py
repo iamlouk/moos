@@ -164,6 +164,7 @@ def main(argv):
 
     def monitor():
         s = None
+        pending_dumps = []  # screendump paths sent but not yet on disk
         try:
             for idx, (marker, mcmd) in enumerate(entries):
                 needle = marker.encode()
@@ -180,7 +181,22 @@ def main(argv):
                         print("run-qemu-mon: could not connect to monitor "
                               f"socket {mon_sock}", file=sys.stderr)
                         break
+                if mcmd.strip() == "quit":
+                    # QEMU's screendump runs as a coroutine: the monitor
+                    # command returns before the PPM is flushed. Wait for
+                    # every pending dump to hit disk before quitting, so a
+                    # loaded host cannot truncate the last screendump.
+                    deadline = time.time() + 10.0
+                    while pending_dumps and not dead.is_set() \
+                            and time.time() < deadline:
+                        if all(os.path.exists(p) and os.path.getsize(p) > 64
+                               for p in pending_dumps):
+                            break
+                        time.sleep(MARKER_POLL_S)
+                    pending_dumps.clear()
                 s.sendall(mcmd.encode() + b"\n")
+                if mcmd.startswith("screendump "):
+                    pending_dumps.append(mcmd.split(None, 1)[1].strip())
                 time.sleep(CMD_GAP_S)
                 try:
                     s.recv(65536)
