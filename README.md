@@ -81,7 +81,10 @@ Agents may tick off TODO items in this file.
   - [x] Any other drive-by cleanups/deduplications/fixes
   - [x] Instead of random hex escape code sequences in `user/snake`, one shared set of definitions/helpers/... for terminal interactions (including color codes).
 - [ ] General Kernel Stuff
-  - [ ] Use different addr. space identifiers on RV64 for context switches.
+  - [x] Use different addr. space identifiers on RV64 for context switches.
+        Each user aspace gets a unique 16-bit ASID (satp 44..59, wrap = one full sfence.vma in
+        `aspace_create`); kernel-map leaves are now PTE_G, so `task_switch`/`aspace_switch` load
+        satp with NO sfence.vma (rv64 switch.S: `csrw satp, a2`). arm64/x86_64 unchanged.
   - [ ] Allow running (optionally) WASM apps in user-space (still WASI iface).
   - [x] Extend (shared and per-space parts of) `lib/moosk`, and move the common headers out of `kernel/include` into `lib/moosk`.
         The kernel include dir. can be removed completely, even the error codes and syscall IDs should be in `lib/moosk`.

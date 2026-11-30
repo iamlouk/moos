@@ -61,7 +61,7 @@ int aspace_map(void *as, uintptr_t va, uintptr_t pa,
  * the W^X jit exec pool: pages are copied while RW, then flipped R|X. */
 int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot);
 void aspace_switch(void *as);    /* NULL = kernel root */
-uintptr_t aspace_root(void *as); /* root table ptr for task_switch */
+uintptr_t aspace_root(void *as); /* value task_switch loads into the address-space CSR: rv64 = full satp word (MODE|ASID|root), arm64/x86_64 = root table pointer */
 /* unmap one 4 KiB user page; *pa_out (optional) gets the physical page
  * so the caller can free it. Used to roll back partial mappings. */
 int aspace_unmap(void *as, uintptr_t va, uintptr_t *pa_out);

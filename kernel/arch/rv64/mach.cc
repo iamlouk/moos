@@ -28,7 +28,12 @@ static uint32_t timebase_hz = 10000000;
 #define PTE_U (1UL << 4)
 #define PTE_A (1UL << 6)
 #define PTE_D (1UL << 7)
+#define PTE_G (1UL << 5) /* global: survives sfence.vma and ASID switches */
 #define PTE_LEAF (PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D)
+/* kernel-map leaves (MMIO + RAM) are shared into every user aspace, so
+ * they must be GLOBAL: with per-aspace ASIDs the context switch needs no
+ * sfence.vma, and only global entries survive it */
+#define PTE_LEAF_G (PTE_LEAF | PTE_G)
 
 /* per-task user VA window (root[1]): code, stack, mmap */
 #define UAREA_BASE 0x40000000UL
@@ -52,17 +57,17 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   l2pt[0] = ((uintptr_t)l1dev >> 2) | PTE_V;
   l1dev[0] = ((uintptr_t)l0dev >> 2) | PTE_V;
   for (unsigned long i = 1; i < 512; i++)
-    l0dev[i] = ((i << 12) >> 2) | PTE_LEAF;
+    l0dev[i] = ((i << 12) >> 2) | PTE_LEAF_G;
   for (unsigned long i = 1; i < 512; i++)
-    l1dev[i] = ((i << 21) >> 2) | PTE_LEAF;
+    l1dev[i] = ((i << 21) >> 2) | PTE_LEAF_G;
   /* PCIe ECAM 1 GiB leaf: without it any PCI config-space access (e.g. the
    * bochs-display scan) takes a load page fault on a real machine region */
-  l2pt[PCIE_ECAM_BASE >> 30] = PTE_LEAF;
+  l2pt[PCIE_ECAM_BASE >> 30] = PTE_LEAF_G;
   /* root entry for RAM -> level-1 table, 2 MiB leaves, 1:1.
    * leaf/table PTEs carry the PPN at bit 10: pa >> 2 */
   l2pt[ram_base >> 30] = ((uintptr_t)l1pt >> 2) | PTE_V;
   for (unsigned long i = 0; i < ((ram_size + (2UL << 20) - 1) >> 21); i++)
-    l1pt[i] = ((ram_base + (i << 21)) >> 2) | PTE_LEAF;
+    l1pt[i] = ((ram_base + (i << 21)) >> 2) | PTE_LEAF_G;
 
   hal_csr_write(satp, (8UL << 60) | ((uintptr_t)l2pt >> 12));
   __asm__ volatile("sfence.vma zero, zero" ::: "memory");
@@ -71,11 +76,27 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
 
 /* ---- per-task Sv39 spaces ----
  * root[0] (low MMIO table) and root[2] (kernel RAM l1pt) are shared with
- * the kernel map (S-mode only); root[1] is the per-task user window. */
+ * the kernel map (S-mode only, global leaves); root[1] is the per-task
+ * user window under this space's ASID. */
 struct rv64_as {
   uint64_t *root;
   uint64_t *l1;
+  uint64_t asid; /* satp ASID field; 0 is the kernel map */
 };
+
+/* ASID allocator: 16 bits (satp 44..59). ASID 0 is the kernel map.
+ * aspace_create runs under the BKL (kernel code is serialized on SMP),
+ * so a plain counter is fine. On wrap, one full sfence.vma invalidates
+ * every non-global entry, making all ASIDs safe to reuse. */
+static uint64_t next_asid = 1;
+#define ASID_MAX (1UL << 16)
+
+/* full satp word for a space (NULL = kernel map, ASID 0) */
+static uint64_t satp_of(const struct rv64_as *as) {
+  uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
+  uint64_t asid = as ? as->asid : 0;
+  return (8UL << 60) | (asid << 44) | (root >> 12);
+}
 
 static uint64_t *pt_alloc(void) {
   uint64_t *p = (uint64_t *)mm_page_alloc();
@@ -101,6 +122,11 @@ void *aspace_create(void) {
   as->root[0] = l2pt[0]; /* shared low-MMIO leaf, S-mode */
   as->root[2] = l2pt[2]; /* shared kernel RAM table, S-mode */
   as->root[1] = ((uintptr_t)as->l1 >> 2) | PTE_V;
+  if (next_asid >= ASID_MAX) { /* wrap: flush all non-global entries */
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    next_asid = 1;
+  }
+  as->asid = next_asid++;
   return as;
 }
 
@@ -189,16 +215,16 @@ int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {
 }
 
 void aspace_switch(void *h) {
-  struct rv64_as *as = (struct rv64_as *)h;
-  uintptr_t root = as ? (uintptr_t)as->root : (uintptr_t)l2pt;
-  hal_csr_write(satp, (8UL << 60) | (root >> 12));
-  __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+  /* No sfence.vma here: kernel leaves are global (PTE_G) and every user
+   * space has its own ASID, so switching needs no invalidation. ASID
+   * reuse after a wrap is flushed once in aspace_create. */
+  hal_csr_write(satp, satp_of((struct rv64_as *)h));
 }
 
-/* root-table pointer for task_switch's inline aspace switch */
+/* value task_switch loads into satp: the FULL satp word (MODE|ASID|root),
+ * not just the root pointer — switch.S does csrw satp, a2 */
 uintptr_t aspace_root(void *h) {
-  struct rv64_as *as = (struct rv64_as *)h;
-  return as ? (uintptr_t)as->root : (uintptr_t)l2pt;
+  return satp_of((struct rv64_as *)h);
 }
 
 /* free user data pages (U leaves), level-0 tables, then the space */

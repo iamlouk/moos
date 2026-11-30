@@ -1,9 +1,10 @@
 /* Task context switch (rv64): callee-saved regs + ra, then the address
- * space. task_switch(&old_sp, new_sp, new_root, per_cpu, &old->saved):
+ * space. task_switch(&old_sp, new_sp, new_satp, per_cpu, &old->saved):
  * the outgoing context is saved on the outgoing stack while its aspace
- * is still active, THEN satp moves to the incoming root table, THEN the
- * incoming context is loaded from the incoming stack — the incoming
- * stack may be a user stack mapped only in the incoming aspace.
+ * is still active, THEN satp moves to the incoming space (a2 = full satp
+ * word incl. ASID), THEN the incoming context is loaded from the
+ * incoming stack — the incoming stack may be a user stack mapped only
+ * in the incoming aspace.
  * per_cpu (a3) is validated and sscratch is armed with the S-mode
  * sentinel (0): task_switch runs in S-mode, and the resumed context is
  * either S-mode (sentinel stays 0) or a U-mode return, whose trap exit
@@ -74,12 +75,12 @@ task_switch:
 1:
     /* address space switch: the outgoing stack is still mapped for the
      * save above, the incoming stack is only mapped in the incoming
-     * aspace, so satp must move before the load */
-    srli    t0, a2, 12
-    li      t1, 0x8000000000000000 /* satp MODE=Sv39 */
-    or      t0, t0, t1
-    csrw    satp, t0
-    sfence.vma zero, zero
+     * aspace, so satp must move before the load. a2 is the FULL satp
+     * word (MODE|ASID|root) from aspace_root. No sfence.vma here: kernel
+     * leaves are global (PTE_G) and each user space has its own ASID,
+     * so the switch itself needs no TLB invalidation (ASID reuse after
+     * a wrap is flushed once in aspace_create). */
+    csrw    satp, a2
     /* TRAPWIRE (permanent): a3 must be &cpus[i] — a wrong per-cpu pointer
      * here means the caller's per-cpu state is corrupt (the silent SMP
      * wedges). sscratch itself gets the S-mode sentinel, not a3. */
