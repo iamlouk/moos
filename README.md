@@ -186,7 +186,10 @@ Features still to be planned out in more detail and implemented:
         console. (Interleaving is a separate, solved problem — see above.)
 - [ ] Improved Tasks (slowly going in the POSIX direction)
   - [ ] Tasks that can share a memory space (basically threads)
-  - [ ] Task "inheritance" of the default console, current working directory, etc.
+  - [x] Task "inheritance" of the default console, current working directory, etc.
+        (`task_create_user` copies cwd into `init_cwd`, env via `task_env_inherit`, and the console via
+        `t->con = sched_con()` — fd 0-2 resolve through `sched_con()`). Proven two levels deep through
+        the spawn syscall by `tests/kernel/inherit.test`.)
   - [x] Tasks get/inherit env. variables. (`struct task::env` = growable
         `moosk::buf<task_env>` of owning `moosk::string` pairs, inherited on
         spawn, seeded from dhall `extra`; shell `env`/`env -u` +
