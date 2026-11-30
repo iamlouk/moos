@@ -409,6 +409,23 @@ fn fmt_val(v: Val) -> String {
 mod tests {
     use super::*;
 
+    /// memory.grow failure is -1 with the size unchanged — never an OOM
+    /// panic (a guest asking for more memory than exists must get -1).
+    #[test]
+    fn memory_grow_past_limit_is_minus_one() {
+        use moos_wasm::interp::{Memory, PAGE_SIZE};
+        let mut m = Memory::new(1, Some(2)).unwrap();
+        assert_eq!(m.grow(2), -1, "past the declared max");
+        assert_eq!(m.size_pages(), 1, "failed grow must not change the size");
+        assert_eq!(m.grow(1), 1, "grow within the max succeeds");
+        assert_eq!(m.size_pages(), 2);
+        assert_eq!(m.grow(1), -1, "past MAX_PAGES-adjacent max still -1");
+        let mut big = Memory::new(1, None).unwrap();
+        assert_eq!(big.grow(u32::MAX), -1, "past the 4 GiB spec limit");
+        assert_eq!(big.size_pages(), 1);
+        let _ = PAGE_SIZE;
+    }
+
     /// Protocol values: parse -> fmt (i32/i64 unsigned decimal, f32/f64
     /// raw bit patterns; funcref prints as ref:null|nonnull).
     #[test]

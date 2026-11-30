@@ -493,11 +493,16 @@ pub struct Memory {
 }
 
 impl Memory {
-    pub fn new(min: u64, max: Option<u64>) -> Memory {
-        Memory {
-            data: alloc::vec![0u8; min as usize * PAGE_SIZE],
-            max,
-        }
+    pub fn new(min: u64, max: Option<u64>) -> Result<Memory, Error> {
+        let len = min as usize * PAGE_SIZE;
+        let mut data = Vec::new();
+        // try_reserve, not vec![..]: a failed alloc must be an error, never
+        // the allocator's OOM panic (which would kill the kernel host)
+        data.try_reserve(len).map_err(|_| {
+            Error::Host(alloc::format!("memory minimum {min} pages: out of memory"))
+        })?;
+        data.resize(len, 0);
+        Ok(Memory { data, max })
     }
 
     pub fn size_pages(&self) -> u32 {
@@ -505,14 +510,19 @@ impl Memory {
     }
 
     /// Grow by `delta` pages: old size on success, -1 if the new size would
-    /// exceed the declared max or the 4 GiB spec limit.
+    /// exceed the declared max or the 4 GiB spec limit, or the allocation
+    /// fails (a guest must get -1, not an OOM panic).
     pub fn grow(&mut self, delta: u32) -> i32 {
         let old = self.size_pages() as u64;
         let new = old + delta as u64;
         if new > MAX_PAGES || self.max.is_some_and(|m| new > m) {
             return -1;
         }
-        self.data.resize(new as usize * PAGE_SIZE, 0);
+        let new_len = new as usize * PAGE_SIZE;
+        if self.data.try_reserve(new_len - self.data.len()).is_err() {
+            return -1;
+        }
+        self.data.resize(new_len, 0);
         old as i32
     }
 }
@@ -524,13 +534,21 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn new(ty: TableType) -> Table {
+    pub fn new(ty: TableType) -> Result<Table, Error> {
         let null = Val::default(ty.elem.valtype());
-        Table {
-            elems: alloc::vec![null; ty.limits.min as usize],
+        let mut elems = Vec::new();
+        elems.try_reserve(ty.limits.min as usize).map_err(|_| {
+            Error::Host(alloc::format!(
+                "table minimum {} entries: out of memory",
+                ty.limits.min
+            ))
+        })?;
+        elems.resize(ty.limits.min as usize, null);
+        Ok(Table {
+            elems,
             max: ty.limits.max,
             elem: ty.elem,
-        }
+        })
     }
 }
 
@@ -728,7 +746,7 @@ impl Store {
                         mt.limits.min
                     };
                     Self::check_mem_min(mt.limits.min)?;
-                    mems.push(Memory::new(min, mt.limits.max));
+                    mems.push(Memory::new(min, mt.limits.max)?);
                 }
                 ImportDesc::Table(_) => {
                     return Err(Error::Host(alloc::format!(
@@ -743,7 +761,7 @@ impl Store {
         // (imports live in module.imports); funcs[] here is module-wide
         for mt in &module.mems {
             Self::check_mem_min(mt.limits.min)?;
-            mems.push(Memory::new(mt.limits.min, mt.limits.max));
+            mems.push(Memory::new(mt.limits.min, mt.limits.max)?);
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
             let func = Rc::new(compile_func(&module, n_imp_funcs + i as u32)?);
@@ -756,7 +774,10 @@ impl Store {
         for t in &module.tables {
             Self::check_table_min(t.limits.min)?;
         }
-        let tables: Vec<Table> = module.tables.iter().map(|t| Table::new(*t)).collect();
+        let mut tables: Vec<Table> = Vec::new();
+        for t in &module.tables {
+            tables.push(Table::new(*t)?);
+        }
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;
             globals.push(Global {
@@ -1621,7 +1642,13 @@ impl Vm {
                     .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
                 let old = tab.elems.len() as u64;
                 let new = old + n as u64;
-                if new > MAX_TABLE_ENTRIES || tab.max.is_some_and(|m| new > m) {
+                if new > MAX_TABLE_ENTRIES
+                    || tab.max.is_some_and(|m| new > m)
+                    || tab
+                        .elems
+                        .try_reserve(new as usize - tab.elems.len())
+                        .is_err()
+                {
                     self.push_i32(-1);
                 } else {
                     tab.elems.resize(new as usize, v);
