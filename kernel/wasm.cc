@@ -36,6 +36,13 @@ void moos_wasm_kpanic(const uint8_t *msg, uintptr_t len) {
 namespace moos {
 namespace {
 
+/* the engine's last error as a (ptr, len) view — no NUL anywhere */
+static moosk::strref wasm_err(MoosWASMCtx *ctx) {
+  uintptr_t len = 0;
+  const uint8_t *p = moos_wasm_ctx_last_error(ctx, &len);
+  return moosk::strref{(const char *)p, (unsigned)len};
+}
+
 /* ---- engine ops table (MoosWASMOps) ---- */
 
 void *k_alloc(size_t size, size_t align) {
@@ -239,7 +246,6 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
             moosk::string abs;
             moosk::strref absref;
             long abslen;
-            char err[256] = {0};
             struct vfs_file f;
             struct vfs_stat st;
             MoosWASMCtx *ctx = NULL;
@@ -323,9 +329,9 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
 
             ctx = moos_wasm_ctx_create(&k_wasm_ops);
             moos_wasm_ctx_set_backend(ctx, use_jit ? 1 : 0);
-            m = moos_wasm_module_load(ctx, buf, total, err, sizeof(err));
+            m = moos_wasm_module_load(ctx, buf, total);
             if (!m) {
-              sh_printf(con, "run-wasm: malformed: %s\n", err);
+              sh_printf(con, "run-wasm: malformed: %v\n", wasm_err(ctx).arg());
               goto out;
             }
             /* GUEST CODE from here (instantiate may run the module start
@@ -334,21 +340,22 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
              * surface reachable from the guest uses its own locks (console tx
              * sleep_lock, buddy/mm locks), never bare BKL assumptions. */
             bkl_guest_begin();
-            in = moos_wasm_instantiate(ctx, m, err, sizeof(err));
+            in = moos_wasm_instantiate(ctx, m);
             if (in) {
-              int r = moos_wasm_invoke(ctx, in, "_start", NULL, 0, NULL, 0, err,
-                                       sizeof(err));
+              int r = moos_wasm_invoke(ctx, in, (const uint8_t *)"_start",
+                                       sizeof("_start") - 1, NULL, 0, NULL, 0);
 
               if (r > 0)
                 sh_printf(con, "run-wasm: exited (%d)\n", r);
               else if (r == 0)
                 sh_printf(con, "run-wasm: _start returned\n");
               else
-                sh_printf(con, "run-wasm: %s\n", err);
+                sh_printf(con, "run-wasm: %v\n", wasm_err(ctx).arg());
               if (r >= 0)
                 rc = 0;
             } else {
-              sh_printf(con, "run-wasm: instantiate failed: %s\n", err);
+              sh_printf(con, "run-wasm: instantiate failed: %v\n",
+                        wasm_err(ctx).arg());
             }
             bkl_guest_end();
 

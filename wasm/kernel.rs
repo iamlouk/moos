@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::c_void;
 use core::ptr;
 #[cfg(all(feature = "kernel", not(test)))]
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -14,10 +14,17 @@ use crate::binary::Module;
 use crate::interp::{Instance, Store, Val};
 use crate::wasi::WASIBackend;
 
-/// Engine version string (NUL-terminated).
+/// Engine version string (not NUL-terminated; the length is written to `len`).
+///
+/// # Safety
+/// `len`, when non-null, must point to a writable `usize`.
 #[no_mangle]
-pub extern "C" fn moos_wasm_version() -> *const core::ffi::c_char {
-    concat!("moos-wasm ", env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const core::ffi::c_char
+pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
+    static V: &[u8] = concat!("moos-wasm ", env!("CARGO_PKG_VERSION")).as_bytes();
+    if !len.is_null() {
+        unsafe { *len = V.len() };
+    }
+    V.as_ptr()
 }
 
 /// Version of the [`MoosWASMWASIOps`] table layout.
@@ -135,8 +142,6 @@ impl WASIBackend for KernelWASI {
 }
 
 pub const MOOS_WASM_OPS_VERSION: u32 = 2;
-
-static EMPTY_CSTR: &[u8] = b"\0";
 
 /// `moos.*` host ops: the framebuffer (0 = no gpu on this machine).
 #[repr(C)]
@@ -257,19 +262,21 @@ pub(crate) fn current_ops() -> Option<&'static MoosWASMOps> {
     }
 }
 
-fn set_last_error(ctx: &MoosWASMCtx, err: *mut c_char, cap: usize, msg: &str) {
-    let bytes = msg.as_bytes();
-    let n = bytes.len().min(cap.saturating_sub(1));
-    if !err.is_null() && cap > 0 {
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), err as *mut u8, n);
-            *err.add(n) = 0;
-        }
-    }
-    let mut v = bytes.to_vec();
+fn set_last_error(ctx: &MoosWASMCtx, msg: &str) {
+    let mut v = msg.as_bytes().to_vec();
     v.truncate(255);
-    v.push(0);
     *ctx.last_error.borrow_mut() = v;
+}
+
+/// Read a `(ptr, len)` C string argument as a str slice ("" when null).
+///
+/// # Safety
+/// `name` must be valid for `name_len` bytes.
+unsafe fn name_str<'a>(name: *const u8, name_len: usize) -> &'a str {
+    if name.is_null() {
+        return "";
+    }
+    core::str::from_utf8(core::slice::from_raw_parts(name, name_len)).unwrap_or("")
 }
 
 /// # Safety
@@ -308,19 +315,28 @@ pub unsafe extern "C" fn moos_wasm_ctx_set_backend(ctx: *mut MoosWASMCtx, backen
     (*ctx).store.set_jit(backend == 1);
 }
 
-/// NUL-terminated last error of `ctx` (empty string if none).
+/// Last error of `ctx` as (ptr, len) — not NUL-terminated; the length (0 when
+/// there is no error) is written to `len`.
 /// # Safety
-/// `ctx` must be live.
+/// `ctx` must be live; `len`, when non-null, must point to a writable `usize`.
 #[no_mangle]
-pub unsafe extern "C" fn moos_wasm_ctx_last_error(ctx: *const MoosWASMCtx) -> *const c_char {
+pub unsafe extern "C" fn moos_wasm_ctx_last_error(
+    ctx: *const MoosWASMCtx,
+    len: *mut usize,
+) -> *const u8 {
+    static EMPTY: &[u8] = b"";
     let v = ctx.as_ref().unwrap().last_error.borrow();
-    if v.is_empty() {
-        return EMPTY_CSTR.as_ptr() as *const c_char;
+    if !len.is_null() {
+        unsafe { *len = v.len() };
     }
-    v.as_ptr() as *const c_char
+    if v.is_empty() {
+        return EMPTY.as_ptr();
+    }
+    v.as_ptr()
 }
 
-/// Decode + validate a module. Returns null on error (message in `err`).
+/// Decode + validate a module. Returns null on error (message in the ctx's
+/// last error, see [`moos_wasm_ctx_last_error`]).
 /// # Safety
 /// raw pointers must be valid for the call.
 #[no_mangle]
@@ -328,15 +344,13 @@ pub unsafe extern "C" fn moos_wasm_module_load(
     ctx: *mut MoosWASMCtx,
     bytes: *const u8,
     len: usize,
-    err: *mut c_char,
-    err_cap: usize,
 ) -> *mut MoosWASMModule {
     let ctx = &mut *ctx;
     let slice = core::slice::from_raw_parts(bytes, len);
     match crate::binary::decode(slice).and_then(|m| crate::validate::validate(&m).map(|_| m)) {
         Ok(m) => Box::into_raw(Box::new(MoosWASMModule(Rc::new(m)))),
         Err(e) => {
-            set_last_error(ctx, err, err_cap, &alloc::format!("{}", e));
+            set_last_error(ctx, &alloc::format!("{}", e));
             ptr::null_mut()
         }
     }
@@ -357,14 +371,12 @@ pub unsafe extern "C" fn moos_wasm_module_free(m: *mut MoosWASMModule) {
 pub unsafe extern "C" fn moos_wasm_instantiate(
     ctx: *mut MoosWASMCtx,
     m: *const MoosWASMModule,
-    err: *mut c_char,
-    err_cap: usize,
 ) -> *mut MoosWASMInstance {
     let ctx = &mut *ctx;
     match ctx.store.instantiate((*m).0.clone()) {
         Ok(inst) => Box::into_raw(Box::new(MoosWASMInstance(inst))),
         Err(e) => {
-            set_last_error(ctx, err, err_cap, &alloc::format!("{}", e));
+            set_last_error(ctx, &alloc::format!("{}", e));
             ptr::null_mut()
         }
     }
@@ -379,24 +391,24 @@ pub unsafe extern "C" fn moos_wasm_instance_free(inst: *mut MoosWASMInstance) {
     }
 }
 
-/// Invoke export `name`. Returns 0 on success (results in `rets`),
-/// -1 on trap/error (message in `err`), or the `proc_exit` code.
+/// Invoke export `name` (ptr + len, not NUL-terminated). Returns 0 on success
+/// (results in `rets`), -1 on trap/error (message in the ctx's last error), or
+/// the `proc_exit` code.
 /// # Safety
 /// raw pointers valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn moos_wasm_invoke(
     ctx: *mut MoosWASMCtx,
     inst: *const MoosWASMInstance,
-    name: *const c_char,
+    name: *const u8,
+    name_len: usize,
     args: *const MoosWASMVal,
     nargs: usize,
     rets: *mut MoosWASMVal,
     rets_cap: usize,
-    err: *mut c_char,
-    err_cap: usize,
 ) -> i32 {
     let ctx = &mut *ctx;
-    let name = CStr::from_ptr(name).to_str().unwrap_or("");
+    let name = unsafe { name_str(name, name_len) };
     let arg_slice: &[MoosWASMVal] = if args.is_null() {
         &[]
     } else {
@@ -414,7 +426,7 @@ pub unsafe extern "C" fn moos_wasm_invoke(
         }
         Err(crate::Error::Exit(code)) => code as i32,
         Err(e) => {
-            set_last_error(ctx, err, err_cap, &alloc::format!("{}", e));
+            set_last_error(ctx, &alloc::format!("{}", e));
             -1
         }
     }
@@ -426,20 +438,19 @@ pub unsafe extern "C" fn moos_wasm_invoke(
 pub unsafe extern "C" fn moos_wasm_global_get(
     ctx: *mut MoosWASMCtx,
     inst: *const MoosWASMInstance,
-    name: *const c_char,
+    name: *const u8,
+    name_len: usize,
     out: *mut MoosWASMVal,
-    err: *mut c_char,
-    err_cap: usize,
 ) -> i32 {
     let ctx = &mut *ctx;
-    let name = CStr::from_ptr(name).to_str().unwrap_or("");
+    let name = unsafe { name_str(name, name_len) };
     match ctx.store.get_global_export(&(*inst).0, name) {
         Ok(v) => {
             *out = MoosWASMVal::from(v);
             0
         }
         Err(e) => {
-            set_last_error(ctx, err, err_cap, &alloc::format!("{}", e));
+            set_last_error(ctx, &alloc::format!("{}", e));
             -1
         }
     }
@@ -451,17 +462,16 @@ pub unsafe extern "C" fn moos_wasm_global_get(
 pub unsafe extern "C" fn moos_wasm_global_set(
     ctx: *mut MoosWASMCtx,
     inst: *const MoosWASMInstance,
-    name: *const c_char,
+    name: *const u8,
+    name_len: usize,
     v: MoosWASMVal,
-    err: *mut c_char,
-    err_cap: usize,
 ) -> i32 {
     let ctx = &mut *ctx;
-    let name = CStr::from_ptr(name).to_str().unwrap_or("");
+    let name = unsafe { name_str(name, name_len) };
     match ctx.store.set_global_export(&(*inst).0, name, Val::from(v)) {
         Ok(()) => 0,
         Err(e) => {
-            set_last_error(ctx, err, err_cap, &alloc::format!("{}", e));
+            set_last_error(ctx, &alloc::format!("{}", e));
             -1
         }
     }
@@ -549,6 +559,12 @@ mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    fn last_error_str(ctx: *const MoosWASMCtx) -> String {
+        let mut len = 0usize;
+        let p = unsafe { moos_wasm_ctx_last_error(ctx, &mut len) };
+        String::from(core::str::from_utf8(unsafe { core::slice::from_raw_parts(p, len) }).unwrap())
+    }
 
     extern "C" fn mock_write(fd: u32, buf: *const u8, len: usize) -> u32 {
         assert_eq!(fd, 1);
@@ -697,22 +713,11 @@ mod tests {
         unsafe {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
             assert!(!ctx.is_null());
-            let mut err = [0i8; 256];
-            let m = moos_wasm_module_load(
-                ctx,
-                ADD_WASM.as_ptr(),
-                ADD_WASM.len(),
-                err.as_mut_ptr(),
-                err.len(),
-            );
-            assert!(
-                !m.is_null(),
-                "load failed: {}",
-                CStr::from_ptr(err.as_ptr()).to_str().unwrap()
-            );
-            let inst = moos_wasm_instantiate(ctx, m, err.as_mut_ptr(), err.len());
+            let m = moos_wasm_module_load(ctx, ADD_WASM.as_ptr(), ADD_WASM.len());
+            assert!(!m.is_null(), "load failed: {}", last_error_str(ctx));
+            let inst = moos_wasm_instantiate(ctx, m);
             assert!(!inst.is_null());
-            let name = c"add".as_ptr();
+            let name = b"add";
             let args = [
                 MoosWASMVal {
                     tag: VAL_TAG_I32,
@@ -727,13 +732,12 @@ mod tests {
             let rc = moos_wasm_invoke(
                 ctx,
                 inst,
-                name,
+                name.as_ptr(),
+                name.len(),
                 args.as_ptr(),
                 args.len(),
                 rets.as_mut_ptr(),
                 rets.len(),
-                err.as_mut_ptr(),
-                err.len(),
             );
             assert_eq!(rc, 0);
             assert_eq!(rets[0].tag, VAL_TAG_I32);
@@ -749,17 +753,10 @@ mod tests {
         let ops = full_ops();
         unsafe {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
-            let mut err = [0i8; 256];
             let bad = [0x00, 0x61, 0x73, 0x6d, 0x02];
-            let m =
-                moos_wasm_module_load(ctx, bad.as_ptr(), bad.len(), err.as_mut_ptr(), err.len());
+            let m = moos_wasm_module_load(ctx, bad.as_ptr(), bad.len());
             assert!(m.is_null());
-            assert!(CStr::from_ptr(err.as_ptr())
-                .to_str()
-                .unwrap()
-                .contains("decode"));
-            let last = moos_wasm_ctx_last_error(ctx);
-            assert!(!last.is_null());
+            assert!(last_error_str(ctx).contains("decode"));
             moos_wasm_ctx_destroy(ctx);
         }
     }
@@ -769,32 +766,22 @@ mod tests {
         let ops = full_ops();
         unsafe {
             let ctx = moos_wasm_ctx_create(&ops as *const _);
-            let mut err = [0i8; 256];
-            let m = moos_wasm_module_load(
-                ctx,
-                ADD_WASM.as_ptr(),
-                ADD_WASM.len(),
-                err.as_mut_ptr(),
-                err.len(),
-            );
-            let inst = moos_wasm_instantiate(ctx, m, err.as_mut_ptr(), err.len());
+            let m = moos_wasm_module_load(ctx, ADD_WASM.as_ptr(), ADD_WASM.len());
+            let inst = moos_wasm_instantiate(ctx, m);
             let mut rets = [MoosWASMVal { tag: 0, payload: 0 }; 1];
+            let name = b"nope";
             let rc = moos_wasm_invoke(
                 ctx,
                 inst,
-                c"nope".as_ptr(),
+                name.as_ptr(),
+                name.len(),
                 core::ptr::null(),
                 0,
                 rets.as_mut_ptr(),
                 1,
-                err.as_mut_ptr(),
-                err.len(),
             );
             assert_eq!(rc, -1);
-            assert!(CStr::from_ptr(err.as_ptr())
-                .to_str()
-                .unwrap()
-                .contains("unknown export"));
+            assert!(last_error_str(ctx).contains("unknown export"));
             moos_wasm_instance_free(inst);
             moos_wasm_module_free(m);
             moos_wasm_ctx_destroy(ctx);
