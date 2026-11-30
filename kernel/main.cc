@@ -25,6 +25,7 @@
 #if MOOSK_CFG_DRIVERS_VSERIAL
 #include "drivers/virtio/vserial.hh"
 #endif
+#include "fs/tmpfs.hh"
 
 /* kernel task: mount the default 9p share, then run the boot shell */
 static void shell_task(struct moos::task *t) {
@@ -35,6 +36,7 @@ static void shell_task(struct moos::task *t) {
   if (moos::cfg::drivers_p9)
     moos::fs9p_auto_mount(moos::dtb_root());
 #endif
+  moos::fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
   /* /chosen/bootargs (QEMU -append): pushed into the boot console rx ring
    * verbatim, the shell runs them as if typed (';' separates commands) */
   moosk::strref bootargs = moos::dtb_bootargs();

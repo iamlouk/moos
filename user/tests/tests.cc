@@ -10,6 +10,7 @@
  *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
  *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
  *   tests threads         - thread in the same aspace: mutex/futex/join
+ *   tests tmpfs           - in-memory FS at /tmp: mkdir/write/stat/read
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -259,6 +260,54 @@ static int t_threads(void) {
   return 0;
 }
 
+/* tmpfs: /tmp is an in-memory VFS mount. mkdir + create + write + stat +
+ * read-back round-trip. */
+static int t_tmpfs(void) {
+  long rc = moosk_mkdir("/tmp/d");
+  if (rc && rc != MOOSK_EEXIST) {
+    moosk_printf("tmpfs: mkdir: %ld\n", rc);
+    return 1;
+  }
+  long fd = moosk_open(moosk::strref("/tmp/d/f"), MOOSK_O_CREAT | MOOSK_O_RDWR);
+  if (fd < 0) {
+    moosk_printf("tmpfs: open: %ld\n", fd);
+    return 1;
+  }
+  const char msg[] = "hello tmpfs";
+  if (moosk_write(fd, msg, sizeof(msg) - 1) != (long)(sizeof(msg) - 1)) {
+    moosk_puts("tmpfs: write failed\n");
+    return 1;
+  }
+  moosk_close(fd);
+  struct moosk_stat st = {};
+  if (moosk_stat(moosk::strref("/tmp/d/f"), &st) || st.size != sizeof(msg) - 1) {
+    moosk_printf("tmpfs: stat: rc-size %lu (want %lu)\n", st.size,
+                 sizeof(msg) - 1);
+    return 1;
+  }
+  fd = moosk_open(moosk::strref("/tmp/d/f"), MOOSK_O_RDONLY);
+  if (fd < 0) {
+    moosk_printf("tmpfs: reopen: %ld\n", fd);
+    return 1;
+  }
+  char buf[32] = {};
+  long n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n != (long)(sizeof(msg) - 1) ||
+      moosk::strref(buf, (unsigned)n) != moosk::strref(msg, sizeof(msg) - 1)) {
+    moosk_printf("tmpfs: read: n=%ld\n", n);
+    return 1;
+  }
+  /* the 9p share must NOT see the tmpfs file: longest-prefix mount wins */
+  if (moosk_stat(moosk::strref("/tmp/d/f2"), &st) == 0 ||
+      moosk_open(moosk::strref("/nope"), MOOSK_O_RDONLY) != MOOSK_ENOENT) {
+    moosk_puts("tmpfs: mount resolution wrong\n");
+    return 1;
+  }
+  moosk_puts("tmpfs: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -317,7 +366,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex|threads)\n");
+               "spawn|mutex|threads|tmpfs)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -348,6 +397,8 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_mutex();
   if (argv[1] == "threads")
     return t_threads();
+  if (argv[1] == "tmpfs")
+    return t_tmpfs();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

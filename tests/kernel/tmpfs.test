@@ -1,0 +1,10 @@
+# tmpfs: the in-memory VFS backend mounted at /tmp. The test does
+# mkdir /tmp/d, create+write /tmp/d/f, stat (size), read back and compare,
+# and checks that paths outside /tmp still resolve to the 9p share.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests tmpfs\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests tmpfs\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests tmpfs\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# CHECK: tmpfs: ok

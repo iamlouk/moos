@@ -226,7 +226,9 @@ Features still to be planned out in more detail and implemented:
   - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...? (9p stays)
   - [x] On top of a block device layer (which itself may just be VirtIO).
   - [ ] Unix-like mounting of FSes into a existing tree, a better VFS abstraction.
-  - [ ] TmpFS support.
+  - [x] TmpFS support. In-memory VFS backend (`kernel/fs/tmpfs.cc`, node tree + growable
+        `moosk::buf<char>` payloads, sleep_lock-guarded), auto-mounted at `/tmp`; the VFS mount
+        table already does longest-prefix unix-style mounting.
   - [ ] Don't use simple string paths, instead track something like VFS nodes.
 - [ ] VirtIO Networking (SSHing in is the goal)
 - [ ] Rust integration
