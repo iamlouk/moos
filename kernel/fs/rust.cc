@@ -210,6 +210,7 @@ const struct vfs_ops rfs_ops = {
     .readdir = rfs_readdir,
     .fstat = rfs_fstat,
     .close = rfs_close,
+    .dup = nullptr, /* rust-fs files are not shareable across tasks */
 };
 
 /* ---- mount shell cmd ---- */

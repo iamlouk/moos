@@ -9,6 +9,7 @@
 #include "config.hh"
 #include "console.hh"
 #include "elf.hh"
+#include "fs/pipe.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
@@ -82,6 +83,16 @@ static struct task_fs *fs_init(void) {
    * assignment below then just copies the inherited cwd in */
   fs->cwd = sched_init_cwd();
   fs->mmap_top = MMAP_BASE;
+  /* SPAWN2 fd duplication: install the fds the spawner passed us */
+  struct task *self = sched_current();
+  for (int i = 0; self && i < 2; i++) {
+    long dfd = self->dup_fd[i];
+    if (dfd >= 3 && dfd < VFS_NOFILE && self->dup_file[i].ops) {
+      fs->fd[dfd].inuse = true;
+      fs->fd[dfd].f = self->dup_file[i];
+      fs->fd[dfd].pos = 0;
+    }
+  }
   sched_set_ctx(fs);
   return fs;
 }
@@ -502,7 +513,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     if (!(sched_current()->caps & MOOSK_CAP_SPAWN))
       return MOOSK_EPERM;
     struct task *t = NULL;
-    rc = elf_run(user_str(a0, a1), (int)a3, argv, &t);
+    rc = elf_run(user_str(a0, a1), (int)a3, argv, &t, NULL, NULL);
     /* elf_run creates the child held (wait=true), so the reaper cannot
      * free it before a waiter shows up and ->id is stable to read here */
     return rc ? rc : (long)t->id;
@@ -543,6 +554,98 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     /* born held (wait=true), so the reaper cannot free it before a
      * joiner shows up and ->id is stable to read here */
     return t ? (long)t->id : MOOSK_ENOMEM;
+  }
+  case MOOSK_SYS_SPAWN2: {
+    /* a0/a1 = path (ptr, len); a2 = user moosk_spawn2_args {argv, argc,
+     * src0, src1}. Like SPAWN, plus the caller's open fds src0/src1 are
+     * duplicated into the child's fd table as child fds 3 and 4 (-1 =
+     * none) — the moosk pipe pattern. Only files whose backend has a
+     * dup op (pipes) qualify. */
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    if (rc)
+      return rc;
+    rc = uvirt_check((const void *)a2, sizeof(struct moosk_spawn2_args));
+    if (rc)
+      return rc;
+    const struct moosk_spawn2_args *sa =
+        (const struct moosk_spawn2_args *)a2;
+    if (sa->argc < 1 || sa->argc > SPAWN_ARGV_MAX)
+      return MOOSK_E2BIG;
+    rc = uvirt_check((const void *)sa->argv,
+                     (size_t)sa->argc * sizeof(moosk::strref));
+    if (rc)
+      return rc;
+    const moosk::strref *ua = sa->argv;
+    moosk::strref argv[SPAWN_ARGV_MAX];
+    for (long i = 0; i < sa->argc; i++) {
+      rc = ustr_check(ua[i].data(), ua[i].size());
+      if (rc)
+        return rc;
+      argv[i] = ua[i];
+    }
+    if (!(sched_current()->caps & MOOSK_CAP_SPAWN))
+      return MOOSK_EPERM;
+    /* validate both source fds first, then dup (no partial state) */
+    struct task_fs *fs = fs_init();
+    if (!fs)
+      return MOOSK_ENOMEM;
+    long dup_fd[2] = {-1, -1};
+    struct vfs_file dup_file[2] = {};
+    for (int i = 0; i < 2; i++) {
+      long src = i == 0 ? sa->src0 : sa->src1;
+      if (src < 0)
+        continue;
+      struct ufd *u = fd_get(fs, src);
+      if (!u || !u->f.ops || !u->f.ops->dup)
+        return MOOSK_EINVAL; /* not an open, shareable file */
+    }
+    for (int i = 0; i < 2; i++) {
+      long src = i == 0 ? sa->src0 : sa->src1;
+      if (src < 0)
+        continue;
+      rc = fs->fd[src].f.ops->dup(&fs->fd[src].f, &dup_file[i]);
+      if (rc) {
+        for (int j = 0; j < i; j++) /* roll back earlier dups */
+          if (dup_file[j].ops)
+            vfs_close(&dup_file[j]);
+        return rc;
+      }
+      dup_fd[i] = 3 + i; /* child fd number */
+    }
+    struct task *t = NULL;
+    rc = elf_run(user_str(a0, a1), (int)sa->argc, argv, &t, dup_fd, dup_file);
+    if (rc)
+      for (int j = 0; j < 2; j++) /* load failed: release the dups */
+        if (dup_file[j].ops)
+          vfs_close(&dup_file[j]);
+    return rc ? rc : (long)t->id;
+  }
+  case MOOSK_SYS_PIPE: {
+    /* a0 = user long[2]: receives the read fd and the write fd */
+    long rc = uvirt_check((const void *)a0, 2 * sizeof(long));
+    if (rc)
+      return rc;
+    struct task_fs *fs = fs_init();
+    if (!fs)
+      return MOOSK_ENOMEM;
+    long fr = fd_alloc(fs);
+    if (fr < 0)
+      return fr;
+    long fw = fd_alloc(fs);
+    if (fw < 0) {
+      fs->fd[fr].inuse = false;
+      return fw;
+    }
+    rc = pipe_create(&fs->fd[fr].f, &fs->fd[fw].f);
+    if (rc) {
+      fs->fd[fr].inuse = false;
+      fs->fd[fw].inuse = false;
+      return rc;
+    }
+    long *out = (long *)a0;
+    out[0] = fr;
+    out[1] = fw;
+    return 0;
   }
   case MOOSK_SYS_CAP_GET:
     return (long)sched_current()->caps;

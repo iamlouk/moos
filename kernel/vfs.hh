@@ -54,6 +54,10 @@ struct vfs_ops {
   long (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
   int (*fstat)(struct vfs_file *f, struct vfs_stat *st);
   int (*close)(struct vfs_file *f);
+  /* optional: duplicate this open file into *out for a spawned child
+   * (SPAWN2): the backend fills *out with a FRESH handle (own priv) and
+   * bumps its open-end count. NULL = not shareable. */
+  int (*dup)(struct vfs_file *f, struct vfs_file *out);
 };
 
 /* register ops at abs path (e.g. "/"); longest prefix wins. Pure table

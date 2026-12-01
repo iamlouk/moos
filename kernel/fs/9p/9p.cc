@@ -732,5 +732,6 @@ const struct vfs_ops p9_ops = {
     .readdir = p9_vfs_readdir,
     .fstat = p9_vfs_fstat,
     .close = p9_vfs_close,
+    .dup = nullptr, /* 9p files are not shareable across tasks */
 };
 } /* namespace moos */

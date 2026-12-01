@@ -214,10 +214,11 @@ Features still to be planned out in more detail and implemented:
   - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
 - [ ] More WASI, more syscalls.
   - [ ] To be decided which WASI parts and syscalls exactly...
-  - [ ] Unix-like pipes, but moosk-style: an impl. of the console read/write as files —
-        a `pipe` syscall returning a read fd + write fd (ring buffer + waitq, like the console rx),
-        so a parent task can talk to its children (e.g. wire a spawned child's stdin/stdout
-        through the parent instead of the shared console).
+  - [x] Unix-like pipes, but moosk-style: an impl. of the console read/write as files —
+        `MOOSK_SYS_PIPE` (26) returns a read fd + write fd (4 KiB ring + waitqs, console-rx pattern,
+        EOF on last writer close, EPIPE on no readers; kernel/fs/pipe.cc) and `MOOSK_SYS_SPAWN2` (27)
+        dups the caller's fds into the child as fds 3/4 (vfs_ops `dup`), so a parent talks to its
+        children over pipe fds (`tests/kernel/pipe.test`). v1: child fds 3/4, not stdio 0/1.
 - [ ] More WASM features.
   - [ ] Whatever is still missing test-suite wise.
   - [ ] WASM memory management related ops.

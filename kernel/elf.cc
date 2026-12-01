@@ -282,7 +282,8 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
 }
 
 int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
-            struct task **task_out) {
+            struct task **task_out, const long *dup_fd,
+            const struct vfs_file *dup_file) {
   moosk::string abs;
   long n = task_path(abs, path);
   if (n < 0)
@@ -374,7 +375,8 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true);
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true,
+                       dup_fd, dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;
@@ -397,7 +399,7 @@ SHELL_CMD("run", "run a user ELF in the foreground (run <path> [args...])",
               return -1;
             }
             struct task *t = NULL;
-            int rc = elf_run(argv[1], argc - 1, argv + 1, &t);
+            int rc = elf_run(argv[1], argc - 1, argv + 1, &t, NULL, NULL);
             if (!rc)
               sh_printf(con, "run: '%v' started\n", argv[1].arg());
             if (rc) {

@@ -1,0 +1,12 @@
+# pipes (moosk-style): PIPE gives ordinary read/write fds (ring + waitqs);
+# SPAWN2 dups the parent's pipe fds into the child as fds 3/4. The test
+# writes "ping" into the pipe, the spawned child (echoline) answers
+# "PING" back over the pipe, the parent reads it, then sees EOF after
+# the child exits; a write with no read end must give EPIPE.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/rv64/tests pipe\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/arm64/tests pipe\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests pipe\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# CHECK: pipe: ok

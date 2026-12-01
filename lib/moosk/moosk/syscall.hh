@@ -37,6 +37,8 @@
 #define MOOSK_SYS_THREAD_CREATE 23
 #define MOOSK_SYS_CAP_GET 24
 #define MOOSK_SYS_CAP_DROP 25
+#define MOOSK_SYS_PIPE 26
+#define MOOSK_SYS_SPAWN2 27
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -258,6 +260,32 @@ static inline long moosk_cap_get(void) {
 /* Irreversibly drop the given capability bits; returns the new mask. */
 static inline long moosk_cap_drop(uint64_t mask) {
   return moosk_syscall4(MOOSK_SYS_CAP_DROP, (long)mask, 0, 0, 0);
+}
+
+/* Create a pipe: writes out[0] = read fd, out[1] = write fd (ordinary
+ * fds in the caller's table; blocking read/write, EOF when all write
+ * ends are closed, -MOOSK_EPIPE when no read end is open). */
+static inline long moosk_pipe(long out[2]) {
+  return moosk_syscall4(MOOSK_SYS_PIPE, (long)(uintptr_t)out, 0, 0, 0);
+}
+
+/* SPAWN2 argument block (the syscall ABI carries only 4 words, so the
+ * spawn extras ride in this user struct) */
+struct moosk_spawn2_args {
+  const moosk::strref *argv;
+  long argc;
+  long src0; /* caller fd to dup into the child as fd 3 (-1 = none) */
+  long src1; /* caller fd to dup into the child as fd 4 (-1 = none) */
+};
+
+/* Like moosk_spawn, plus dup the caller's open fds args->src0/src1 into
+ * the child's fd table as child fds 3 and 4 — the moosk pipe pattern:
+ * the child talks to the parent over the pipe fds. Only shareable
+ * files (pipes) qualify. */
+static inline long moosk_spawn2(moosk::strref path,
+                                const struct moosk_spawn2_args *args) {
+  return moosk_syscall4(MOOSK_SYS_SPAWN2, (long)(uintptr_t)path.data(),
+                        (long)path.size(), (long)(uintptr_t)args, 0);
 }
 
 static inline void moosk_exit(long code) {

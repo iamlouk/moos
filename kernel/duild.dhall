@@ -40,7 +40,7 @@ in
                ([] : List Text)
        let ccSrcs =
              append Text (C.glob "kernel/*.cc")
-               (append Text ["kernel/fs/fs.cc", "kernel/fs/tmpfs.cc"]
+               (append Text ["kernel/fs/fs.cc", "kernel/fs/tmpfs.cc", "kernel/fs/pipe.cc"]
                  (append Text (C.glob ("kernel/arch/" ++ arch ++ "/*.cc"))
                    (map Text Text (\s : Text -> "kernel/" ++ s) srcExtra)))
        let asmSrcs = C.glob ("kernel/arch/" ++ arch ++ "/*.S")

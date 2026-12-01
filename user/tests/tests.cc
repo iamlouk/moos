@@ -12,6 +12,8 @@
  *   tests threads         - thread in the same aspace: mutex/futex/join
  *   tests tmpfs           - in-memory FS at /tmp: mkdir/write/stat/read
  *   tests caps            - capability mask: inherit, drop, EPERM gates
+ *   tests pipe            - pipes + spawn2 fd dup: parent<->child I/O
+ *   tests echoline        - read fd 3, write uppercased line to fd 4
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -351,6 +353,81 @@ static int t_caps(int argc, const moosk::strref *argv) {
   return 0;
 }
 
+/* echoline: reads one line from fd 3, writes it uppercased to fd 4.
+ * Spawned via spawn2 with pipe fds at child fds 3/4. */
+static int t_echoline(void) {
+  char line[64];
+  int n = 0;
+  for (;;) {
+    char c = 0;
+    if (moosk_read(3, &c, 1) != 1)
+      break; /* EOF */
+    if (c == '\n')
+      break;
+    if (n < (int)sizeof(line) - 1)
+      line[n++] = c;
+  }
+  for (int i = 0; i < n; i++)
+    if (line[i] >= 'a' && line[i] <= 'z')
+      line[i] = (char)(line[i] - 'a' + 'A');
+  line[n++] = '\n';
+  if (moosk_write(4, line, (size_t)n) != n)
+    return 1;
+  return 0;
+}
+
+/* pipe: moosk-style pipes — a parent task talks to a spawned child over
+ * pipe fds. Parent writes "ping\n" into the write end, the child
+ * (spawn2, child fd3 = req read end, fd4 = resp write end) answers
+ * "PING\n", the parent reads it back, then sees EOF after the child
+ * exits. Also: write with no readers -> MOOSK_EPIPE. */
+static int t_pipe(int argc, const moosk::strref *argv) {
+  (void)argc;
+  /* two pipes, POSIX-style: req = parent->child, resp = child->parent */
+  long req[2] = {-1, -1}, resp[2] = {-1, -1};
+  if (moosk_pipe(req) || moosk_pipe(resp)) {
+    moosk_puts("pipe: create failed\n");
+    return 1;
+  }
+  moosk::strref av[2] = {argv[0], moosk::strref("echoline")};
+  /* child fd3 = req read end, fd4 = resp write end */
+  struct moosk_spawn2_args sa = {av, 2, req[0], resp[1]};
+  long id = moosk_spawn2(argv[0], &sa);
+  if (id < 0) {
+    moosk_printf("pipe: spawn2 failed: %ld\n", id);
+    return 1;
+  }
+  moosk_close(resp[1]); /* parent's write end: EOF needs wrfds == 0 */
+  if (moosk_write(req[1], "ping\n", 5) != 5) {
+    moosk_puts("pipe: write failed\n");
+    return 1;
+  }
+  moosk_close(req[1]); /* our write end; the child still holds one */
+  char buf[16] = {};
+  long n = moosk_read(resp[0], buf, sizeof(buf)); /* blocks for child */
+  if (n != 5 || moosk::strref(buf, (unsigned)n) != "PING\n") {
+    moosk_printf("pipe: read: n=%ld\n", n);
+    return 1;
+  }
+  /* child exits -> its resp write end closes -> parent sees EOF */
+  if (moosk_wait(id) != 0 || moosk_read(resp[0], buf, sizeof(buf)) != 0) {
+    moosk_puts("pipe: no EOF after child exit\n");
+    return 1;
+  }
+  moosk_close(req[0]);
+  moosk_close(resp[0]);
+  /* write with no read end open -> EPIPE */
+  long p2[2] = {-1, -1};
+  if (moosk_pipe(p2) || moosk_close(p2[0]) ||
+      moosk_write(p2[1], "x", 1) != MOOSK_EPIPE) {
+    moosk_puts("pipe: no EPIPE\n");
+    return 1;
+  }
+  moosk_close(p2[1]);
+  moosk_puts("pipe: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -384,6 +461,7 @@ static int t_badptr(void) {
       {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
       {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
       {"thread-create", moosk_thread_create((void *)low, 0, (void *)0x60000000)},
+      {"pipe", moosk_pipe((long *)low)},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
@@ -409,7 +487,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex|threads|tmpfs|caps)\n");
+               "spawn|mutex|threads|tmpfs|caps|pipe)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -444,6 +522,10 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_tmpfs();
   if (argv[1] == "caps")
     return t_caps(argc, argv);
+  if (argv[1] == "pipe")
+    return t_pipe(argc, argv);
+  if (argv[1] == "echoline")
+    return t_echoline();
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }

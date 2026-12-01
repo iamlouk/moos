@@ -767,7 +767,8 @@ static void user_trampoline(struct task *t) {
 
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
-                              bool wait) {
+                              bool wait, const long *dup_fd,
+                              const struct vfs_file *dup_file) {
   /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd,
    * inherited env */
   struct task *t = task_new(name);
@@ -785,6 +786,11 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
     t->hold = wait; /* reaper holds it for sched_wait_task */
     t->aspace = aspace;
     t->owns_aspace = true; /* this task created the tables (elf_run) */
+    if (dup_fd && dup_file)
+      for (int i = 0; i < 2; i++) {
+        t->dup_fd[i] = dup_fd[i];
+        t->dup_file[i] = dup_file[i];
+      }
     t->con = sched_con(); /* inherit the spawning shell's console */
     t->fn = user_trampoline;
     t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;

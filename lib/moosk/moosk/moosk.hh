@@ -49,6 +49,7 @@ typedef int64_t s64;
 #define MOOSK_ENOSYS (-38)
 #define MOOSK_ENOTEMPTY (-39)
 #define MOOSK_ETIMEDOUT (-110)
+#define MOOSK_EPIPE (-32)
 
 /* Capability bits: per-task mask, inherited on spawn/thread_create;
  * kernel tasks hold MOOSK_CAP_ALL. Irreversibly droppable via

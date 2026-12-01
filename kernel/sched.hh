@@ -131,6 +131,11 @@ struct task {
   struct task *next MOOSK_GUARDED_BY(sched_lock) = nullptr; /* list links */
   struct task *allnext MOOSK_GUARDED_BY(sched_lock) = nullptr;
   moosk::buf<struct task_env> env; /* inherited key/value config */
+  /* SPAWN2 fd duplication: the spawner's fds to install into the new
+   * task's fd table (child fds 3 and 4), copied under sched_lock at
+   * creation; -1 = none. Set via task_create_user's dup params. */
+  long dup_fd[2] = {-1, -1};
+  struct vfs_file dup_file[2] = {};
 };
 
 /* env-like per-task key/value config (sched.cc). A null val (default
@@ -151,7 +156,8 @@ int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
  * loader already packed it onto the user stack) */
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
-                              bool wait);
+                              bool wait, const long *dup_fd,
+                              const struct vfs_file *dup_file);
 /* thread: a task SHARING the creator's address space. ustack_top is the
  * top of a caller-mmap'd user stack; the entry gets arg in its a0.
  * owns_aspace stays false; join with sched_wait_task_id like a spawned
