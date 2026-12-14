@@ -1,0 +1,33 @@
+[package]
+name = "moos-rs"
+version = "0.1.0"
+edition = "2021"
+description = "moos(k) Rust user-space support: nostd bindings to the moosk syscall interface + a tiny user ELF (hello-rs)"
+license = "BSD-3-Clause"
+
+[lib]
+name = "moos_rs"
+path = "lib.rs"
+# rlib: linked into user ELF binaries cross-compiled per variant.
+crate-type = ["rlib"]
+
+[[bin]]
+name = "hello-rs"
+path = "hello-rs.rs"
+# The example user ELF: needs the nostd runtime glue (feature `user`).
+required-features = ["user"]
+
+[features]
+default = ["std"]
+# std only enables host-side unit tests (cargo test); the library itself is
+# no_std + alloc either way.
+std = []
+# user: nostd user-space runtime glue (_start, panic handler, global
+# allocator over the moosk mmap syscall) lives in rt.rs.
+user = []
+
+# Debug/dev builds are optimized: -O0 makes test suites several times
+# slower, and the extra debug info is still there. Release stays the
+# default for anything shipped.
+[profile.dev]
+opt-level = 1
