@@ -265,7 +265,13 @@ pub(crate) fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u
 }
 
 /// Push an errno result, mapping a failed nwritten store to EFAULT.
-pub(crate) fn push_io_errno(inst: &Instance, stack: &mut crate::interp::Stack, outp: u32, total: u32, e: u32) {
+pub(crate) fn push_io_errno(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    outp: u32,
+    total: u32,
+    e: u32,
+) {
     use errno::{FAULT, SUCCESS};
     if e == SUCCESS && !wr_u32(inst, outp, total) {
         push_i32(stack, FAULT as i32);
@@ -275,7 +281,12 @@ pub(crate) fn push_io_errno(inst: &Instance, stack: &mut crate::interp::Stack, o
 }
 
 /// Write (count, byte size incl. NULs) of a string table; false = EFAULT.
-pub(crate) fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<u8>]) -> bool {
+pub(crate) fn write_str_table_sizes(
+    inst: &Instance,
+    countp: u32,
+    bufszp: u32,
+    strs: &[Vec<u8>],
+) -> bool {
     let n = strs.len() as u32;
     let bytes: u32 = strs.iter().map(|s| s.len() as u32 + 1).sum();
     wr_u32(inst, countp, n) && wr_u32(inst, bufszp, bytes)
@@ -305,7 +316,11 @@ pub(crate) fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec
 // (wasi2.rs): both previews pop/push the same wire shapes for the fd and
 // string-table ops, so the logic lives here once, pub(crate).
 
-pub(crate) fn fd_write(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+pub(crate) fn fd_write(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
     use errno::*;
     let (fd, iovs, niov, outp) = pop_io_args(stack);
     let mut total: u32 = 0;
@@ -403,7 +418,11 @@ pub(crate) fn clock_time_get(
     push_i32(stack, SUCCESS as i32);
 }
 
-pub(crate) fn random_get(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+pub(crate) fn random_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
     use errno::*;
     let len = pop_i32(stack) as u32;
     let ptr = pop_i32(stack) as u32;
@@ -432,7 +451,11 @@ pub(crate) fn args_sizes_get(
     push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
 }
 
-pub(crate) fn args_get(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+pub(crate) fn args_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
     use errno::*;
     let bufp = pop_i32(stack) as u32;
     let argv = pop_i32(stack) as u32;
@@ -452,7 +475,11 @@ pub(crate) fn environ_sizes_get(
     push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
 }
 
-pub(crate) fn environ_get(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+pub(crate) fn environ_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
     use errno::*;
     let bufp = pop_i32(stack) as u32;
     let argv = pop_i32(stack) as u32;

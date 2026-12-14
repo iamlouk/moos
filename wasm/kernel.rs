@@ -706,10 +706,7 @@ mod tests {
         assert!(buf.iter().all(|b| *b == 0xAB));
         assert_eq!(be.args(), vec![b"foo".to_vec(), b"barz".to_vec()]);
         assert_eq!(be.environ(), Vec::<Vec<u8>>::new());
-        assert_eq!(
-            be.path_open(crate::wasi2::PREOPEN_FD, b"x", 0, 0, 0),
-            Ok(4)
-        );
+        assert_eq!(be.path_open(crate::wasi2::PREOPEN_FD, b"x", 0, 0, 0), Ok(4));
         assert_eq!(
             be.path_open(crate::wasi2::PREOPEN_FD, b"nope", 0, 0, 0),
             Err(44)

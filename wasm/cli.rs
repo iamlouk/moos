@@ -201,8 +201,8 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
             return errno::BADF;
         };
         let base: u64 = match whence {
-            0 => 0, // SET
-            1 => e.off, // CUR
+            0 => 0,                                               // SET
+            1 => e.off,                                           // CUR
             2 => e.file.metadata().map(|m| m.len()).unwrap_or(0), // END
             _ => return errno::INVAL,
         };

@@ -113,7 +113,11 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
     (module::STDIO, "stderr", WASI2Op::Stderr),
     (module::ARGS, "args-sizes-get", WASI2Op::ArgsSizesGet),
     (module::ARGS, "args-get", WASI2Op::ArgsGet),
-    (module::ENVIRON, "environ-sizes-get", WASI2Op::EnvironSizesGet),
+    (
+        module::ENVIRON,
+        "environ-sizes-get",
+        WASI2Op::EnvironSizesGet,
+    ),
     (module::ENVIRON, "environ-get", WASI2Op::EnvironGet),
     (module::WALL_CLOCK, "now", WASI2Op::WallNow),
     (module::WALL_CLOCK, "resolution", WASI2Op::WallResolution),
@@ -422,10 +426,20 @@ mod tests {
         let (res, _) = run(WASI2Op::MonoResolution, &inst, &[], &mut be);
         assert_eq!(res, vec![Val::I64(CLOCK_RESOLUTION_NS as i64)]);
         // get-random-bytes fills the buffer, get-random-u64 returns 0xCD..
-        let (res, _) = run(WASI2Op::GetRandomBytes, &inst, &[i32v(64), i32v(8)], &mut be);
+        let (res, _) = run(
+            WASI2Op::GetRandomBytes,
+            &inst,
+            &[i32v(64), i32v(8)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::mem_slice(&inst, 64, 8).unwrap(), vec![0xCD; 8]);
-        let (res, _) = run(WASI2Op::GetRandomBytes, &inst, &[i32v(65530), i32v(8)], &mut be);
+        let (res, _) = run(
+            WASI2Op::GetRandomBytes,
+            &inst,
+            &[i32v(65530), i32v(8)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
         let (res, _) = run(WASI2Op::GetRandomU64, &inst, &[], &mut be);
         assert_eq!(res, vec![Val::I64(0xCDCDCDCDCDCDCDCDu64 as i64)]);
@@ -452,12 +466,22 @@ mod tests {
         wasi::wr_u32(&inst, 0, 64);
         wasi::wr_u32(&inst, 4, 3);
         assert!(wasi::mem_write(&inst, 64, b"hey"));
-        let (res, _) = run(WASI2Op::FdWrite, &inst, &[i32v(1), i32v(0), i32v(1), i32v(16)], &mut be);
+        let (res, _) = run(
+            WASI2Op::FdWrite,
+            &inst,
+            &[i32v(1), i32v(0), i32v(1), i32v(16)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(be.written, b"hey");
         assert_eq!(wasi::rd_u32(&inst, 16), Some(3));
         // fd-read on a bad fd -> EBADF
-        let (res, _) = run(WASI2Op::FdRead, &inst, &[i32v(99), i32v(0), i32v(1), i32v(16)], &mut be);
+        let (res, _) = run(
+            WASI2Op::FdRead,
+            &inst,
+            &[i32v(99), i32v(0), i32v(1), i32v(16)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(errno::BADF as i32)]);
         // fd-seek stores the new offset (mock returns 7)
         let (res, _) = run(
@@ -501,7 +525,7 @@ mod tests {
         );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::rd_u32(&inst, 32), Some(5)); // mock's next fd
-        // missing file -> ENOENT, out untouched
+                                                      // missing file -> ENOENT, out untouched
         assert!(wasi::mem_write(&inst, 64, b"missing"));
         let (res, _) = run(
             WASI2Op::PathOpen,
