@@ -110,7 +110,8 @@ in
        let links = map { app : Text, elf : Target } Target appLink appElves
        let userPhony =
              C.phony "user"
-               (append Dep (map Target Dep C.dep links) [C.dep snakeWasmLink])
+               (append Dep (map Target Dep C.dep links)
+                 [C.dep snakeWasmLink, C.dep shared.rustUser])
        in
           { targets =
             append Target [crt0]

@@ -28,6 +28,7 @@ let Shared =
       , wasmLib : Target
       , fsLib : Target
       , libmoosk : Target
+      , rustUser : Target
       }
 let step = duild.step
 let stepIn = duild.stepIn
