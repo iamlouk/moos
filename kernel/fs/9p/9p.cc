@@ -461,45 +461,102 @@ struct p9file {
   uint32_t rdpos;  /* parse offset in rdbuf */
 };
 
-static int p9_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+/* a looked-up node: a walked fid (the 9p node identity) */
+struct p9node {
+  uint32_t fid;
+};
+
+static struct p9file *p9file_new(uint32_t fid) {
+  struct p9file *f = (struct p9file *)calloc(1, sizeof(*f) + P9_CHUNK);
+  if (f) {
+    f->fid = fid;
+    f->rdbuf = (uint8_t *)(f + 1);
+  }
+  return f;
+}
+
+static int p9_lookup(moosk::strref path, struct vfs_node *out) {
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    rc = p9_walk(path, fid);
+    if (rc) {
+      /* the walk may have attached fid server-side: clunk so the
+       * server-side fid is not leaked */
+      p9_clunk(fid);
+      fid_free_locked(fid);
+    }
+  }
+  if (rc)
+    return rc;
+  struct p9node *n = new p9node{fid};
+  if (!n) {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    p9_clunk(fid);
+    fid_free_locked(fid);
+    return MOOSK_ENOMEM;
+  }
+  out->ops = &p9_ops;
+  out->priv = n;
+  return 0;
+}
 
-  struct p9file *f = (struct p9file *)calloc(1, sizeof(*f) + P9_CHUNK);
+/* open a resolved node: lopen the fid; on success the node (fid) moves
+ * into the handle, on failure the caller releases the node */
+static int p9_open_node(struct vfs_node *node, uint32_t flags,
+                        struct vfs_file *out) {
+  struct p9node *n = (struct p9node *)node->priv;
+  struct p9file *f = p9file_new(n->fid);
+  if (!f)
+    return MOOSK_ENOMEM;
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    rc = p9_lopen(f->fid, flags & P9_O_ACCMODE);
+  }
+  if (rc) {
+    mm_free(f);
+    return rc;
+  }
+  delete n; /* consumed: the fid now lives in the handle */
+  out->ops = &p9_ops;
+  out->priv = f;
+  return 0;
+}
+
+static int p9_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+  uint32_t fid = fid_alloc();
+  if (!fid)
+    return MOOSK_EMFILE;
+  struct p9file *f = p9file_new(fid);
   if (!f) {
     fid_free(fid);
     return MOOSK_ENOMEM;
   }
-  f->fid = fid;
-  f->rdbuf = (uint8_t *)(f + 1);
 
   int rc;
   bool split_failed = false;
-  { /* the walk/lopen/create rpcs are one critical section: unlocked, they
+  { /* the walk/create rpcs are one critical section: unlocked, they
      * race another task's rpc (e.g. the shell clunking the ELF fd) and
      * replies get cross-matched */
     moosk::guard<sleep_lock> g(&p9_lk);
-    if (flags & VFS_O_CREAT) {
-      /* split parent/name, walk parent, create+open */
-      moosk::strref parent, name;
-      rc = split_parent(path, &parent, &name);
-      if (rc) {
-        split_failed = true; /* fid never attached server-side */
-      } else {
-        /* walk the PARENT into our own fid, then lcreate on it: 9P2000.L
-         * turns that fid into the open file, so `fid` ends up being the
-         * handle we hand out. (Creating on a throwaway fid and clunking
-         * it left the returned handle unattached, so every write on a
-         * freshly created file failed with EINVAL.) */
-        rc = p9_walk(parent, fid);
-        if (!rc)
-          rc = p9_lcreate(fid, name, flags & P9_O_ACCMODE);
-      }
+    /* split parent/name, walk parent, create+open */
+    moosk::strref parent, name;
+    rc = split_parent(path, &parent, &name);
+    if (rc) {
+      split_failed = true; /* fid never attached server-side */
     } else {
-      rc = p9_walk(path, fid);
+      /* walk the PARENT into our own fid, then lcreate on it: 9P2000.L
+       * turns that fid into the open file, so `fid` ends up being the
+       * handle we hand out. (Creating on a throwaway fid and clunking
+       * it left the returned handle unattached, so every write on a
+       * freshly created file failed with EINVAL.) */
+      rc = p9_walk(parent, fid);
       if (!rc)
-        rc = p9_lopen(fid, flags & P9_O_ACCMODE);
+        rc = p9_lcreate(fid, name, flags & P9_O_ACCMODE);
     }
   }
 
@@ -514,7 +571,7 @@ static int p9_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   out->priv = f;
   return 0;
 err:
-  /* the walk may have attached fid server-side (lopen failed after
+  /* the walk may have attached fid server-side (lcreate failed after
    * it): clunk to avoid leaking the server-side fid */
   {
     moosk::guard<sleep_lock> g(&p9_lk);
@@ -623,17 +680,21 @@ static int p9_vfs_unlink(moosk::strref path) {
   return p9_remove(path);
 }
 
-static int p9_vfs_stat(moosk::strref path, struct vfs_stat *st) {
-  uint32_t fid = fid_alloc();
-  if (!fid)
-    return MOOSK_EMFILE;
+static int p9_stat_node(struct vfs_node *node, struct vfs_stat *st) {
+  struct p9node *n = (struct p9node *)node->priv;
   moosk::guard<sleep_lock> g(&p9_lk);
-  int rc = p9_walk(path, fid);
-  if (!rc)
-    rc = p9_getattr(fid, &st->mode, &st->size);
-  p9_clunk(fid);
-  fid_free_locked(fid);
-  return rc;
+  return p9_getattr(n->fid, &st->mode, &st->size);
+}
+
+static int p9_release(struct vfs_node *node) {
+  struct p9node *n = (struct p9node *)node->priv;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    p9_clunk(n->fid);
+    fid_free_locked(n->fid);
+  }
+  delete n;
+  return 0;
 }
 
 /* ---- mount ---- */
@@ -723,10 +784,13 @@ void fs9p_auto_mount(const struct dtb_node *root) {
 
 const struct vfs_ops p9_ops = {
     .name = "9p",
-    .open = p9_open,
+    .lookup = p9_lookup,
+    .open = p9_open_node,
+    .create = p9_create,
     .mkdir = p9_vfs_mkdir,
     .unlink = p9_vfs_unlink,
-    .stat = p9_vfs_stat,
+    .stat = p9_stat_node,
+    .release = p9_release,
     .read = p9_vfs_read,
     .write = p9_vfs_write,
     .readdir = p9_vfs_readdir,

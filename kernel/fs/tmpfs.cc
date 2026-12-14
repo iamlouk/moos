@@ -14,17 +14,21 @@ namespace moos {
 struct tnode {
   moosk::string name;
   bool is_dir = false;
-  moosk::buf<char> data;          /* file payload */
+  moosk::buf<char> data;           /* file payload */
   moosk::buf<struct tnode *> kids; /* dir children (owned) */
 };
 
 static struct tnode *root; /* allocated by the first mount */
 static sleep_lock tmpfs_lock("tmpfs");
 
-static int tmpfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out);
+static int tmpfs_lookup(moosk::strref path, struct vfs_node *out);
+static int tmpfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
+static int tmpfs_create(moosk::strref path, uint32_t flags,
+                        struct vfs_file *out);
 static int tmpfs_mkdir(moosk::strref path);
 static int tmpfs_unlink(moosk::strref path);
-static int tmpfs_stat(moosk::strref path, struct vfs_stat *st);
+static int tmpfs_stat(struct vfs_node *n, struct vfs_stat *st);
+static int tmpfs_release(struct vfs_node *n);
 static long tmpfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
 static long tmpfs_write(struct vfs_file *f, const void *buf, size_t len,
                         uint64_t off);
@@ -34,9 +38,10 @@ static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st);
 static int tmpfs_close(struct vfs_file *f);
 
 static const struct vfs_ops tmpfs_ops = {
-    "tmpfs",   tmpfs_open,  tmpfs_mkdir, tmpfs_unlink, tmpfs_stat,
-    tmpfs_read, tmpfs_write, tmpfs_readdir, tmpfs_fstat, tmpfs_close,
-    nullptr, /* dup: tmpfs files are not shareable across tasks */
+    "tmpfs",       tmpfs_lookup, tmpfs_open,    tmpfs_create, tmpfs_mkdir,
+    tmpfs_unlink,  tmpfs_stat,   tmpfs_release, tmpfs_read,   tmpfs_write,
+    tmpfs_readdir, tmpfs_fstat,  tmpfs_close,   nullptr, /* dup: tmpfs files
+                   are not shareable across tasks */
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */
@@ -76,8 +81,8 @@ static struct tnode *resolve_parent(moosk::strref path, moosk::strref *leaf) {
   unsigned last = path.size();
   while (last > 0 && path[last - 1] != '/')
     last--;
-  struct tnode *dir = resolve(last > 0 ? path.slice(0, last - 1)
-                                       : moosk::strref());
+  struct tnode *dir =
+      resolve(last > 0 ? path.slice(0, last - 1) : moosk::strref());
   if (!dir || !dir->is_dir)
     return NULL;
   *leaf = path.slice(last);
@@ -99,13 +104,37 @@ static void node_free(struct tnode *n) {
   delete n;
 }
 
-static int tmpfs_open(moosk::strref path, uint32_t flags,
+/* resolve a mount-relative path to its node (the tmpfs node IS the vfs
+ * node priv) */
+static int tmpfs_lookup(moosk::strref path, struct vfs_node *out) {
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  struct tnode *n = resolve(path);
+  if (!n)
+    return MOOSK_ENOENT;
+  out->ops = &tmpfs_ops;
+  out->priv = n;
+  return 0;
+}
+
+/* open a resolved node; the handle holds the node itself */
+static int tmpfs_open(struct vfs_node *node, uint32_t flags,
                       struct vfs_file *out) {
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  struct tnode *n = (struct tnode *)node->priv;
+  if ((flags & VFS_O_DIRECTORY) && !n->is_dir)
+    return MOOSK_EINVAL; /* no ENOTDIR in the moosk errno set */
+  if (!(flags & VFS_O_DIRECTORY) && n->is_dir)
+    return MOOSK_EISDIR;
+  out->ops = &tmpfs_ops;
+  out->priv = n; /* consumes the node */
+  return 0;
+}
+
+static int tmpfs_create(moosk::strref path, uint32_t flags,
+                        struct vfs_file *out) {
   moosk::guard<sleep_lock> g(&tmpfs_lock);
   struct tnode *n = resolve(path);
   if (!n) {
-    if (!(flags & VFS_O_CREAT))
-      return MOOSK_ENOENT;
     moosk::strref leaf;
     struct tnode *dir = resolve_parent(path, &leaf);
     if (!dir || leaf.empty())
@@ -166,12 +195,14 @@ static void fill_stat(struct tnode *n, struct vfs_stat *st) {
   st->mode = n->is_dir ? VFS_S_IFDIR : 0;
 }
 
-static int tmpfs_stat(moosk::strref path, struct vfs_stat *st) {
+static int tmpfs_stat(struct vfs_node *node, struct vfs_stat *st) {
   moosk::guard<sleep_lock> g(&tmpfs_lock);
-  struct tnode *n = resolve(path);
-  if (!n)
-    return MOOSK_ENOENT;
-  fill_stat(n, st);
+  fill_stat((struct tnode *)node->priv, st);
+  return 0;
+}
+
+static int tmpfs_release(struct vfs_node *node) {
+  (void)node; /* tree nodes are shared, nothing per-lookup to release */
   return 0;
 }
 

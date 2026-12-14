@@ -1,4 +1,6 @@
-/* Minimal VFS: mount table, longest-prefix resolution. */
+/* Minimal VFS: mount table (longest-prefix) + node-based resolution —
+ * vfs_lookup resolves a path to a vfs_node, open consumes it into the
+ * handle. See vfs.hh. */
 #include <stdint.h>
 
 #include "moosk/moosk.hh"
@@ -59,13 +61,49 @@ static struct mount *find_mount(moosk::strref path, moosk::strref *rest) {
   return best;
 }
 
+/* resolve the mount + backend node for an absolute path: the mount by
+ * longest prefix (unchanged semantics), the rest by the backend's lookup */
+static int lookup_node(moosk::strref path, struct mount **m_out,
+                       struct vfs_node *n) {
+  moosk::strref rest;
+  struct mount *m = find_mount(path, &rest);
+  if (!m)
+    return MOOSK_ENOENT;
+  int rc = m->ops->lookup(rest, n);
+  if (rc)
+    return rc;
+  *m_out = m;
+  return 0;
+}
+
+int vfs_lookup(moosk::strref path, struct vfs_node *out) {
+  struct mount *m;
+  return lookup_node(path, &m, out);
+}
+
+int vfs_node_release(struct vfs_node *n) {
+  if (!n || !n->ops)
+    return MOOSK_EBADF;
+  return n->ops->release(n);
+}
+
 int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
   memset(out, 0, sizeof(*out));
-  return m->ops->open(rest, flags, out);
+  if (flags & VFS_O_CREAT) /* creation splits parent/leaf in the backend */
+    return m->ops->create(rest, flags, out);
+  /* resolve to a node first; the fd holds the node via the handle's priv */
+  struct vfs_node n;
+  int rc = m->ops->lookup(rest, &n);
+  if (rc)
+    return rc;
+  rc = m->ops->open(&n, flags, out);
+  if (rc) /* open failed: the node is still ours to release */
+    m->ops->release(&n);
+  return rc;
 }
 
 int vfs_mkdir(moosk::strref path) {
@@ -85,11 +123,14 @@ int vfs_unlink(moosk::strref path) {
 }
 
 int vfs_stat(moosk::strref path, struct vfs_stat *st) {
-  moosk::strref rest;
-  struct mount *m = find_mount(path, &rest);
-  if (!m)
-    return MOOSK_ENOENT;
-  return m->ops->stat(rest, st);
+  struct mount *m;
+  struct vfs_node n;
+  int rc = lookup_node(path, &m, &n);
+  if (rc)
+    return rc;
+  rc = m->ops->stat(&n, st);
+  m->ops->release(&n);
+  return rc;
 }
 
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
