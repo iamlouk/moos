@@ -83,9 +83,86 @@ void k_code_free(uint8_t *base, size_t size) {
     mm_page_free(base + off);
 }
 
-/* ---- WASI preview1 ops ---- */
+/* WASI argv for the module being run: argv[0] = the module path, then any
+ * extra run-wasm arguments. Static because the ops table is filled once;
+ * set by cmd_run_wasm before instantiate. The BKL is RELEASED while the
+ * guest runs (bkl_guest_begin/end), so two shells (boot console +
+ * virtio-serial) can invoke run-wasm concurrently — the args are guarded
+ * by this lock, held from before the args are set until the invoke ends.
+ * The preview2 file-fd table below is guarded by the same lock. */
+#define WASM_MAX_ARGS 9
+#define WASM_MAX_ARG_LEN 128
+static moos::sleep_lock g_wasm_args_lock("run-wasm args");
+static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN] MOOSK_GUARDED_BY(
+    g_wasm_args_lock);
+/* the guest ABI is (ptr, len), so the stored args are not NUL-terminated */
+static uint32_t g_wasm_arglen[WASM_MAX_ARGS] MOOSK_GUARDED_BY(g_wasm_args_lock);
+static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
 
-uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len) {
+/* WASI preview2 file fds: 0-2 = console stdio, 3 = preopen dir (the VFS
+ * root "/"), 4.. = files opened via path-open. The table is per-invocation:
+ * cmd_run_wasm holds g_wasm_args_lock across the whole guest run and closes
+ * any slots the guest left open on the way out. */
+#define WASM_PREOPEN_FD 3u
+#define WASM_FIRST_FILE_FD 4u
+#define WASM_MAX_FILE_FDS 8
+struct wasm_file_fd {
+  struct vfs_file f;
+  uint64_t off;
+  bool used;
+};
+static struct wasm_file_fd
+    g_wasm_fds[WASM_MAX_FILE_FDS] MOOSK_GUARDED_BY(g_wasm_args_lock);
+
+/* wasip2 oflags / rights bits (only the ones the VFS can honor) */
+#define WASI2_OFLAG_CREAT 1u
+#define WASI2_OFLAG_DIRECTORY 2u
+#define WASI2_OFLAG_EXCL 4u
+#define WASI2_OFLAG_TRUNC 8u
+#define WASI2_RIGHT_FD_READ (1ull << 1)
+#define WASI2_RIGHT_FD_WRITE (1ull << 6)
+
+/* map a VFS error (negative MOOSK_E*) to a WASI errno */
+static uint32_t wasi_err_from_vfs(int e) {
+  if (e == 0)
+    return 0;
+  switch (e) {
+  case MOOSK_ENOENT:
+    return 44; /* ENOENT */
+  case MOOSK_EACCES:
+  case MOOSK_EPERM:
+    return 2; /* EACCES */
+  case MOOSK_EISDIR:
+    return 31; /* EISDIR */
+  case MOOSK_EBADF:
+    return 8; /* EBADF */
+  case MOOSK_EEXIST:
+    return 20; /* EEXIST */
+  case MOOSK_EINVAL:
+    return 28; /* EINVAL */
+  case MOOSK_ENOSYS:
+    return 52; /* ENOSYS */
+  default:
+    return 29; /* EIO */
+  }
+}
+
+/* ---- WASI preview1 + preview2 ops (one shared backend) ---- */
+
+uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd >= WASM_FIRST_FILE_FD) {
+    if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+      return 8; /* EBADF */
+    struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+    if (!s->used)
+      return 8;
+    long r = vfs_write(&s->f, buf, len, s->off);
+    if (r < 0)
+      return 29; /* EIO */
+    s->off += (uint64_t)r;
+    return 0;
+  }
   struct console *c = sched_con();
   if (!c || fd > 2)
     return 8; /* EBADF */
@@ -97,7 +174,20 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len) {
   return 0;
 }
 
-int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len) {
+int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd >= WASM_FIRST_FILE_FD) {
+    if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+      return -8; /* -EBADF */
+    struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+    if (!s->used)
+      return -8;
+    long r = vfs_read(&s->f, buf, len, s->off);
+    if (r < 0)
+      return -29; /* -EIO */
+    s->off += (uint64_t)r;
+    return (int64_t)r;
+  }
   struct console *c = sched_con();
   if (!c || fd > 0)
     return -8; /* -EBADF */
@@ -114,10 +204,98 @@ int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len) {
   return (int64_t)i;
 }
 
-uint32_t k_wasi_close(uint32_t) { return 0; }
-uint32_t k_wasi_seek(uint32_t, int64_t, uint8_t, uint64_t *) {
-  return 52;
-} /* NOSYS */
+uint32_t k_wasi_close(uint32_t fd) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd < WASM_FIRST_FILE_FD)
+    return 0;
+  if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+    return 8; /* EBADF */
+  struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+  if (!s->used)
+    return 8;
+  int r = vfs_close(&s->f);
+  s->used = false;
+  return wasi_err_from_vfs(r);
+}
+
+uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
+                     uint64_t *new_offset) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd < WASM_FIRST_FILE_FD)
+    return 52; /* NOSYS: the console is not seekable */
+  if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+    return 8; /* EBADF */
+  struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+  if (!s->used)
+    return 8;
+  uint64_t base;
+  switch (whence) {
+  case 0: /* SET */
+    base = 0;
+    break;
+  case 1: /* CUR */
+    base = s->off;
+    break;
+  case 2: { /* END */
+    struct vfs_stat st;
+    if (vfs_fstat(&s->f, &st))
+      return 29; /* EIO */
+    base = st.size;
+    break;
+  }
+  default:
+    return 28; /* EINVAL */
+  }
+  int64_t newoff = (int64_t)base + offset;
+  if (newoff < 0)
+    return 28; /* EINVAL */
+  s->off = (uint64_t)newoff;
+  *new_offset = s->off;
+  return 0;
+}
+
+/* preview2 path-open: `dir_fd` must be the preopen (fd 3 = "/"); the path is
+ * resolved against the root. EXCL/TRUNC are not supported by the VFS. */
+uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
+                          uint32_t oflags, uint64_t rights_base,
+                          uint32_t fdflags, uint32_t *out_fd)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  (void)fdflags;
+  if (dir_fd != WASM_PREOPEN_FD)
+    return 8; /* EBADF */
+  if (oflags & (WASI2_OFLAG_EXCL | WASI2_OFLAG_TRUNC))
+    return 52; /* NOSYS */
+  uint32_t flags = VFS_O_RDONLY;
+  if ((rights_base & WASI2_RIGHT_FD_READ) &&
+      (rights_base & WASI2_RIGHT_FD_WRITE))
+    flags = VFS_O_RDWR;
+  else if (rights_base & WASI2_RIGHT_FD_WRITE)
+    flags = VFS_O_WRONLY;
+  if (oflags & WASI2_OFLAG_CREAT)
+    flags |= VFS_O_CREAT;
+  if (oflags & WASI2_OFLAG_DIRECTORY)
+    flags |= VFS_O_DIRECTORY;
+  int slot = -1;
+  for (int i = 0; i < WASM_MAX_FILE_FDS; i++)
+    if (!g_wasm_fds[i].used) {
+      slot = i;
+      break;
+    }
+  if (slot < 0)
+    return 51; /* ENOSPC: fd table full (pragmatic cap) */
+  moosk::string abs;
+  moosk::strref pathref{(const char *)path, (unsigned)path_len};
+  if (vfs_path_join(abs, moosk::strref{"/", 1}, pathref) < 0)
+    return 28; /* EINVAL */
+  struct vfs_file f;
+  int r = vfs_open(abs.ref(), flags, &f);
+  if (r)
+    return wasi_err_from_vfs(r);
+  g_wasm_fds[slot].f = f;
+  g_wasm_fds[slot].off = 0;
+  g_wasm_fds[slot].used = true;
+  *out_fd = WASM_FIRST_FILE_FD + (uint32_t)slot;
+  return 0;
+}
+
 uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * 1000000ull; }
 
 void k_wasi_random(uint8_t *buf, size_t len) {
@@ -136,21 +314,6 @@ void k_wasi_random(uint8_t *buf, size_t len) {
     buf[i] = (uint8_t)seed;
   }
 }
-
-/* WASI argv for the module being run: argv[0] = the module path, then any
- * extra run-wasm arguments. Static because the ops table is filled once;
- * set by cmd_run_wasm before instantiate. The BKL is RELEASED while the
- * guest runs (bkl_guest_begin/end), so two shells (boot console +
- * virtio-serial) can invoke run-wasm concurrently — the args are guarded
- * by this lock, held from before the args are set until the invoke ends. */
-#define WASM_MAX_ARGS 9
-#define WASM_MAX_ARG_LEN 128
-static moos::sleep_lock g_wasm_args_lock("run-wasm args");
-static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN] MOOSK_GUARDED_BY(
-    g_wasm_args_lock);
-/* the guest ABI is (ptr, len), so the stored args are not NUL-terminated */
-static uint32_t g_wasm_arglen[WASM_MAX_ARGS] MOOSK_GUARDED_BY(g_wasm_args_lock);
-static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
 
 /* called from guest host-calls while cmd_run_wasm holds the args lock
  * across the whole invoke */
@@ -228,6 +391,7 @@ const MoosWASMOps k_wasm_ops = {
             .environ_count = k_wasi_environ_count,
             .environ_len = k_wasi_environ_len,
             .environ_copy = k_wasi_environ_copy,
+            .path_open = k_wasi_path_open,
         },
     .moos =
         {
@@ -360,6 +524,12 @@ SHELL_CMD("run-wasm", "run a wasm module in kernel space",
             bkl_guest_end();
 
           out:
+            /* the guest may have exited (proc_exit) with files still open */
+            for (int i = 0; i < WASM_MAX_FILE_FDS; i++)
+              if (g_wasm_fds[i].used) {
+                vfs_close(&g_wasm_fds[i].f);
+                g_wasm_fds[i].used = false;
+              }
             if (f_open)
               vfs_close(&f);
             if (in)
