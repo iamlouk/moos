@@ -237,7 +237,12 @@ Features still to be planned out in more detail and implemented:
   - [x] TmpFS support. In-memory VFS backend (`kernel/fs/tmpfs.cc`, node tree + growable
         `moosk::buf<char>` payloads, sleep_lock-guarded), auto-mounted at `/tmp`; the VFS mount
         table already does longest-prefix unix-style mounting.
-  - [ ] Don't use simple string paths, instead track something like VFS nodes.
+  - [x] Don't use simple string paths, instead track something like VFS nodes.
+        Landed incrementally (feat/vfs-nodes): `vfs_node` + `vfs_lookup`/`vfs_node_release`;
+        open/stat resolve through nodes and fds hold the node (tmpfs `tnode*`, 9p fid).
+        Remaining: mount points as nodes in the resolution walk (the mount table is
+        still longest-prefix string match), cwd as a node, and a handle API in lib/fs
+        so rust-fs nodes are real identities instead of resolved paths.
 - [ ] VirtIO Networking (SSHing in is the goal)
 - [ ] Rust integration
   - [ ] Rust bindings to the moosk syscall iface.
