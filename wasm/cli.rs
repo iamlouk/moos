@@ -31,7 +31,8 @@ enum Cmd {
         file: PathBuf,
     },
     /// Load + instantiate a .wasm file and invoke its `_start` export
-    /// (WASI preview1); exit code is the guest's `proc_exit` code
+    /// (WASI preview1 + the preview2 surface); exit code is the guest's
+    /// exit code
     Run {
         /// wasm module file
         file: PathBuf,
@@ -91,43 +92,182 @@ const STDIN_FD: u32 = 0;
 const STDOUT_FD: u32 = 1;
 const STDERR_FD: u32 = 2;
 
-/// Host WASI backend: fd1/2 out, fd0 in, system clock, /dev/urandom, empty
-/// args/environ.
-struct StdWASI;
+/// One open host file behind a guest fd (fds >= FIRST_FILE_FD; 0-2 are
+/// stdio, 3 is the preopen dir — see wasi2.rs).
+struct HostFile {
+    file: std::fs::File,
+    off: u64,
+}
+
+/// Host WASI backend: fd1/2 out, fd0 in, open files via path-open on the
+/// host FS rooted at `MOOS_WASM_P2_ROOT` (default "."), system clock,
+/// /dev/urandom, empty args/environ.
+struct StdWASI {
+    files: Vec<(u32, HostFile)>,
+    next_fd: u32,
+    root: PathBuf,
+}
+
+impl StdWASI {
+    fn slot(&mut self, fd: u32) -> Option<&mut HostFile> {
+        self.files
+            .iter_mut()
+            .find(|(f, _)| *f == fd)
+            .map(|(_, e)| e)
+    }
+}
 
 impl moos_wasm::wasi::WASIBackend for StdWASI {
     fn write(&mut self, fd: u32, buf: &[u8]) -> u32 {
         use moos_wasm::wasi::errno;
         use std::io::Write;
-        let r = match fd {
-            STDOUT_FD => std::io::stdout().write_all(buf),
-            STDERR_FD => std::io::stderr().write_all(buf),
-            _ => return errno::BADF,
-        };
-        match r {
-            Ok(()) => errno::SUCCESS,
-            Err(_) => errno::IO,
+        match fd {
+            STDOUT_FD => match std::io::stdout().write_all(buf) {
+                Ok(()) => errno::SUCCESS,
+                Err(_) => errno::IO,
+            },
+            STDERR_FD => match std::io::stderr().write_all(buf) {
+                Ok(()) => errno::SUCCESS,
+                Err(_) => errno::IO,
+            },
+            _ => match self.slot(fd) {
+                None => errno::BADF,
+                Some(e) => {
+                    use std::io::Seek;
+                    let r = e
+                        .file
+                        .seek(std::io::SeekFrom::Start(e.off))
+                        .and_then(|_| e.file.write_all(buf));
+                    match r {
+                        Ok(()) => {
+                            e.off += buf.len() as u64;
+                            errno::SUCCESS
+                        }
+                        Err(_) => errno::IO,
+                    }
+                }
+            },
         }
     }
 
     fn read(&mut self, fd: u32, buf: &mut [u8]) -> Result<u32, u32> {
         use moos_wasm::wasi::errno;
         use std::io::Read;
-        if fd != STDIN_FD {
+        if fd == STDIN_FD {
+            return std::io::stdin()
+                .read(buf)
+                .map(|n| n as u32)
+                .map_err(|_| errno::IO);
+        }
+        match self.slot(fd) {
+            None => Err(errno::BADF),
+            Some(e) => {
+                use std::io::Seek;
+                let r = e
+                    .file
+                    .seek(std::io::SeekFrom::Start(e.off))
+                    .and_then(|_| e.file.read(buf));
+                match r {
+                    Ok(n) => {
+                        e.off += n as u64;
+                        Ok(n as u32)
+                    }
+                    Err(_) => Err(errno::IO),
+                }
+            }
+        }
+    }
+
+    fn close(&mut self, fd: u32) -> u32 {
+        use moos_wasm::wasi::errno;
+        if fd <= STDERR_FD {
+            return errno::SUCCESS;
+        }
+        let n = self.files.len();
+        self.files.retain(|(f, _)| *f != fd);
+        if self.files.len() != n {
+            errno::SUCCESS
+        } else {
+            errno::BADF
+        }
+    }
+
+    fn seek(&mut self, fd: u32, offset: i64, whence: u8, new_offset: &mut u64) -> u32 {
+        use moos_wasm::wasi::errno;
+        if fd <= STDERR_FD {
+            return errno::NOSYS;
+        }
+        let Some(e) = self.slot(fd) else {
+            return errno::BADF;
+        };
+        let base: u64 = match whence {
+            0 => 0, // SET
+            1 => e.off, // CUR
+            2 => e.file.metadata().map(|m| m.len()).unwrap_or(0), // END
+            _ => return errno::INVAL,
+        };
+        let new = base as i64 + offset;
+        if new < 0 {
+            return errno::INVAL;
+        }
+        e.off = new as u64;
+        *new_offset = e.off;
+        errno::SUCCESS
+    }
+
+    fn path_open(
+        &mut self,
+        dir_fd: u32,
+        path: &[u8],
+        oflags: u32,
+        rights_base: u64,
+        _fdflags: u32,
+    ) -> Result<u32, u32> {
+        use moos_wasm::wasi::errno;
+        use moos_wasm::wasi2::{oflags as p2oflags, rights, FIRST_FILE_FD, PREOPEN_FD};
+        if dir_fd != PREOPEN_FD {
             return Err(errno::BADF);
         }
-        std::io::stdin()
-            .read(buf)
-            .map(|n| n as u32)
-            .map_err(|_| errno::IO)
-    }
-
-    fn close(&mut self, _fd: u32) -> u32 {
-        moos_wasm::wasi::errno::SUCCESS
-    }
-
-    fn seek(&mut self, _fd: u32, _offset: i64, _whence: u8, _new_offset: &mut u64) -> u32 {
-        moos_wasm::wasi::errno::NOSYS
+        if oflags & p2oflags::DIRECTORY != 0 {
+            return Err(errno::NOSYS); // no readdir on the host backend
+        }
+        let Ok(pstr) = std::str::from_utf8(path) else {
+            return Err(errno::INVAL);
+        };
+        let mut full = self.root.clone();
+        full.push(pstr.trim_start_matches('/'));
+        let want_read = rights_base & rights::FD_READ != 0;
+        let want_write = rights_base & rights::FD_WRITE != 0;
+        let mut oo = std::fs::OpenOptions::new();
+        if want_read && want_write {
+            oo.read(true).write(true);
+        } else if want_write {
+            oo.write(true);
+        } else {
+            oo.read(true);
+        }
+        if oflags & p2oflags::CREAT != 0 {
+            oo.create(true);
+        }
+        if oflags & p2oflags::EXCL != 0 {
+            oo.create_new(true);
+        }
+        if oflags & p2oflags::TRUNC != 0 {
+            oo.truncate(true);
+        }
+        match oo.open(&full) {
+            Ok(file) => {
+                let fd = self.next_fd.max(FIRST_FILE_FD);
+                self.next_fd = fd + 1;
+                self.files.push((fd, HostFile { file, off: 0 }));
+                Ok(fd)
+            }
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::NotFound => Err(errno::NOENT),
+                std::io::ErrorKind::PermissionDenied => Err(errno::ACCES),
+                _ => Err(errno::IO),
+            },
+        }
     }
 
     fn now_nanos(&mut self, _clock_id: u32) -> u64 {
@@ -154,7 +294,14 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
 }
 
 fn std_wasi() -> moos_wasm::wasi::SharedBackend {
-    std::rc::Rc::new(std::cell::RefCell::new(StdWASI))
+    let root = std::env::var("MOOS_WASM_P2_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    std::rc::Rc::new(std::cell::RefCell::new(StdWASI {
+        files: Vec::new(),
+        next_fd: moos_wasm::wasi2::FIRST_FILE_FD,
+        root,
+    }))
 }
 
 /// One-shot: load + instantiate + invoke `_start`.
