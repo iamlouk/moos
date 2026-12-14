@@ -165,7 +165,7 @@ Features still to be planned out in more detail and implemented:
         Kernel tasks: `sleep_lock` (waitq mutex) + `sched_wait_until` for condvars. User-space: futex syscalls
         (`MOOSK_SYS_FUTEX_WAIT/WAKE` 21/22, keyed by (aspace, word addr), value check + enqueue in one sched_lock
         section, optional timeout via the tick path) + `moosk::Mutex`/`moosk::Condvar` in `lib/moosk/moosk/sync.hh`;
-        `tests/kernel/mutex.test`. Threads (shared aspace) are still open, so the cross-thread wake path is
+        `tests/kernel/sync.test`. Threads (shared aspace) are still open, so the cross-thread wake path is
         covered only via the timeout/EAGAIN paths today.
   - [x] arm64 SMP (QEMU virt, GICv3: PSCI CPU_ON, per-cpu redistributor,
         SGI resched IPI, tpidr_el1 per-cpu register, BKL trap hooks).
@@ -198,11 +198,11 @@ Features still to be planned out in more detail and implemented:
         user stack; entry gets its arg in a0; join via WAIT. aspace ownership: only the creating
         task owns the tables (`owns_aspace`), `sched_aspace_handoff` passes ownership to a live
         sharer on exit. Futexes are keyed by aspace, so Mutex/Condvar work across threads
-        (`tests/kernel/threads.test`). v1: fd table/cwd/env stay per-task.
+        (`tests/kernel/sync.test`). v1: fd table/cwd/env stay per-task.
   - [x] Task "inheritance" of the default console, current working directory, etc.
         (`task_create_user` copies cwd into `init_cwd`, env via `task_env_inherit`, and the console via
         `t->con = sched_con()` — fd 0-2 resolve through `sched_con()`). Proven two levels deep through
-        the spawn syscall by `tests/kernel/inherit.test`.)
+        the spawn syscall by `tests/kernel/spawn.test`.)
   - [x] Tasks get/inherit env. variables. (`struct task::env` = growable
         `moosk::buf<task_env>` of owning `moosk::string` pairs, inherited on
         spawn, seeded from dhall `extra`; shell `env`/`env -u` +
@@ -210,7 +210,7 @@ Features still to be planned out in more detail and implemented:
   - [x] A basic super simple capability system. Per-task `caps` mask (`MOOSK_CAP_*` in moosk.hh),
         inherited on spawn/thread (kernel tasks hold all), checked by SPAWN (CAP_SPAWN) and
         THREAD_CREATE (CAP_THREAD), irreversibly droppable via `MOOSK_SYS_CAP_DROP` (25) +
-        readable via CAP_GET (24); `tests/kernel/caps.test`.
+        readable via CAP_GET (24); `tests/kernel/task-attrs.test`.
   - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
 - [ ] More WASI, more syscalls.
   - [ ] To be decided which WASI parts and syscalls exactly...

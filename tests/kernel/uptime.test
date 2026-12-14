@@ -1,5 +1,0 @@
-# uptime command.
-# RUN: printf 'uptime\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
-# RUN: printf 'uptime\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'uptime\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
-# CHECK: uptime: {{[0-9]+}}.{{[0-9]+}} s

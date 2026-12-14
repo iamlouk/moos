@@ -1,6 +1,7 @@
 # Heap leak tracking + arena growth (MOOSK_DEBUG): outstanding allocations
 # must return to the baseline after a workload, and the buddy arena must grow
-# past its initial 4 MiB run instead of failing.
+# past its initial 4 MiB run instead of failing. Also covers the `mem`
+# command itself (arena count + free pages at boot).
 #
 # The workload covers three things that each allocate and must release:
 #   - the per-task env table: five entries grow it past its first capacity,
@@ -24,7 +25,8 @@
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && printf 'not a wasm module' > %t.fs/bad.wasm && wat2wasm %S/wasm/bigmem.wat -o %t.fs/bigmem.wasm
 # RUN: printf 'heap\nmem\nenv A=1; env B=2; env C=3; env D=4; env E=5\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv -u A; env -u B; env -u C; env -u D; env -u E\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nrun-wasm /bad.wasm\nrun-wasm /bigmem.wasm\nrun /bin/x86_64/tests printf\nheap\nmem\nheap top 2\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK: moosk: heap outstanding [[N:[0-9]+]] allocs, [[B:[0-9]+]] bytes
-# CHECK: moosk: arena 1 run(s), 4096 KiB total
+# CHECK: moosk: arena 1 run(s), 4096 KiB total @ 0x{{[0-9a-f]+}}
+# CHECK: moosk: free pages {{[0-9]+}} ({{[0-9]+}} MiB)
 # CHECK: run-wasm: malformed
 # CHECK: bigmem: ok
 # CHECK: moosk: heap outstanding [[N]] allocs, [[B]] bytes
