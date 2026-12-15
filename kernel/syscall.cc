@@ -348,28 +348,26 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
   return stat_copy(&st, ust);
 }
 
-/* poll(2)-ish on console stdin: 1 = readable, 0 = timeout. The check
- * PEEKS (rx_pending) — popping here would eat bytes meant for another
- * reader (the shell) sharing the console. No timed waitq yet, so a
- * pending char may linger one 1ms sleep before it is noticed. */
+/* pred for sys_poll's timed wait: a byte is buffered on the console.
+ * The check PEEKS (rx_pending) — popping here would eat bytes meant for
+ * another reader (the shell) sharing the console. */
+static bool poll_rx_ready(void *ctx) {
+  return con_rx_pending((struct console *)ctx);
+}
+
+/* poll(2)-ish on console stdin: 1 = readable, 0 = timeout. Blocks on the
+ * console rx waitq (woken by the rx path) instead of polling; a negative
+ * timeout waits forever. */
 static long sys_poll(long fd, long timeout_ms) {
   if (fd != 0)
     return MOOSK_EBADF;
   struct console *con = sched_con();
   if (timeout_ms == 0)
     return con_rx_pending(con) ? 1 : 0;
-  uint64_t deadline = 0;
-  if (timeout_ms > 0)
-    deadline = time_uptime_ms() + (uint64_t)timeout_ms;
-  for (;;) {
-    if (con_rx_pending(con))
-      return 1;
-    if (timeout_ms > 0 && time_uptime_ms() >= deadline)
-      return 0;
-    /* HACK: 1 ms sleep-poll instead of blocking on con->rx_wq — a task may
-     * only sleep on a waitq from its own context, and poll has none here */
-    sched_sleep_ms(1);
-  }
+  uint32_t tmo = timeout_ms > 0 ? (uint32_t)timeout_ms : 0; /* <0: forever */
+  if (!sched_wait_until_timeout(&con->rx_wq, poll_rx_ready, con, tmo))
+    return con_rx_pending(con) ? 1 : 0; /* raced with the timeout wake */
+  return 1;
 }
 
 static long sys_time(void) { return (long)time_uptime_ms(); }

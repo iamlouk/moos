@@ -1084,6 +1084,49 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   }
 }
 
+/* ---- timed wait (sched_wait_until_timeout) ---- */
+
+struct timed_wait_ctx {
+  bool (*pred)(void *ctx);
+  void *ctx;
+  struct task *self;
+  uint64_t deadline_ms;    /* wall clock; 0 = no timeout */
+  uint64_t deadline_ticks; /* tick wake for the above; may fire early under
+                            * SMP (ticks++ runs per hart), the pred
+                            * re-checks the wall clock and re-arms */
+  bool timed_out;
+};
+
+/* pred wrapper: re-arm the tick wake every pass (sched_wait_until clears
+ * wake_tick on each fresh enqueue and wake_one_locked clears it on an
+ * early wake), then let the caller's pred decide */
+static bool timed_wait_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
+  struct timed_wait_ctx *c = (struct timed_wait_ctx *)vctx;
+  if (c->deadline_ms) {
+    c->self->wake_tick = c->deadline_ticks;
+    if (time_uptime_ms() >= c->deadline_ms) {
+      c->timed_out = true;
+      return true;
+    }
+  }
+  return c->pred(c->ctx);
+}
+
+bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
+                              void *ctx, uint32_t timeout_ms) {
+  struct task *cur = sched_current();
+  struct timed_wait_ctx tc = {pred, ctx, cur, 0, 0, false};
+  if (timeout_ms) {
+    tc.deadline_ms = time_uptime_ms() + timeout_ms;
+    tc.deadline_ticks =
+        ticks + (timeout_ms + sched_tick_ms - 1) / sched_tick_ms;
+  }
+  hal::hal_irq_disable();
+  sched_wait_until(w, timed_wait_pred, &tc);
+  hal::hal_irq_enable();
+  return !tc.timed_out;
+}
+
 /* ---- sleep_lock ---- */
 
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs

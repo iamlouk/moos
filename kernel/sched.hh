@@ -199,6 +199,12 @@ void sched_run(void) __attribute__((noreturn));
  * still disabled once pred() held. */
 void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
+/* Timed variant of sched_wait_until: block until pred(ctx) holds or
+ * timeout_ms elapse (0 = forever). Returns true when pred held, false on
+ * timeout. Manages irq state itself (call with irqs enabled). */
+bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
+                              void *ctx, uint32_t timeout_ms)
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 /* Block current task for ~ms milliseconds. */
 void sched_sleep_ms(uint32_t ms) MOOSK_MAY_BLOCK;
 /* Cooperative round-robin rotation. */
