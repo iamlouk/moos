@@ -1,0 +1,26 @@
+# Host-tool cross-check (no FUSE needed): an image created + populated by the
+# fs CLI (incl. nested dirs, a multi-cluster file and an unlink) must pass
+# macOS fsck_msdos clean (rc 0, no Fix?/error output); a fresh image too.
+# RUN: %fs mkfs-fat16 %t.img 32
+# RUN: %fs write %t.img /HELLO.TXT "Hello, FAT16!"
+# RUN: %fs mkdir %t.img /DOCS
+# RUN: %fs write %t.img /DOCS/A.TXT aaaa
+# RUN: sh -c 'big=$(printf "B%.0s" $(seq 1 100000)); %fs write %t.img /BIG.BIN "$big"'
+# RUN: %fs rm %t.img /DOCS/A.TXT
+# RUN: %fs cat %t.img /BIG.BIN | wc -c | %{FileCheck} %s --check-prefix=BIG
+# BIG: 100000
+# RUN: %fs ls %t.img / > %t.ls && %{not} %{FileCheck} %s --check-prefix=GONE %t.ls
+# GONE: A.TXT
+# RUN: fsck_msdos -n %t.img 2>&1 | %{FileCheck} %s --check-prefix=FSCK
+# FSCK: 3 files,
+# FSCK-NOT: Fix?
+# FSCK-NOT: error
+# RUN: sh -c 'fsck_msdos -n %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC
+# RC: rc=0
+# RUN: %fs mkfs-fat16 %t2.img 32
+# RUN: sh -c 'fsck_msdos -n %t2.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC2
+# RC2: rc=0
+# RUN: fsck_msdos -n %t2.img 2>&1 | %{FileCheck} %s --check-prefix=FSCK2
+# FSCK2: {{[0-9]+}} files,
+# FSCK2-NOT: Fix?
+# FSCK2-NOT: error
