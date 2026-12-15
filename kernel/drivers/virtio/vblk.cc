@@ -1,8 +1,10 @@
 /* virtio-blk (device id 2) as a moos block_dev. One request virtqueue;
  * each request is a 3-descriptor chain: 16-byte header (type/reserved/sector),
  * data buffer (device-writable on reads), 1-byte status. Synchronous submit
- * + wait on the queue waitq, same discipline as vq_xfer (BKL serializes, so a
- * single in-flight request is enough for now). */
+ * + wait on the queue waitq, serialized by the per-queue xfer_lock exactly
+ * like vq_xfer: BKL-free contexts on other harts can issue requests
+ * concurrently, so the ring push + completion wait must be single-in-flight
+ * per queue. */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,8 +49,12 @@ static bool vq_done(void *ctx) {
 
 /* one request; data may be NULL for FLUSH. Returns the device status byte. */
 static int vblk_req(uint32_t type, uint64_t sector, void *data, uint32_t len) {
+  /* the static hdr/status and the desc/avail ring push below are
+   * single-in-flight per-queue state: held under the per-queue xfer_lock
+   * across the completion wait, same discipline as vq_xfer */
   static struct virtio_blk_outhdr hdr;
   static uint8_t status;
+  moosk::guard<sleep_lock> g(&q.xfer_lock);
   hdr.type = type;
   hdr.reserved = 0;
   hdr.sector = sector;
