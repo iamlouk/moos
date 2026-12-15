@@ -157,21 +157,14 @@ void con_rx_push(struct console *c, char ch) {
   wake_pollers(c);
 }
 
-/* register/remove a poller's waitq on the channel; under sched_lock */
+/* register/remove a poller's waitq on the channel (shared list ops in
+ * vfs.cc; they take sched_lock themselves) */
 void con_poll_arm(struct console *c, struct vfs_poll_link *l) {
-  moosk::guard<moosk::spinlock> g(&sched_lock);
-  l->next = c->pollers;
-  c->pollers = l;
+  vfs_poll_link_push(&c->pollers, l);
 }
 
 void con_poll_disarm(struct console *c, struct vfs_poll_link *l) {
-  moosk::guard<moosk::spinlock> g(&sched_lock);
-  struct vfs_poll_link **pp = &c->pollers;
-  while (*pp && *pp != l)
-    pp = &(*pp)->next;
-  if (*pp)
-    *pp = l->next;
-  l->next = NULL;
+  vfs_poll_link_remove(&c->pollers, l);
 }
 
 /* ---- channel-0 shorthands (printk & friends) ---- */

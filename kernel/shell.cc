@@ -255,11 +255,15 @@ void shell_run(struct console *con) {
 
 /* queue one input line on the console as if typed */
 static void push_input_line(struct console *con, moosk::strref line) {
-  hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
+  /* save/restore, not disable/enable: con_rx_push -> sched_wake_all needs
+   * irqs off, but a caller that already had them off must not get them
+   * re-enabled on return */
+  uint64_t ie = hal::hal_irq_save();
+  hal::hal_irq_disable();
   for (unsigned i = 0; i < line.size(); i++)
     con_rx_push(con, line[i]);
   con_rx_push(con, '\n');
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 /* kernel task: the boot shell. Plain task created from kmain with

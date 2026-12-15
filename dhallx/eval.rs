@@ -235,7 +235,10 @@ fn try_for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>) -> bo
     }
 }
 
-/// Visit every direct child of `expr` (non-short-circuiting).
+/// Visit every direct child of `expr` (non-short-circuiting). Only used by
+/// the debug cross-check in `map_children`, so gated to keep release builds
+/// warning-free.
+#[cfg(debug_assertions)]
 fn for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>)) {
     try_for_each_child(expr, &mut |c| {
         f(c);

@@ -61,16 +61,59 @@ static uint8_t mac[hal::virtio_net::VNET_MAC_LEN];
 static uint32_t ip_addr, gw_addr; /* host byte order, 0 = unset */
 static struct iface_stats stats;
 
-/* outgoing frames: tx_pending goes to the device, lb_pending is fed back
- * into the rx path (our own mac) */
+/* fixed-capacity ring of frames, shared by the two queues below: the lock
+ * is NOT part of the ring (task-context flush pops with irqs on, pred
+ * context holds sched_lock) — callers hold the ring's lock or irqs off */
+struct frame_ring {
+  uint8_t (*frames)[hal::virtio_net::VNET_FRAME_MAX];
+  uint16_t *lens;
+  unsigned cap, head, tail;
+
+  bool empty() const { return head == tail; }
+  bool full() const { return (head + 1) % cap == tail; }
+  /* false when full (caller counts a drop) */
+  bool push(const uint8_t *frame, uint32_t len) {
+    if (full())
+      return false;
+    memcpy(frames[head], frame, len);
+    lens[head] = (uint16_t)len;
+    head = (head + 1) % cap;
+    return true;
+  }
+  /* requeue at the head after a failed non-blocking send; false when the
+   * ring is full (caller counts a drop) */
+  bool push_head(const uint8_t *frame, uint16_t len) {
+    unsigned prev = (head + cap - 1) % cap;
+    if (prev == tail)
+      return false;
+    memcpy(frames[prev], frame, len);
+    lens[prev] = len;
+    head = prev;
+    return true;
+  }
+  /* pop the oldest frame into out, truncated to out_cap; returns the
+   * number of bytes copied (0 when empty) */
+  unsigned pop(uint8_t *out, uint32_t out_cap) {
+    if (empty())
+      return 0;
+    uint16_t l = lens[tail];
+    unsigned n = l > out_cap ? out_cap : l;
+    memcpy(out, frames[tail], n);
+    tail = (tail + 1) % cap;
+    return n;
+  }
+};
+
+/* outgoing frames: tx goes to the device, lb is fed back into the rx path
+ * (frames addressed to our own mac) */
 static uint8_t tx_pending[NET_TX_PENDING][hal::virtio_net::VNET_FRAME_MAX];
 static uint16_t tx_pending_len[NET_TX_PENDING];
-static unsigned txp_head, txp_tail;
+static frame_ring tx_ring = {tx_pending, tx_pending_len, NET_TX_PENDING, 0, 0};
 static moosk::spinlock txp_lock;
 
 static uint8_t lb_pending[NET_LB_PENDING][hal::virtio_net::VNET_FRAME_MAX];
 static uint16_t lb_pending_len[NET_LB_PENDING];
-static unsigned lb_head, lb_tail;
+static frame_ring lb_ring = {lb_pending, lb_pending_len, NET_LB_PENDING, 0, 0};
 static moosk::spinlock lb_lock;
 
 /* the Rust engine's panic shim (kernel.rs) — panics loudly via earlycon */
@@ -150,14 +193,7 @@ static uint32_t ops_rx_pop(uint8_t *buf, uint32_t cap) {
   uint32_t n = 0;
   {
     moosk::guard<moosk::spinlock> g(&lb_lock);
-    if (lb_head != lb_tail) {
-      unsigned s = lb_tail;
-      n = lb_pending_len[s];
-      if (n > cap)
-        n = cap;
-      memcpy(buf, lb_pending[s], n);
-      lb_tail = (lb_tail + 1) % NET_LB_PENDING;
-    }
+    n = lb_ring.pop(buf, cap);
   }
   if (!n)
     n = hal::virtio_net::vnet_rx_pop(buf, cap);
@@ -176,27 +212,11 @@ static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
     return;
   }
   bool loopback = len >= ETH_HDR_LEN && mac_eq(frame, mac);
-  if (loopback) {
-    moosk::guard<moosk::spinlock> g(&lb_lock);
-    unsigned next = (lb_head + 1) % NET_LB_PENDING;
-    if (next == lb_tail) {
-      stats.drops++;
-      return;
-    }
-    memcpy(lb_pending[lb_head], frame, len);
-    lb_pending_len[lb_head] = (uint16_t)len;
-    lb_head = next;
-  } else {
-    moosk::guard<moosk::spinlock> g(&txp_lock);
-    unsigned next = (txp_head + 1) % NET_TX_PENDING;
-    if (next == txp_tail) {
-      stats.drops++;
-      return;
-    }
-    memcpy(tx_pending[txp_head], frame, len);
-    tx_pending_len[txp_head] = (uint16_t)len;
-    txp_head = next;
-  }
+  moosk::spinlock *lk = loopback ? &lb_lock : &txp_lock;
+  frame_ring *r = loopback ? &lb_ring : &tx_ring;
+  moosk::guard<moosk::spinlock> g(lk);
+  if (!r->push(frame, len))
+    stats.drops++;
 }
 
 static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
@@ -213,16 +233,12 @@ static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
 static void tx_flush(void) {
   for (;;) {
     uint8_t frame[hal::virtio_net::VNET_FRAME_MAX];
-    uint16_t len = 0;
+    uint32_t len;
     {
       uint32_t ie = hal::hal_irq_save();
       {
         moosk::guard<moosk::spinlock> g(&txp_lock);
-        if (txp_head != txp_tail) {
-          len = tx_pending_len[txp_tail];
-          memcpy(frame, tx_pending[txp_tail], len);
-          txp_tail = (txp_tail + 1) % NET_TX_PENDING;
-        }
+        len = tx_ring.pop(frame, sizeof(frame));
       }
       hal::hal_irq_restore(ie);
     }
@@ -239,26 +255,22 @@ static void tx_flush(void) {
 static void tx_flush_nb(void) {
   for (;;) {
     uint8_t frame[hal::virtio_net::VNET_FRAME_MAX];
-    uint16_t len;
+    uint32_t len;
     {
       moosk::guard<moosk::spinlock> g(&txp_lock);
-      if (txp_head == txp_tail)
+      len = tx_ring.pop(frame, sizeof(frame));
+      if (!len)
         return;
-      len = tx_pending_len[txp_tail];
-      memcpy(frame, tx_pending[txp_tail], len);
-      txp_tail = (txp_tail + 1) % NET_TX_PENDING;
     }
     if (hal::virtio_net::vnet_try_send(frame, len) != 0) {
-      /* no free tx buffer: put the frame back at the head */
+      /* no free tx buffer: requeue at the head. push_head's full check
+       * (prev != tail) is the correct one — we just popped a frame in a
+       * sched_lock/irqs-off section, so the slot always fits; the old
+       * `txp_head != txp_tail` check misread an EMPTY ring as full and
+       * dropped the frame instead of requeueing it. */
       moosk::guard<moosk::spinlock> g(&txp_lock);
-      if (txp_head != txp_tail) {
-        unsigned prev = (txp_head + NET_TX_PENDING - 1) % NET_TX_PENDING;
-        memcpy(tx_pending[prev], frame, len);
-        tx_pending_len[prev] = len;
-        txp_head = prev;
-      } else {
+      if (!tx_ring.push_head(frame, (uint16_t)len))
         stats.drops++; /* ring full: drop */
-      }
       return;
     }
     stats.tx_pkts++;
