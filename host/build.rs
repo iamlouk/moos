@@ -63,6 +63,12 @@ fn main() {
         manifest.join("../lib").to_str().unwrap().to_string(),
     ];
 
+    // header changes must recompile the glue too: watch the include dirs
+    // (cargo watches a directory recursively)
+    for dir in ["glue", "../kernel", "../lib/moosk", "../lib"] {
+        println!("cargo:rerun-if-changed={}", manifest.join(dir).display());
+    }
+
     let mut objs = Vec::new();
     for src in sources {
         let src_path = manifest.join(src);

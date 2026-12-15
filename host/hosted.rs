@@ -10,7 +10,7 @@ extern "C" {
     fn moos_host_boot(dtb: *const c_void, dtb_len: usize) -> i32;
     fn moos_host_syscall(nr: c_long, a0: c_long, a1: c_long, a2: c_long, a3: c_long) -> c_long;
     fn moos_host_set_run_task(fn_: HostRunTaskFn, arg: *mut c_void);
-    fn moos_host_call_guest(entry: u64, sp: u64) -> !;
+    fn moos_host_call_guest(entry: u64, argc: u64, argv: u64) -> !;
     fn moos_host_run_elf(
         path: *const c_char,
         path_len: usize,
@@ -27,7 +27,8 @@ extern "C" {
 }
 
 /// Callback type matching `moos_host_run_task_fn` in host-core.hh.
-pub type HostRunTaskFn = extern "C" fn(entry: u64, sp: u64, arg: *mut c_void) -> c_long;
+pub type HostRunTaskFn =
+    extern "C" fn(entry: u64, argc: u64, argv: u64, arg: *mut c_void) -> c_long;
 
 /// moosk syscall numbers (lib/moosk/moosk/syscall.hh).
 pub const SYS_WRITE: c_long = 1;
@@ -266,11 +267,85 @@ pub fn mount_hostfs(host_dir: &str, mnt: &str) -> Result<(), crate::Error> {
     Ok(())
 }
 
-/// The run_task callback registered with the hosted core: switch to the
-/// guest stack and call its entry (the guest leaves via SYS_EXIT, which
-/// unwinds through the hosted task-exit longjmp back into the core).
-extern "C" fn run_guest_task(entry: u64, sp: u64, _arg: *mut c_void) -> c_long {
-    unsafe { moos_host_call_guest(entry, sp) }
+/// Address the guest's `moos_host_syscall_fn` slot is patched with, found in
+/// the guest ELF's symtab by run_elf (user VAs are real host addresses in
+/// the hosted core, so st_value is the runtime address).
+static mut GUEST_FN_SLOT: u64 = 0;
+
+/// Find a symbol's st_value in an ELF64 image's .symtab (little-endian).
+fn elf64_sym(elf: &[u8], name: &str) -> Option<u64> {
+    fn rd16(elf: &[u8], o: usize) -> usize {
+        u16::from_le_bytes([elf[o], elf[o + 1]]) as usize
+    }
+    fn rd32(elf: &[u8], o: usize) -> usize {
+        u32::from_le_bytes([elf[o], elf[o + 1], elf[o + 2], elf[o + 3]]) as usize
+    }
+    fn rd64(elf: &[u8], o: usize) -> u64 {
+        u64::from_le_bytes(elf[o..o + 8].try_into().unwrap())
+    }
+    if elf.len() < 64 || &elf[0..4] != b"\x7fELF" || elf[4] != 2 {
+        return None;
+    }
+    let shoff = rd64(elf, 0x28) as usize;
+    let shentsize = rd16(elf, 0x3a);
+    let shnum = rd16(elf, 0x3c);
+    let shstrndx = rd16(elf, 0x3e);
+    if shnum == 0 || shstrndx >= shnum {
+        return None;
+    }
+    // section header string table
+    let shstr = shoff + shstrndx * shentsize;
+    let shstrtab = &elf[rd64(elf, shstr + 0x18) as usize..];
+    let sec_name = |i: usize| -> &str {
+        let h = shoff + i * shentsize;
+        let noff = rd32(elf, h);
+        let end = shstrtab[noff..]
+            .iter()
+            .position(|&c| c == 0)
+            .map(|p| noff + p)
+            .unwrap_or(shstrtab.len());
+        std::str::from_utf8(&shstrtab[noff..end]).unwrap_or("")
+    };
+    for i in 0..shnum {
+        let h = shoff + i * shentsize;
+        if sec_name(i) != ".symtab" {
+            continue;
+        }
+        let symoff = rd64(elf, h + 0x18) as usize;
+        let symsize = rd64(elf, h + 0x20) as usize;
+        let link = rd32(elf, h + 0x28); // strtab section index
+        let sh = shoff + link * shentsize;
+        let strtab = &elf[rd64(elf, sh + 0x18) as usize..];
+        let mut o = symoff;
+        while o + 24 <= symoff + symsize {
+            let st_name = rd32(elf, o);
+            let st_value = rd64(elf, o + 8);
+            let end = strtab[st_name..]
+                .iter()
+                .position(|&c| c == 0)
+                .map(|p| st_name + p)
+                .unwrap_or(strtab.len());
+            if &strtab[st_name..end] == name.as_bytes() {
+                return Some(st_value);
+            }
+            o += 24;
+        }
+    }
+    None
+}
+
+/// The run_task callback registered with the hosted core: patch the guest's
+/// syscall trampoline slot, switch to the guest stack and call its entry
+/// (the guest leaves via SYS_EXIT, which unwinds through the hosted
+/// task-exit longjmp back into the core).
+extern "C" fn run_guest_task(entry: u64, argc: u64, argv: u64, _arg: *mut c_void) -> c_long {
+    unsafe {
+        let slot = GUEST_FN_SLOT;
+        assert!(slot != 0, "guest fn slot not patched by run_elf");
+        let host_fn = moos_host_syscall as *const () as usize as u64;
+        *(slot as *mut u64) = host_fn;
+        moos_host_call_guest(entry, argc, argv)
+    }
 }
 
 pub fn register_run_task() {
@@ -278,7 +353,14 @@ pub fn register_run_task() {
 }
 
 /// Load + run a moosk user ELF guest in-process; returns its exit code.
-pub fn run_elf(path: &str, args: &[String]) -> Result<i32, crate::Error> {
+/// `path` is the moosk VFS path the hosted core loads from; `elf` are the
+/// raw guest bytes (read by the caller from the host FS) used to find the
+/// syscall trampoline slot in the symtab.
+pub fn run_elf(path: &str, elf: &[u8], args: &[String]) -> Result<i32, crate::Error> {
+    // find the guest's syscall trampoline slot so run_guest_task can patch it
+    let slot = elf64_sym(elf, "moos_host_syscall_fn")
+        .ok_or_else(|| crate::Error::Host(format!("{}: no moos_host_syscall_fn symbol", path)))?;
+    unsafe { GUEST_FN_SLOT = slot };
     let cargs: Vec<std::ffi::CString> = args
         .iter()
         .map(|a| std::ffi::CString::new(a.as_str()).unwrap())

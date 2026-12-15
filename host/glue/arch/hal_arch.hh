@@ -46,6 +46,10 @@ static inline void hal_fence_io(void) { __asm__ volatile("" ::: "memory"); }
  * hal_arch) so kernel/elf.cc and kernel/syscall.cc can call it under
  * #ifdef MOOSK_HOSTED without touching the other arches. */
 void *host_map_page(void *as, uintptr_t va, unsigned prot);
+/* apply the recorded execute permission after the loader has written the
+ * segment content (macOS enforces W^X: pages are mapped RW while being
+ * filled, then flipped to R|X) */
+void host_finish_exec(void *as);
 
 } /* namespace hal */
 } /* namespace moos */

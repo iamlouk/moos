@@ -71,7 +71,10 @@ fn run(cli: &Cli) -> Result<(), Error> {
                     moos_host::hosted::mount_hostfs(cwd.to_str().unwrap(), "/share")?;
                     let guest_path = guest.display().to_string();
                     let moosk_path = format!("/share/{}", guest_path.trim_start_matches('/'));
-                    match moos_host::hosted::run_elf(&moosk_path, &full_args) {
+                    match std::fs::read(&guest)
+                        .map_err(|e| Error::Host(format!("{}: {}", guest_path, e)))
+                        .and_then(|elf| moos_host::hosted::run_elf(&moosk_path, &elf, &full_args))
+                    {
                         Ok(code) => Err(Error::Exit(code as u32)),
                         Err(e) => Err(e),
                     }
@@ -84,3 +87,4 @@ fn run(cli: &Cli) -> Result<(), Error> {
         }
     }
 }
+

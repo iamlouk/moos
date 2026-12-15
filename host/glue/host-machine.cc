@@ -37,6 +37,7 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
  * aspace_destroy can munmap them; pa == va identity throughout */
 struct host_aspace {
   uintptr_t pages[4096];
+  unsigned prots[4096];
   unsigned npages;
 };
 
@@ -66,14 +67,30 @@ int aspace_map(void *as, uintptr_t va, uintptr_t pa, unsigned prot) {
 }
 
 void *host_map_page(void *as, uintptr_t va, unsigned prot) {
-  void *v = mmap((void *)va, page_size, host_prot(prot),
+  /* map RW even for text: the loader writes segment content through the
+   * page after mapping (on real hardware via the physical alias; on the
+   * host pa==va, so the page must be writable). host_finish_exec flips
+   * X pages to R|X once the load is done (macOS enforces W^X) */
+  void *v = mmap((void *)va, page_size, PROT_READ | PROT_WRITE,
                  MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (v == MAP_FAILED)
     return NULL;
   struct host_aspace *h = (struct host_aspace *)as;
-  if (h && h->npages < 4096)
-    h->pages[h->npages++] = va;
+  if (h && h->npages < 4096) {
+    h->pages[h->npages] = va;
+    h->prots[h->npages] = prot;
+    h->npages++;
+  }
   return v;
+}
+
+void host_finish_exec(void *as) {
+  struct host_aspace *h = (struct host_aspace *)as;
+  if (!h)
+    return;
+  for (unsigned i = 0; i < h->npages; i++)
+    if (h->prots[i] & MMU_PROT_X)
+      mprotect((void *)h->pages[i], page_size, PROT_READ | PROT_EXEC);
 }
 
 int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {

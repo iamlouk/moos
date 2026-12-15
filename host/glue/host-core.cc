@@ -1,6 +1,7 @@
 /* host-core.cc — extern "C" entry points bridging the Rust runner and the
  * hosted moosk core (kernel/ + lib/moosk compiled for the host). */
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "console.hh"
@@ -47,22 +48,9 @@ void moos_host_set_run_task(moos_host_run_task_fn fn, void *arg) {
   moos::host_set_run_task(fn, arg);
 }
 
-void moos_host_call_guest(uintptr_t entry, uintptr_t sp) {
-#if defined(__aarch64__)
-  __asm__ volatile("mov sp, %0\n"
-                   "br %1"
-                   :
-                   : "r"(sp), "r"(entry)
-                   : "memory");
-#elif defined(__x86_64__)
-  __asm__ volatile("mov %0, %%rsp\n"
-                   "jmp *%1"
-                   :
-                   : "r"(sp), "r"(entry)
-                   : "memory");
-#else
-#error "moos-host: unsupported host arch"
-#endif
+void moos_host_call_guest(uintptr_t entry, uintptr_t argc, uintptr_t argv) {
+  using guest_fn = void (*)(uintptr_t, uintptr_t);
+  ((guest_fn)entry)(argc, argv);
   __builtin_unreachable();
 }
 

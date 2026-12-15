@@ -18,7 +18,7 @@ void host_set_current(struct task *t);
 /* run_task callback registered by the Rust runner: executes a loaded user
  * task (entry at its user sp) and returns the exit code; guest exit unwinds
  * through host_task_exit's longjmp back into host_run_wait */
-using host_run_task_fn = long (*)(uintptr_t entry, uintptr_t sp, void *arg);
+using host_run_task_fn = long (*)(uintptr_t entry, uintptr_t argc, uintptr_t argv, void *arg);
 void host_set_run_task(host_run_task_fn fn, void *arg);
 /* wait for the task with numeric id: runs it via the run_task callback */
 long host_wait_task(uint64_t id);

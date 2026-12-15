@@ -190,16 +190,20 @@ void host_set_run_task(host_run_task_fn fn, void *arg) {
   run_task_arg = arg;
 }
 
-static jmp_buf exit_jmp;
+/* exit unwind stack: guests may spawn guests (SYS_SPAWN inside a guest),
+ * so each host_wait_task pushes its own jmp_buf */
+#define EXIT_JMP_MAX 8
+static jmp_buf exit_jmp[EXIT_JMP_MAX];
+static unsigned exit_jmp_depth;
 static int exit_code;
 static bool in_guest;
 
 void host_task_exit(int code) {
-  if (!in_guest)
+  if (!in_guest || !exit_jmp_depth)
     panic("host: task exit outside a guest run\n");
   exit_code = code;
   in_guest = false;
-  longjmp(exit_jmp, 1);
+  longjmp(exit_jmp[exit_jmp_depth - 1], 1);
 }
 void sched_task_exit(int code) { host_task_exit(code); }
 
@@ -216,11 +220,14 @@ long host_wait_task(uint64_t id) {
   struct task *prev = g_current;
   g_current = t;
   in_guest = true;
-  if (setjmp(exit_jmp) == 0) {
-    run_task_fn(tf->entry, tf->sp, run_task_arg);
+  if (exit_jmp_depth >= EXIT_JMP_MAX)
+    panic("host: guest nesting too deep\n");
+  if (setjmp(exit_jmp[exit_jmp_depth++]) == 0) {
+    run_task_fn(tf->entry, tf->argc, tf->argv, run_task_arg);
     /* guest returned without exit: treat as exit 0 */
     host_task_exit(0);
   }
+  exit_jmp_depth--;
   g_current = prev;
   t->exited = true;
   t->exit_code = exit_code;
@@ -271,8 +278,10 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
   t->parent = g_current;
   t->hold = wait;
   t->state = T_READY;
-  if (g_current)
+  if (g_current) {
     t->init_cwd = g_current->init_cwd;
+    t->con = g_current->con; /* console inheritance, like task_create_user */
+  }
   if (dup_fd)
     for (int i = 0; i < 2; i++)
       t->dup_fd[i] = dup_fd[i];

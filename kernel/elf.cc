@@ -359,6 +359,10 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
     if (phs[i].p_type == PT_LOAD)
       rc = load_segment(&f, as, &cache, &phs[i]);
+#ifdef MOOSK_HOSTED
+  if (!rc)
+    hal::host_finish_exec(as); /* flip text pages RW -> R|X (host W^X) */
+#endif
   if (rc)
     goto fail;
 

@@ -24,13 +24,14 @@ long moos_host_syscall(long nr, long a0, long a1, long a2, long a3);
 /* Runner callback: execute a loaded user task (entry point at its user
  * stack pointer sp) and return its exit code. Guest exit unwinds through
  * the hosted task-exit path back into the wait that invoked this. */
-typedef long (*moos_host_run_task_fn)(uintptr_t entry, uintptr_t sp,
-                                      void *arg);
+typedef long (*moos_host_run_task_fn)(uintptr_t entry, uintptr_t argc,
+                                      uintptr_t argv, void *arg);
 void moos_host_set_run_task(moos_host_run_task_fn fn, void *arg);
 
-/* Switch the host stack to the guest stack and call the guest entry
- * (noreturn: the guest leaves via moos_host_syscall(MOOSK_SYS_EXIT)). */
-void moos_host_call_guest(uintptr_t entry, uintptr_t sp)
+/* Call the guest entry in-process with the host calling convention:
+ * entry(argc, argv) on the host stack (noreturn: the guest leaves via
+ * moos_host_syscall(MOOSK_SYS_EXIT)). */
+void moos_host_call_guest(uintptr_t entry, uintptr_t argc, uintptr_t argv)
     __attribute__((noreturn));
 
 /* Load + run a moosk user ELF from the hosted VFS (path is a moosk path,

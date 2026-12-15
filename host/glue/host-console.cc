@@ -6,6 +6,7 @@
  *     directory via POSIX calls — the hosted equivalent of the QEMU 9p share
  *     (the runner picks the host dir) */
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
@@ -251,12 +252,18 @@ static int hostfs_release(struct vfs_node *n) {
 static long hostfs_read(struct vfs_file *f, void *buf, size_t len,
                         uint64_t off) {
   struct host_file *hf = (struct host_file *)f->priv;
-  return (long)pread(hf->fd, buf, len, (off_t)off);
+  ssize_t n = pread(hf->fd, buf, len, (off_t)off);
+  if (n < 0)
+    return -MOOSK_EIO;
+  return (long)n;
 }
 static long hostfs_write(struct vfs_file *f, const void *buf, size_t len,
                          uint64_t off) {
   struct host_file *hf = (struct host_file *)f->priv;
-  return (long)pwrite(hf->fd, buf, len, (off_t)off);
+  ssize_t n = pwrite(hf->fd, buf, len, (off_t)off);
+  if (n < 0)
+    return -MOOSK_EIO;
+  return (long)n;
 }
 static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
                            size_t cap) {

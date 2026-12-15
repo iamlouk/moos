@@ -147,6 +147,8 @@ crate_bins = [
     ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "host", "fs", "debug", "moos-fs")),
     ("duild", "DUILD_BIN", os.path.join(moos_root, "build", "duild", "debug", "duild")),
     ("moos-host", "MOOS_HOST_BIN", os.path.join(moos_root, "build", "host", "host", "debug", "moos-host")),
+    # the host-arch moosk guest ELF the runner executes in-process
+    ("moos-host-guest", "MOOS_HOST_GUEST_BIN", os.path.join(moos_root, "build", "host", "guest", "tests.elf")),
 ]
 for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)

@@ -1,0 +1,22 @@
+# Host-runner ELF guest: a host-arch moosk user binary loaded by the hosted
+# moosk ELF loader and run in-process against the hosted syscall/VFS layer,
+# with the CWD mounted at /share (the 9p-share equivalent).
+#
+# RUN: mkdir -p %t.dir
+# RUN: cp %{moos-host-guest} %t.dir/tests.elf
+# RUN: echo "hello from host" > %t.dir/note.txt
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf hello > %t.hello.out 2>&1'
+# RUN: %FileCheck --check-prefix=HELLO %s < %t.hello.out
+# HELLO: Hello from user!
+#
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf cat /share/note.txt > %t.cat.out 2>&1'
+# RUN: %FileCheck --check-prefix=CAT %s < %t.cat.out
+# CAT: hello from host
+#
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf tmpfs > %t.tmpfs.out 2>&1'
+# RUN: %FileCheck --check-prefix=TMPFS %s < %t.tmpfs.out
+# TMPFS: tmpfs: ok
+#
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf stat /share/note.txt > %t.stat.out 2>&1'
+# RUN: %FileCheck --check-prefix=STAT %s < %t.stat.out
+# STAT: stat: {{.*}} size 16

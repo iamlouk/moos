@@ -28,13 +28,14 @@ namespace moos {
 #ifdef MOOSK_HOSTED
 /* host runner: the user window must be host-mmap-able with MAP_FIXED —
  * macOS arm64 only allows fixed mappings in the high user range, and
- * enforces W^X, so the window lives at 0x10000000000 (user/user.ld's
- * 0x50000000 base is not mappable on the host) */
-#define USTACK_TOP 0x10000010000UL
+ * enforces W^X, so the window lives at 0x100000000000 (user/user.ld's
+ * 0x50000000 base is not mappable on the host). Same layout as the real
+ * window, just rebased: ELF at the base, stack 256 MiB up, mmap above that */
+#define USER_VA_BASE 0x100000000000UL /* host/glue guest.ld */
+#define USTACK_TOP (USER_VA_BASE + 0x10000000UL)
 #define USTACK_PAGES 4
-#define MMAP_BASE 0x10000020000UL
+#define MMAP_BASE (USER_VA_BASE + 0x20000000UL)
 #define MMAP_MAX 0x10000000UL
-#define USER_VA_BASE 0x10000000000UL /* host/glue guest.ld */
 #else
 #define USTACK_TOP 0x60000000UL
 #define USTACK_PAGES 4
@@ -57,10 +58,19 @@ namespace moos {
  * the kernel dereferences a user pointer. Overflow-safe (len is checked
  * against the remaining window, not added to p). */
 static long uvirt_check(const void *p, size_t len) {
+#ifdef MOOSK_HOSTED
+  /* host runner: the guest runs in-process in the same address space as the
+   * hosted core, so there is no kernel/user boundary to enforce — every
+   * host pointer is valid by construction */
+  (void)p;
+  (void)len;
+  return 0;
+#else
   uintptr_t a = (uintptr_t)p;
   if (a < USER_VA_BASE || a >= USER_VA_TOP || len > (size_t)(USER_VA_TOP - a))
     return MOOSK_EFAULT;
   return 0;
+#endif
 }
 
 /* a user (ptr, len) string argument: the whole range must be inside the
