@@ -94,6 +94,10 @@ SHELL_CMD("config", "list or set kernel tunables",
                  e++)
               sh_printf(con, "%v.%v - %v\n", e->sec.arg(), e->name.arg(),
                         e->desc.arg());
+            for (const moosk_cfg_static_ent *e = cfg::ct_first();
+                 e < cfg::ct_end(); e++)
+              sh_printf(con, "%v.%v = %v (compile-time)\n", e->sec.arg(),
+                        e->name.arg(), e->value.arg());
             return 0;
           });
 

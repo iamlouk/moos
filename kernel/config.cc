@@ -27,6 +27,28 @@ static const struct rt_entry *const rt_table_end =
 const struct rt_entry *rt_first(void) { return rt_table; }
 const struct rt_entry *rt_end(void) { return rt_table_end; }
 
+const moosk_cfg_static_ent *ct_first(void) { return moosk_cfg_static; }
+const moosk_cfg_static_ent *ct_end(void) {
+  return &moosk_cfg_static[sizeof(moosk_cfg_static) /
+                           sizeof(moosk_cfg_static[0])];
+}
+
+/* "sec.name" -> static (compile-time) knob, NULL if unknown */
+static const moosk_cfg_static_ent *ct_lookup(moosk::strref sec_dot_name) {
+  unsigned dot = sec_dot_name.find('.');
+  moosk::strref sec = sec_dot_name.slice(0, dot);
+  moosk::strref name =
+      dot < sec_dot_name.size() ? sec_dot_name.slice(dot + 1) : moosk::strref();
+  for (const moosk_cfg_static_ent *e = ct_first(); e < ct_end(); e++) {
+    if (e->sec != sec)
+      continue;
+    if (e->name != name)
+      continue;
+    return e;
+  }
+  return NULL;
+}
+
 /* "sec.name" -> entry, NULL if unknown (name section must match exactly,
  * the name part exactly too — no prefix matching) */
 static const struct rt_entry *rt_lookup(moosk::strref sec_dot_name) {
@@ -47,7 +69,7 @@ static const struct rt_entry *rt_lookup(moosk::strref sec_dot_name) {
 int rt_set(moosk::strref sec_dot_name, moosk::strref value) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e)
-    return MOOSK_ENOENT;
+    return ct_lookup(sec_dot_name) ? MOOSK_EPERM : MOOSK_ENOENT;
 
   switch (e->type) {
   case C_INT: {
@@ -90,8 +112,10 @@ int rt_set(moosk::strref sec_dot_name, moosk::strref value) {
 
 long rt_get(moosk::strref sec_dot_name, char *out, size_t cap) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
-  if (!e)
-    return MOOSK_ENOENT;
+  if (!e) {
+    const moosk_cfg_static_ent *c = ct_lookup(sec_dot_name);
+    return c ? moosk_snprintf(out, cap, "%v", c->value.arg()) : MOOSK_ENOENT;
+  }
   switch (e->type) {
   case C_INT:
     return moosk_snprintf(out, cap, "%ld", *(long *)e->ptr);

@@ -21,5 +21,47 @@
 #define MOOSK_CFG_DRIVERS_RUST_FS 0
 #define MOOSK_CFG_DRIVERS_GPU 0
 #define MOOSK_CFG_DRIVERS_KBD 0
+#define MOOSK_CFG_DRIVERS_NET 0
+#define MOOSK_CFG_FS_PIPE_SIZE 4096
+#define MOOSK_CFG_FS_P9_MSIZE 524288
+#define MOOSK_CFG_FS_P9_CHUNK 2048
+#define MOOSK_CFG_FS_MAX_MOUNTS 4
+#define MOOSK_CFG_FS_MAX_FDS 8
+#define MOOSK_CFG_SCHED_FUTEX_BUCKETS 64
+#define MOOSK_CFG_SCHED_TASK_STACK_KIB 16
+#define MOOSK_CFG_WASM_MAX_ARGS 9
+#define MOOSK_CFG_WASM_MAX_ARG_LEN 128
+#define MOOSK_CFG_WASM_MAX_FILE_FDS 8
+#define MOOSK_CFG_SHELL_LINE_MAX 256
+#define MOOSK_CFG_SHELL_MAX_ARGS 16
+#define MOOSK_CFG_NET_RX_BUFS 8
+#define MOOSK_CFG_NET_TX_BUFS 4
+#define MOOSK_CFG_NET_ARP_CACHE 8
+#define MOOSK_CFG_CON_RX_RING 1024
+#define MOOSK_CFG_CON_BUF_SIZE 512
+#define MOOSK_CFG_RNG_POOL 4096
+#define MOOSK_CFG_RNG_BUFS 8
 #define MOOSK_CFG_EXTRA_N 0
 inline constexpr moosk::strref moosk_cfg_extra[][2] = {};
+struct moosk_cfg_static_ent { moosk::strref sec; moosk::strref name; moosk::strref value; };
+inline constexpr moosk_cfg_static_ent moosk_cfg_static[] = {
+  { moosk::strref("fs"), moosk::strref("pipe_size"), moosk::strref("4096") },
+  { moosk::strref("fs"), moosk::strref("p9_msize"), moosk::strref("524288") },
+  { moosk::strref("fs"), moosk::strref("p9_chunk"), moosk::strref("2048") },
+  { moosk::strref("fs"), moosk::strref("max_mounts"), moosk::strref("4") },
+  { moosk::strref("fs"), moosk::strref("max_fds"), moosk::strref("8") },
+  { moosk::strref("sched"), moosk::strref("futex_buckets"), moosk::strref("64") },
+  { moosk::strref("sched"), moosk::strref("task_stack_kib"), moosk::strref("16") },
+  { moosk::strref("wasm"), moosk::strref("max_args"), moosk::strref("9") },
+  { moosk::strref("wasm"), moosk::strref("max_arg_len"), moosk::strref("128") },
+  { moosk::strref("wasm"), moosk::strref("max_file_fds"), moosk::strref("8") },
+  { moosk::strref("shell"), moosk::strref("line_max"), moosk::strref("256") },
+  { moosk::strref("shell"), moosk::strref("max_args"), moosk::strref("16") },
+  { moosk::strref("net"), moosk::strref("rx_bufs"), moosk::strref("8") },
+  { moosk::strref("net"), moosk::strref("tx_bufs"), moosk::strref("4") },
+  { moosk::strref("net"), moosk::strref("arp_cache"), moosk::strref("8") },
+  { moosk::strref("con"), moosk::strref("rx_ring"), moosk::strref("1024") },
+  { moosk::strref("con"), moosk::strref("buf_size"), moosk::strref("512") },
+  { moosk::strref("rng"), moosk::strref("pool"), moosk::strref("4096") },
+  { moosk::strref("rng"), moosk::strref("bufs"), moosk::strref("8") },
+};
