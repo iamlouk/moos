@@ -18,3 +18,6 @@ __pycache__/
 
 # cargo default target dirs (convention: CARGO_TARGET_DIR under build/)
 target/
+
+# CI assembles the hello .wat into the source tree (9p share root)
+user/hello-wasm/hello.wasm
