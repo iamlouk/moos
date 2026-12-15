@@ -50,6 +50,10 @@ void *host_map_page(void *as, uintptr_t va, unsigned prot);
  * segment content (macOS enforces W^X: pages are mapped RW while being
  * filled, then flipped to R|X) */
 void host_finish_exec(void *as);
+/* pick a fresh per-guest-load base delta inside the hosted user window
+ * (page-aligned, randomized), so nested/duplicate ELF guest loads in the
+ * shared in-process address space don't remap each other's pages */
+uint64_t host_next_load_delta(void);
 
 } /* namespace hal */
 } /* namespace moos */

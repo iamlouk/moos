@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 
 #include "config.hh"
@@ -91,6 +92,29 @@ void host_finish_exec(void *as) {
   for (unsigned i = 0; i < h->npages; i++)
     if (h->prots[i] & MMU_PROT_X)
       mprotect((void *)h->pages[i], page_size, PROT_READ | PROT_EXEC);
+}
+
+/* per-guest-load base delta: the hosted user window is 768 MiB
+ * [0x100000000000, +0x30000000); each ELF load gets a randomized 2 MiB-
+ * aligned delta below 256 MiB, so a load (segments + stack + mmap area)
+ * always stays inside the host-mappable high range and distinct loads
+ * never share a page */
+#define HOST_LOAD_DELTA_ALIGN 0x200000UL /* 2 MiB */
+#define HOST_LOAD_DELTA_MAX 0x10000000UL /* 256 MiB */
+uint64_t host_next_load_delta(void) {
+  uint64_t r = 0;
+  static uint64_t fallback;
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd >= 0) {
+    ssize_t n = read(fd, &r, sizeof(r));
+    close(fd);
+    if (n != (ssize_t)sizeof(r))
+      r = 0;
+  }
+  if (!r)
+    r = ++fallback; /* no entropy source: a distinct counter still works */
+  return (r % (HOST_LOAD_DELTA_MAX / HOST_LOAD_DELTA_ALIGN)) *
+         HOST_LOAD_DELTA_ALIGN;
 }
 
 int mmu_kprotect(uintptr_t pa, size_t len, unsigned prot) {
@@ -282,13 +306,13 @@ const struct rt_entry *rt_end(void) { return empty_table; }
 int rt_set(moosk::strref sec_dot_name, moosk::strref value) {
   (void)sec_dot_name;
   (void)value;
-  return -MOOSK_ENOENT;
+  return MOOSK_ENOENT;
 }
 long rt_get(moosk::strref sec_dot_name, char *out, size_t cap) {
   (void)sec_dot_name;
   (void)out;
   (void)cap;
-  return -MOOSK_ENOENT;
+  return MOOSK_ENOENT;
 }
 } /* namespace cfg */
 

@@ -188,9 +188,11 @@ static int phdr_pages(const struct elf64_phdr *ph, size_t *npages_out) {
 }
 
 /* map one PT_LOAD segment into as, copying p_filesz bytes from the
- * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
+ * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero.
+ * delta shifts the whole load inside the user window (host runner only:
+ * per-guest base so nested loads don't remap each other). */
 static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
-                        const struct elf64_phdr *ph) {
+                        const struct elf64_phdr *ph, uintptr_t delta) {
   size_t npages;
   int rc = phdr_pages(ph, &npages);
   if (rc)
@@ -200,7 +202,7 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
   /* file and vaddr offsets must match in-page (simple loader) */
   if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
-  uintptr_t vbase = ph->p_vaddr & ~hal::page_mask;
+  uintptr_t vbase = (ph->p_vaddr & ~hal::page_mask) + delta;
   size_t inoff = ph->p_vaddr & hal::page_mask;
   unsigned prot = MMU_PROT_R | MMU_PROT_USER;
   if (ph->p_flags & PF_W)
@@ -310,6 +312,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   struct lpage_cache cache = {};
   struct elf64_phdr phs[PHDR_MAX];
   size_t total;
+  uintptr_t delta = 0; /* host runner: per-load base (MOOSK_HOSTED) */
 
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
@@ -356,9 +359,16 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
     goto fail;
   }
 
+#ifdef MOOSK_HOSTED
+  /* host runner: one shared host address space, so each load gets its
+   * own randomized base inside the user window — a nested/duplicate
+   * guest spawn then maps fresh pages instead of remapping ours */
+  delta = hal::host_next_load_delta();
+#endif
+
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
     if (phs[i].p_type == PT_LOAD)
-      rc = load_segment(&f, as, &cache, &phs[i]);
+      rc = load_segment(&f, as, &cache, &phs[i], delta);
 #ifdef MOOSK_HOSTED
   if (!rc)
     hal::host_finish_exec(as); /* flip text pages RW -> R|X (host W^X) */
@@ -373,7 +383,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   int narg;
   struct task *t;
 
-  top = task_ustack_top();
+  top = task_ustack_top() + delta;
   npages = task_ustack_pages();
   /* TRIPWIRE (permanent): pas[] must hold every stack page — the
    * syscall layer's USTACK_PAGES and this array were once silently
@@ -388,12 +398,16 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true,
+  t = task_create_user(argv[0], as, eh.e_entry + delta, sp, narg, sp + 8, true,
                        dup_fd, dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;
   }
+#ifdef MOOSK_HOSTED
+  t->uva_delta = delta; /* the runner patches the guest trampoline slot
+                           at sym + delta (see host-sched.cc) */
+#endif
   *task_out = t;
   vfs_close(&f);
   return 0;

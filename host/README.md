@@ -46,6 +46,11 @@ The process exit code is the guest's exit code.
   `uvirt_check` is a no-op (one in-process address space). Text pages are
   mapped RW while the loader fills them, then flipped R|X
   (`host_finish_exec`).
+- Each ELF load gets a randomized 2 MiB-aligned base delta inside the window
+  (`hal::host_next_load_delta`, stored as `task::uva_delta`), so nested or
+  duplicate guest spawns in the shared address space map fresh pages instead
+  of remapping each other. The runner patches the guest trampoline slot at
+  `sym + delta` (`moos_host_load_delta`).
 - ELF guests run with the host calling convention; their syscalls go through
   a trampoline (`MOOSK_HOST_GUEST` in lib/moosk `syscall.hh`, checked before
   the arch branches) into `moos_host_syscall` → `sys_call`. Guest exit
@@ -54,15 +59,20 @@ The process exit code is the guest's exit code.
 
 ## Known limitations
 
-- Nested spawn of the same fixed-base ELF isn't possible in the shared
-  in-process address space (a child load would remap the parent's pages).
-- No lseek yet (WASI fd-seek → ENOSYS); no readdir on the hostfs path.
+- WASI p2 `fd-readdir` is not wired in the wasm crate yet; the plumbing
+  exists end-to-end (MOOSK_SYS_READDIR over the hosted VFS, directory
+  path-open via VFS_O_DIRECTORY), so a p2 guest can already open a
+  directory and seek files (MOOSK_SYS_SEEK → WASI fd-seek).
+- Nested spawn of a DIFFERENT guest ELF still patches the trampoline slot
+  of the top-level guest's symtab; same-ELF nested/duplicate spawns work
+  (each load gets its own randomized base inside the user window).
 - The hosted core is single-threaded/cooperative (one task context).
 
 ## Tests
 
-`tests/host/`: `boot.test` (hosted boot + tmpfs round-trip),
-`run-elf.test` (ELF guest: hello/cat over /share/tmpfs/stat),
-`run-wasm.test` (WASM hello/args, p2 fs guest over the moosk VFS,
-non-guest error). Driven via `%moos-host` / `%{moos-host-guest}` lit
-substitutions; part of `check-lit`.
+`tests/host/`: `boot.test` (hosted boot + tmpfs round-trip + SYS_SEEK/
+SYS_READDIR self-check), `run-elf.test` (ELF guest: hello/cat over
+/share/tmpfs/stat, nested spawn of the same ELF, error paths),
+`run-wasm.test` (WASM hello/args, p2 fs guest + p2 fd-seek guest over the
+moosk VFS, non-guest error). Driven via `%moos-host` / `%{moos-host-guest}`
+lit substitutions; part of `check-lit`.

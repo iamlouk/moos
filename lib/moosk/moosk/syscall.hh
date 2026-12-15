@@ -39,6 +39,8 @@
 #define MOOSK_SYS_CAP_DROP 25
 #define MOOSK_SYS_PIPE 26
 #define MOOSK_SYS_SPAWN2 27
+#define MOOSK_SYS_SEEK 28
+#define MOOSK_SYS_READDIR 29
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -51,6 +53,11 @@
 #define MOOSK_PROT_READ 0x1
 #define MOOSK_PROT_WRITE 0x2
 #define MOOSK_MAP_ANON 0x20
+
+/* lseek(2)-ish whence values (same numbers as linux SEEK_*) */
+#define MOOSK_SEEK_SET 0
+#define MOOSK_SEEK_CUR 1
+#define MOOSK_SEEK_END 2
 
 struct moosk_stat {
   uint64_t size;
@@ -297,6 +304,23 @@ static inline long moosk_spawn2(moosk::strref path,
                                 const struct moosk_spawn2_args *args) {
   return moosk_syscall4(MOOSK_SYS_SPAWN2, (long)(uintptr_t)path.data(),
                         (long)path.size(), (long)(uintptr_t)args, 0);
+}
+
+/* lseek(2)-ish: reposition the fd's read/write offset. Returns the new
+ * offset (>= 0) or a negative MOOSK_E* (EBADF for a bad fd, EINVAL for a
+ * bad whence or a negative resulting offset; SEEK_END needs a seekable
+ * file, i.e. one with a working fstat). */
+static inline long moosk_seek(long fd, long off, long whence) {
+  return moosk_syscall4(MOOSK_SYS_SEEK, fd, off, whence, 0);
+}
+
+/* readdir(2)-ish: read one directory entry's name into name (cap bytes,
+ * not NUL-terminated) at *cookie (in/out). Returns the name length,
+ * 0 = end of directory, or a negative MOOSK_E*. */
+static inline long moosk_readdir(long fd, uint64_t *cookie, char *name,
+                                 size_t cap) {
+  return moosk_syscall4(MOOSK_SYS_READDIR, fd, (long)(uintptr_t)cookie,
+                        (long)(uintptr_t)name, (long)cap);
 }
 
 static inline void moosk_exit(long code) {

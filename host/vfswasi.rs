@@ -121,8 +121,20 @@ impl WASIBackend for VfsWASI {
         }
     }
 
-    fn seek(&mut self, _fd: u32, _offset: i64, _whence: u8, _new_offset: &mut u64) -> u32 {
-        errno::NOSYS // the moosk syscall layer has no lseek yet
+    fn seek(&mut self, fd: u32, offset: i64, whence: u8, new_offset: &mut u64) -> u32 {
+        // stdio is not seekable
+        if fd <= STDERR_FD {
+            return errno::INVAL;
+        }
+        let mfd = self.map_fd(fd);
+        // WASI whence 0/1/2 == linux SEEK_SET/CUR/END == MOOSK_SEEK_*
+        let rc = hosted::syscall(hosted::SYS_SEEK, mfd, offset, whence as i64, 0);
+        if rc < 0 {
+            (-rc) as u32
+        } else {
+            *new_offset = rc as u64;
+            errno::SUCCESS
+        }
     }
 
     fn now_nanos(&mut self, _clock_id: u32) -> u64 {
@@ -158,9 +170,6 @@ impl WASIBackend for VfsWASI {
         if dir_fd != PREOPEN_FD {
             return Err(errno::BADF);
         }
-        if oflags & p2oflags::DIRECTORY != 0 {
-            return Err(errno::NOSYS); // no readdir on the moosk vfs path yet
-        }
         let mut full = PREOPEN_PATH.as_bytes().to_vec();
         if !path.starts_with(b"/") {
             full.push(b'/');
@@ -177,6 +186,10 @@ impl WASIBackend for VfsWASI {
         };
         if oflags & p2oflags::CREAT != 0 {
             moosk_flags |= hosted::O_CREAT;
+        }
+        if oflags & p2oflags::DIRECTORY != 0 {
+            // directory open: the fd iterates via SYS_READDIR (fd-readdir)
+            moosk_flags |= hosted::O_DIRECTORY;
         }
         let rc = vfs_open(&full, moosk_flags);
         if rc < 0 {

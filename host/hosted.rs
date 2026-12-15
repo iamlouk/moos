@@ -24,6 +24,7 @@ extern "C" {
         mnt: *const c_char,
         mnt_len: usize,
     ) -> i32;
+    fn moos_host_load_delta() -> u64;
 }
 
 /// Callback type matching `moos_host_run_task_fn` in host-core.hh.
@@ -38,11 +39,19 @@ pub const SYS_OPEN: c_long = 4;
 pub const SYS_CLOSE: c_long = 5;
 pub const SYS_MKDIR: c_long = 6;
 pub const SYS_STAT: c_long = 11;
+pub const SYS_SEEK: c_long = 28;
+pub const SYS_READDIR: c_long = 29;
 
 pub const O_RDONLY: c_long = 0;
 pub const O_WRONLY: c_long = 1;
 pub const O_RDWR: c_long = 2;
 pub const O_CREAT: c_long = 0o100;
+pub const O_DIRECTORY: c_long = 0o200000;
+
+/// lseek whence values (same numbers as linux SEEK_* / WASI).
+pub const SEEK_SET: c_long = 0;
+pub const SEEK_CUR: c_long = 1;
+pub const SEEK_END: c_long = 2;
 
 pub const SYS_MMAP: c_long = 7;
 pub const PROT_READ: c_long = 0x1;
@@ -340,7 +349,10 @@ fn elf64_sym(elf: &[u8], name: &str) -> Option<u64> {
 /// task-exit longjmp back into the core).
 extern "C" fn run_guest_task(entry: u64, argc: u64, argv: u64, _arg: *mut c_void) -> c_long {
     unsafe {
-        let slot = GUEST_FN_SLOT;
+        // the guest image is loaded at link-base + per-load delta, so its
+        // trampoline slot sits at sym + delta (nested/duplicate guest
+        // spawns each get their own delta)
+        let slot = GUEST_FN_SLOT + moos_host_load_delta();
         assert!(slot != 0, "guest fn slot not patched by run_elf");
         let host_fn = moos_host_syscall as *const () as usize as u64;
         *(slot as *mut u64) = host_fn;
@@ -352,11 +364,48 @@ pub fn register_run_task() {
     unsafe { moos_host_set_run_task(run_guest_task, std::ptr::null_mut()) }
 }
 
+/// Name a negative MOOSK_E* return code for error messages (the values
+/// mirror lib/moosk/moosk/moosk.hh, which are already negative).
+fn errno_name(rc: c_long) -> &'static str {
+    match -rc {
+        1 => "EPERM",
+        2 => "ENOENT",
+        5 => "EIO",
+        7 => "E2BIG",
+        8 => "ENOEXEC",
+        9 => "EBADF",
+        12 => "ENOMEM",
+        13 => "EACCES",
+        17 => "EEXIST",
+        21 => "EISDIR",
+        22 => "EINVAL",
+        24 => "EMFILE",
+        28 => "ENOSPC",
+        32 => "EPIPE",
+        36 => "ENAMETOOLONG",
+        38 => "ENOSYS",
+        39 => "ENOTEMPTY",
+        110 => "ETIMEDOUT",
+        _ => "E?",
+    }
+}
+
+/// The guest argv cap (host-core.cc moos_host_run_elf rejects more).
+const GUEST_ARGV_MAX: usize = 32;
+
 /// Load + run a moosk user ELF guest in-process; returns its exit code.
 /// `path` is the moosk VFS path the hosted core loads from; `elf` are the
 /// raw guest bytes (read by the caller from the host FS) used to find the
 /// syscall trampoline slot in the symtab.
 pub fn run_elf(path: &str, elf: &[u8], args: &[String]) -> Result<i32, crate::Error> {
+    if args.len() > GUEST_ARGV_MAX {
+        return Err(crate::Error::Host(format!(
+            "{}: too many guest args ({} > {})",
+            path,
+            args.len(),
+            GUEST_ARGV_MAX
+        )));
+    }
     // find the guest's syscall trampoline slot so run_guest_task can patch it
     let slot = elf64_sym(elf, "moos_host_syscall_fn")
         .ok_or_else(|| crate::Error::Host(format!("{}: no moos_host_syscall_fn symbol", path)))?;
@@ -378,8 +427,10 @@ pub fn run_elf(path: &str, elf: &[u8], args: &[String]) -> Result<i32, crate::Er
     };
     if rc < 0 && rc > -4096 {
         return Err(crate::Error::Host(format!(
-            "run_elf {}: load failed: {}",
-            path, rc
+            "run_elf {}: load failed: {} ({})",
+            path,
+            rc,
+            errno_name(rc)
         )));
     }
     Ok(rc as i32)
