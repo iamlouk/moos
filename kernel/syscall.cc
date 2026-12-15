@@ -522,7 +522,8 @@ static long sys_poll_common(struct moosk_pollfd *ufds, long nfds,
                             long timeout_ms) {
   if (nfds < 0 || nfds > POLL_MAX_FDS)
     return MOOSK_EINVAL;
-  long rc = uvirt_check(ufds, (size_t)nfds * sizeof(*ufds));
+  /* nfds == 0 is a valid timeout-only sleep: the fds pointer may be NULL */
+  long rc = nfds > 0 ? uvirt_check(ufds, (size_t)nfds * sizeof(*ufds)) : 0;
   if (rc)
     return rc;
   struct task_fs *fs = fs_init();
