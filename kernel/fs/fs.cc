@@ -13,6 +13,10 @@
 namespace moos {
 namespace {
 
+/* shell-side I/O buffer caps */
+#define SH_NAME_CAP 256 /* one readdir entry name */
+#define SH_IOBUF 512    /* cat chunk / write text buffer */
+
 /* resolve argv[i] against the task cwd into out; returns the length or
  * -MOOSK_E* */
 static long abs_path(moosk::string &out, moosk::strref name) {
@@ -35,7 +39,7 @@ SHELL_CMD("ls", "list a directory",
             }
 
             uint64_t cookie = 0;
-            char name[256];
+            char name[SH_NAME_CAP];
             for (;;) {
               long len = vfs_readdir(&f, &cookie, name, sizeof(name));
               if (len <= 0) {
@@ -67,7 +71,7 @@ SHELL_CMD("cat", "print a file",
               return rc;
             }
 
-            char buf[512];
+            char buf[SH_IOBUF];
             uint64_t off = 0;
             for (;;) {
               long r = vfs_read(&f, buf, sizeof(buf), off);
@@ -120,7 +124,7 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
               return (int)n;
             moosk::strref absref = path.ref();
 
-            char text[512];
+            char text[SH_IOBUF];
             size_t used = 0;
             for (int i = 2; i < argc && used + 1 < sizeof(text); i++) {
               if (i > 2 && used < sizeof(text) - 1)
@@ -161,6 +165,8 @@ SHELL_CMD("rm", "remove a file or empty directory",
               return (int)n;
             moosk::strref absref = path.ref();
             int rc = vfs_unlink(absref);
+            if (rc == MOOSK_EISDIR) /* a directory: rmdir if empty */
+              rc = vfs_rmdir(absref);
             if (rc)
               pr_err("rm: '%v': %d\n", absref.arg(), rc);
             return rc;

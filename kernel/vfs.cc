@@ -93,8 +93,11 @@ int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   if (!m)
     return MOOSK_ENOENT;
   memset(out, 0, sizeof(*out));
-  if (flags & VFS_O_CREAT) /* creation splits parent/leaf in the backend */
+  if (flags & VFS_O_CREAT) { /* creation splits parent/leaf in the backend */
+    if (!m->ops->create)
+      return MOOSK_ENOSYS;
     return m->ops->create(rest, flags, out);
+  }
   /* resolve to a node first; the fd holds the node via the handle's priv */
   struct vfs_node n;
   int rc = m->ops->lookup(rest, &n);
@@ -111,6 +114,8 @@ int vfs_mkdir(moosk::strref path) {
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
+  if (!m->ops->mkdir)
+    return MOOSK_ENOSYS;
   return m->ops->mkdir(rest);
 }
 
@@ -119,6 +124,8 @@ int vfs_unlink(moosk::strref path) {
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
+  if (!m->ops->unlink)
+    return MOOSK_ENOSYS;
   return m->ops->unlink(rest);
 }
 

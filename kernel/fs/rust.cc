@@ -75,7 +75,12 @@ int fs_err(int32_t rc) {
   case MOOS_FS_OK:
     return 0;
   case MOOS_FS_EIO:
+  case MOOS_FS_EBADBOOT:
+  case MOOS_FS_ESECTORSIZE:
+  case MOOS_FS_ECORRUPT:
     return MOOSK_EIO;
+  case MOOS_FS_ENOTFS:
+    return MOOSK_ENOEXEC; /* no filesystem of a known kind on the device */
   case MOOS_FS_ENOENT:
     return MOOSK_ENOENT;
   case MOOS_FS_ENOTDIR:
@@ -84,6 +89,10 @@ int fs_err(int32_t rc) {
     return MOOSK_EISDIR;
   case MOOS_FS_ENOSPC:
     return MOOSK_ENOSPC;
+  case MOOS_FS_EUNSUPPORTED:
+    return MOOSK_ENOSYS;
+  case MOOS_FS_EINVAL:
+    return MOOSK_EINVAL;
   default:
     return MOOSK_EIO;
   }
@@ -100,6 +109,10 @@ extern const struct vfs_ops rfs_ops; /* defined below, used by rfs_open */
  * The moos-fs crate's C API is path-based (no handle/inode ids), so a
  * rust-fs node and handle both carry the resolved mount-relative path;
  * true node identity would need a handle API in lib/fs (TODO). */
+
+/* out-buffer cap for the crate's name/err strings (names truncate at 255
+ * inside the crate; the buffer just has to hold one entry name) */
+#define RFS_STR_CAP 256
 
 struct rfs_node {
   moosk::string path; /* owning: the node outlives the caller's buffer */
@@ -121,7 +134,7 @@ int rfs_lookup(moosk::strref path, struct vfs_node *out) {
     return MOOSK_ENOENT;
   if (path.empty())
     path = "/"; /* the mount point itself: empty relative path = root */
-  char name[256];
+  char name[RFS_STR_CAP];
   MoosFSEntryInfo info;
   int rc = moos_fs_lookup(g_mount, bytes(path), path.size(), (uint8_t *)name,
                           sizeof(name), &info);
@@ -137,7 +150,7 @@ int rfs_lookup(moosk::strref path, struct vfs_node *out) {
 
 int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out) {
   struct rfs_node *n = (struct rfs_node *)node->priv;
-  if ((flags & VFS_O_DIRECTORY) && !(n->attr & 0x10))
+  if ((flags & VFS_O_DIRECTORY) && !(n->attr & ATTR_DIRECTORY))
     return MOOSK_EINVAL; /* node not consumed: the caller releases it */
 
   struct rustfs_file *f = new rustfs_file{moosk::move(n->path), 0};
@@ -152,7 +165,7 @@ int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out) {
 int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   if (!g_mount)
     return MOOSK_ENOENT;
-  int rc = moos_fs_create(g_mount, bytes(path), path.size(), 0x20);
+  int rc = moos_fs_create(g_mount, bytes(path), path.size(), ATTR_ARCHIVE);
   if (rc != MOOS_FS_OK)
     return fs_err(rc);
   struct vfs_node n;
@@ -183,19 +196,25 @@ int rfs_unlink(moosk::strref path) {
   return rc;
 }
 
-int rfs_stat(struct vfs_node *node, struct vfs_stat *st) {
+/* stat by path (shared by node stat and handle fstat — the crate's C API
+ * is path-based, so fstat re-looks-up the handle's path) */
+static int rfs_stat_path(moosk::strref path, struct vfs_stat *st) {
   if (!g_mount)
     return MOOSK_ENOENT;
-  struct rfs_node *n = (struct rfs_node *)node->priv;
-  char name[256];
+  char name[RFS_STR_CAP];
   MoosFSEntryInfo info;
-  int rc = moos_fs_lookup(g_mount, bytes(n->path.ref()), n->path.size(),
-                          (uint8_t *)name, sizeof(name), &info);
+  int rc = moos_fs_lookup(g_mount, bytes(path), path.size(), (uint8_t *)name,
+                          sizeof(name), &info);
   if (rc < 0)
     return fs_err(rc);
   st->size = info.size;
-  st->mode = (info.attr & 0x10) ? VFS_S_IFDIR : 0100000;
+  st->mode = (info.attr & ATTR_DIRECTORY) ? VFS_S_IFDIR : VFS_S_IFREG;
   return 0;
+}
+
+int rfs_stat(struct vfs_node *node, struct vfs_stat *st) {
+  struct rfs_node *n = (struct rfs_node *)node->priv;
+  return rfs_stat_path(n->path.ref(), st);
 }
 
 int rfs_release(struct vfs_node *node) {
@@ -233,18 +252,7 @@ long rfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
 
 int rfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
-  /* the crate is path-based: fstat re-looks-up the handle's path */
-  if (!g_mount)
-    return MOOSK_ENOENT;
-  char name[256];
-  MoosFSEntryInfo info;
-  int rc = moos_fs_lookup(g_mount, bytes(f->path.ref()), f->path.size(),
-                          (uint8_t *)name, sizeof(name), &info);
-  if (rc < 0)
-    return fs_err(rc);
-  st->size = info.size;
-  st->mode = (info.attr & 0x10) ? VFS_S_IFDIR : 0100000;
-  return 0;
+  return rfs_stat_path(f->path.ref(), st);
 }
 
 int rfs_close(struct vfs_file *vf) {
@@ -290,7 +298,7 @@ SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
               return -1;
             }
             g_dev = dev; /* the ops table reads g_dev during moos_fs_mount */
-            char err[256];
+            char err[RFS_STR_CAP];
             size_t errlen = 0;
             MoosFSMount *m =
                 moos_fs_mount(&k_fs_ops, (uint8_t *)err, sizeof(err), &errlen);

@@ -332,10 +332,7 @@ static uint32_t wasi_resolve(uint32_t dir_fd, moosk::strref rel,
   return 0;
 }
 
-/* vfs_stat mode bits: vfs.hh names only VFS_S_IFDIR; the type mask and the
- * regular-file bit are the classic unix values */
-static constexpr uint32_t VFS_S_IFMT = 0170000u;
-static constexpr uint32_t VFS_S_IFREG = 0100000u;
+/* vfs_stat mode bits (VFS_S_IFMT/VFS_S_IFDIR/VFS_S_IFREG) come from vfs.hh */
 
 /* wasip2 filetype values (mirrors wasi::filetype in the wasm crate) */
 static constexpr uint8_t WASI_FTYPE_UNKNOWN = 0;

@@ -274,7 +274,7 @@ static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   if (stat(hn->path, &s) != 0)
     return host_errno();
   st->size = (uint64_t)s.st_size;
-  st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : 0;
+  st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : VFS_S_IFREG;
   return 0;
 }
 static int hostfs_release(struct vfs_node *n) {
@@ -332,7 +332,7 @@ static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   if (fstat(hf->fd, &s) != 0)
     return host_errno();
   st->size = (uint64_t)s.st_size;
-  st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : 0;
+  st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : VFS_S_IFREG;
   return 0;
 }
 static int hostfs_close(struct vfs_file *f) {
