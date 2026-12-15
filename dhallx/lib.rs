@@ -1180,6 +1180,15 @@ fn builtin_sig_code(name: &str) -> Rc<Expr> {
         }),
         "Text/concat" => arr(list(text_t()), text_t()),
         "Text/concatSep" => arr(text_t(), arr(list(text_t()), text_t())),
+        "Text/split" => arr(text_t(), arr(text_t(), list(text_t()))),
+        "Text/toCharacters" | "Text/words" | "Text/lines" => arr(text_t(), list(text_t())),
+        "Text/toNatural" => arr(text_t(), opt(nat())),
+        "Text/toInteger" => arr(text_t(), opt(int())),
+        "Text/length" => arr(text_t(), nat()),
+        "Text/trim" => arr(text_t(), text_t()),
+        "Text/replicate" => arr(nat(), arr(text_t(), text_t())),
+        "Text/spaces" => arr(nat(), text_t()),
+        "Text/pad" => arr(nat(), arr(text_t(), text_t())),
         "showConstructor" => arr(text_t(), text_t()),
         "List/build" => forall("a", ty(), |a| {
             arr(
@@ -1594,6 +1603,119 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             }
             Ok(concat_chain(pieces))
         }
+        // `Text/split sep text`: split on every occurrence of `sep`, keeping
+        // empty segments (Haskell `Text.splitOn`). An empty separator splits
+        // into single characters, consistent with `Text/replace ""`, which
+        // inserts between every character.
+        "Text/split" => {
+            let sep = arg_text(args, 0)?;
+            let text = arg_text(args, 1)?;
+            let parts: Vec<Rc<Expr>> = if sep.is_empty() {
+                text.chars().map(|c| text_lit(c.to_string())).collect()
+            } else {
+                text.split(&*sep).map(|p| text_lit(p.to_string())).collect()
+            };
+            Ok(list_lit(parts))
+        }
+        // `Text/toCharacters text`: one single-character Text per Unicode char
+        "Text/toCharacters" => {
+            let text = arg_text(args, 0)?;
+            Ok(list_lit(
+                text.chars().map(|c| text_lit(c.to_string())).collect(),
+            ))
+        }
+        // `Text/words text`: split on runs of whitespace, dropping empties
+        // (Haskell `Text.words`)
+        "Text/words" => {
+            let text = arg_text(args, 0)?;
+            Ok(list_lit(
+                text.split_whitespace()
+                    .map(|w| text_lit(w.to_string()))
+                    .collect(),
+            ))
+        }
+        // `Text/lines text`: split on '\n' only ('\r' stays), and a trailing
+        // newline does not produce a trailing empty line (Haskell
+        // `Text.lines`: "" -> [], "\n" -> [""], "a\n" -> ["a"])
+        "Text/lines" => {
+            let text = arg_text(args, 0)?;
+            let mut parts: Vec<&str> = text.split('\n').collect();
+            if text.is_empty() {
+                parts.clear();
+            } else if text.ends_with('\n') {
+                parts.pop();
+            }
+            Ok(list_lit(
+                parts.into_iter().map(|p| text_lit(p.to_string())).collect(),
+            ))
+        }
+        // `Text/trim text`: strip leading/trailing Unicode whitespace
+        // (Haskell `Text.strip`)
+        "Text/trim" => Ok(text_lit(arg_text(args, 0)?.trim().to_string())),
+        // `Text/length text`: number of Unicode chars, not bytes
+        "Text/length" => Ok(nat_lit(arg_text(args, 0)?.chars().count() as u64)),
+        // `Text/toNatural text`: `Some n` for a non-empty run of ASCII digits
+        // (no sign — Natural literals have none), `None` otherwise or on
+        // u64 overflow
+        "Text/toNatural" => {
+            let text = arg_text(args, 0)?;
+            let n = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+                text.parse::<u64>().ok()
+            } else {
+                None
+            };
+            match n {
+                Some(n) => Ok(some_lit(nat_lit(n))),
+                None => Ok(none_lit(nat())),
+            }
+        }
+        // `Text/toInteger text`: optional '+'/'-' then ASCII digits, within
+        // i64 range; anything else is `None`
+        "Text/toInteger" => {
+            let text = arg_text(args, 0)?;
+            let (neg, digits) = match text.strip_prefix('-') {
+                Some(d) => (true, d),
+                None => (false, text.strip_prefix('+').unwrap_or(&*text)),
+            };
+            let i = if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                match digits.parse::<u64>() {
+                    // a leading '-' may reach one past i64::MAX (i64::MIN)
+                    Ok(d) if neg && d == (i64::MAX as u64) + 1 => Some(i64::MIN),
+                    Ok(d) => i64::try_from(d).ok().map(|d| if neg { -d } else { d }),
+                    Err(_) => None, // u64 overflow
+                }
+            } else {
+                None
+            };
+            match i {
+                Some(i) => Ok(some_lit(int_lit(i))),
+                None => Ok(none_lit(int())),
+            }
+        }
+        // `Text/replicate n text`: `text` repeated `n` times
+        "Text/replicate" => {
+            let n = arg_natural(args, 0)?;
+            let text = arg_text(args, 1)?;
+            Ok(text_lit(text.repeat(n as usize)))
+        }
+        // `Text/spaces n`: `n` spaces
+        "Text/spaces" => Ok(text_lit(" ".repeat(arg_natural(args, 0)? as usize))),
+        // `Text/pad n text`: left-pad with spaces to a minimum of `n` chars;
+        // a text already at least `n` chars long is returned unchanged
+        "Text/pad" => {
+            let n = arg_natural(args, 0)?;
+            let text = arg_text(args, 1)?;
+            let len = text.chars().count() as u64;
+            if len >= n {
+                Ok(text_lit(text.to_string()))
+            } else {
+                Ok(text_lit(format!(
+                    "{}{}",
+                    " ".repeat((n - len) as usize),
+                    text
+                )))
+            }
+        }
         "Natural/toHex" => Ok(text_lit(format!("{:x}", arg_natural(args, 0)?))),
         "Natural/fromHex" => {
             let s = arg_text(args, 0)?;
@@ -1750,6 +1872,25 @@ pub fn register_superset_builtins(ctx: &mut crate::Context) {
     ctx.register_builtin(BuiltinDef::function("Natural/toHex"));
     ctx.register_builtin(BuiltinDef::function("Natural/fromHex"));
     ctx.register_builtin(BuiltinDef::function("fix"));
+    // Always-on Text builtins (dhall-haskell-style extensions, not in the
+    // v23 standard): text inspection/parsing/padding helpers. Semantics in
+    // dhallrs.md (memories) — Text/length counts Unicode chars, Text/lines
+    // splits on '\n' only, etc.
+    for name in [
+        "Text/split",
+        "Text/toCharacters",
+        "Text/toNatural",
+        "Text/toInteger",
+        "Text/length",
+        "Text/trim",
+        "Text/words",
+        "Text/lines",
+        "Text/replicate",
+        "Text/spaces",
+        "Text/pad",
+    ] {
+        ctx.register_builtin(BuiltinDef::function(name));
+    }
     // Core `Map k v` extension type: persistent ref-counted tree, Text/Natural keys
     ctx.register_builtin(BuiltinDef::type_former("Map"));
     ctx.register_builtin(BuiltinDef::function("Map/empty"));
@@ -2299,6 +2440,81 @@ mod tests {
                 "fix (Natural -> Natural) (λ(self : Natural -> Natural) → λ(n : Natural) → if Natural/isZero n then 1 else n * self (Natural/subtract 1 n)) 5"
             ),
             "120"
+        );
+    }
+
+    /// The always-on Text extension builtins (split/toCharacters/toNatural/
+    /// toInteger/length/trim/words/lines/replicate/spaces/pad)
+    #[test]
+    fn test_text_extension_builtins() {
+        let mut ctx = crate::Context::new();
+        register_superset_builtins(&mut ctx);
+        let norm = |src: &str| {
+            let node = Rc::new(Parser::parse_source_with_ctx(src, &ctx).unwrap());
+            typecheck(&ctx, &node).expect("should typecheck");
+            format!("{}", crate::eval::normalize(&ctx, &node))
+        };
+        // split keeps empty segments; empty separator splits into chars
+        assert_eq!(
+            norm("Text/split \",\" \"a,,b,\""),
+            "[\"a\", \"\", \"b\", \"\"]"
+        );
+        assert_eq!(norm("Text/split \",\" \"\""), "[\"\"]");
+        assert_eq!(norm("Text/split \"\" \"ab\""), "[\"a\", \"b\"]");
+        assert_eq!(norm("Text/split \"ab\" \"abxab\""), "[\"\", \"x\", \"\"]");
+        assert_eq!(norm("Text/toCharacters \"aé🎉\""), "[\"a\", \"é\", \"🎉\"]");
+        assert_eq!(norm("Text/toCharacters \"\""), "[]");
+        // words: runs of whitespace, empties dropped; lines: '\n' only, no
+        // trailing empty after a final newline, '\r' kept
+        assert_eq!(
+            norm("Text/words \"  a \\t b\\n c  \""),
+            "[\"a\", \"b\", \"c\"]"
+        );
+        assert_eq!(norm("Text/words \"\""), "[]");
+        assert_eq!(norm("Text/lines \"a\\nb\""), "[\"a\", \"b\"]");
+        assert_eq!(norm("Text/lines \"a\\n\""), "[\"a\"]");
+        assert_eq!(norm("Text/lines \"\\n\""), "[\"\"]");
+        assert_eq!(norm("Text/lines \"\""), "[]");
+        assert_eq!(norm("Text/lines \"a\\r\\nb\""), "[\"a\r\", \"b\"]");
+        assert_eq!(norm("Text/trim \"  a\\t\\n b  \""), "\"a\t\n b\"");
+        // length counts Unicode chars, not bytes
+        assert_eq!(norm("Text/length \"aé🎉\""), "3");
+        assert_eq!(norm("Text/length \"\""), "0");
+        // toNatural: digits only (no sign); toInteger: optional sign
+        assert_eq!(norm("Text/toNatural \"42\""), "Some 42");
+        assert_eq!(norm("Text/toNatural \"\""), "None Natural");
+        assert_eq!(norm("Text/toNatural \"+42\""), "None Natural");
+        assert_eq!(norm("Text/toNatural \"4x\""), "None Natural");
+        assert_eq!(
+            norm("Text/toNatural \"18446744073709551616\""),
+            "None Natural"
+        );
+        assert_eq!(norm("Text/toInteger \"+42\""), "Some 42");
+        assert_eq!(norm("Text/toInteger \"-42\""), "Some -42");
+        assert_eq!(norm("Text/toInteger \"-\""), "None Integer");
+        assert_eq!(
+            norm("Text/toInteger \"9223372036854775808\""),
+            "None Integer"
+        );
+        assert_eq!(
+            norm("Text/toInteger \"-9223372036854775808\""),
+            "Some -9223372036854775808"
+        );
+        // replicate / spaces / pad (pad is left-pad with spaces to min length)
+        assert_eq!(norm("Text/replicate 3 \"ha\""), "\"hahaha\"");
+        assert_eq!(norm("Text/replicate 0 \"ha\""), "\"\"");
+        assert_eq!(norm("Text/spaces 3"), "\"   \"");
+        assert_eq!(norm("Text/spaces 0"), "\"\"");
+        assert_eq!(norm("Text/pad 5 \"hi\""), "\"   hi\"");
+        assert_eq!(norm("Text/pad 2 \"hi\""), "\"hi\"");
+        assert_eq!(norm("Text/pad 3 \"hé\""), "\" hé\"");
+        // stuck on abstract args (refusal, not an error)
+        let node =
+            Rc::new(Parser::parse_source_with_ctx("\\(x : Text) -> Text/trim x", &ctx).unwrap());
+        typecheck(&ctx, &node).expect("should typecheck");
+        assert_eq!(
+            format!("{}", crate::eval::normalize(&ctx, &node)),
+            "\\x : Text -> Text/trim x"
         );
     }
 
