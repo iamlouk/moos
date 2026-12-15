@@ -313,6 +313,73 @@ fn comm_imm_binop(op: NumOp) -> bool {
     )
 }
 
+/// Fold `c1 OP c2` at compile time for the trapless int binops (div/rem are
+/// excluded: a zero divisor must trap at runtime). Returns (value, is_i32);
+/// comparisons always produce an i32 0/1.
+fn fold_const_binop(op: NumOp, a: u64, b: u64, w: bool) -> Option<(u64, bool)> {
+    use NumOp::*;
+    if num_op_is_w(op) != w {
+        return None;
+    }
+    // comparisons (width-checked above) -> i32 0/1; signed i32 compares
+    // reinterpret the zero-extended values as i32
+    let (sa, sb): (i64, i64) = if w {
+        (a as u32 as i32 as i64, b as u32 as i32 as i64)
+    } else {
+        (a as i64, b as i64)
+    };
+    let cmp = match op {
+        I32Eq | I64Eq => Some(a == b),
+        I32Ne | I64Ne => Some(a != b),
+        I32LtS | I64LtS => Some(sa < sb),
+        I32LtU | I64LtU => Some(a < b),
+        I32GtS | I64GtS => Some(sa > sb),
+        I32GtU | I64GtU => Some(a > b),
+        I32LeS | I64LeS => Some(sa <= sb),
+        I32LeU | I64LeU => Some(a <= b),
+        I32GeS | I64GeS => Some(sa >= sb),
+        I32GeU | I64GeU => Some(a >= b),
+        _ => None,
+    };
+    if let Some(r) = cmp {
+        return Some((r as u64, true));
+    }
+    if w {
+        let (a, b) = (a as u32, b as u32);
+        let r: u32 = match op {
+            I32Add => a.wrapping_add(b),
+            I32Sub => a.wrapping_sub(b),
+            I32Mul => a.wrapping_mul(b),
+            I32And => a & b,
+            I32Or => a | b,
+            I32Xor => a ^ b,
+            I32Shl => a.wrapping_shl(b),
+            I32ShrS => (a as i32).wrapping_shr(b) as u32,
+            I32ShrU => a.wrapping_shr(b),
+            I32Rotl => a.rotate_left(b),
+            I32Rotr => a.rotate_right(b),
+            _ => return None,
+        };
+        Some((r as u64, true))
+    } else {
+        let r: u64 = match op {
+            I64Add => a.wrapping_add(b),
+            I64Sub => a.wrapping_sub(b),
+            I64Mul => a.wrapping_mul(b),
+            I64And => a & b,
+            I64Or => a | b,
+            I64Xor => a ^ b,
+            I64Shl => a.wrapping_shl(b as u32),
+            I64ShrS => (a as i64).wrapping_shr(b as u32) as u64,
+            I64ShrU => a.wrapping_shr(b as u32),
+            I64Rotl => a.rotate_left(b as u32),
+            I64Rotr => a.rotate_right(b as u32),
+            _ => return None,
+        };
+        Some((r, false))
+    }
+}
+
 /// Does `instr` push exactly one int-kind value and pop nothing?
 fn single_int_push<B: JITBackend>(cx: &Cx<'_, B>, instr: &Instr) -> bool {
     match instr {
@@ -1886,6 +1953,28 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
             // const push entirely
             if pc + 1 < end {
                 if let Some((v, w)) = const_val(&instr) {
+                    // const-fold: const; const; trapless binop -> one const
+                    if pc + 2 < end {
+                        if let Some((v2, w2)) = const_val(&cx.f.code[pc + 1]) {
+                            if w2 == w {
+                                if let Instr::Num(op) = cx.f.code[pc + 2] {
+                                    if let Some((r, rw)) = fold_const_binop(op, v, v2, w) {
+                                        if rw {
+                                            cx.be.mov_imm_w(B::INT_STAGE, r as u32);
+                                        } else {
+                                            cx.be.mov_imm(B::INT_STAGE, r);
+                                        }
+                                        cx.push_val(
+                                            Loc::X(B::INT_STAGE),
+                                            if rw { ValType::I32 } else { ValType::I64 },
+                                        );
+                                        pc += 3;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Instr::Num(op) = cx.f.code[pc + 1] {
                         if cx.compile_num_imm(pc + 1, op, v, w) {
                             pc += 2;
