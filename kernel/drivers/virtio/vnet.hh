@@ -35,9 +35,6 @@ unsigned vnet_rx_drops(void); /* frames dropped (rx ring full) */
  * off (under sched_lock) and must be non-blocking — it typically pops and
  * processes frames via vnet_rx_pop. Returns true when pred held. */
 bool vnet_rx_wait(bool (*pred)(void *ctx), void *ctx, uint32_t timeout_ms);
-/* Wake the rx waitq (e.g. after the net engine queued new outgoing work);
- * call with sched_lock held or from an isr. */
-void vnet_rx_wake(void);
 
 } /* namespace virtio_net */
 } /* namespace hal */

@@ -136,9 +136,9 @@ struct tcp_wait_ctx {
 /* pred ctx: pump the engine, move pending tx, and fill the peek buffer */
 static bool tcp_rx_pred(void *vctx) {
   struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)vctx;
-  uint32_t flags = moos_net_poll();
-  if (flags)
-    hal::virtio_net::vnet_rx_wake(); /* net task flushes tx_pending */
+  /* wait pred (sched_lock held, not recursive): pump + flush directly,
+   * never sched_wake_* from here */
+  moos::net::net_pump_locked();
   if (c->f->rxlen == 0 && !c->f->closed) {
     int n = moos_net_tcp_recv(c->f->handle, c->f->rxbuf, TCP_RX_BUF);
     if (n > 0)
@@ -156,9 +156,7 @@ static bool tcp_rx_pred(void *vctx) {
 /* pred ctx: pump + queue more tx; true when progress or closed */
 static bool tcp_tx_pred(void *vctx) {
   struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)vctx;
-  uint32_t flags = moos_net_poll();
-  if (flags)
-    hal::virtio_net::vnet_rx_wake();
+  moos::net::net_pump_locked();
   if (c->txlen) {
     int n = moos_net_tcp_send(c->f->handle, c->tx, c->txlen);
     if (n > 0) {
@@ -318,9 +316,7 @@ static bool fd_readable(shim_fd *f) {
 static bool select_pred(void *vctx) {
   struct select_ctx *c = (struct select_ctx *)vctx;
   /* pump the engine so TCP progress is visible */
-  uint32_t flags = moos_net_poll();
-  if (flags)
-    hal::virtio_net::vnet_rx_wake();
+  moos::net::net_pump_locked();
   c->any = false;
   for (int fd = 0; fd < c->nfds && fd < FD_BASE + FD_MAX; fd++) {
     if (c->r && FD_ISSET(fd, c->r)) {

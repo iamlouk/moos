@@ -275,6 +275,16 @@ static void tx_flush_nb(void) {
   }
 }
 
+/* ---- wait preds: pump the engine, then check the op's condition ----
+ * Preds run under sched_lock (irqs off, non-blocking). net_pump_locked is the
+ * one sanctioned pump+flush for that context — never sched_wake_* from a
+ * pred (sched_lock is not recursive: that self-deadlocks the hart). */
+
+void net_pump_locked(void) {
+  moos_net_poll();
+  tx_flush_nb();
+}
+
 /* ---- net task: background pump (rx while nobody waits + engine timers) ----
  * The shell ops pump the engine inside their own wait preds; the net task
  * covers the idle periods so timers (e.g. TCP retransmit) still fire. */
@@ -302,8 +312,6 @@ static void net_task(struct task *t) {
   }
 }
 
-/* ---- wait preds: pump the engine, then check the op's condition ---- */
-
 struct arp_wait_ctx {
   uint32_t ip;
   uint8_t mac[6];
@@ -311,15 +319,13 @@ struct arp_wait_ctx {
 
 static bool arp_pred(void *ctx) {
   struct arp_wait_ctx *c = (struct arp_wait_ctx *)ctx;
-  moos_net_poll();
-  tx_flush_nb();
+  net_pump_locked();
   return moos_net_arp_lookup(c->ip, c->mac);
 }
 
 static bool ping_pred(void *ctx) {
   (void)ctx;
-  moos_net_poll();
-  tx_flush_nb();
+  net_pump_locked();
   return moos_net_ping_got(nullptr);
 }
 
@@ -332,8 +338,7 @@ struct udp_wait_ctx {
  * looping back into the rx path) */
 static bool udp_pred(void *ctx) {
   struct udp_wait_ctx *c = (struct udp_wait_ctx *)ctx;
-  moos_net_poll();
-  tx_flush_nb();
+  net_pump_locked();
   c->n = moos_net_udp_recv(c->buf, sizeof(c->buf));
   return c->n > 0;
 }
@@ -347,8 +352,7 @@ struct tcp_wait_ctx {
 /* stop waiting once the connection left SynSent (established or failed) */
 static bool tcp_connect_pred(void *ctx) {
   struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)ctx;
-  moos_net_poll();
-  tx_flush_nb();
+  net_pump_locked();
   int st = moos_net_tcp_state(c->handle);
   return st == NET_TCP_ESTABLISHED || st == NET_TCP_CLOSED ||
          st == NET_TCP_TIMEWAIT || st < 0;
@@ -357,8 +361,7 @@ static bool tcp_connect_pred(void *ctx) {
 /* stop waiting once data arrived (n > 0) or the socket is done (n < 0) */
 static bool tcp_recv_pred(void *ctx) {
   struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)ctx;
-  moos_net_poll();
-  tx_flush_nb();
+  net_pump_locked();
   c->n = moos_net_tcp_recv(c->handle, c->buf, sizeof(c->buf));
   return c->n != 0;
 }

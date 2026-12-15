@@ -18,10 +18,8 @@
 
 #include "console.hh"
 #include "drivers/virtio/vnet.hh"
-#include "earlycon.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
-#include "moosk/printf.hh"
 #include "net.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -58,7 +56,7 @@ namespace moos {
 namespace sshd {
 
 #define SSHD_DEF_PORT 2222
-#define SSHD_ACCEPT_TIMEOUT_MS 30000
+#define SSHD_ACCEPT_TIMEOUT_MS 120000
 
 static bool initialised;
 static int session_fd;  /* shim fd of the accepted socket */
@@ -89,21 +87,14 @@ struct net_guard {
 struct accept_ctx {
   int handle;
 };
-static int dbg_pred_calls;
 
+/* Runs under sched_lock (wait pred): pump the engine + flush tx directly via
+ * net_pump_locked — never the sched_wake family here, sched_lock is not
+ * recursive and the pred would self-deadlock the hart. */
 static bool accept_pred(void *vctx) {
   struct accept_ctx *c = (struct accept_ctx *)vctx;
-  uint32_t flags = moos_net_poll();
-  if (flags)
-    hal::virtio_net::vnet_rx_wake();
+  net::net_pump_locked();
   int st = moos_net_tcp_state(c->handle);
-  dbg_pred_calls++;
-  if (dbg_pred_calls < 40 || dbg_pred_calls % 200 == 0) {
-    char b[64];
-    moosk_snprintf(b, sizeof(b), "DBG pred #%d flags=%u state=%d\n",
-                   dbg_pred_calls, flags, st);
-    moos::earlycon_puts(moosk::strref(b, strlen(b)));
-  }
   return st == NET_TCP_ESTABLISHED || st == NET_TCP_CLOSED || st < 0;
 }
 
@@ -154,7 +145,7 @@ SHELL_CMD(
         st = moos_net_tcp_state(h);
       }
       if (!got || st != NET_TCP_ESTABLISHED) {
-        sh_printf(con, "sshd: no connection (state %d, pred calls %d)\n", st, dbg_pred_calls);
+        sh_printf(con, "sshd: no connection (state %d)\n", st);
         net_guard ng;
         moos_net_tcp_close(h);
         return 0;
