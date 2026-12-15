@@ -4,7 +4,8 @@
 # build/<id>/build.ninja and ninja executes it. This Makefile is ONLY the
 # bootstrap (dhallx + duild) plus a forwarder — every other target is a duild
 # target, so `make size` is `duild build configs/variants/<CONFIG>.dhall size`
-# and `make snake` is the same with `snake`. `make help` lists them.
+# and `make snake` (or `make gol`) is the same with the app target. `make help`
+# lists them.
 #
 #   make                            build every variant in VARIANTS
 #   make CONFIG=aarch64-qemu run    single-variant focus
@@ -80,15 +81,17 @@ test: duild
 
 # ---- forwarder: every other target is a duild target ----
 # size, disasm, headers, symbols, analyze, tidy, lldb, loc, fmt, fmt-check,
-# run, run-interactive, gdb, snake, snake-vnc, snake-curses, fs-fixtures, ...
+# run, run-interactive, gdb, snake, snake-vnc, snake-curses, gol, gol-vnc,
+# gol-curses, fs-fixtures, ...
 #
 # This is driven off MAKECMDGOALS rather than a `%:` pattern rule: a catch-all
 # pattern would also match the bootstrap's own prerequisites (utils/duild/*.rs
 # and friends), which make then reports as a circular dependency on `duild`.
 
-# snake is only exercised on aarch64, so it does not follow CONFIG
+# the fb wasm apps (snake, gol) are only exercised on aarch64, so they do not
+# follow CONFIG
 SNAKE_CONFIG ?= aarch64-qemu
-snake snake-vnc snake-curses: duild
+snake snake-vnc snake-curses gol gol-vnc gol-curses: duild
 	@$(DUILD_RUN) build configs/variants/$(SNAKE_CONFIG).dhall $@
 
 # `make run-interactive-rv64` == `make CONFIG=rv64-qemu run-interactive`
@@ -96,7 +99,7 @@ run-interactive-rv64 run-interactive-aarch64 run-interactive-x86_64: duild
 	@$(DUILD_RUN) build configs/variants/$(patsubst run-interactive-%,%-qemu,$@).dhall run-interactive
 
 KNOWN := all test clean clean-all compile-commands dhallx duild \
-         snake snake-vnc snake-curses \
+         snake snake-vnc snake-curses gol gol-vnc gol-curses \
          run-interactive-rv64 run-interactive-aarch64 run-interactive-x86_64
 FORWARD := $(filter-out $(KNOWN),$(MAKECMDGOALS))
 ifneq ($(FORWARD),)
