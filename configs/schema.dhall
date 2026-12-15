@@ -133,6 +133,9 @@ in
      , virtio : List { base : Natural, size : Natural, irq : List Natural }
      , earlycon : Optional Text
      , stdout : Text
+     -- extra /chosen string properties (key = property name), e.g. the
+     -- CI variant's moosk,ci-wasm; rendered by configs/dts.dhall
+     , chosen_props : List KeyValue
      }
    , extra : List KeyValue
    }

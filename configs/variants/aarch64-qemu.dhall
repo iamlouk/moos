@@ -75,6 +75,7 @@ let cfg : Schema =
               }
             , kernel = { shell2 = True }
             , dev =
+              base.dev //
               { archdts =
                 ArchDts.AArch64
                   { cpu_address_cells = 1
@@ -153,10 +154,11 @@ let toolchains : duild.Toolchains =
           }
       , QEMU = Some { binary = cfg.qemu.binary, flags = [] : List Text }
       , llvm = Some { prefix = llvmPrefix, build = llvmBuild }
+      , dtc = None Text
       }
 in
    ({ id = "aarch64-qemu"
     , config = cfg
     , toolchains = toolchains
-    , build = moosk.mkBuild { id = "aarch64-qemu", cfg = cfg, tc = toolchains }
+    , build = moosk.mkBuild { id = "aarch64-qemu", cfg = cfg, tc = toolchains, variant = "configs/variants/aarch64-qemu.dhall" }
     } : moosk.MooskVariant)

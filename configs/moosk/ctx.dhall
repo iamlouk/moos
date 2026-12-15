@@ -19,7 +19,15 @@ let Step = duild.Step
 let Dep = duild.Dep
 let dep = duild.dep
 let up = "../.."
-let Ctx = { id : Text, cfg : Schema, tc : duild.Toolchains, root : Text }
+let Ctx =
+      { id : Text
+      , cfg : Schema
+      , tc : duild.Toolchains
+      , root : Text
+      -- the variant file this build renders (usually configs/variants/<id>.dhall,
+      -- but e.g. the CI variant lives outside that dir)
+      , variantFile : Text
+      }
 let src = \ctx : Ctx -> \p : Text -> ctx.root ++ "/" ++ p
 let Shared =
       { configDef : Target
@@ -70,7 +78,10 @@ let llvmTool = \ctx : Ctx -> \name : Text -> tcLib.llvmTool ctx.tc name
 let llvmBuildBin = \ctx : Ctx -> tcLib.llvmBin ctx.tc
 let objcopy = \ctx : Ctx -> llvmPrefixTool ctx "llvm-objcopy"
 let hostCxx = \ctx : Ctx -> llvmPrefixTool ctx "clang++"
-let dtc = \ctx : Ctx -> env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc"
+let dtc =
+      \ctx : Ctx ->
+        Optional/fold Text ctx.tc.dtc Text (\d : Text -> d)
+          (env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc")
 let duildBin = "build/duild/release/duild"
 let duildCmd = \ctx : Ctx -> src ctx duildBin
 let arch = \ctx : Ctx -> ctx.cfg.arch
@@ -223,7 +234,7 @@ let generated =
       λ(ctx : Ctx) ->
         λ(generator : Text) ->
           λ(out : Text) ->
-            let variantFile = "configs/variants/" ++ ctx.id ++ ".dhall"
+            let variantFile = ctx.variantFile
             in
                duild.targetDefaults //
                  { name = out

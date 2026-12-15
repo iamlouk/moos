@@ -88,6 +88,7 @@ let base : Schema =
         , virtio = [] : List { base : Natural, size : Natural, irq : List Natural }
         , earlycon = Some "sbi"
         , stdout = "/uart@10000000"
+        , chosen_props = [] : List { key : Text, value : Text }
         }
       , extra = [] : List { key : Text, value : Text }
       }
