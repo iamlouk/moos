@@ -19,6 +19,7 @@ use fuser::{
 
 use moos_fs::block::BlockDevice;
 use moos_fs::ext2;
+use moos_fs::fat16;
 use moos_fs::fat32::{mkfs, sectors_for_mib};
 use moos_fs::fs::{self, FileSystem};
 use moos_fs::Error;
@@ -52,6 +53,13 @@ enum Cmd {
     },
     #[command(hide = true)]
     Mkdir { img: PathBuf, path: String },
+    #[command(hide = true)]
+    MkfsFat16 {
+        img: PathBuf,
+        /// size in MiB
+        #[arg(default_value_t = 32)]
+        size_mib: u32,
+    },
     #[command(hide = true)]
     MkfsExt2 { img: PathBuf },
     #[command(hide = true)]
@@ -501,6 +509,24 @@ fn run(cli: &Cli) -> Result<(), String> {
             fs.unlink(path).map_err(|e| format!("{e}"))?;
             fs.flush().map_err(|e| format!("{e}"))
         }
+        Cmd::MkfsFat16 { img, size_mib } => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(img)
+                .map_err(|e| e.to_string())?;
+            file.set_len(*size_mib as u64 * 1024 * 1024)
+                .map_err(|e| e.to_string())?;
+            let mut dev = ImgFile {
+                file,
+                sectors: *size_mib as u64 * 2048,
+            };
+            fat16::mkfs(&mut dev, sectors_for_mib(*size_mib), b"MOOSK   FS ")
+                .map_err(|e| format!("{e}"))?;
+            Ok(())
+        }
         Cmd::MkfsExt2 { img } => {
             let file = OpenOptions::new()
                 .read(true)
@@ -521,9 +547,10 @@ fn run(cli: &Cli) -> Result<(), String> {
 
 #[cfg(test)]
 mod lit {
-    //! Drive the lit/FileCheck suites under tests/fat32 + tests/ext2 from
-    //! `cargo test` (all lit tests of the repo live in the root tests/ dir;
-    //! each Rust crate has this one #[test] driver pointing at its areas).
+    //! Drive the lit/FileCheck suites under tests/fat32 + tests/fat16 +
+    //! tests/ext2 from `cargo test` (all lit tests of the repo live in the
+    //! root tests/ dir; each Rust crate has this one #[test] driver pointing
+    //! at its areas).
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -531,7 +558,11 @@ mod lit {
     fn lit_filecheck_suite() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let tests_dir = manifest.parent().unwrap().parent().unwrap().join("tests");
-        let lit_dirs = [tests_dir.join("fat32"), tests_dir.join("ext2")];
+        let lit_dirs = [
+            tests_dir.join("fat32"),
+            tests_dir.join("fat16"),
+            tests_dir.join("ext2"),
+        ];
 
         let llvm_dir = std::env::var("MOOS_LLVM_DIR")
             .map(PathBuf::from)
