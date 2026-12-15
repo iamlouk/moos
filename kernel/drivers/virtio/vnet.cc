@@ -30,6 +30,8 @@ namespace virtio_net {
 /* net config space: mac[6] @0, status u16 @6 */
 #define VNET_CFG_MAC 0
 #define VNET_CFG_STATUS 6
+/* isr ack mask: rxq completion bit 0 | txq completion bit 1 */
+#define VNET_IRQ_ACK_MASK 3u
 
 #define VNET_RX_BUFS 8 /* rx descriptors permanently posted */
 #define VNET_TX_BUFS 4 /* tx frame buffers, 2 descriptors each */
@@ -49,7 +51,7 @@ static struct virtio::virtqueue rxq, txq;
 static struct virtio::virtio_loc loc;
 static bool ready;
 static bool link_up;
-static uint8_t mac[6];
+static uint8_t mac[VNET_MAC_LEN];
 
 /* rx: the isr copies each completed frame into one ring slot and reposts
  * the descriptor buffer immediately (double duty: slot + desc buffer) */
@@ -113,7 +115,7 @@ static void rx_post(unsigned id) {
  * buffers. Never call sched_wake_all while holding a spinlock (lock order:
  * sched_lock -> spinlock only). */
 static void vnet_isr(void) {
-  if (!dev.trans->int_ack(&dev, 3)) /* rxq bit 0 | txq bit 1 */
+  if (!dev.trans->int_ack(&dev, VNET_IRQ_ACK_MASK))
     return;
   if (!ready)
     return;
@@ -228,7 +230,7 @@ unsigned vnet_rx_drops(void) { return rx_drops; }
 
 bool vnet_up(void) { return ready; }
 bool vnet_link_up(void) { return ready && link_up; }
-void vnet_mac(uint8_t out[6]) { memcpy(out, mac, 6); }
+void vnet_mac(uint8_t out[VNET_MAC_LEN]) { memcpy(out, mac, VNET_MAC_LEN); }
 
 /* boot probe: single-threaded pre-scheduler context, irq enabled only after
  * ready is set (an isr hitting ready==false would ack and drop the first
