@@ -32,8 +32,9 @@ struct uart_ops {
 struct console {
   const struct uart_ops *ops;
   uintptr_t base;
-  struct waitq rx_wq;   /* blocked con_getc() readers */
-  struct sleep_lock tx; /* tx region: sleeping lock, see sched.hh */
+  struct waitq rx_wq;            /* blocked con_getc() readers */
+  struct vfs_poll_link *pollers; /* poll(2) waiters, woken on rx */
+  struct sleep_lock tx;          /* tx region: sleeping lock, see sched.hh */
 };
 
 /* boot console (channel 0); printk target */
@@ -51,6 +52,10 @@ void con_puts(struct console *c, moosk::strref s) MOOSK_MAY_BLOCK;
 int con_getc(struct console *c) MOOSK_MAY_BLOCK;   /* blocking (task ctx) */
 int con_getc_nb(struct console *c) MOOSK_NO_BLOCK; /* ring pop, -1 if empty */
 bool con_rx_pending(struct console *c) MOOSK_NO_BLOCK; /* readable?, no pop */
+/* poll(2) waiter registration on a channel (stdin readiness): the
+ * channel wakes every armed waitq on rx input. Run under sched_lock. */
+void con_poll_arm(struct console *c, struct vfs_poll_link *l);
+void con_poll_disarm(struct console *c, struct vfs_poll_link *l);
 /* input bytes this channel had to drop (0 = nothing was ever lost) */
 unsigned con_rx_drops(struct console *c) MOOSK_NO_BLOCK;
 

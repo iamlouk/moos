@@ -11,6 +11,7 @@
 #include "fs/pipe.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
+#include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
 #include "sched.hh"
 #include "vfs.hh"
 namespace moos {
@@ -18,7 +19,8 @@ namespace moos {
 #define PIPE_SIZE 4096
 
 struct pipe {
-  struct waitq rq, wq; /* readers wait for data, writers for space */
+  struct waitq rq, wq;           /* readers wait for data, writers for space */
+  struct vfs_poll_link *pollers; /* poll(2) waiters, woken on any change */
   unsigned rdfds, wrfds;
   unsigned head, count; /* ring: data at [head .. head+count) mod SIZE */
   char buf[PIPE_SIZE];
@@ -41,6 +43,9 @@ static long pipe_write(struct vfs_file *f, const void *buf, size_t len,
 static int pipe_fstat(struct vfs_file *f, struct vfs_stat *st);
 static int pipe_close(struct vfs_file *f);
 static int pipe_dup(struct vfs_file *f, struct vfs_file *out);
+static unsigned pipe_poll(struct vfs_file *f, unsigned events);
+static void pipe_poll_arm(struct vfs_file *f, struct vfs_poll_link *l);
+static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l);
 /* path/node-based ops never apply: pipe fds are created by PIPE, not
  * open()/lookup() — a pipe is not addressable by a path */
 static int pipe_no_path(moosk::strref) { return MOOSK_ENOSYS; }
@@ -77,6 +82,9 @@ static const struct vfs_ops pipe_ops = {
     .fstat = pipe_fstat,
     .close = pipe_close,
     .dup = pipe_dup,
+    .poll = pipe_poll,
+    .poll_arm = pipe_poll_arm,
+    .poll_disarm = pipe_poll_disarm,
 };
 
 static bool pipe_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
@@ -90,6 +98,56 @@ static bool pipe_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
 static void pipe_wait(struct pipe *p, bool want_data) {
   struct pipe_wait w = {p, want_data};
   sched_wait_until(want_data ? &p->rq : &p->wq, pipe_pred, &w);
+}
+
+/* wake every task parked on this pipe by poll(2); call with irqs off,
+ * wherever the pipe state changes (data, space, end counts) */
+static void wake_pollers(struct pipe *p) { sched_wake_pollers(p->pollers); }
+
+/* poll(2) readiness of one pipe end, non-blocking. Read end: POLLIN on
+ * data or EOF (all writers closed, which also gives POLLHUP). Write end:
+ * POLLOUT on free space, POLLERR when no read end is open. */
+static unsigned pipe_poll(struct vfs_file *f, unsigned events) {
+  struct pipe_end *e = (struct pipe_end *)f->priv;
+  /* save/restore, NOT disable/enable: poll runs from the poll syscall's
+   * wait pred under sched_lock with irqs already off — a plain enable
+   * here would re-open irqs inside that critical section */
+  uint64_t ie = hal::hal_irq_save();
+  hal::hal_irq_disable();
+  struct pipe *p = e->p;
+  unsigned revents = 0;
+  if (!e->wr) {
+    if ((events & MOOSK_POLLIN) && (p->count > 0 || p->wrfds == 0))
+      revents |= MOOSK_POLLIN;
+    if (p->wrfds == 0)
+      revents |= MOOSK_POLLHUP;
+  } else {
+    if ((events & MOOSK_POLLOUT) && (p->count < PIPE_SIZE || p->rdfds == 0))
+      revents |= MOOSK_POLLOUT;
+    if (p->rdfds == 0)
+      revents |= MOOSK_POLLERR;
+  }
+  hal::hal_irq_restore(ie);
+  return revents;
+}
+
+/* register/remove a poller's waitq on the pipe; under sched_lock */
+static void pipe_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
+  struct pipe_end *e = (struct pipe_end *)f->priv;
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  l->next = e->p->pollers;
+  e->p->pollers = l;
+}
+
+static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
+  struct pipe_end *e = (struct pipe_end *)f->priv;
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  struct vfs_poll_link **pp = &e->p->pollers;
+  while (*pp && *pp != l)
+    pp = &(*pp)->next;
+  if (*pp)
+    *pp = l->next;
+  l->next = NULL;
 }
 
 static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
@@ -111,6 +169,7 @@ static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
   p->head = (p->head + n) % PIPE_SIZE;
   p->count -= (unsigned)n;
   sched_wake_all(&p->wq); /* space may have appeared */
+  wake_pollers(p);
   hal::hal_irq_restore(ie);
   return (long)n;
 }
@@ -136,6 +195,7 @@ static long pipe_write(struct vfs_file *f, const void *buf, size_t len,
     p->buf[(p->head + p->count + i) % PIPE_SIZE] = in[i];
   p->count += (unsigned)n;
   sched_wake_all(&p->rq); /* data appeared */
+  wake_pollers(p);
   hal::hal_irq_restore(ie);
   return (long)n;
 }
@@ -158,9 +218,10 @@ static int pipe_close(struct vfs_file *f) {
   else
     p->rdfds--;
   /* an end count hitting 0 changes the other side's wait condition
-   * (EOF / EPIPE), so wake both queues */
+   * (EOF / EPIPE), so wake both queues and any pollers */
   sched_wake_all(&p->rq);
   sched_wake_all(&p->wq);
+  wake_pollers(p);
   bool dead = p->rdfds == 0 && p->wrfds == 0;
   hal::hal_irq_restore(ie);
   delete e;

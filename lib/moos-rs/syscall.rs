@@ -35,6 +35,14 @@ pub const SYS_CAP_GET: i64 = 24;
 pub const SYS_CAP_DROP: i64 = 25;
 pub const SYS_PIPE: i64 = 26;
 pub const SYS_SPAWN2: i64 = 27;
+pub const SYS_PPOLL: i64 = 30;
+
+// poll(2)-ish event bits (linux values, MOOSK_POLL* in syscall.hh)
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+pub const POLLERR: i16 = 0x008;
+pub const POLLHUP: i16 = 0x010;
+pub const POLLNVAL: i16 = 0x020;
 
 // open(2)-ish flags (linux values, 9P2000.L compatible)
 pub const O_RDONLY: i64 = 0;
@@ -85,6 +93,23 @@ pub struct Stat {
 }
 
 pub const S_IFDIR: u32 = 0o40000;
+
+/// struct moosk_pollfd (linux struct pollfd layout)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PollFd {
+    pub fd: i32,
+    pub events: i16,  // requested POLL* mask
+    pub revents: i16, // filled in by the kernel
+}
+
+/// struct moosk_timespec
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
 
 /// struct moosk_spawn2_args
 #[repr(C)]
@@ -199,8 +224,12 @@ pub fn raw_stat(path: StrRef, st: *mut Stat) -> i64 {
     unsafe { syscall4(SYS_STAT, path.ptr as i64, path.len as i64, st as i64, 0) }
 }
 
-pub fn raw_poll(fd: i64, timeout_ms: i64) -> i64 {
-    unsafe { syscall4(SYS_POLL, fd, timeout_ms, 0, 0) }
+pub fn raw_poll(fds: *mut PollFd, nfds: i64, timeout_ms: i64) -> i64 {
+    unsafe { syscall4(SYS_POLL, fds as i64, nfds, timeout_ms, 0) }
+}
+
+pub fn raw_ppoll(fds: *mut PollFd, nfds: i64, timeout: *const Timespec, sigmask: *const u8) -> i64 {
+    unsafe { syscall4(SYS_PPOLL, fds as i64, nfds, timeout as i64, sigmask as i64) }
 }
 
 pub fn raw_now_ms() -> i64 {
@@ -373,9 +402,32 @@ pub fn stat(path: &str) -> Result<Stat, Error> {
     Ok(st)
 }
 
-/// 1 = readable, 0 = timeout; timeout_ms < 0 waits forever.
-pub fn poll(fd: i64, timeout_ms: i64) -> Result<i64, Error> {
-    lift(raw_poll(fd, timeout_ms))
+/// poll(2)-ish over a pollfd slice: the kernel fills in each entry's
+/// revents. Returns the number of entries with nonzero revents, 0 on
+/// timeout. timeout_ms < 0 waits forever, 0 is nonblocking.
+pub fn poll(fds: &mut [PollFd], timeout_ms: i64) -> Result<i64, Error> {
+    lift(raw_poll(fds.as_mut_ptr(), fds.len() as i64, timeout_ms))
+}
+
+/// ppoll(2)-ish: like [`poll`], timeout as a timespec (None = wait
+/// forever). No sigmask: moosk has no signal infrastructure yet, the
+/// kernel returns -MOOSK_ENOSYS for a non-NULL one.
+pub fn ppoll(fds: &mut [PollFd], timeout: Option<&Timespec>) -> Result<i64, Error> {
+    let ts = timeout.copied().unwrap_or(Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    });
+    let tsp = if timeout.is_some() {
+        &ts as *const Timespec
+    } else {
+        core::ptr::null()
+    };
+    lift(raw_ppoll(
+        fds.as_mut_ptr(),
+        fds.len() as i64,
+        tsp,
+        core::ptr::null(),
+    ))
 }
 
 /// Monotonic ms since boot.

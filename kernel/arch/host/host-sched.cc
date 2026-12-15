@@ -111,6 +111,8 @@ void host_console_pump(unsigned timeout_ms); /* host-console.cc */
 
 void sched_wake_all(struct waitq *w) { (void)w; }
 
+void sched_wake_pollers(struct vfs_poll_link *links) { (void)links; }
+
 void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   (void)w;
   for (;;) {

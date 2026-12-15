@@ -224,6 +224,13 @@ void sched_tick(void) MOOSK_NO_BLOCK;
 
 /* Wake all tasks blocked on w. Call from irq context or with irqs off. */
 void sched_wake_all(struct waitq *w) MOOSK_NONNULL(1);
+/* Wake all waiters of every waitq registered in a poller link list (see
+ * vfs_poll_link in vfs.hh): the list walk and the wakes happen in ONE
+ * sched_lock section, atomically with a concurrent poll disarm's unlink
+ * — otherwise a waker could touch the poller's retired stack waitq.
+ * Call from irq context or with irqs off, wherever fd readiness
+ * changes (pipe data/space/EOF, console rx, ...). */
+void sched_wake_pollers(struct vfs_poll_link *links) MOOSK_NONNULL(1);
 
 /* Trap nesting, so drivers can poll instead of sleep inside irqs. */
 void sched_trap_begin(void);

@@ -1380,6 +1380,15 @@ void sched_wake_all(struct waitq *w) {
   kick_others();
 }
 
+void sched_wake_pollers(struct vfs_poll_link *links) {
+  {
+    sched_guard g;
+    for (struct vfs_poll_link *l = links; l; l = l->next)
+      wake_locked(l->wq);
+  }
+  kick_others();
+}
+
 void sched_sleep_ms(uint32_t ms) {
   hal::hal_irq_disable();
   per_cpu *pc = this_cpu();

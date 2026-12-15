@@ -53,6 +53,8 @@ static const struct vfs_ops tmpfs_ops = {
     tmpfs_release, tmpfs_read,   tmpfs_write, tmpfs_readdir,
     tmpfs_fstat,   tmpfs_close,  nullptr, /* dup:
 tmpfs files are not shareable across tasks */
+    nullptr,       nullptr,      nullptr, /* poll/poll_arm/poll_disarm: regular
+           files are always ready (the vfs default) */
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */

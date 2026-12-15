@@ -63,7 +63,7 @@ work and its details live in the git history (round merges), not here.
       (table imports etc.).
 - [ ] FS: ISO9660 read-only in moos-fs; finish VFS nodes (mount points/cwd as
       nodes, lib/fs handle API); `rename` root fix.
-- [ ] poll/ppoll syscalls for async I/O, kernel-wide.
+- [x] poll/ppoll syscalls for async I/O, kernel-wide.
 - [ ] Host runner (`host/`, `moos-host`) rework: boot-load the arm64 moosk
       kernel in-process on an arm64 host (pthread per hart + timer signals,
       generic host trapframe in `kernel/arch/host/`, CLI sets up DTB + 9p +

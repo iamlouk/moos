@@ -16,6 +16,13 @@
 # CHECK-DAG: cwd: /tmpdir
 # CHECK-DAG: mm: mmap ok
 # CHECK-DAG: mm: malloc ok
+# CHECK-DAG: poll: nval ok
+# CHECK-DAG: poll: timeout ok
+# CHECK-DAG: poll: pollout ok
+# CHECK-DAG: poll: pipe-read ok
+# CHECK-DAG: ppoll: multi ok
+# CHECK-DAG: ppoll: timeout ok
+# CHECK-DAG: ppoll: sigmask ENOSYS ok
 # CHECK-DAG: poll: ok
 # CHECK-DAG: badptr: ok
 # CHECK-DAG: printf: full=[hello world] slice=[world] empty=[]
