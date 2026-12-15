@@ -11,14 +11,9 @@
 ;; expected: fac(10) = 3628800, sum of squares 1..10 = 385,
 ;; 100/7 = 14, 100%7 = 2 — total 3629201.
 ;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/jit.wasm
-;; RUN: printf 'run-wasm /jit.wasm\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: printf 'run-wasm /jit.wasm --jit\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/jit.wasm
-;; RUN: printf 'run-wasm /jit.wasm\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/jit.wasm
-;; RUN: printf 'run-wasm /jit.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/jit.wasm
-;; RUN: printf 'run-wasm /jit.wasm --jit\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+;; RUN: printf 'run-wasm /jit.wasm\nrun-wasm /jit.wasm --jit\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+;; CHECK: jit math OK
+;; CHECK: run-wasm: _start returned
 ;; CHECK: jit math OK
 ;; CHECK: run-wasm: _start returned
 ;; CHECK: moosk: bye

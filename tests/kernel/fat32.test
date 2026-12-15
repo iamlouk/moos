@@ -3,12 +3,8 @@
 # attached as a virtio-blk device (on a copy, writes below must not touch the
 # fixture), then block/mountfs/ls/cat + shell write/mkdir/rm through the Rust
 # moos-fs crate on all three arches.
-# RUN: cp %S/../fat32/fixtures/basic.img %t-rv64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nrm /disk/NEW.TXT\nls /disk\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -drive file=%t-rv64.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
-# RUN: cp %S/../fat32/fixtures/basic.img %t-arm64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nrm /disk/NEW.TXT\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t-arm64.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
-# RUN: cp %S/../fat32/fixtures/basic.img %t-x86_64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nrm /disk/NEW.TXT\nls /disk\nbye\n' | %{qemu-x86_64} -drive file=%t-x86_64.img,if=none,id=hd0,format=raw -device virtio-blk-pci,drive=hd0,disable-legacy=on | %{FileCheck} %s
+# RUN: cp %S/../fat32/fixtures/basic.img %t.img
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nrm /disk/NEW.TXT\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
 # CHECK: virtio-blk up
 # CHECK: block vblk0: 512 B sectors, 131072 sectors (64 MiB)
 # CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk

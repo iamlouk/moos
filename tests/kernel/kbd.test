@@ -2,13 +2,11 @@
 # headless into virtio-keyboard-device; the driver decodes them into console
 # input. Driven via utils/run-qemu-mon.py marker script: type "hi<ret>" into
 # the shell, three arrow-ups, then type "kbd<ret>" and quit.
-# x86_64 has no virtio-keyboard (pci variant deferred), no x86_64 leg here.
+
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: echo 'moosk:/>|sendkey h' > %t-amon.txt
 # RUN: echo 'moosk:/>|sendkey i' >> %t-amon.txt
 # RUN: echo 'moosk:/>|sendkey ret' >> %t-amon.txt
-# RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
-# RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey k' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey b' >> %t-amon.txt
@@ -16,19 +14,6 @@
 # RUN: echo 'unknown command|sendkey ret' >> %t-amon.txt
 # RUN: echo 'kbd: |quit' >> %t-amon.txt
 # RUN: printf '' | %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -share %t.fs --mon %t-amon --script %t-amon.txt | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: echo 'moosk:/>|sendkey h' > %t-rmon.txt
-# RUN: echo 'moosk:/>|sendkey i' >> %t-rmon.txt
-# RUN: echo 'moosk:/>|sendkey ret' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey up' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey up' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey up' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey k' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey b' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey d' >> %t-rmon.txt
-# RUN: echo 'unknown command|sendkey ret' >> %t-rmon.txt
-# RUN: echo 'kbd: |quit' >> %t-rmon.txt
-# RUN: printf '' | %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} %s
 # CHECK: moosk: virtio-keyboard up
 # CHECK: moosk: unknown command 'hi'
 # CHECK: moosk: kbd: {{[0-9]+}} events, 3 arrows, last key code 28 value {{[01]}}

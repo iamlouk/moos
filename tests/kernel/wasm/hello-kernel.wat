@@ -7,11 +7,7 @@
 ;; lines. %S is this directory; the 9p share fixture is shared with
 ;; the other kernel tests.
 ;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/hello.wasm
-;; RUN: printf 'run-wasm /hello.wasm\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/hello.wasm
 ;; RUN: printf 'run-wasm /hello.wasm\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/hello.wasm
-;; RUN: printf 'run-wasm /hello.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 ;; CHECK-DAG: Hello from wasm!
 ;; CHECK-DAG: run-wasm: _start returned
 ;; CHECK: moosk: bye

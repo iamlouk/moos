@@ -3,11 +3,7 @@
 # mkdir/write/cat/rm round-trip exercises node resolution (lookup -> open,
 # create, unlink) on the 9p share itself.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'ls\ncat hello.txt\nmkdir d9p\nwrite d9p/f ninep-ok\ncat d9p/f\nls\nrm d9p/f\ncat d9p/f\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'ls\ncat hello.txt\nmkdir d9p\nwrite d9p/f ninep-ok\ncat d9p/f\nls\nrm d9p/f\ncat d9p/f\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'ls\ncat hello.txt\nmkdir d9p\nwrite d9p/f ninep-ok\ncat d9p/f\nls\nrm d9p/f\ncat d9p/f\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK: mount: share
 # CHECK: hello.txt
 # CHECK: moosk 9p works

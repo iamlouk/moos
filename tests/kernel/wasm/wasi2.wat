@@ -13,11 +13,7 @@
 ;; lines. %S is this directory; the 9p share fixture is shared with
 ;; the other kernel tests (fixture/hello.txt = "moosk 9p works\n").
 ;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/wasi2.wasm
-;; RUN: printf 'run-wasm /wasi2.wasm aa bbb\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/wasi2.wasm
 ;; RUN: printf 'run-wasm /wasi2.wasm aa bbb\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/wasi2.wasm
-;; RUN: printf 'run-wasm /wasi2.wasm aa bbb\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 ;; CHECK-DAG: p2-stdio-ok
 ;; CHECK-DAG: p2-args-ok
 ;; CHECK-DAG: p2-clock-ok

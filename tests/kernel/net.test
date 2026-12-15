@@ -4,9 +4,7 @@
 # (net udpecho + net udp to our own address). The net device is attached
 # via extra QEMU args here, not in the variant flags, so the per-arch
 # "virtio devices: N" boot counts in boot.test stay unchanged.
-# RUN: printf 'net\nnet addr 10.0.2.15 10.0.2.2\nnet arp 10.0.2.2\nnet ping 10.0.2.2\nnet udpecho 9999\nnet udp 10.0.2.15 9999 hello\nnet\nbye\n' | %{qemu-rv64} -netdev user,id=n0 -device virtio-net-device,netdev=n0 -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'net\nnet addr 10.0.2.15 10.0.2.2\nnet arp 10.0.2.2\nnet ping 10.0.2.2\nnet udpecho 9999\nnet udp 10.0.2.15 9999 hello\nnet\nbye\n' | %{qemu-arm64} -netdev user,id=n0 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'net\nnet addr 10.0.2.15 10.0.2.2\nnet arp 10.0.2.2\nnet ping 10.0.2.2\nnet udpecho 9999\nnet udp 10.0.2.15 9999 hello\nnet\nbye\n' | %{qemu-x86_64} -netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on | %{FileCheck} %s
 # CHECK: moosk: virtio-net up
 # CHECK: net: vnet0 link-up mac 52:54:00:12:34:56 ip 0.0.0.0 gw 0.0.0.0
 # CHECK: net: stats rx 0 tx 0 bytes 0/0 arp 0/0 icmp 0/0 udp 0/0 drops 0

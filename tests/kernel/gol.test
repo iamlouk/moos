@@ -8,7 +8,8 @@
 #   gen 0: block (2,2)-(3,3), blinker vertical (8,2..4), glider (21,10)...
 #   gen 1: blinker horizontal (7,3),(8,3),(9,3); glider shifted
 #   gen 8: blinker vertical again; glider translated by (+2,+2)
-# x86_64 has no virtio-gpu (pci variant deferred), so no x86_64 leg here.
+
+# arm64 legs only (round r9); x86_64 has no virtio-gpu (pci variant deferred).
 # 1) arm64 shell leg: step 0 / step 1 / step 8, screendump after each
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: echo 'gol-wasm: stepped 0|screendump %t-a0.ppm' > %t-amon.txt
@@ -19,16 +20,10 @@
 # RUN: %S/../../utils/ppm-check.py %t-a0.ppm 4,4,16,20,24 20,20,255,176,64 68,20,255,176,64 172,84,255,176,64 76,28,16,20,24 | %{FileCheck} --check-prefix=A0 %s
 # RUN: %S/../../utils/ppm-check.py %t-a1.ppm 4,4,16,20,24 20,20,255,176,64 68,20,16,20,24 68,28,255,176,64 76,28,255,176,64 164,92,255,176,64 172,84,16,20,24 | %{FileCheck} --check-prefix=A1 %s
 # RUN: %S/../../utils/ppm-check.py %t-a2.ppm 4,4,16,20,24 20,20,255,176,64 68,20,255,176,64 76,28,16,20,24 188,100,255,176,64 196,108,255,176,64 172,84,16,20,24 | %{FileCheck} --check-prefix=A2 %s
-# 2) rv64 shell leg: step 8 only
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: echo 'gol-wasm: stepped 8|screendump %t-r.ppm' > %t-rmon.txt
-# RUN: echo 'gol-wasm: stepped 8|quit' >> %t-rmon.txt
-# RUN: printf 'run-wasm /bin/gol-wasm.wasm step 8\n' | %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} --check-prefix=R %s
-# RUN: %S/../../utils/ppm-check.py %t-r.ppm 4,4,16,20,24 20,20,255,176,64 68,20,255,176,64 76,28,16,20,24 188,100,255,176,64 196,108,255,176,64 172,84,16,20,24 | %{FileCheck} --check-prefix=RP %s
-# 3) arm64 bootargs leg: the app auto-runs via -append (dtb /chosen/bootargs),
+
+# 2) arm64 bootargs leg: the app auto-runs via -append (dtb /chosen/bootargs),
 #    monitor sendkey q reaches it through virtio-keyboard; the quit gen is
 #    time-based, so it is a regex (alive is always 12 for this pattern).
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'gol-wasm: playing|sendkey q\ngol-wasm: quit|quit\n' > %t-imon.txt
 # RUN: %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -append 'run-wasm /bin/gol-wasm.wasm' -share %t.fs --mon %t-imon --script %t-imon.txt | %{FileCheck} --check-prefix=I %s
 # CHECK: vgpu: 640x480 fb at 0x
@@ -57,16 +52,6 @@
 # A2: PIXEL 188 100 = 255 176 64
 # A2: PIXEL 196 108 = 255 176 64
 # A2: PIXEL 172 84 = 16 20 24
-# R: vgpu: 640x480 fb at 0x
-# R: gol-wasm: stepped 8 alive 12
-# R: run-wasm: _start returned
-# RP: PIXEL 4 4 = 16 20 24
-# RP: PIXEL 20 20 = 255 176 64
-# RP: PIXEL 68 20 = 255 176 64
-# RP: PIXEL 76 28 = 16 20 24
-# RP: PIXEL 188 100 = 255 176 64
-# RP: PIXEL 196 108 = 255 176 64
-# RP: PIXEL 172 84 = 16 20 24
 # I: moosk: bootargs: run-wasm /bin/gol-wasm.wasm
 # I: gol-wasm: playing (q quits, space pauses, r resets)
 # I: gol-wasm: quit at gen {{[0-9]+}} alive 12

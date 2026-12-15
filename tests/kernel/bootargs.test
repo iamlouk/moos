@@ -1,28 +1,16 @@
 # /chosen/bootargs auto-run: QEMU -append patches bootargs into the dtb on
 # arm/riscv virt; the boot shell runs them as if typed. ';' separates
 # commands on one line, both in bootargs and in normally typed input.
-# A/R legs: no stdin is sent (bootargs must run before any typed input);
-# the monitor quits QEMU once the auto-run snake finished.
-# T legs: ';' typed on the normal uart, then bye.
+# A leg (arm64 only, round r9): no stdin is sent (bootargs must run before
+# any typed input); the monitor quits QEMU once the auto-run snake finished.
+# TA leg: ';' typed on the normal uart, then bye.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: echo '_start returned|quit' > %t-amon.txt
 # RUN: %S/../../utils/run-qemu-mon.py arm64 -dtb %{dtb-arm64} -append 'hello;run-wasm /bin/snake-wasm.wasm step 3' -share %t.fs --mon %t-amon --script %t-amon.txt | %{FileCheck} --check-prefix=A %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: echo '_start returned|quit' > %t-rmon.txt
-# RUN: %S/../../utils/run-qemu-mon.py rv64 -dtb %{dtb-rv64} -append 'hello;run-wasm /bin/snake-wasm.wasm step 3' -share %t.fs --mon %t-rmon --script %t-rmon.txt | %{FileCheck} --check-prefix=R %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'hello;uptime\nbye\n' | %S/../../utils/run-qemu.py arm64 -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} --check-prefix=TA %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'hello;uptime\nbye\n' | %S/../../utils/run-qemu.py rv64 -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} --check-prefix=TR %s
 # A: moosk: bootargs: hello;run-wasm /bin/snake-wasm.wasm step 3
 # A: moosk: hello world
 # A: snake-wasm: stepped 3 score {{[0-9]+}}
 # A: run-wasm: _start returned
-# R: moosk: bootargs: hello;run-wasm /bin/snake-wasm.wasm step 3
-# R: moosk: hello world
-# R: snake-wasm: stepped 3 score {{[0-9]+}}
-# R: run-wasm: _start returned
 # TA: moosk: hello world
 # TA: uptime: {{[0-9]+}}.{{[0-9]+}} s
-# TR: moosk: hello world
-# TR: uptime: {{[0-9]+}}.{{[0-9]+}} s

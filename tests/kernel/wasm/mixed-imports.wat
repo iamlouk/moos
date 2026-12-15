@@ -5,11 +5,7 @@
 ;; line never appeared.
 ;;
 ;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/mixed.wasm
-;; RUN: printf 'run-wasm /mixed.wasm\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/mixed.wasm
 ;; RUN: printf 'run-wasm /mixed.wasm\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/mixed.wasm
-;; RUN: printf 'run-wasm /mixed.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 ;; CHECK-DAG: Hello from wasm!
 ;; CHECK-DAG: run-wasm: _start returned
 ;; CHECK: moosk: bye

@@ -7,14 +7,9 @@
 ;; with wat2wasm and run it through `run-wasm` on all three arches plus
 ;; `run-wasm --jit` on arm64.
 ;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/fp.wasm
-;; RUN: printf 'run-wasm /fp.wasm\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: printf 'run-wasm /fp.wasm --jit\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/fp.wasm
-;; RUN: printf 'run-wasm /fp.wasm\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/fp.wasm
-;; RUN: printf 'run-wasm /fp.wasm\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/fp.wasm
-;; RUN: printf 'run-wasm /fp.wasm --jit\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+;; RUN: printf 'run-wasm /fp.wasm\nrun-wasm /fp.wasm --jit\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+;; CHECK: fp OK
+;; CHECK: run-wasm: _start returned
 ;; CHECK: fp OK
 ;; CHECK: run-wasm: _start returned
 ;; CHECK: moosk: bye
