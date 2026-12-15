@@ -18,6 +18,7 @@ pub mod kernel;
 pub mod math;
 pub mod validate;
 pub mod wasi;
+pub mod wasi2;
 
 use alloc::string::String;
 use core::fmt::Display;

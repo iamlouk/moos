@@ -1,0 +1,22 @@
+# WASI preview 2 host layer (wasi2.rs) driven through the serve protocol,
+# under BOTH backends (interp default, arm64 JIT). The host CLI's p2
+# filesystem backend roots path-open at $MOOS_WASM_P2_ROOT; fix.txt is the
+# fixture the wast opens/reads/seeks.
+# RUN: mkdir -p %t.p2 && printf 'wasi2-ok\n' > %t.p2/fix.txt
+# RUN: env MOOS_WASM_P2_ROOT=%t.p2 python3 %S/../runwast.py --tool %moos-wasm %S/wasi2.wast | %FileCheck %s
+# RUN: mkdir -p %t.p2 && printf 'wasi2-ok\n' > %t.p2/fix.txt
+# RUN: env MOOS_WASM_P2_ROOT=%t.p2 python3 %S/../runwast.py --tool %moos-wasm --backend jit %S/wasi2.wast | %FileCheck %s
+# CHECK: SUMMARY: pass {{[1-9][0-9]*}}, fail 0, skip {{[0-9]+}}
+
+# A p2 import declaring the wrong signature (path-open is 9 params, not 1)
+# must be a link error at load time, never a runtime panic in a host call.
+# RUN: printf '(module (import "wasi:filesystem/filesystem@0.2.0" "path-open" (func (param i32) (result i32))))' > %t.badsig.wat
+# RUN: wat2wasm %t.badsig.wat -o %t.badsig.wasm
+# RUN: printf 'load 0 %t.badsig.wasm\n' | %moos-wasm serve 2>&1 | %FileCheck %s --check-prefix=BADSIG
+# BADSIG: {{^}}err incompatible import type for "wasi:filesystem/filesystem@0.2.0"."path-open"{{$}}
+
+# wasi:cli/exit@0.2.0 "exit" unwinds the guest: serve reports "exit 7".
+# RUN: printf '(module (import "wasi:cli/exit@0.2.0" "exit" (func $e (param i32))) (func (export "_start") (call $e (i32.const 7))))' > %t.exit.wat
+# RUN: wat2wasm %t.exit.wat -o %t.exit.wasm
+# RUN: printf 'load 0 %t.exit.wasm\ninvoke 0 5f7374617274 -\n' | %moos-wasm serve 2>&1 | %FileCheck %s --check-prefix=EXIT
+# EXIT: {{^}}exit 7{{$}}

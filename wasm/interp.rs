@@ -570,6 +570,12 @@ pub enum HostFunc {
         op: crate::wasi::WASIOp,
         be: crate::wasi::SharedBackend,
     },
+    /// WASI preview2 host call (ops table in wasi2.rs; shares the backend
+    /// and the fd/string-table implementations with preview1)
+    WASI2 {
+        op: crate::wasi2::WASI2Op,
+        be: crate::wasi::SharedBackend,
+    },
     /// moos.* host call (framebuffer; ops table in wasi.rs)
     Moos {
         op: crate::wasi::MoosOp,
@@ -819,9 +825,9 @@ impl Store {
     }
 
     /// Func import -> registered instance's same-typed export, spectest print
-    /// (no-op), or nop (unresolved func imports never fail linking). WASI /
-    /// moos imports must declare the exact preview1 signature — a mismatch
-    /// is a link error, never a runtime pop of the wrong type.
+    /// (no-op), or nop (unresolved func imports never fail linking). WASI
+    /// preview1/preview2 / moos imports must declare the exact signature —
+    /// a mismatch is a link error, never a runtime pop of the wrong type.
     fn resolve_func_import(
         &self,
         module: &str,
@@ -873,6 +879,25 @@ impl Store {
                     op: crate::wasi::moos_op(name),
                     be,
                 },
+                None => HostFunc::Nop,
+            });
+        }
+        // wasip2 interface modules (`wasi:cli/...`, `wasi:filesystem/...`,
+        // with or without the `@0.2.x` suffix): same signature check, the
+        // ops table lives in wasi2.rs
+        if crate::wasi2::is_p2_module(module) {
+            let op = crate::wasi2::lookup(module, name);
+            let (p, r) = crate::wasi2::signature(op);
+            let t = &m.types[typeidx as usize];
+            if t.params != p || t.results != r {
+                return Err(Error::Host(alloc::format!(
+                    "incompatible import type for \"{}\".\"{}\"",
+                    module,
+                    name
+                )));
+            }
+            return Ok(match self.wasi.clone() {
+                Some(be) => HostFunc::WASI2 { op, be },
                 None => HostFunc::Nop,
             });
         }
@@ -1282,6 +1307,9 @@ impl Vm {
             HostFunc::WASI { op, be } => {
                 // wasi::call pops the params and pushes the results itself
                 crate::wasi::call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
+            }
+            HostFunc::WASI2 { op, be } => {
+                crate::wasi2::call(op, &inst, &mut self.stack, &mut *be.borrow_mut())
             }
             HostFunc::Moos { op, be } => {
                 crate::wasi::moos_call(op, &inst, &mut self.stack, &mut *be.borrow_mut())

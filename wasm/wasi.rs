@@ -14,13 +14,19 @@ pub const P1_MODULE: &str = "wasi_snapshot_preview1";
 /// The moos-specific import module name (framebuffer).
 pub const MOOS_MODULE: &str = "moos";
 
-/// preview1 errno values (subset we emit).
+/// WASI errno values (subset we emit). The numbering is the shared WASI
+/// errno list: preview1 and preview2 use the same values.
 pub mod errno {
     pub const SUCCESS: u32 = 0;
+    pub const ACCES: u32 = 2; // EACCES
     pub const BADF: u32 = 8; // EBADF: bad fd
     pub const FAULT: u32 = 21; // EFAULT: bad guest pointer
     pub const IO: u32 = 29; // EIO
+    pub const INVAL: u32 = 28; // EINVAL
     pub const NOSYS: u32 = 52; // ENOSYS: unsupported op
+    pub const NOENT: u32 = 44; // ENOENT: no such file
+    pub const ISDIR: u32 = 31; // EISDIR
+    pub const NOTDIR: u32 = 54; // ENOTDIR
 }
 
 /// One preview1 host function, looked up by import name.
@@ -132,6 +138,22 @@ pub trait WASIBackend {
     fn random(&mut self, buf: &mut [u8]);
     fn args(&self) -> Vec<Vec<u8>>;
     fn environ(&self) -> Vec<Vec<u8>>;
+    /// preview2 `wasi:filesystem` path-open (pragmatic subset): open `path`
+    /// relative to the preopen `dir_fd` (or absolute) with the wasip2
+    /// `oflags` bitmask and the `rights_base` capability bitmask (only the
+    /// fd-read/fd-write bits are honored). `Ok(new fd)` or `Err(errno)`.
+    /// Default: ENOSYS.
+    fn path_open(
+        &mut self,
+        dir_fd: u32,
+        path: &[u8],
+        oflags: u32,
+        rights_base: u64,
+        fdflags: u32,
+    ) -> Result<u32, u32> {
+        let _ = (dir_fd, path, oflags, rights_base, fdflags);
+        Err(errno::NOSYS)
+    }
     /// Framebuffer size in bytes (0 = no framebuffer). Default: none.
     fn fb_size(&self) -> u32 {
         0
@@ -152,7 +174,7 @@ pub type SharedBackend = Rc<RefCell<dyn WASIBackend>>;
 
 // guest memory helpers: bad pointer -> EFAULT, never a trap
 
-fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>> {
+pub(crate) fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>> {
     let mems = inst.mems.borrow();
     let mem = mems.first()?;
     let end = addr as u64 + len as u64;
@@ -162,7 +184,7 @@ fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>> {
     Some(mem.data[addr as usize..end as usize].to_vec())
 }
 
-fn mem_write(inst: &Instance, addr: u32, bytes: &[u8]) -> bool {
+pub(crate) fn mem_write(inst: &Instance, addr: u32, bytes: &[u8]) -> bool {
     let mut mems = inst.mems.borrow_mut();
     let Some(mem) = mems.first_mut() else {
         return false;
@@ -176,65 +198,65 @@ fn mem_write(inst: &Instance, addr: u32, bytes: &[u8]) -> bool {
 }
 
 /// iovec entry layout in guest memory: `{base: u32, len: u32}`.
-const IOVEC_STRIDE: u32 = 8;
-const IOVEC_LEN_OFF: u32 = 4;
+pub(crate) const IOVEC_STRIDE: u32 = 8;
+pub(crate) const IOVEC_LEN_OFF: u32 = 4;
 /// guest pointer size (wasm32).
-const PTR_SIZE: u32 = 4;
+pub(crate) const PTR_SIZE: u32 = 4;
 
-fn rd_u32(inst: &Instance, addr: u32) -> Option<u32> {
+pub(crate) fn rd_u32(inst: &Instance, addr: u32) -> Option<u32> {
     let b = mem_slice(inst, addr, 4)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// Read iovec entry `i`; None = out of bounds (-> EFAULT). Address math
 /// wraps at 2^32 like a wasm i32 address (never an overflow panic).
-fn rd_iovec(inst: &Instance, iovs: u32, i: u32) -> Option<(u32, u32)> {
+pub(crate) fn rd_iovec(inst: &Instance, iovs: u32, i: u32) -> Option<(u32, u32)> {
     let at = iovs.wrapping_add(i.wrapping_mul(IOVEC_STRIDE));
     let base = rd_u32(inst, at)?;
     let len = rd_u32(inst, at.wrapping_add(IOVEC_LEN_OFF))?;
     Some((base, len))
 }
 
-fn wr_u32(inst: &Instance, addr: u32, v: u32) -> bool {
+pub(crate) fn wr_u32(inst: &Instance, addr: u32, v: u32) -> bool {
     mem_write(inst, addr, &v.to_le_bytes())
 }
 
-fn wr_u64(inst: &Instance, addr: u32, v: u64) -> bool {
+pub(crate) fn wr_u64(inst: &Instance, addr: u32, v: u64) -> bool {
     mem_write(inst, addr, &v.to_le_bytes())
 }
 
 /// Byte length of mems[0] (0 when the instance has no memory).
-fn mem_len(inst: &Instance) -> u64 {
+pub(crate) fn mem_len(inst: &Instance) -> u64 {
     let mems = inst.mems.borrow();
     mems.first().map(|m| m.data.len() as u64).unwrap_or(0)
 }
 
 /// In-bounds check for a guest buffer; false = EFAULT. Checked BEFORE any
 /// scratch allocation sized by the guest-supplied length.
-fn buf_in_bounds(inst: &Instance, addr: u32, len: u32) -> bool {
+pub(crate) fn buf_in_bounds(inst: &Instance, addr: u32, len: u32) -> bool {
     addr as u64 + len as u64 <= mem_len(inst)
 }
 
-fn pop_i32(stack: &mut crate::interp::Stack) -> i32 {
+pub(crate) fn pop_i32(stack: &mut crate::interp::Stack) -> i32 {
     match stack.pop() {
         Some(Val::I32(v)) => v,
         _ => unreachable!("validated wasi signature"),
     }
 }
 
-fn pop_i64(stack: &mut crate::interp::Stack) -> i64 {
+pub(crate) fn pop_i64(stack: &mut crate::interp::Stack) -> i64 {
     match stack.pop() {
         Some(Val::I64(v)) => v,
         _ => unreachable!("validated wasi signature"),
     }
 }
 
-fn push_i32(stack: &mut crate::interp::Stack, v: i32) {
+pub(crate) fn push_i32(stack: &mut crate::interp::Stack, v: i32) {
     stack.push(Val::I32(v));
 }
 
 /// Pop the fd_write/fd_read args (signature order fd, iovs, niov, outp).
-fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u32) {
+pub(crate) fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u32) {
     let outp = pop_i32(stack) as u32;
     let niov = pop_i32(stack) as u32;
     let iovs = pop_i32(stack) as u32;
@@ -243,7 +265,13 @@ fn pop_io_args(stack: &mut crate::interp::Stack) -> (u32, u32, u32, u32) {
 }
 
 /// Push an errno result, mapping a failed nwritten store to EFAULT.
-fn push_io_errno(inst: &Instance, stack: &mut crate::interp::Stack, outp: u32, total: u32, e: u32) {
+pub(crate) fn push_io_errno(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    outp: u32,
+    total: u32,
+    e: u32,
+) {
     use errno::{FAULT, SUCCESS};
     if e == SUCCESS && !wr_u32(inst, outp, total) {
         push_i32(stack, FAULT as i32);
@@ -253,7 +281,12 @@ fn push_io_errno(inst: &Instance, stack: &mut crate::interp::Stack, outp: u32, t
 }
 
 /// Write (count, byte size incl. NULs) of a string table; false = EFAULT.
-fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<u8>]) -> bool {
+pub(crate) fn write_str_table_sizes(
+    inst: &Instance,
+    countp: u32,
+    bufszp: u32,
+    strs: &[Vec<u8>],
+) -> bool {
     let n = strs.len() as u32;
     let bytes: u32 = strs.iter().map(|s| s.len() as u32 + 1).sum();
     wr_u32(inst, countp, n) && wr_u32(inst, bufszp, bytes)
@@ -261,7 +294,7 @@ fn write_str_table_sizes(inst: &Instance, countp: u32, bufszp: u32, strs: &[Vec<
 
 /// Write an argv-style string table: u32 pointers at `argv`, then the
 /// NUL-terminated strings at `bufp`. false = EFAULT.
-fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> bool {
+pub(crate) fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> bool {
     let mut off = bufp;
     for (i, s) in strs.iter().enumerate() {
         if !wr_u32(
@@ -279,6 +312,181 @@ fn write_str_table(inst: &Instance, bufp: u32, argv: u32, strs: &[Vec<u8>]) -> b
     true
 }
 
+// The individual host-call bodies are shared with the preview2 layer
+// (wasi2.rs): both previews pop/push the same wire shapes for the fd and
+// string-table ops, so the logic lives here once, pub(crate).
+
+pub(crate) fn fd_write(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let (fd, iovs, niov, outp) = pop_io_args(stack);
+    let mut total: u32 = 0;
+    let mut err = SUCCESS;
+    for i in 0..niov {
+        let Some((base, len)) = rd_iovec(inst, iovs, i) else {
+            err = FAULT;
+            break;
+        };
+        if len == 0 {
+            continue;
+        }
+        let Some(buf) = mem_slice(inst, base, len) else {
+            err = FAULT;
+            break;
+        };
+        err = be.write(fd, &buf);
+        if err != SUCCESS {
+            break;
+        }
+        total = total.wrapping_add(len);
+    }
+    push_io_errno(inst, stack, outp, total, err);
+}
+
+pub(crate) fn fd_read(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+    use errno::*;
+    let (fd, iovs, niov, outp) = pop_io_args(stack);
+    let mut total: u32 = 0;
+    let mut err = SUCCESS;
+    for i in 0..niov {
+        let Some((base, len)) = rd_iovec(inst, iovs, i) else {
+            err = FAULT;
+            break;
+        };
+        if len == 0 {
+            continue;
+        }
+        if !buf_in_bounds(inst, base, len) {
+            err = FAULT;
+            break;
+        }
+        let mut buf = alloc::vec![0u8; len as usize];
+        let n = match be.read(fd, &mut buf) {
+            Ok(n) => n.min(len),
+            Err(e) => {
+                err = e;
+                break;
+            }
+        };
+        // only the bytes actually read land in guest memory
+        if !mem_write(inst, base, &buf[..n as usize]) {
+            err = FAULT;
+            break;
+        }
+        total = total.wrapping_add(n);
+    }
+    push_io_errno(inst, stack, outp, total, err);
+}
+
+pub(crate) fn fd_close(stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+    let fd = pop_i32(stack) as u32;
+    push_i32(stack, be.close(fd) as i32);
+}
+
+pub(crate) fn fd_seek(inst: &Instance, stack: &mut crate::interp::Stack, be: &mut dyn WASIBackend) {
+    use errno::*;
+    let newp = pop_i32(stack) as u32;
+    let whence = pop_i32(stack) as u8;
+    let offset = pop_i64(stack); // fd_seek's offset param is i64
+    let fd = pop_i32(stack) as u32;
+    let mut new_offset: u64 = 0;
+    let e = be.seek(fd, offset, whence, &mut new_offset);
+    if e == SUCCESS && !wr_u64(inst, newp, new_offset) {
+        push_i32(stack, FAULT as i32);
+        return;
+    }
+    push_i32(stack, e as i32);
+}
+
+pub(crate) fn clock_time_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let timep = pop_i32(stack) as u32;
+    let _precision = pop_i64(stack); /* i64 in wasi preview1 */
+    let clock_id = pop_i32(stack) as u32;
+    let nanos = be.now_nanos(clock_id);
+    if !wr_u64(inst, timep, nanos) {
+        push_i32(stack, FAULT as i32);
+        return;
+    }
+    push_i32(stack, SUCCESS as i32);
+}
+
+pub(crate) fn random_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let len = pop_i32(stack) as u32;
+    let ptr = pop_i32(stack) as u32;
+    if !buf_in_bounds(inst, ptr, len) {
+        push_i32(stack, FAULT as i32);
+        return;
+    }
+    let mut buf = alloc::vec![0u8; len as usize];
+    be.random(&mut buf);
+    if !mem_write(inst, ptr, &buf) {
+        push_i32(stack, FAULT as i32);
+        return;
+    }
+    push_i32(stack, SUCCESS as i32);
+}
+
+pub(crate) fn args_sizes_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let bufsz = pop_i32(stack) as u32;
+    let argc = pop_i32(stack) as u32;
+    let ok = write_str_table_sizes(inst, argc, bufsz, &be.args());
+    push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
+}
+
+pub(crate) fn args_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let bufp = pop_i32(stack) as u32;
+    let argv = pop_i32(stack) as u32;
+    let ok = write_str_table(inst, bufp, argv, &be.args());
+    push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
+}
+
+pub(crate) fn environ_sizes_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let bufsz = pop_i32(stack) as u32;
+    let count = pop_i32(stack) as u32;
+    let ok = write_str_table_sizes(inst, count, bufsz, &be.environ());
+    push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
+}
+
+pub(crate) fn environ_get(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+) {
+    use errno::*;
+    let bufp = pop_i32(stack) as u32;
+    let argv = pop_i32(stack) as u32;
+    let ok = write_str_table(inst, bufp, argv, &be.environ());
+    push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
+}
+
 /// One preview1 host call: pop args (signature order), push results;
 /// `proc_exit` unwinds with [`Error::Exit`].
 pub fn call(
@@ -287,139 +495,22 @@ pub fn call(
     stack: &mut crate::interp::Stack,
     be: &mut dyn WASIBackend,
 ) -> Result<(), Error> {
-    use errno::*;
     match op {
         WASIOp::ProcExit => {
             let code = pop_i32(stack);
             return Err(Error::Exit(code as u32));
         }
-        WASIOp::FdWrite => {
-            let (fd, iovs, niov, outp) = pop_io_args(stack);
-            let mut total: u32 = 0;
-            let mut err = SUCCESS;
-            for i in 0..niov {
-                let Some((base, len)) = rd_iovec(inst, iovs, i) else {
-                    err = FAULT;
-                    break;
-                };
-                if len == 0 {
-                    continue;
-                }
-                let Some(buf) = mem_slice(inst, base, len) else {
-                    err = FAULT;
-                    break;
-                };
-                err = be.write(fd, &buf);
-                if err != SUCCESS {
-                    break;
-                }
-                total = total.wrapping_add(len);
-            }
-            push_io_errno(inst, stack, outp, total, err);
-        }
-        WASIOp::FdRead => {
-            let (fd, iovs, niov, outp) = pop_io_args(stack);
-            let mut total: u32 = 0;
-            let mut err = SUCCESS;
-            for i in 0..niov {
-                let Some((base, len)) = rd_iovec(inst, iovs, i) else {
-                    err = FAULT;
-                    break;
-                };
-                if len == 0 {
-                    continue;
-                }
-                if !buf_in_bounds(inst, base, len) {
-                    err = FAULT;
-                    break;
-                }
-                let mut buf = alloc::vec![0u8; len as usize];
-                let n = match be.read(fd, &mut buf) {
-                    Ok(n) => n.min(len),
-                    Err(e) => {
-                        err = e;
-                        break;
-                    }
-                };
-                // only the bytes actually read land in guest memory
-                if !mem_write(inst, base, &buf[..n as usize]) {
-                    err = FAULT;
-                    break;
-                }
-                total = total.wrapping_add(n);
-            }
-            push_io_errno(inst, stack, outp, total, err);
-        }
-        WASIOp::FdClose => {
-            let fd = pop_i32(stack) as u32;
-            push_i32(stack, be.close(fd) as i32);
-        }
-        WASIOp::FdSeek => {
-            let newp = pop_i32(stack) as u32;
-            let whence = pop_i32(stack) as u8;
-            let offset = pop_i64(stack); // fd_seek's offset param is i64
-            let fd = pop_i32(stack) as u32;
-            let mut new_offset: u64 = 0;
-            let e = be.seek(fd, offset, whence, &mut new_offset);
-            if e == SUCCESS && !wr_u64(inst, newp, new_offset) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, e as i32);
-        }
-        WASIOp::ClockTimeGet => {
-            let timep = pop_i32(stack) as u32;
-            let _precision = pop_i64(stack); /* i64 in wasi preview1 */
-            let clock_id = pop_i32(stack) as u32;
-            let nanos = be.now_nanos(clock_id);
-            if !wr_u64(inst, timep, nanos) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
-        }
-        WASIOp::RandomGet => {
-            let len = pop_i32(stack) as u32;
-            let ptr = pop_i32(stack) as u32;
-            if !buf_in_bounds(inst, ptr, len) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            let mut buf = alloc::vec![0u8; len as usize];
-            be.random(&mut buf);
-            if !mem_write(inst, ptr, &buf) {
-                push_i32(stack, FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, SUCCESS as i32);
-        }
-        WASIOp::ArgsSizesGet => {
-            let bufsz = pop_i32(stack) as u32;
-            let argc = pop_i32(stack) as u32;
-            let ok = write_str_table_sizes(inst, argc, bufsz, &be.args());
-            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
-        }
-        WASIOp::ArgsGet => {
-            let bufp = pop_i32(stack) as u32;
-            let argv = pop_i32(stack) as u32;
-            let ok = write_str_table(inst, bufp, argv, &be.args());
-            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
-        }
-        WASIOp::EnvironSizesGet => {
-            let bufsz = pop_i32(stack) as u32;
-            let count = pop_i32(stack) as u32;
-            let ok = write_str_table_sizes(inst, count, bufsz, &be.environ());
-            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
-        }
-        WASIOp::EnvironGet => {
-            let bufp = pop_i32(stack) as u32;
-            let argv = pop_i32(stack) as u32;
-            let ok = write_str_table(inst, bufp, argv, &be.environ());
-            push_i32(stack, if ok { SUCCESS as i32 } else { FAULT as i32 });
-        }
-        WASIOp::Enosys => {
-            push_i32(stack, NOSYS as i32);
-        }
+        WASIOp::FdWrite => fd_write(inst, stack, be),
+        WASIOp::FdRead => fd_read(inst, stack, be),
+        WASIOp::FdClose => fd_close(stack, be),
+        WASIOp::FdSeek => fd_seek(inst, stack, be),
+        WASIOp::ClockTimeGet => clock_time_get(inst, stack, be),
+        WASIOp::RandomGet => random_get(inst, stack, be),
+        WASIOp::ArgsSizesGet => args_sizes_get(inst, stack, be),
+        WASIOp::ArgsGet => args_get(inst, stack, be),
+        WASIOp::EnvironSizesGet => environ_sizes_get(inst, stack, be),
+        WASIOp::EnvironGet => environ_get(inst, stack, be),
+        WASIOp::Enosys => push_i32(stack, errno::NOSYS as i32),
     }
     Ok(())
 }

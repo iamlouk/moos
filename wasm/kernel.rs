@@ -27,8 +27,9 @@ pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
     V.as_ptr()
 }
 
-/// Version of the [`MoosWASMWASIOps`] table layout.
-pub const WASI_OPS_VERSION: u32 = 1;
+/// Version of the [`MoosWASMWASIOps`] table layout. 2 added `path_open`
+/// (WASI preview2 `wasi:filesystem` surface).
+pub const WASI_OPS_VERSION: u32 = 2;
 pub const MOOS_OPS_VERSION: u32 = 1;
 
 /// Versioned WASI ops table filled in by the kernel and handed to the engine.
@@ -47,6 +48,18 @@ pub struct MoosWASMWASIOps {
     pub environ_count: extern "C" fn() -> u32,
     pub environ_len: extern "C" fn(i: u32) -> usize,
     pub environ_copy: extern "C" fn(i: u32, buf: *mut u8, len: usize),
+    /// preview2 path-open: open `path` (relative to the preopen `dir_fd`)
+    /// with the wasip2 `oflags` and the `rights_base` bits; on success the
+    /// new fd is stored to `out_fd`; returns a WASI errno either way.
+    pub path_open: extern "C" fn(
+        dir_fd: u32,
+        path: *const u8,
+        path_len: usize,
+        oflags: u32,
+        rights_base: u64,
+        fdflags: u32,
+        out_fd: *mut u32,
+    ) -> u32,
 }
 
 /// WASI backend that forwards every host call to the kernel's ops table.
@@ -117,6 +130,32 @@ impl WASIBackend for KernelWASI {
             unsafe { (*self.ops).environ_len },
             unsafe { (*self.ops).environ_copy },
         )
+    }
+    fn path_open(
+        &mut self,
+        dir_fd: u32,
+        path: &[u8],
+        oflags: u32,
+        rights_base: u64,
+        fdflags: u32,
+    ) -> Result<u32, u32> {
+        let mut fd = u32::MAX;
+        let e = unsafe {
+            ((*self.ops).path_open)(
+                dir_fd,
+                path.as_ptr(),
+                path.len(),
+                oflags,
+                rights_base,
+                fdflags,
+                &mut fd,
+            )
+        };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(fd)
+        } else {
+            Err(e)
+        }
     }
     #[cfg(feature = "kernel")]
     fn fb_dims(&self) -> u64 {
@@ -613,6 +652,23 @@ mod tests {
         0
     }
     extern "C" fn mock_nop_copy(_i: u32, _buf: *mut u8, _len: usize) {}
+    extern "C" fn mock_path_open(
+        dir_fd: u32,
+        path: *const u8,
+        path_len: usize,
+        _oflags: u32,
+        _rights: u64,
+        _fdflags: u32,
+        out_fd: *mut u32,
+    ) -> u32 {
+        assert_eq!(dir_fd, crate::wasi2::PREOPEN_FD);
+        let p = unsafe { core::slice::from_raw_parts(path, path_len) };
+        if p == b"nope" {
+            return 44; // ENOENT
+        }
+        unsafe { *out_fd = 4 };
+        0
+    }
 
     fn mock_ops() -> MoosWASMWASIOps {
         MoosWASMWASIOps {
@@ -629,6 +685,7 @@ mod tests {
             environ_count: mock_zero,
             environ_len: mock_nop_len,
             environ_copy: mock_nop_copy,
+            path_open: mock_path_open,
         }
     }
 
@@ -649,6 +706,11 @@ mod tests {
         assert!(buf.iter().all(|b| *b == 0xAB));
         assert_eq!(be.args(), vec![b"foo".to_vec(), b"barz".to_vec()]);
         assert_eq!(be.environ(), Vec::<Vec<u8>>::new());
+        assert_eq!(be.path_open(crate::wasi2::PREOPEN_FD, b"x", 0, 0, 0), Ok(4));
+        assert_eq!(
+            be.path_open(crate::wasi2::PREOPEN_FD, b"nope", 0, 0, 0),
+            Err(44)
+        );
     }
 
     extern "C" fn mock_alloc(size: usize, align: usize) -> *mut c_void {
