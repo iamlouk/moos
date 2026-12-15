@@ -29,7 +29,6 @@ qemu_util = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(qemu_util)
 
 BUDGET_S = 90.0
-INPUT_DELAY_S = 0.5
 MARKER_POLL_S = 0.05
 CMD_GAP_S = 0.4
 
@@ -131,9 +130,10 @@ def main(argv):
     def feeder():
         # Same input pacing as run-qemu.py: qemu-util's paced_stdin holds
         # all input until the "moosk: shell" banner showed up (or
-        # BOOT_GRACE_S elapsed), then feeds the lines paced. The gate keeps
-        # the script's markers ahead of the next command.
-        qemu_util.paced_stdin(lines, INPUT_DELAY_S, out_buf, out_lock,
+        # BOOT_GRACE_S elapsed), then feeds the lines paced on shell
+        # prompts (no fixed sleeps). The gate keeps the script's markers
+        # ahead of the next command.
+        qemu_util.paced_stdin(lines, out_buf, out_lock,
                               qemu_util.BOOT_MARKER, dead.is_set,
                               gate.caught_up)(p.stdin)
 

@@ -35,6 +35,6 @@ extra, share = parse_args(argv[1:])
 
 cmd = [env["qemu"]] + env["qemuflags"] + extra + share_flags(arch, share)
 
-# bytes blocks: one per input line, paced after a short boot delay
+# bytes blocks: one per input line, paced on shell prompts (no fixed delays)
 lines = [l.encode() + b"\n" for l in sys.stdin.read().splitlines()]
-sys.exit(run_with_timeout(cmd, input_lines=lines, input_delay=0.5))
+sys.exit(run_with_timeout(cmd, input_lines=lines))
