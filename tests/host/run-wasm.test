@@ -21,3 +21,11 @@
 # RUN: sh -c 'cd %t.dir && %moos-host run ./wasi-fs.wasm > %t.fs.out 2>&1; test $? -eq 0'
 # RUN: %FileCheck --check-prefix=FS %s < %t.fs.out
 # FS: wasi2-ok
+#
+# WASI p2 fd-seek guest: path-open + fd-seek(SET, 4) + fd-read 4 bytes go
+# through the hosted moosk VFS (SYS_SEEK); seek.txt = "0123456789" -> "4567"
+# RUN: printf '0123456789' > %t.dir/seek.txt
+# RUN: wat2wasm %S/wasi-seek.wat -o %t.dir/wasi-seek.wasm
+# RUN: sh -c 'cd %t.dir && %moos-host run ./wasi-seek.wasm > %t.seek.out 2>&1; test $? -eq 0'
+# RUN: %FileCheck --check-prefix=SEEK %s < %t.seek.out
+# SEEK: 4567

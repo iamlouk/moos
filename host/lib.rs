@@ -124,6 +124,74 @@ pub fn boot_selfcheck() -> Result<(), Error> {
         )));
     }
     hosted::write(1, b"moos-host: tmpfs round-trip ok\n");
+    // seek + readdir over the hosted VFS (/tmp), same staged-pointer drill
+    let path = b"/tmp/fsops.txt";
+    let payload = b"0123456789abcdef";
+    let (ppath, plen) = hosted::stage(path);
+    let fd = hosted::syscall(
+        hosted::SYS_OPEN,
+        ppath as i64,
+        plen as i64,
+        hosted::O_RDWR | hosted::O_CREAT,
+        0,
+    );
+    if fd < 0 {
+        return Err(Error::Host(format!("open /tmp/fsops.txt failed: {}", fd)));
+    }
+    let (ppay, plen2) = hosted::stage_at(payload, 256);
+    let w = hosted::syscall(hosted::SYS_WRITE, fd, ppay as i64, plen2 as i64, 0);
+    let pos = hosted::syscall(hosted::SYS_SEEK, fd, 4, hosted::SEEK_SET, 0);
+    let (pbuf, _) = hosted::stage_at(&[0u8; 16], 512);
+    let n = hosted::syscall(hosted::SYS_READ, fd, pbuf as i64, 4, 0);
+    let end = hosted::syscall(hosted::SYS_SEEK, fd, 0, hosted::SEEK_END, 0);
+    hosted::syscall(hosted::SYS_CLOSE, fd, 0, 0, 0);
+    let got = unsafe { std::slice::from_raw_parts(pbuf, if n > 0 { n as usize } else { 0 }) };
+    if w != payload.len() as i64 || pos != 4 || n != 4 || got != b"4567" || end != 16 {
+        return Err(Error::Host(format!(
+            "seek mismatch: w={} pos={} n={} got={:?} end={}",
+            w, pos, n, got, end
+        )));
+    }
+    // readdir /tmp: the file we just wrote must be listed
+    let (pdir, dlen) = hosted::stage(b"/tmp");
+    let dfd = hosted::syscall(
+        hosted::SYS_OPEN,
+        pdir as i64,
+        dlen as i64,
+        hosted::O_RDONLY | hosted::O_DIRECTORY,
+        0,
+    );
+    if dfd < 0 {
+        return Err(Error::Host(format!("open /tmp as dir failed: {}", dfd)));
+    }
+    let (pcookie, _) = hosted::stage_at(&[0u8; 8], 768);
+    let (pname, _) = hosted::stage_at(&[0u8; 256], 784);
+    unsafe { *(pcookie as *mut u64) = 0 };
+    let mut found = false;
+    loop {
+        let n = hosted::syscall(
+            hosted::SYS_READDIR,
+            dfd,
+            pcookie as i64,
+            pname as i64,
+            256,
+        );
+        if n < 0 {
+            return Err(Error::Host(format!("readdir /tmp failed: {}", n)));
+        }
+        if n == 0 {
+            break;
+        }
+        let name = unsafe { std::slice::from_raw_parts(pname, n as usize) };
+        if name == b"fsops.txt" {
+            found = true;
+        }
+    }
+    hosted::syscall(hosted::SYS_CLOSE, dfd, 0, 0, 0);
+    if !found {
+        return Err(Error::Host("readdir /tmp: fsops.txt not listed".into()));
+    }
+    hosted::write(1, b"moos-host: seek+readdir ok\n");
     Ok(())
 }
 

@@ -38,11 +38,19 @@ pub const SYS_OPEN: c_long = 4;
 pub const SYS_CLOSE: c_long = 5;
 pub const SYS_MKDIR: c_long = 6;
 pub const SYS_STAT: c_long = 11;
+pub const SYS_SEEK: c_long = 28;
+pub const SYS_READDIR: c_long = 29;
 
 pub const O_RDONLY: c_long = 0;
 pub const O_WRONLY: c_long = 1;
 pub const O_RDWR: c_long = 2;
 pub const O_CREAT: c_long = 0o100;
+pub const O_DIRECTORY: c_long = 0o200000;
+
+/// lseek whence values (same numbers as linux SEEK_* / WASI).
+pub const SEEK_SET: c_long = 0;
+pub const SEEK_CUR: c_long = 1;
+pub const SEEK_END: c_long = 2;
 
 pub const SYS_MMAP: c_long = 7;
 pub const PROT_READ: c_long = 0x1;

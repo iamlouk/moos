@@ -4,3 +4,4 @@
 # CHECK: moosk: model: moos,host
 # CHECK: moos-host: hosted core alive
 # CHECK: moos-host: tmpfs round-trip ok
+# CHECK: moos-host: seek+readdir ok
