@@ -302,9 +302,16 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
                               bool wait, const long *dup_fd,
                               const struct vfs_file *dup_file) {
-  struct task *t = task_alloc(name);
-  if (!t)
+  /* allocate the trapframe BEFORE the task: task_alloc links t into
+   * task_list, so failing after it would leak a listed task */
+  struct trapframe *tf = new trapframe{};
+  if (!tf)
     return NULL;
+  struct task *t = task_alloc(name);
+  if (!t) {
+    delete tf;
+    return NULL;
+  }
   t->aspace = aspace;
   t->owns_aspace = true;
   t->parent = g_current;
@@ -320,9 +327,6 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
   if (dup_file)
     for (int i = 0; i < 2; i++)
       t->dup_file[i] = dup_file[i];
-  struct trapframe *tf = new trapframe{};
-  if (!tf)
-    return NULL;
   moos::hal::user_tf_init(tf, entry, usp, (unsigned long)argc, argv_va);
   t->userframe = tf;
   return t;
