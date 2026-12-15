@@ -20,6 +20,7 @@
 #include "host-glue.hh"
 #include "mm.hh"
 #include "platform.hh"
+#include "printk.hh"
 #include "smp.hh"
 #include "time.hh"
 #include "trap.hh"
@@ -257,6 +258,13 @@ bool moosk_arena_provider(struct moosk_arena *out, size_t min_size) {
 void moosk_alloc_may_alloc_check(void) {
   /* hosted: allocation with "irqs disabled" is legal (single-threaded), the
    * kernel's sched_lock inversion rules do not apply — no check */
+}
+
+/* spinlock tripwire hooks (global scope, overriding the weak defaults in
+ * alloc.cc): one host cpu, and violations panic via the hosted printk */
+const void *moosk_spinlock_owner(void) { return moos::this_cpu(); }
+void moosk_lock_violation(const char *what, const void *lock) {
+  moos::panic("spinlock %p: %s (host)\n", lock, what);
 }
 
 namespace moos {
