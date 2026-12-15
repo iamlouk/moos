@@ -57,8 +57,9 @@ void moos_host_call_guest(uintptr_t entry, uintptr_t argc, uintptr_t argv) {
 long moos_host_run_elf(const char *path, size_t path_len, int argc,
                        const char *const *argv, const size_t *argv_lens) {
   moosk::strref pathref(path, (unsigned)path_len);
-  moosk::strref args[32];
-  if (argc > 32)
+  enum { HOST_ARGV_MAX = 32 }; /* stack copy cap for the guest argv */
+  moosk::strref args[HOST_ARGV_MAX];
+  if (argc > HOST_ARGV_MAX)
     return MOOSK_E2BIG;
   for (int i = 0; i < argc; i++)
     args[i] = moosk::strref(argv[i], (unsigned)argv_lens[i]);
