@@ -1,19 +1,25 @@
-# Malformed bulk-memory ops: non-zero reserved bytes must be rejected at
-# decode time (memory.copy / memory.fill / data.drop; spec requires 0x00).
-# Each binary is a minimal 1-func module whose body is the fc-prefixed op
-# with a non-zero reserved byte.
-# RUN: python3 -c "open('%t.fill.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,8,1,6,0,252,11,1,1,11]))"
-# RUN: python3 -c "open('%t.copy.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,8,1,6,0,252,10,1,1,11]))"
-# RUN: python3 -c "open('%t.drop.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,8,1,6,0,252,9,0,1,11]))"
-# RUN: python3 -c "open('%t.ok.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,8,1,6,0,252,11,0,0,11]))"
+# Malformed bulk-memory ops: the memidx bytes must be 0x00 (no multi-memory)
+# — memory.fill takes ONE memidx byte (0xFC 0x0B x), memory.copy takes two
+# (0xFC 0x0A x y), memory.init takes dataidx + one memidx (0xFC 0x08 x y), and
+# data.drop takes just the dataidx (0xFC 0x09 x, no reserved byte).
+# Each binary is a minimal 1-func module whose body is the fc-prefixed op.
+# RUN: python3 -c "open('%t.fill.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,11,1,11]))"
+# RUN: python3 -c "open('%t.copy.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,10,1,0,11]))"
+# RUN: python3 -c "open('%t.copy2.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,10,0,1,11]))"
+# RUN: python3 -c "open('%t.init.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,8,0,1,11]))"
+# RUN: python3 -c "open('%t.fill-ok.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,11,0,11]))"
+# RUN: python3 -c "open('%t.drop-ok.wasm','wb').write(bytes([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,5,3,1,0,1,10,7,1,5,0,252,9,0,11]))"
 # RUN: %not %moos-wasm validate %t.fill.wasm 2>&1 | %FileCheck %s --check-prefix=FILL
-# FILL: memory.fill reserved byte must be 0
+# FILL: memory.fill memidx must be 0
 # RUN: %not %moos-wasm validate %t.copy.wasm 2>&1 | %FileCheck %s --check-prefix=COPY
-# COPY: memory.copy reserved byte must be 0
-# RUN: %not %moos-wasm validate %t.drop.wasm 2>&1 | %FileCheck %s --check-prefix=DROP
-# DROP: data.drop reserved byte must be 0
+# COPY: memory.copy memidx must be 0
+# RUN: %not %moos-wasm validate %t.copy2.wasm 2>&1 | %FileCheck %s --check-prefix=COPY2
+# COPY2: memory.copy memidx must be 0
+# RUN: %not %moos-wasm validate %t.init.wasm 2>&1 | %FileCheck %s --check-prefix=INIT
+# INIT: memory.init memidx must be 0
 
-# The valid form (reserved 0x00) still decodes, so the checks above are not
-# just rejecting every fc-prefixed op.
-# RUN: %moos-wasm dump %t.ok.wasm | %FileCheck %s --check-prefix=OK
+# The valid forms (memidx 0x00; data.drop has no reserved byte at all) still
+# decode, so the checks above are not just rejecting every fc-prefixed op.
+# RUN: %moos-wasm dump %t.fill-ok.wasm | %FileCheck %s --check-prefix=OK
 # OK: module: 1 types, 0 imports, 1 funcs, 0 tables, 1 mems, 0 globals, 0 exports, 0 elems, 1 codes, 0 datas
+# RUN: %moos-wasm dump %t.drop-ok.wasm | %FileCheck %s --check-prefix=OK
