@@ -65,6 +65,9 @@ struct vfs_ops {
   int (*create)(moosk::strref path, uint32_t flags, struct vfs_file *out);
   int (*mkdir)(moosk::strref path);
   int (*unlink)(moosk::strref path);
+  /* remove an EMPTY directory (rmdir); NULL = not supported (ENOSYS).
+   * unlink stays file-only (a dir unlink fails with EISDIR/ENOTEMPTY). */
+  int (*rmdir)(moosk::strref path);
   /* stat a resolved node */
   int (*stat)(struct vfs_node *n, struct vfs_stat *st);
   /* release a node that was looked up but not opened */
@@ -96,6 +99,7 @@ int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out)
     MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
 int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
+int vfs_rmdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_stat(moosk::strref path, struct vfs_stat *st)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
 

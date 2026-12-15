@@ -675,6 +675,10 @@ static int p9_vfs_mkdir(moosk::strref path) {
   return p9_mkdir(path);
 }
 
+static int p9_vfs_rmdir(moosk::strref path) {
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_remove(path);
+}
 static int p9_vfs_unlink(moosk::strref path) {
   moosk::guard<sleep_lock> g(&p9_lk);
   return p9_remove(path);
@@ -789,6 +793,7 @@ const struct vfs_ops p9_ops = {
     .create = p9_create,
     .mkdir = p9_vfs_mkdir,
     .unlink = p9_vfs_unlink,
+    .rmdir = p9_vfs_rmdir,
     .stat = p9_stat_node,
     .release = p9_release,
     .read = p9_vfs_read,

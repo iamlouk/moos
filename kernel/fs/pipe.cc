@@ -68,6 +68,7 @@ static const struct vfs_ops pipe_ops = {
     .create = pipe_no_create,
     .mkdir = pipe_no_path,
     .unlink = pipe_no_path,
+    .rmdir = pipe_no_path,
     .stat = pipe_no_stat,
     .release = pipe_no_release,
     .read = pipe_read,

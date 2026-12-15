@@ -312,6 +312,17 @@ static uint32_t wasi_resolve(uint32_t dir_fd, moosk::strref rel,
   return 0;
 }
 
+/* wasip2 filetype from a vfs_stat mode (tmpfs reports plain files as mode 0,
+ * not S_IFREG, so 0 counts as regular here) */
+static uint8_t vfs_mode_filetype(uint32_t mode) {
+  uint32_t m = mode & 0170000u;
+  if (m == VFS_S_IFDIR)
+    return 3; /* directory */
+  if (m == 0 || m == 0100000u)
+    return 7; /* regular file */
+  return 0; /* unknown */
+}
+
 /* preview2 path-open: `dir_fd` is the preopen (fd 3 = "/") or any directory
  * fd from a previous path-open with OFLAG_DIRECTORY; the path is resolved
  * against it. EXCL is a pre-check + create (not atomic — pragmatic), TRUNC is
@@ -404,13 +415,8 @@ uint32_t k_wasi_dir_read(uint32_t fd, uint64_t cookie, uint8_t *name,
   uint8_t ft = 0; /* UNKNOWN */
   if (vfs_path_join(child, base, moosk::strref{(const char *)name, (unsigned)n}) >= 0) {
     struct vfs_stat st;
-    if (vfs_stat(child.ref(), &st) == 0) {
-      uint32_t m = st.mode & 0170000u;
-      if (m == VFS_S_IFDIR)
-        ft = 3; /* directory */
-      else if (m == 0100000u)
-        ft = 7; /* regular file */
-    }
+    if (vfs_stat(child.ref(), &st) == 0)
+      ft = vfs_mode_filetype(st.mode);
   }
   *out_ftype = ft;
   return 0;
@@ -419,8 +425,7 @@ uint32_t k_wasi_dir_read(uint32_t fd, uint64_t cookie, uint8_t *name,
 /* fill a wasip2 filestat from a vfs_stat (no ino/times in the VFS: 0) */
 static void fill_filestat(const struct vfs_stat *st, MoosWASMFilestat *out) {
   memset(out, 0, sizeof(*out));
-  uint32_t m = st->mode & 0170000u;
-  out->filetype = m == VFS_S_IFDIR ? 3 : (m == 0100000u ? 7 : 0);
+  out->filetype = vfs_mode_filetype(st->mode);
   out->nlink = 1;
   out->size = st->size;
 }
@@ -492,7 +497,8 @@ static uint32_t path_remove(uint32_t dir_fd, const uint8_t *path, size_t path_le
   bool is_dir = (st.mode & 0170000u) == VFS_S_IFDIR;
   if (is_dir != want_dir)
     return is_dir ? 31 : 54; /* EISDIR / ENOTDIR */
-  return wasi_err_from_vfs(vfs_unlink(abs.ref()));
+  r = want_dir ? vfs_rmdir(abs.ref()) : vfs_unlink(abs.ref());
+  return wasi_err_from_vfs(r);
 }
 
 uint32_t k_wasi_path_unlink_file(uint32_t dir_fd, const uint8_t *path,
