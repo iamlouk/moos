@@ -1,4 +1,5 @@
 //! Validated bodies → flat `Vec<Instr>` (one big enum, grouped payloads); interp
+//! and JIT both execute this bytecode, so validation is the JIT's safety net.
 
 use alloc::vec::Vec;
 

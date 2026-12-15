@@ -1,5 +1,6 @@
 //! Kernel glue (feature `kernel`): the embedder-provided allocator + panic
 //! handler and the ops-table-driven WASI backend — the only pieces of the
+//! engine that talk to the C side (the cbindgen `wasm.h` API lives here).
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -243,10 +244,12 @@ impl WASIBackend for KernelWASI {
         }
     }
     fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
+        /// max guest name length pulled per dir_read call
+        const DIR_NAME_MAX: usize = 256;
         let mut next = 0u64;
         let mut ftype = 0u8;
         let mut len = 0usize;
-        let mut name = alloc::vec![0u8; 256];
+        let mut name = alloc::vec![0u8; DIR_NAME_MAX];
         let e = unsafe {
             ((*self.ops).dir_read)(
                 fd,

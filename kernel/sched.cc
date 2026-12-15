@@ -29,8 +29,9 @@
 #include "vfs.hh"
 namespace moos {
 
-#define STACK_K 16
-#define STACK_SIZE (STACK_K * 1024)
+/* kernel task stack size: the dhall limits.sched.task_stack_kib knob
+ * (canonical in configs/schema.dhall, exposed as cfg::sched_task_stack_kib) */
+#define STACK_SIZE (cfg::sched_task_stack_kib * 1024)
 /* buddy header (16 B) stays below the block: usable = STACK_SIZE - 16 */
 #define STACK_USABLE (STACK_SIZE - 16)
 /* TRAPFRAME_SIZE comes from arch/$(ARCH)/trapframe.hh (static_assert'ed
@@ -560,6 +561,17 @@ static void task_die(int code) {
   per_cpu *pc = this_cpu();
   struct task *prev = pc->current;
   struct task *next;
+  /* Root fix for the fs-ctx leak class: a task that ever allocated its
+   * per-task ctx (syscall fs state — e.g. every run-wasm task) gets it
+   * destroyed on EVERY exit path, not only the syscall exit. Must run
+   * BEFORE the task is marked dead: the destroy may block (9p clunk)
+   * and a dead task must never block. Callers enter with irqs off; a
+   * reschedule inside the hook re-enables them, so re-disable. */
+  if (void *ctx = sched_ctx()) {
+    sys_task_ctx_destroy(ctx);
+    sched_set_ctx(NULL);
+  }
+  hal::hal_irq_disable();
   {
     sched_guard g;
     prev->state = T_DEAD; /* never resumes */
@@ -651,12 +663,12 @@ long sched_wait_task_id(uint64_t id) {
  * the word; userspace changes it before FUTEX_WAKE, so a woken waiter
  * that re-checks a changed value reports EAGAIN and its retry loop
  * (mutex/condvar) simply runs again. */
-#define FUTEX_NBUCKET 64
-static struct waitq futex_buckets[FUTEX_NBUCKET];
+/* futex waitq hash buckets: the dhall limits.sched.futex_buckets knob */
+static struct waitq futex_buckets[cfg::sched_futex_buckets];
 static struct waitq *futex_bucket(const void *aspace, uintptr_t addr) {
   uint32_t h = (uint32_t)(uintptr_t)aspace ^ (uint32_t)(addr >> 2);
   h *= 2654435761u;
-  return &futex_buckets[(h ^ (h >> 16)) % FUTEX_NBUCKET];
+  return &futex_buckets[(h ^ (h >> 16)) % cfg::sched_futex_buckets];
 }
 
 struct futex_ctx {

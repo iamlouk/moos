@@ -2475,6 +2475,9 @@ const TRAP_ORDINALS: &[Trap] = &[
     Trap::IntegerOverflow,
     Trap::IntegerDivideByZero,
     Trap::CallStackExhausted,
+    // appended last so existing ordinals stay stable; OutOfFuel is not
+    // produced yet (no fuel metering), but trap_ordinal must stay total
+    Trap::OutOfFuel,
 ];
 
 pub(crate) fn trap_ordinal(t: Trap) -> u8 {
