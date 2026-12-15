@@ -161,6 +161,8 @@ __attribute__((weak, noreturn)) void moosk_lock_violation(const char *,
  * no irqs to mask, so the save/restore hooks default to no-ops */
 __attribute__((weak)) unsigned long moosk_irq_save(void) { return 0; }
 __attribute__((weak)) void moosk_irq_restore(unsigned long) {}
+/* no arch relax hint outside the kernel (single context or host threads) */
+__attribute__((weak)) void moosk_cpu_relax(void) {}
 
 #if MOOSK_DEBUG
 /* Live-allocation registry for leak detection: open-addressing hash of

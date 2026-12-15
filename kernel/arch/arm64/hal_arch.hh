@@ -48,6 +48,9 @@ static inline void hal_irq_restore(uint64_t d) { hal_sysreg_write(daif, d); }
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 
+/* spin-loop relax hint (yield): cuts the burn of short irq-off spins */
+static inline void hal_cpu_relax(void) { __asm__ volatile("yield" ::: "memory"); }
+
 /* full barrier + instruction sync, e.g. around MMIO and vector tables */
 static inline void hal_fence_i(void) {
   __asm__ volatile("dsb sy\n isb" ::: "memory");

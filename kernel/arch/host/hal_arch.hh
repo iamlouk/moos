@@ -37,6 +37,9 @@ static inline void hal_idle(void) {
   __builtin_trap();
 }
 
+/* single-threaded cooperative host: nothing to relax */
+static inline void hal_cpu_relax(void) { __asm__ volatile("" ::: "memory"); }
+
 static inline void hal_fence_i(void) { __asm__ volatile("" ::: "memory"); }
 static inline void hal_fence_io(void) { __asm__ volatile("" ::: "memory"); }
 
