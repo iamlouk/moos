@@ -29,7 +29,8 @@ const struct rt_entry *rt_end(void) { return rt_table_end; }
 
 const moosk_cfg_static_ent *ct_first(void) { return moosk_cfg_static; }
 const moosk_cfg_static_ent *ct_end(void) {
-  return &moosk_cfg_static[sizeof(moosk_cfg_static) / sizeof(moosk_cfg_static[0])];
+  return &moosk_cfg_static[sizeof(moosk_cfg_static) /
+                           sizeof(moosk_cfg_static[0])];
 }
 
 /* "sec.name" -> static (compile-time) knob, NULL if unknown */
@@ -113,8 +114,7 @@ long rt_get(moosk::strref sec_dot_name, char *out, size_t cap) {
   const struct rt_entry *e = rt_lookup(sec_dot_name);
   if (!e) {
     const moosk_cfg_static_ent *c = ct_lookup(sec_dot_name);
-    return c ? moosk_snprintf(out, cap, "%v", c->value.arg())
-             : MOOSK_ENOENT;
+    return c ? moosk_snprintf(out, cap, "%v", c->value.arg()) : MOOSK_ENOENT;
   }
   switch (e->type) {
   case C_INT:

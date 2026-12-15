@@ -37,8 +37,7 @@ inline constexpr unsigned fs_p9_chunk = MOOSK_CFG_FS_P9_CHUNK;
 inline constexpr unsigned fs_max_mounts = MOOSK_CFG_FS_MAX_MOUNTS;
 inline constexpr unsigned fs_max_fds = MOOSK_CFG_FS_MAX_FDS;
 inline constexpr unsigned sched_futex_buckets = MOOSK_CFG_SCHED_FUTEX_BUCKETS;
-inline constexpr unsigned sched_task_stack_kib =
-    MOOSK_CFG_SCHED_TASK_STACK_KIB;
+inline constexpr unsigned sched_task_stack_kib = MOOSK_CFG_SCHED_TASK_STACK_KIB;
 inline constexpr unsigned wasm_max_args = MOOSK_CFG_WASM_MAX_ARGS;
 inline constexpr unsigned wasm_max_arg_len = MOOSK_CFG_WASM_MAX_ARG_LEN;
 inline constexpr unsigned wasm_max_file_fds = MOOSK_CFG_WASM_MAX_FILE_FDS;
