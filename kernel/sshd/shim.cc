@@ -240,6 +240,8 @@ static int pipe_alloc(int *fd_r, int *fd_w) {
   int r = fd_alloc();
   if (r < 0)
     return -1;
+  /* mark r's slot BEFORE allocating w, else fd_alloc hands out r twice */
+  fds[r - FD_BASE].type = FD_PIPE_R;
   int w = fd_alloc();
   if (w < 0) {
     fds[r - FD_BASE].type = FD_FREE;
@@ -247,12 +249,14 @@ static int pipe_alloc(int *fd_r, int *fd_w) {
   }
   static pipe_ring rings[8];
   static int ring_next;
-  if (ring_next >= 8)
+  if (ring_next >= 8) {
+    fds[r - FD_BASE].type = FD_FREE;
+    fds[w - FD_BASE].type = FD_FREE;
     return -1;
+  }
   pipe_ring *ring = &rings[ring_next++];
   ring->head = ring->tail = 0;
   ring->writers = 1;
-  fds[r - FD_BASE].type = FD_PIPE_R;
   fds[r - FD_BASE].ring = ring;
   fds[w - FD_BASE].type = FD_PIPE_W;
   fds[w - FD_BASE].ring = ring;
