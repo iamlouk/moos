@@ -16,6 +16,11 @@ long sys_call(long nr, long a0, long a1, long a2, long a3);
  * user address space, never returns */
 void task_do_exit(int code) __attribute__((noreturn));
 
+/* destroy a per-task fs ctx (sched_ctx()): close every open fd (may sleep —
+ * 9p clunk) and free it. Runs on EVERY task exit path — task_do_exit and
+ * task_die (kernel tasks) both call it — so the ctx can never leak */
+void sys_task_ctx_destroy(void *ctx);
+
 /* resolve name against the current task's cwd into an absolute path in
  * out (replaced, grows as needed); returns its length or a negative
  * MOOSK_E* */

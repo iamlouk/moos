@@ -763,16 +763,24 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
 
 /* ---- task exit / fault kill ---- */
 
+void sys_task_ctx_destroy(void *ctx) {
+  struct task_fs *fs = (struct task_fs *)ctx;
+  if (!fs)
+    return;
+  for (long i = 0; i < VFS_NOFILE; i++) /* may sleep (9p clunk) */
+    if (fs->fd[i].inuse) {
+      vfs_close(&fs->fd[i].f);
+      fs->fd[i].inuse = false;
+    }
+  free(fs);
+}
+
 void task_do_exit(int code) {
-  struct task_fs *fs = (struct task_fs *)sched_ctx();
-  if (fs) {
-    for (long i = 0; i < VFS_NOFILE; i++) /* may sleep (9p clunk) */
-      if (fs->fd[i].inuse) {
-        vfs_close(&fs->fd[i].f);
-        fs->fd[i].inuse = false;
-      }
+  /* the fs ctx is also destroyed by task_die (kernel tasks exit there);
+   * clear it here so the task_die hook sees NULL and stays idempotent */
+  if (void *ctx = sched_ctx()) {
+    sys_task_ctx_destroy(ctx);
     sched_set_ctx(NULL);
-    free(fs);
   }
   void *aspace = sched_aspace(); /* the task's user tables (may leak-free
                                   * only after the map is switched off) */
