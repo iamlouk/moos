@@ -99,10 +99,12 @@ static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN] MOOSK_GUARDED_BY(
 static uint32_t g_wasm_arglen[WASM_MAX_ARGS] MOOSK_GUARDED_BY(g_wasm_args_lock);
 static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
 
-/* WASI preview2 file fds: 0-2 = console stdio, 3 = preopen dir (the VFS
- * root "/"), 4.. = files opened via path-open. The table is per-invocation:
- * cmd_run_wasm holds g_wasm_args_lock across the whole guest run and closes
- * any slots the guest left open on the way out. */
+/* WASI preview2 fds: 0-2 = console stdio, 3 = preopen dir (the VFS root "/"),
+ * 4.. = files/dirs opened via path-open. A directory opened with
+ * OFLAG_DIRECTORY is itself usable as a dirfd in the path-* ops (multiple
+ * preopens); its absolute path is kept in the slot. The table is
+ * per-invocation: cmd_run_wasm holds g_wasm_args_lock across the whole
+ * guest run and closes any slots the guest left open on the way out. */
 #define WASM_PREOPEN_FD 3u
 #define WASM_FIRST_FILE_FD 4u
 #define WASM_MAX_FILE_FDS 8
@@ -110,9 +112,15 @@ struct wasm_file_fd {
   struct vfs_file f;
   uint64_t off;
   bool used;
+  bool is_dir;
+  moosk::string dir_path; /* absolute path when is_dir */
 };
 static struct wasm_file_fd
     g_wasm_fds[WASM_MAX_FILE_FDS] MOOSK_GUARDED_BY(g_wasm_args_lock);
+/* the preopen fd 3's own directory handle (for fd-readdir/fd-filestat-get
+ * on fd 3), opened per invocation on the VFS root */
+static struct vfs_file g_wasm_preopen MOOSK_GUARDED_BY(g_wasm_args_lock);
+static bool g_wasm_preopen_open MOOSK_GUARDED_BY(g_wasm_args_lock);
 
 /* wasip2 oflags / rights bits (only the ones the VFS can honor) */
 #define WASI2_OFLAG_CREAT 1u
@@ -138,10 +146,22 @@ static uint32_t wasi_err_from_vfs(int e) {
     return 8; /* EBADF */
   case MOOSK_EEXIST:
     return 20; /* EEXIST */
+  case MOOSK_EFAULT:
+    return 21; /* EFAULT */
   case MOOSK_EINVAL:
     return 28; /* EINVAL */
+  case MOOSK_EIO:
+    return 29; /* EIO */
+  case MOOSK_ERANGE: /* == MOOSK_ENAMETOOLONG */
+    return 37; /* ENAMETOOLONG */
+  case MOOSK_ENOMEM:
+    return 48; /* ENOMEM */
+  case MOOSK_ENOSPC:
+    return 51; /* ENOSPC */
   case MOOSK_ENOSYS:
     return 52; /* ENOSYS */
+  case MOOSK_ENOTEMPTY:
+    return 55; /* ENOTEMPTY */
   default:
     return 29; /* EIO */
   }
@@ -252,27 +272,93 @@ uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
   return 0;
 }
 
-/* preview2 path-open: `dir_fd` must be the preopen (fd 3 = "/"); the path is
- * resolved against the root. EXCL/TRUNC are not supported by the VFS. */
+/* ---- dirfd handling (the preopen fd 3 plus every directory fd the guest
+ * opened via path-open) ---- */
+
+/* a dirfd's handle + absolute base path; EBADF for a bad fd, ENOTDIR for an
+ * open non-directory fd */
+static uint32_t dir_fd_parts(uint32_t fd, struct vfs_file **f_out,
+                             moosk::strref *base_out)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd == WASM_PREOPEN_FD) {
+    if (!g_wasm_preopen_open)
+      return 8; /* EBADF */
+    *f_out = &g_wasm_preopen;
+    *base_out = moosk::strref{"/", 1};
+    return 0;
+  }
+  if (fd < WASM_FIRST_FILE_FD || fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+    return 8; /* EBADF */
+  struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+  if (!s->used)
+    return 8; /* EBADF */
+  if (!s->is_dir)
+    return 54; /* ENOTDIR */
+  *f_out = &s->f;
+  *base_out = s->dir_path.ref();
+  return 0;
+}
+
+/* resolve a guest path against a dirfd to an absolute VFS path */
+static uint32_t wasi_resolve(uint32_t dir_fd, moosk::strref rel,
+                             moosk::string &out) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  struct vfs_file *f;
+  moosk::strref base;
+  uint32_t e = dir_fd_parts(dir_fd, &f, &base);
+  if (e)
+    return e;
+  if (vfs_path_join(out, base, rel) < 0)
+    return 28; /* EINVAL */
+  return 0;
+}
+
+/* preview2 path-open: `dir_fd` is the preopen (fd 3 = "/") or any directory
+ * fd from a previous path-open with OFLAG_DIRECTORY; the path is resolved
+ * against it. EXCL is a pre-check + create (not atomic — pragmatic), TRUNC is
+ * unlink + recreate (the VFS has no truncate op), DIRECTORY yields a new
+ * dirfd. */
 uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
                           uint32_t oflags, uint64_t rights_base,
                           uint32_t fdflags, uint32_t *out_fd)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   (void)fdflags;
-  if (dir_fd != WASM_PREOPEN_FD)
-    return 8; /* EBADF */
-  if (oflags & (WASI2_OFLAG_EXCL | WASI2_OFLAG_TRUNC))
-    return 52; /* NOSYS */
-  uint32_t flags = VFS_O_RDONLY;
-  if ((rights_base & WASI2_RIGHT_FD_READ) &&
-      (rights_base & WASI2_RIGHT_FD_WRITE))
-    flags = VFS_O_RDWR;
-  else if (rights_base & WASI2_RIGHT_FD_WRITE)
-    flags = VFS_O_WRONLY;
-  if (oflags & WASI2_OFLAG_CREAT)
-    flags |= VFS_O_CREAT;
-  if (oflags & WASI2_OFLAG_DIRECTORY)
-    flags |= VFS_O_DIRECTORY;
+  moosk::string abs;
+  moosk::strref pathref{(const char *)path, (unsigned)path_len};
+  uint32_t e = wasi_resolve(dir_fd, pathref, abs);
+  if (e)
+    return e;
+  moosk::strref absref = abs.ref();
+  uint32_t flags;
+  if (oflags & WASI2_OFLAG_DIRECTORY) {
+    flags = VFS_O_RDONLY | VFS_O_DIRECTORY; /* a dirfd ignores access mode */
+  } else {
+    flags = VFS_O_RDONLY;
+    if ((rights_base & WASI2_RIGHT_FD_READ) &&
+        (rights_base & WASI2_RIGHT_FD_WRITE))
+      flags = VFS_O_RDWR;
+    else if (rights_base & WASI2_RIGHT_FD_WRITE)
+      flags = VFS_O_WRONLY;
+    if (oflags & WASI2_OFLAG_CREAT)
+      flags |= VFS_O_CREAT;
+    if (oflags & WASI2_OFLAG_EXCL) {
+      /* O_EXCL without O_CREAT is invalid; with it, an existing file fails */
+      if (!(oflags & WASI2_OFLAG_CREAT))
+        return 28; /* EINVAL */
+      struct vfs_stat st;
+      if (vfs_stat(absref, &st) == 0)
+        return 20; /* EEXIST */
+    }
+    if (oflags & WASI2_OFLAG_TRUNC) {
+      /* no truncate op in the VFS: stat (ENOENT without CREAT), then
+       * unlink + recreate empty */
+      struct vfs_stat st;
+      int r = vfs_stat(absref, &st);
+      if (r)
+        return wasi_err_from_vfs(r);
+      vfs_unlink(absref); /* ignore errors: recreate below */
+      flags |= VFS_O_CREAT;
+    }
+  }
   int slot = -1;
   for (int i = 0; i < WASM_MAX_FILE_FDS; i++)
     if (!g_wasm_fds[i].used) {
@@ -281,19 +367,223 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
     }
   if (slot < 0)
     return 51; /* ENOSPC: fd table full (pragmatic cap) */
-  moosk::string abs;
-  moosk::strref pathref{(const char *)path, (unsigned)path_len};
-  if (vfs_path_join(abs, moosk::strref{"/", 1}, pathref) < 0)
-    return 28; /* EINVAL */
   struct vfs_file f;
-  int r = vfs_open(abs.ref(), flags, &f);
+  int r = vfs_open(absref, flags, &f);
   if (r)
     return wasi_err_from_vfs(r);
   g_wasm_fds[slot].f = f;
   g_wasm_fds[slot].off = 0;
   g_wasm_fds[slot].used = true;
+  g_wasm_fds[slot].is_dir = (oflags & WASI2_OFLAG_DIRECTORY) != 0;
+  if (g_wasm_fds[slot].is_dir)
+    g_wasm_fds[slot].dir_path = abs;
   *out_fd = WASM_FIRST_FILE_FD + (uint32_t)slot;
   return 0;
+}
+
+/* preview2 fd-readdir: one entry at `cookie`; *out_len == 0 = end of dir */
+uint32_t k_wasi_dir_read(uint32_t fd, uint64_t cookie, uint8_t *name,
+                         size_t name_cap, uint64_t *out_next, uint8_t *out_ftype,
+                         size_t *out_len) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  struct vfs_file *f;
+  moosk::strref base;
+  uint32_t e = dir_fd_parts(fd, &f, &base);
+  if (e)
+    return e;
+  long n = vfs_readdir(f, &cookie, (char *)name, name_cap);
+  if (n < 0)
+    return wasi_err_from_vfs((int)n);
+  if (n == 0) {
+    *out_len = 0;
+    return 0;
+  }
+  *out_next = cookie;
+  *out_len = (size_t)n;
+  /* the filetype needs a stat of the child (readdir returns only the name) */
+  moosk::string child;
+  uint8_t ft = 0; /* UNKNOWN */
+  if (vfs_path_join(child, base, moosk::strref{(const char *)name, (unsigned)n}) >= 0) {
+    struct vfs_stat st;
+    if (vfs_stat(child.ref(), &st) == 0) {
+      uint32_t m = st.mode & 0170000u;
+      if (m == VFS_S_IFDIR)
+        ft = 3; /* directory */
+      else if (m == 0100000u)
+        ft = 7; /* regular file */
+    }
+  }
+  *out_ftype = ft;
+  return 0;
+}
+
+/* fill a wasip2 filestat from a vfs_stat (no ino/times in the VFS: 0) */
+static void fill_filestat(const struct vfs_stat *st, MoosWASMFilestat *out) {
+  memset(out, 0, sizeof(*out));
+  uint32_t m = st->mode & 0170000u;
+  out->filetype = m == VFS_S_IFDIR ? 3 : (m == 0100000u ? 7 : 0);
+  out->nlink = 1;
+  out->size = st->size;
+}
+
+uint32_t k_wasi_fd_filestat_get(uint32_t fd, MoosWASMFilestat *out)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  struct vfs_file *f;
+  moosk::strref base;
+  uint32_t e = dir_fd_parts(fd, &f, &base);
+  if (e == 54) {
+    /* a regular file fd is fine for fd-filestat-get: only the handle is
+     * needed, not the dirfd base */
+    if (fd < WASM_FIRST_FILE_FD || fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+      return 8;
+    struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+    if (!s->used)
+      return 8;
+    f = &s->f;
+  } else if (e) {
+    return e;
+  }
+  struct vfs_stat st;
+  int r = vfs_fstat(f, &st);
+  if (r)
+    return wasi_err_from_vfs(r);
+  fill_filestat(&st, out);
+  return 0;
+}
+
+uint32_t k_wasi_path_filestat_get(uint32_t dir_fd, uint32_t flags,
+                                  const uint8_t *path, size_t path_len,
+                                  MoosWASMFilestat *out)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  (void)flags; /* no symlinks: SYMLINK_FOLLOW changes nothing */
+  moosk::string abs;
+  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  if (e)
+    return e;
+  struct vfs_stat st;
+  int r = vfs_stat(abs.ref(), &st);
+  if (r)
+    return wasi_err_from_vfs(r);
+  fill_filestat(&st, out);
+  return 0;
+}
+
+uint32_t k_wasi_path_create_directory(uint32_t dir_fd, const uint8_t *path,
+                                      size_t path_len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  moosk::string abs;
+  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  if (e)
+    return e;
+  return wasi_err_from_vfs(vfs_mkdir(abs.ref()));
+}
+
+/* shared body of path-unlink-file / path-remove-directory: the leaf type
+ * decides which of the two it is allowed to remove */
+static uint32_t path_remove(uint32_t dir_fd, const uint8_t *path, size_t path_len,
+                            bool want_dir) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  moosk::string abs;
+  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  if (e)
+    return e;
+  struct vfs_stat st;
+  int r = vfs_stat(abs.ref(), &st);
+  if (r)
+    return wasi_err_from_vfs(r);
+  bool is_dir = (st.mode & 0170000u) == VFS_S_IFDIR;
+  if (is_dir != want_dir)
+    return is_dir ? 31 : 54; /* EISDIR / ENOTDIR */
+  return wasi_err_from_vfs(vfs_unlink(abs.ref()));
+}
+
+uint32_t k_wasi_path_unlink_file(uint32_t dir_fd, const uint8_t *path,
+                                 size_t path_len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  return path_remove(dir_fd, path, path_len, false);
+}
+
+uint32_t k_wasi_path_remove_directory(uint32_t dir_fd, const uint8_t *path,
+                                      size_t path_len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  return path_remove(dir_fd, path, path_len, true);
+}
+
+/* rename of two absolute VFS paths, generically over the public vfs_* API:
+ * regular files only (dirs -> ENOSYS), overwrite semantics, streamed copy
+ * in heap chunks (nothing > 2 KiB on a kernel stack). Not atomic — the VFS
+ * has no rename op, this is the pragmatic fallback. */
+static int wasi_rename_abs(moosk::strref oldp, moosk::strref newp) {
+  if (oldp == newp)
+    return 0; /* rename(x, x) is a no-op */
+  struct vfs_stat st;
+  int rc = vfs_stat(oldp, &st);
+  if (rc)
+    return rc;
+  if ((st.mode & 0170000u) == VFS_S_IFDIR)
+    return MOOSK_ENOSYS;
+  struct vfs_stat st2;
+  if (vfs_stat(newp, &st2) == 0) {
+    if ((st2.mode & 0170000u) == VFS_S_IFDIR)
+      return MOOSK_EISDIR;
+    rc = vfs_unlink(newp);
+    if (rc)
+      return rc;
+  }
+  struct vfs_file in, out;
+  rc = vfs_open(oldp, VFS_O_RDONLY, &in);
+  if (rc)
+    return rc;
+  rc = vfs_open(newp, VFS_O_WRONLY | VFS_O_CREAT, &out);
+  if (rc) {
+    vfs_close(&in);
+    return rc;
+  }
+#define WASI_RENAME_CHUNK 4096u
+  uint8_t *buf = (uint8_t *)malloc(WASI_RENAME_CHUNK);
+  if (!buf) {
+    vfs_close(&in);
+    vfs_close(&out);
+    return MOOSK_ENOMEM;
+  }
+  uint64_t off = 0;
+  long r;
+  while ((r = vfs_read(&in, buf, WASI_RENAME_CHUNK, off)) > 0) {
+    long w = vfs_write(&out, buf, (size_t)r, off);
+    if (w != r) {
+      rc = w < 0 ? (int)w : MOOSK_EIO;
+      goto out;
+    }
+    off += (uint64_t)r;
+  }
+  if (r < 0)
+    rc = (int)r;
+out:
+  free(buf);
+  vfs_close(&in);
+  int rc2 = vfs_close(&out);
+  if (!rc)
+    rc = rc2;
+  if (!rc)
+    rc = vfs_unlink(oldp);
+  return rc;
+#undef WASI_RENAME_CHUNK
+}
+
+uint32_t k_wasi_path_rename(uint32_t old_dir_fd, const uint8_t *old_path,
+                            size_t old_len, uint32_t new_dir_fd,
+                            const uint8_t *new_path, size_t new_len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  moosk::string old_abs, new_abs;
+  uint32_t e = wasi_resolve(old_dir_fd,
+                            moosk::strref{(const char *)old_path, (unsigned)old_len},
+                            old_abs);
+  if (e)
+    return e;
+  e = wasi_resolve(new_dir_fd,
+                   moosk::strref{(const char *)new_path, (unsigned)new_len},
+                   new_abs);
+  if (e)
+    return e;
+  return wasi_err_from_vfs(wasi_rename_abs(old_abs.ref(), new_abs.ref()));
 }
 
 uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * 1000000ull; }
@@ -392,6 +682,13 @@ const MoosWASMOps k_wasm_ops = {
             .environ_len = k_wasi_environ_len,
             .environ_copy = k_wasi_environ_copy,
             .path_open = k_wasi_path_open,
+            .dir_read = k_wasi_dir_read,
+            .fd_filestat_get = k_wasi_fd_filestat_get,
+            .path_filestat_get = k_wasi_path_filestat_get,
+            .path_create_directory = k_wasi_path_create_directory,
+            .path_unlink_file = k_wasi_path_unlink_file,
+            .path_remove_directory = k_wasi_path_remove_directory,
+            .path_rename = k_wasi_path_rename,
         },
     .moos =
         {
@@ -449,6 +746,11 @@ static void wasm_run_task(struct wasm_run *wr) {
     memcpy(g_wasm_args[i], wr->args[i].data(), wr->args[i].size());
     g_wasm_arglen[i] = (uint32_t)wr->args[i].size();
   }
+  /* the preopen fd 3's directory handle on the VFS root (for fd-readdir /
+   * fd-filestat-get on fd 3) */
+  if (vfs_open(moosk::strref{"/", 1}, VFS_O_RDONLY | VFS_O_DIRECTORY,
+               &g_wasm_preopen) == 0)
+    g_wasm_preopen_open = true;
 #if !defined(__aarch64__) && !defined(__riscv)
   if (wr->use_jit) {
     sh_printf(con, "run-wasm: no jit backend in this build\n");
@@ -534,6 +836,10 @@ out:
       vfs_close(&g_wasm_fds[i].f);
       g_wasm_fds[i].used = false;
     }
+  if (g_wasm_preopen_open) {
+    vfs_close(&g_wasm_preopen);
+    g_wasm_preopen_open = false;
+  }
   if (f_open)
     vfs_close(&f);
   if (in)

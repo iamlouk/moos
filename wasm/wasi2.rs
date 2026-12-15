@@ -67,6 +67,20 @@ pub mod rights {
     pub const FD_WRITE: u64 = 1 << 6;
 }
 
+/// wasip2 `lookupflags` for path-filestat-get (the only flag; there are no
+/// symlinks in this surface, so it changes nothing).
+pub mod lookupflags {
+    pub const SYMLINK_FOLLOW: u32 = 1;
+}
+
+/// Byte size of the fixed part of a wasip2 `dirent` in guest memory:
+/// d_next u64 @0, d_type u8 @8, d_namlen u64 @16, then the name (no NUL).
+pub const DIRENT_SIZE: u32 = 24;
+/// Offset of the d_type byte inside a dirent.
+pub const DIRENT_TYPE_OFF: u32 = 8;
+/// Offset of the d_namlen u64 inside a dirent.
+pub const DIRENT_NAMLEN_OFF: u32 = 16;
+
 /// One preview2 host function, looked up by (module, import name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WASI2Op {
@@ -101,6 +115,19 @@ pub enum WASI2Op {
     /// wasi:filesystem/filesystem: path-open(dirfd, dirflags, path-ptr,
     /// path-len, oflags, rights-base, rights-inheriting, fdflags, out-fd)
     PathOpen,
+    /// fd-readdir(fd, buf, buf-len, cookie, buf-used-out) -> errno
+    FdReaddir,
+    /// fd-filestat-get(fd, filestat-out) / path-filestat-get(dirfd, flags,
+    /// path-ptr, path-len, filestat-out) -> errno
+    FdFilestatGet,
+    PathFilestatGet,
+    /// path-create-directory / path-unlink-file / path-remove-directory
+    /// (dirfd, path-ptr, path-len) -> errno
+    PathCreateDirectory,
+    PathUnlinkFile,
+    PathRemoveDirectory,
+    /// path-rename(old-dirfd, old-ptr, old-len, new-dirfd, new-ptr, new-len)
+    PathRename,
     /// known module, unknown function: ENOSYS
     Enosys,
 }
@@ -130,6 +157,29 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
     (module::FILESYSTEM, "fd-close", WASI2Op::FdClose),
     (module::FILESYSTEM, "fd-seek", WASI2Op::FdSeek),
     (module::FILESYSTEM, "path-open", WASI2Op::PathOpen),
+    (module::FILESYSTEM, "fd-readdir", WASI2Op::FdReaddir),
+    (module::FILESYSTEM, "fd-filestat-get", WASI2Op::FdFilestatGet),
+    (
+        module::FILESYSTEM,
+        "path-filestat-get",
+        WASI2Op::PathFilestatGet,
+    ),
+    (
+        module::FILESYSTEM,
+        "path-create-directory",
+        WASI2Op::PathCreateDirectory,
+    ),
+    (
+        module::FILESYSTEM,
+        "path-unlink-file",
+        WASI2Op::PathUnlinkFile,
+    ),
+    (
+        module::FILESYSTEM,
+        "path-remove-directory",
+        WASI2Op::PathRemoveDirectory,
+    ),
+    (module::FILESYSTEM, "path-rename", WASI2Op::PathRename),
 ];
 
 /// Strip the `@version` suffix: `wasi:cli/args@0.2.0` -> `wasi:cli/args`.
@@ -178,6 +228,13 @@ pub fn signature(op: WASI2Op) -> (&'static [ValType], &'static [ValType]) {
         WASI2Op::FdRead | WASI2Op::FdWrite => (&[I32, I32, I32, I32], &[I32]),
         WASI2Op::FdSeek => (&[I32, I64, I32, I32], &[I32]),
         WASI2Op::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),
+        WASI2Op::FdReaddir => (&[I32, I32, I32, I64, I32], &[I32]),
+        WASI2Op::FdFilestatGet => (&[I32, I32], &[I32]),
+        WASI2Op::PathFilestatGet => (&[I32, I32, I32, I32, I32], &[I32]),
+        WASI2Op::PathCreateDirectory | WASI2Op::PathUnlinkFile | WASI2Op::PathRemoveDirectory => {
+            (&[I32, I32, I32], &[I32])
+        }
+        WASI2Op::PathRename => (&[I32, I32, I32, I32, I32, I32], &[I32]),
     }
 }
 
@@ -258,9 +315,147 @@ pub fn call(
                 Err(e) => push_i32(stack, e as i32),
             }
         }
+        WASI2Op::FdReaddir => {
+            let buf_used = pop_i32(stack) as u32;
+            let cookie = pop_i64(stack) as u64;
+            let buf_len = pop_i32(stack) as u32;
+            let buf = pop_i32(stack) as u32;
+            let fd = pop_i32(stack) as u32;
+            if !wasi::buf_in_bounds(inst, buf, buf_len) {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            }
+            let mut used: u32 = 0;
+            let mut ck = cookie;
+            loop {
+                match be.readdir(fd, ck) {
+                    Err(e) => {
+                        push_i32(stack, e as i32);
+                        return Ok(());
+                    }
+                    Ok(None) => break,
+                    Ok(Some((next, ftype, name))) => {
+                        let need = DIRENT_SIZE.wrapping_add(name.len() as u32);
+                        if buf_len.wrapping_sub(used) < need {
+                            break; // does not fit: leave the cookie for the next call
+                        }
+                        let at = buf.wrapping_add(used);
+                        // writes are in bounds: used + need <= buf_len was checked
+                        let ok = wasi::wr_u64(inst, at, next)
+                            && wasi::mem_write(inst, at.wrapping_add(DIRENT_TYPE_OFF), &[ftype])
+                            && wasi::wr_u64(inst, at.wrapping_add(DIRENT_NAMLEN_OFF), name.len() as u64)
+                            && wasi::mem_write(inst, at.wrapping_add(DIRENT_SIZE), &name);
+                        if !ok {
+                            push_i32(stack, errno::FAULT as i32);
+                            return Ok(());
+                        }
+                        used = used.wrapping_add(need);
+                        ck = next;
+                    }
+                }
+            }
+            if !wasi::wr_u32(inst, buf_used, used) {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            }
+            push_i32(stack, errno::SUCCESS as i32);
+        }
+        WASI2Op::FdFilestatGet => {
+            let out = pop_i32(stack) as u32;
+            let fd = pop_i32(stack) as u32;
+            match be.fd_filestat_get(fd) {
+                Ok(st) => {
+                    if !wasi::mem_write(inst, out, &st.to_bytes()) {
+                        push_i32(stack, errno::FAULT as i32);
+                        return Ok(());
+                    }
+                    push_i32(stack, errno::SUCCESS as i32);
+                }
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::PathFilestatGet => {
+            let out = pop_i32(stack) as u32;
+            let path_len = pop_i32(stack) as u32;
+            let path_ptr = pop_i32(stack) as u32;
+            let flags = pop_i32(stack) as u32;
+            let dir_fd = pop_i32(stack) as u32;
+            let Some(path) = wasi::mem_slice(inst, path_ptr, path_len) else {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            };
+            match be.path_filestat_get(dir_fd, flags, &path) {
+                Ok(st) => {
+                    if !wasi::mem_write(inst, out, &st.to_bytes()) {
+                        push_i32(stack, errno::FAULT as i32);
+                        return Ok(());
+                    }
+                    push_i32(stack, errno::SUCCESS as i32);
+                }
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::PathCreateDirectory => path_op(inst, stack, be, PathOp::CreateDirectory),
+        WASI2Op::PathUnlinkFile => path_op(inst, stack, be, PathOp::UnlinkFile),
+        WASI2Op::PathRemoveDirectory => path_op(inst, stack, be, PathOp::RemoveDirectory),
+        WASI2Op::PathRename => {
+            let new_len = pop_i32(stack) as u32;
+            let new_ptr = pop_i32(stack) as u32;
+            let new_dir_fd = pop_i32(stack) as u32;
+            let old_len = pop_i32(stack) as u32;
+            let old_ptr = pop_i32(stack) as u32;
+            let old_dir_fd = pop_i32(stack) as u32;
+            let (Some(old), Some(new)) = (
+                wasi::mem_slice(inst, old_ptr, old_len),
+                wasi::mem_slice(inst, new_ptr, new_len),
+            ) else {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            };
+            match be.path_rename(old_dir_fd, &old, new_dir_fd, &new) {
+                Ok(()) => push_i32(stack, errno::SUCCESS as i32),
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
         WASI2Op::Enosys => push_i32(stack, errno::NOSYS as i32),
     }
     Ok(())
+}
+
+/// Which path-leaf op a `path-*` call performs (the three share the wire
+/// shape `(dirfd, path-ptr, path-len) -> errno`).
+enum PathOp {
+    CreateDirectory,
+    UnlinkFile,
+    RemoveDirectory,
+}
+
+/// Shared body of path-create-directory / path-unlink-file /
+/// path-remove-directory.
+fn path_op(
+    inst: &Instance,
+    stack: &mut crate::interp::Stack,
+    be: &mut dyn WASIBackend,
+    op: PathOp,
+) {
+    use crate::wasi::errno;
+    use wasi::{pop_i32, push_i32};
+    let path_len = pop_i32(stack) as u32;
+    let path_ptr = pop_i32(stack) as u32;
+    let dir_fd = pop_i32(stack) as u32;
+    let Some(path) = wasi::mem_slice(inst, path_ptr, path_len) else {
+        push_i32(stack, errno::FAULT as i32);
+        return;
+    };
+    let r = match op {
+        PathOp::CreateDirectory => be.path_create_directory(dir_fd, &path),
+        PathOp::UnlinkFile => be.path_unlink_file(dir_fd, &path),
+        PathOp::RemoveDirectory => be.path_remove_directory(dir_fd, &path),
+    };
+    match r {
+        Ok(()) => push_i32(stack, errno::SUCCESS as i32),
+        Err(e) => push_i32(stack, e as i32),
+    }
 }
 
 #[cfg(test)]
@@ -278,10 +473,19 @@ mod tests {
         0x05, 0x03, 0x01, 0x00, 0x01, // memory section: 1 memory, min 1 page
     ];
 
+    /// (filetype, name) of one mock directory entry.
+    type MockDirEnt = (u8, &'static [u8]);
+
     struct Mock {
         written: Vec<u8>,
         files: Vec<(u32, Vec<u8>)>, // fd -> content
         next_fd: u32,
+        // fd -> Some(entries) for dir fds, None for open non-dir fds
+        dirs: Vec<(u32, Option<Vec<MockDirEnt>>)>,
+        made_dirs: Vec<Vec<u8>>,
+        unlinked: Vec<Vec<u8>>,
+        removed: Vec<Vec<u8>>,
+        renamed: Vec<(Vec<u8>, Vec<u8>)>,
     }
 
     impl Mock {
@@ -290,6 +494,11 @@ mod tests {
                 written: Vec::new(),
                 files: vec![(4, b"file-data".to_vec())],
                 next_fd: 5,
+                dirs: vec![(3, Some(vec![(7, b"a.txt"), (3, b"sub")])), (4, None)],
+                made_dirs: Vec::new(),
+                unlinked: Vec::new(),
+                removed: Vec::new(),
+                renamed: Vec::new(),
             }
         }
     }
@@ -360,6 +569,92 @@ mod tests {
             self.next_fd += 1;
             self.files.push((fd, Vec::new()));
             Ok(fd)
+        }
+        fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
+            let Some((_, entries)) = self.dirs.iter().find(|(f, _)| *f == fd) else {
+                return Err(errno::BADF);
+            };
+            let Some(entries) = entries else {
+                return Err(errno::NOTDIR);
+            };
+            Ok(entries
+                .get(cookie as usize)
+                .map(|(ft, name)| (cookie + 1, *ft, name.to_vec())))
+        }
+        fn fd_filestat_get(&mut self, fd: u32) -> Result<wasi::Filestat, u32> {
+            if fd == PREOPEN_FD {
+                return Ok(wasi::Filestat {
+                    filetype: wasi::filetype::DIRECTORY,
+                    size: 2,
+                    ..Default::default()
+                });
+            }
+            self.files
+                .iter()
+                .find(|(f, _)| *f == fd)
+                .map(|(_, data)| wasi::Filestat {
+                    filetype: wasi::filetype::REGULAR_FILE,
+                    size: data.len() as u64,
+                    nlink: 1,
+                    ..Default::default()
+                })
+                .ok_or(errno::BADF)
+        }
+        fn path_filestat_get(
+            &mut self,
+            dir_fd: u32,
+            _flags: u32,
+            path: &[u8],
+        ) -> Result<wasi::Filestat, u32> {
+            if dir_fd != PREOPEN_FD {
+                return Err(errno::BADF);
+            }
+            if path == b"missing" {
+                return Err(errno::NOENT);
+            }
+            Ok(wasi::Filestat {
+                filetype: wasi::filetype::REGULAR_FILE,
+                size: 9,
+                nlink: 1,
+                ..Default::default()
+            })
+        }
+        fn path_create_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+            if dir_fd != PREOPEN_FD {
+                return Err(errno::BADF);
+            }
+            self.made_dirs.push(path.to_vec());
+            Ok(())
+        }
+        fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+            if dir_fd != PREOPEN_FD {
+                return Err(errno::BADF);
+            }
+            if path == b"sub" {
+                return Err(errno::ISDIR);
+            }
+            self.unlinked.push(path.to_vec());
+            Ok(())
+        }
+        fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+            if dir_fd != PREOPEN_FD {
+                return Err(errno::BADF);
+            }
+            self.removed.push(path.to_vec());
+            Ok(())
+        }
+        fn path_rename(
+            &mut self,
+            old_dir_fd: u32,
+            old_path: &[u8],
+            new_dir_fd: u32,
+            new_path: &[u8],
+        ) -> Result<(), u32> {
+            if old_dir_fd != PREOPEN_FD || new_dir_fd != PREOPEN_FD {
+                return Err(errno::BADF);
+            }
+            self.renamed.push((old_path.to_vec(), new_path.to_vec()));
+            Ok(())
         }
     }
 
@@ -579,6 +874,145 @@ mod tests {
             &mut be,
         );
         assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+    }
+
+    #[test]
+    fn fs_ops_readdir_filestat_path_ops() {
+        let inst = mem_instance();
+        let mut be = Mock::new();
+        // fd-readdir(fd=3, buf=1024, buf_len=128, cookie=0, buf_used=900)
+        let (res, _) = run(
+            WASI2Op::FdReaddir,
+            &inst,
+            &[i32v(3), i32v(1024), i32v(128), Val::I64(0), i32v(900)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::rd_u32(&inst, 900), Some(56)); // 29 + 24 + 3
+        // entry 0 at 1024: d_next=1, d_type=7, d_namlen=5, "a.txt"
+        assert_eq!(wasi::mem_slice(&inst, 1024, 8).unwrap(), 1u64.to_le_bytes());
+        assert_eq!(wasi::mem_slice(&inst, 1032, 1).unwrap(), vec![7]);
+        assert_eq!(wasi::mem_slice(&inst, 1040, 8).unwrap(), 5u64.to_le_bytes());
+        assert_eq!(wasi::mem_slice(&inst, 1048, 5).unwrap(), b"a.txt");
+        // entry 1 at 1053 (1024 + 24 + 5): d_next=2, d_type=3 (dir), d_namlen=3, "sub"
+        assert_eq!(wasi::mem_slice(&inst, 1053, 8).unwrap(), 2u64.to_le_bytes());
+        assert_eq!(wasi::mem_slice(&inst, 1061, 1).unwrap(), vec![3]);
+        assert_eq!(wasi::mem_slice(&inst, 1069, 8).unwrap(), 3u64.to_le_bytes());
+        assert_eq!(wasi::mem_slice(&inst, 1077, 3).unwrap(), b"sub");
+        // continue from cookie 2 -> end, used = 0
+        let (res, _) = run(
+            WASI2Op::FdReaddir,
+            &inst,
+            &[i32v(3), i32v(1024), i32v(128), Val::I64(2), i32v(900)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::rd_u32(&inst, 900), Some(0));
+        // non-dir fd -> ENOTDIR, bad fd -> EBADF, OOB buf -> EFAULT
+        let (res, _) = run(
+            WASI2Op::FdReaddir,
+            &inst,
+            &[i32v(4), i32v(1024), i32v(128), Val::I64(0), i32v(900)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::NOTDIR as i32)]);
+        let (res, _) = run(
+            WASI2Op::FdReaddir,
+            &inst,
+            &[i32v(99), i32v(1024), i32v(128), Val::I64(0), i32v(900)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::BADF as i32)]);
+        let (res, _) = run(
+            WASI2Op::FdReaddir,
+            &inst,
+            &[i32v(3), i32v(65530), i32v(128), Val::I64(0), i32v(900)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+        // fd-filestat-get on the preopen (dir, size 2) and on file fd 4
+        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(3), i32v(700)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::mem_slice(&inst, 700 + 16, 1).unwrap(), vec![3]);
+        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 2u64.to_le_bytes());
+        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(4), i32v(700)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::mem_slice(&inst, 700 + 16, 1).unwrap(), vec![7]);
+        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 9u64.to_le_bytes());
+        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(99), i32v(700)], &mut be);
+        assert_eq!(res, vec![i32v(errno::BADF as i32)]);
+        // path-filestat-get: "missing" at 64 -> ENOENT, "x" -> size 9
+        assert!(wasi::mem_write(&inst, 64, b"missing"));
+        let (res, _) = run(
+            WASI2Op::PathFilestatGet,
+            &inst,
+            &[i32v(3), i32v(0), i32v(64), i32v(7), i32v(700)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::NOENT as i32)]);
+        assert!(wasi::mem_write(&inst, 64, b"x"));
+        let (res, _) = run(
+            WASI2Op::PathFilestatGet,
+            &inst,
+            &[i32v(3), i32v(0), i32v(64), i32v(1), i32v(700)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 9u64.to_le_bytes());
+        // path-create-directory / unlink / remove-directory / rename
+        assert!(wasi::mem_write(&inst, 64, b"newdir"));
+        let (res, _) = run(
+            WASI2Op::PathCreateDirectory,
+            &inst,
+            &[i32v(3), i32v(64), i32v(6)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.made_dirs, vec![b"newdir".to_vec()]);
+        assert!(wasi::mem_write(&inst, 64, b"sub"));
+        let (res, _) = run(
+            WASI2Op::PathUnlinkFile,
+            &inst,
+            &[i32v(3), i32v(64), i32v(3)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::ISDIR as i32)]);
+        assert!(wasi::mem_write(&inst, 64, b"gone.txt"));
+        let (res, _) = run(
+            WASI2Op::PathUnlinkFile,
+            &inst,
+            &[i32v(3), i32v(64), i32v(8)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.unlinked, vec![b"gone.txt".to_vec()]);
+        let (res, _) = run(
+            WASI2Op::PathRemoveDirectory,
+            &inst,
+            &[i32v(3), i32v(64), i32v(8)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.removed, vec![b"gone.txt".to_vec()]);
+        // rename: "a.txt" at 64 (5), "b.txt" at 80 (5)
+        assert!(wasi::mem_write(&inst, 64, b"a.txt"));
+        assert!(wasi::mem_write(&inst, 80, b"b.txt"));
+        let (res, _) = run(
+            WASI2Op::PathRename,
+            &inst,
+            &[i32v(3), i32v(64), i32v(5), i32v(3), i32v(80), i32v(5)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.renamed, vec![(b"a.txt".to_vec(), b"b.txt".to_vec())]);
+        // bad dir fd on a path op -> EBADF
+        let (res, _) = run(
+            WASI2Op::PathCreateDirectory,
+            &inst,
+            &[i32v(9), i32v(64), i32v(5)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::BADF as i32)]);
     }
 
     #[test]
