@@ -9,30 +9,27 @@ in
    { toolchain :
      { linux : Text
      , clang_format : Text
-     -- exact version string of the pinned clang-format (see base.dhall).
-     -- `make fmt-check`/`make fmt` run only when the clang_format binary
-     -- reports exactly this version; otherwise they print a clear message
-     -- and skip, so a Homebrew bump cannot silently change the canonical
-     -- formatting of the tree.
      , clang_format_version : Text
-     -- short commit of the dhallx source whose `--format` output is
-     -- canonical for the committed dhall files (fmt-check-dhall skips with
-     -- a message when the in-tree dhallx has moved past it)
      , dhallx_format : Text
      , host_cxx : Text
-     , rust :
-       { cargo : Text, rustc : Text, target : Text
-       -- pinned rustfmt version (same verify-and-skip rule as
-       -- clang_format_version): fmt-check-rust runs only when
-       -- `cargo fmt --version` reports exactly this version
-       , fmt_version : Text
-       }
+     , rust : { cargo : Text, rustc : Text, target : Text, fmt_version : Text }
      }
    , build : { opt : Text, debug : Bool }
    , arch : Text
    , archflags : List Text
    , ldarchflags : List Text
    , qemu :
+     -- exact version string of the pinned clang-format (see base.dhall).
+     -- `make fmt-check`/`make fmt` run only when the clang_format binary
+     -- reports exactly this version; otherwise they print a clear message
+     -- and skip, so a Homebrew bump cannot silently change the canonical
+     -- formatting of the tree.
+     -- short commit of the dhallx source whose `--format` output is
+     -- canonical for the committed dhall files (fmt-check-dhall skips with
+     -- a message when the in-tree dhallx has moved past it)
+     -- pinned rustfmt version (same verify-and-skip rule as
+     -- clang_format_version): fmt-check-rust runs only when
+     -- `cargo fmt --version` reports exactly this version
      -- clang-format is NOT part of the LLVM build tree we use for the
      -- compiler (it is a separate Homebrew formula), so it gets its own
      -- path instead of being derived from LLVM_BINDIR.
@@ -84,40 +81,39 @@ in
      -- `config` shell cmd / CONFIG_GET; consumers adopt it via the cfg::
      -- constexprs in kernel/config.hh. Defaults match the old #defines.
      { fs :
-       { pipe_size : Natural   -- pipe ring size in bytes (PIPE_SIZE)
-       , p9_msize : Natural    -- 9p msize; also sizes the static tbuf/rbuf
-       , p9_chunk : Natural   -- 9p max bytes per read/write
-       , max_mounts : Natural -- VFS mount table size
-       , max_fds : Natural     -- per-task fd table size (VFS_NOFILE)
+       -- pipe ring size in bytes (PIPE_SIZE)
+       { pipe_size : Natural
+       , p9_msize : Natural
+       , p9_chunk : Natural
+       , max_mounts : Natural
+       , max_fds : Natural
        }
-     , sched :
-       { futex_buckets : Natural  -- futex waitq hash buckets
-       , task_stack_kib : Natural -- kernel task stack size in KiB
-       }
-     , wasm :
-       { max_args : Natural      -- wasm argv entries (WASM_MAX_ARGS)
-       , max_arg_len : Natural   -- max length of one wasm arg
-       , max_file_fds : Natural  -- open fds a wasm task may hold
-       }
-     , shell :
-       { line_max : Natural  -- shell input line buffer
-       , max_args : Natural  -- max words per shell command line
-       }
-     , net :
-       { rx_bufs : Natural   -- virtio-net permanently posted rx buffers
-       , tx_bufs : Natural   -- virtio-net tx frame buffers
-       , arp_cache : Natural -- ARP cache entries
-       }
-     , con :
-       { rx_ring : Natural  -- vserial rx ring entries
-       , buf_size : Natural  -- vserial buffer size in bytes
-       }
-     , rng :
-       { pool : Natural  -- entropy pool ring capacity
-       , bufs : Natural   -- posted buffers max
-       }
+     , sched : { futex_buckets : Natural, task_stack_kib : Natural }
+     , wasm : { max_args : Natural, max_arg_len : Natural, max_file_fds : Natural }
+     , shell : { line_max : Natural, max_args : Natural }
+     , net : { rx_bufs : Natural, tx_bufs : Natural, arp_cache : Natural }
+     , con : { rx_ring : Natural, buf_size : Natural }
+     , rng : { pool : Natural, bufs : Natural }
      }
    , dev :
+     -- 9p msize; also sizes the static tbuf/rbuf
+     -- 9p max bytes per read/write
+     -- VFS mount table size
+     -- per-task fd table size (VFS_NOFILE)
+     -- futex waitq hash buckets
+     -- kernel task stack size in KiB
+     -- wasm argv entries (WASM_MAX_ARGS)
+     -- max length of one wasm arg
+     -- open fds a wasm task may hold
+     -- shell input line buffer
+     -- max words per shell command line
+     -- virtio-net permanently posted rx buffers
+     -- virtio-net tx frame buffers
+     -- ARP cache entries
+     -- vserial rx ring entries
+     -- vserial buffer size in bytes
+     -- entropy pool ring capacity
+     -- posted buffers max
      -- kernel runtime behavior switches
      -- structured device tree (rendered to dts text by configs/dts.dhall)
      -- arch-specific dts scaffolding (cpus, interrupt controller)

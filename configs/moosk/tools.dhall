@@ -59,7 +59,8 @@ let dhallFiles =
                 (duild.glob "lib/moos-rs/*.dhall"))))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
-            (append Text (duild.glob "host/*.dhall") (duild.glob "utils/duild/*.dhall"))))
+            (append Text (duild.glob "host/*.dhall")
+              (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
 let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
 in
@@ -129,12 +130,11 @@ in
                    -- binary is exactly the pinned clang-format version, else
                    -- print a clear message and skip, so a Homebrew bump cannot
                    -- silently change what "formatted" means
-                   "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version "
-                     ++ fmtVer ++ "\"" ++
-                     " || { echo \"fmt: " ++ fmtBin ++
+                   "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version " ++
+                     fmtVer ++ "\"" ++ " || { echo \"fmt: " ++ fmtBin ++
                      " is not the pinned clang-format " ++ fmtVer ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++
-                     "find " ++ C.join fmtDirs ++
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "find " ++
+                     C.join fmtDirs ++
                      " \\( -name '*.cc' -o -name '*.hh' -o -name '*.h' \\) -print0" ++
                      " | xargs -0 \"" ++ fmtBin ++ "\"" ++
                      (if check then " --dry-run --Werror" else " -i")
@@ -146,14 +146,13 @@ in
                  [ "-c"
                  , -- same pin rule as fmtCxx: run only when the active rustfmt
                    -- is exactly the pinned version, else skip with a message
-                   C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt "
-                     ++ ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
+                   C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt " ++
+                     ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
                      " || { echo \"fmt: cargo fmt is not the pinned rustfmt " ++
                      ctx.cfg.toolchain.rust.fmt_version ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++
-                     "for c in " ++ C.join fmtCrates ++ "; do (cd \$c && " ++
-                     C.cargo ctx ++ " fmt" ++ (if check then " --check" else "") ++
-                     ") || exit 1; done"
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "for c in " ++
+                     C.join fmtCrates ++ "; do (cd \$c && " ++ C.cargo ctx ++ " fmt" ++
+                     (if check then " --check" else "") ++ ") || exit 1; done"
                  ]
        let fmtDhall =
              λ(check : Bool) ->
@@ -166,8 +165,8 @@ in
                      ctx.cfg.toolchain.dhallx_format ++ "\"" ++
                      " || { echo \"fmt: dhallx moved past pinned " ++
                      ctx.cfg.toolchain.dhallx_format ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++
-                     "for f in " ++ C.join dhallFiles ++ "; do " ++ dhallFmt ++
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "for f in " ++
+                     C.join dhallFiles ++ "; do " ++ dhallFmt ++
                      (if check
                      then " --format --format-check"
                      else " --format --in-place") ++ " \"\$f\" || exit 1; done"
@@ -225,8 +224,9 @@ in
                  -- flakes). 8 is a deliberate cap below the 10-core host;
                  -- run llvm-lit directly with a higher -j for a faster but
                  -- load-sensitive pass.
-                 [C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
-                     ["-v", "-j", "8", "tests/"]]
+                 [ C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
+                     ["-v", "-j", "8", "tests/"]
+                 ]
                }
        let testCargo =
              C.defaults //
@@ -307,7 +307,8 @@ in
                  ]
                }
        let fsFixtures =
-             C.phony "fs-fixtures" [C.dep fat32Fixture, C.dep fat16Fixture, C.dep ext2Fixture]
+             C.phony "fs-fixtures"
+               [C.dep fat32Fixture, C.dep fat16Fixture, C.dep ext2Fixture]
        let checkDhall =
              runIn "../.." "check-dhall" ([] : List Dep) "/bin/sh"
                [ "-c"
@@ -317,7 +318,8 @@ in
        let checkLit =
              C.defaults //
                { name = "check-lit"
-               , deps = [boots.wasmCli, boots.fsCli, boots.hostCli, boots.hostGuest]
+               , deps =
+                 [boots.wasmCli, boots.fsCli, boots.hostCli, boots.hostGuest]
                , interactive = True
                , env = litEnv
                , cmd =

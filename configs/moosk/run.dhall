@@ -43,20 +43,18 @@ in
                (append Text
                  (append Text (C.qemuFlags ctx q.smp) ["-dtb", "moos.dtb"])
                  (append Text (C.shareFlags ctx) q.vserialflags))
-       -- one fb app auto-run via -append bootargs: <name> runs /bin/<wasm>,
-       -- plus -vnc / -curses alternatives; all three share the same argv shape
        let fbAppTargets =
+             -- one fb app auto-run via -append bootargs: <name> runs /bin/<wasm>,
+             -- plus -vnc / -curses alternatives; all three share the same argv shape
              λ(name : Text) ->
                λ(wasm : Text) ->
-                 let deps =
-                       [C.dep boots.kernel, C.dep boots.dtb, C.dep boots.user]
+                 let deps = [C.dep boots.kernel, C.dep boots.dtb, C.dep boots.user]
                  let argv =
                        λ(display : List Text) ->
                          append Text
                            (append Text
                              (append Text (C.dropFlag "-nographic" q.flags)
-                               display)
-                             ["-smp", "1", "-m", q.mem])
+                               display) ["-smp", "1", "-m", q.mem])
                            (append Text
                              (append Text
                                (C.map Text Text (C.substBuild ctx) q.kernelArgs)
@@ -67,36 +65,34 @@ in
                                ])
                              (append Text (C.shareFlags ctx)
                                [ "-monitor"
-                               , "unix:" ++ name
-                                 ++ "-mon.sock,server=on,wait=off"
+                               , "unix:" ++ name ++ "-mon.sock,server=on,wait=off"
                                ]))
-                 in  [ runTarget name deps
-                         (argv ["-display", "cocoa", "-serial", "stdio"])
-                     , runTarget (name ++ "-vnc") deps
-                         (argv
-                           [ "-display"
-                           , "none"
-                           , "-vnc"
-                           , "127.0.0.1:0"
-                           , "-serial"
-                           , "stdio"
-                           ])
-                     , runTarget (name ++ "-curses") deps
-                         (argv
-                           [ "-display"
-                           , "curses"
-                           , "-serial"
-                           , "file:" ++ name ++ "-serial.log"
-                           ])
-                     ]
+                 in
+                    [ runTarget name deps
+                        (argv ["-display", "cocoa", "-serial", "stdio"])
+                    , runTarget (name ++ "-vnc") deps
+                        (argv
+                          [ "-display"
+                          , "none"
+                          , "-vnc"
+                          , "127.0.0.1:0"
+                          , "-serial"
+                          , "stdio"
+                          ])
+                    , runTarget (name ++ "-curses") deps
+                        (argv
+                          [ "-display"
+                          , "curses"
+                          , "-serial"
+                          , "file:" ++ name ++ "-serial.log"
+                          ])
+                    ]
        let gdb =
              runTarget "gdb" [C.dep boots.kernel]
                (append Text (C.qemuFlags ctx q.smp) ["-s", "-S"])
        let fbTargets : List Target =
              if ctx.cfg.drivers.gpu && ctx.cfg.drivers.kbd
-             then
-               append Target
-                 (fbAppTargets "snake" "snake-wasm.wasm")
-                 (fbAppTargets "gol" "gol-wasm.wasm")
+             then append Target (fbAppTargets "snake" "snake-wasm.wasm")
+                    (fbAppTargets "gol" "gol-wasm.wasm")
              else [] : List Target
        in { targets = append Target [run, runInteractive, gdb] fbTargets }

@@ -6,20 +6,20 @@ let base : Schema =
       { toolchain =
         { linux = "../linux"
         , clang_format = "/opt/homebrew/opt/llvm/bin/clang-format"
-        -- pinned reference version (2026-12-15, determinism round): fmt-check
-        -- compares `clang-format --version` against it and skips with a clear
-        -- message on mismatch, e.g. when Homebrew bumps llvm. Install it e.g.
-        -- via `pip install clang-format==21.1.0` to actually run the check.
         , clang_format_version = "21.1.0"
-        -- dhallx @ e0d3755 (2026-11-30) last formatted the committed dhall
-        -- files; when the in-tree dhallx moves past it, fmt-check-dhall skips
-        -- with a message instead of failing on formatter drift
         , dhallx_format = "e0d3755"
         , host_cxx = "/opt/homebrew/opt/llvm/bin/clang++"
         , rust =
-          { cargo = "cargo", rustc = "rustc", target = ""
-          -- pinned reference rustfmt version (2026-12-15, determinism round);
-          -- install a matching toolchain (rustup) to actually run the check
+          -- pinned reference version (2026-12-15, determinism round): fmt-check
+          -- compares `clang-format --version` against it and skips with a clear
+          -- message on mismatch, e.g. when Homebrew bumps llvm. Install it e.g.
+          -- via `pip install clang-format==21.1.0` to actually run the check.
+          -- dhallx @ e0d3755 (2026-11-30) last formatted the committed dhall
+          -- files; when the in-tree dhallx moves past it, fmt-check-dhall skips
+          -- with a message instead of failing on formatter drift
+          { cargo = "cargo"
+          , rustc = "rustc"
+          , target = ""
           , fmt_version = "1.8.0"
           }
         }
@@ -28,6 +28,8 @@ let base : Schema =
       , archflags = [] : List Text
       , ldarchflags = [] : List Text
       , qemu =
+        -- pinned reference rustfmt version (2026-12-15, determinism round);
+        -- install a matching toolchain (rustup) to actually run the check
         { binary = "qemu"
         , mem = "128M"
         , smp = 1
@@ -62,32 +64,12 @@ let base : Schema =
           , max_mounts = 4
           , max_fds = 8
           }
-        , sched =
-          { futex_buckets = 64
-          , task_stack_kib = 16
-          }
-        , wasm =
-          { max_args = 9
-          , max_arg_len = 128
-          , max_file_fds = 8
-          }
-        , shell =
-          { line_max = 256
-          , max_args = 16
-          }
-        , net =
-          { rx_bufs = 8
-          , tx_bufs = 4
-          , arp_cache = 8
-          }
-        , con =
-          { rx_ring = 1024
-          , buf_size = 512
-          }
-        , rng =
-          { pool = 4096
-          , bufs = 8
-          }
+        , sched = { futex_buckets = 64, task_stack_kib = 16 }
+        , wasm = { max_args = 9, max_arg_len = 128, max_file_fds = 8 }
+        , shell = { line_max = 256, max_args = 16 }
+        , net = { rx_bufs = 8, tx_bufs = 4, arp_cache = 8 }
+        , con = { rx_ring = 1024, buf_size = 512 }
+        , rng = { pool = 4096, bufs = 8 }
         }
       , dev =
         { archdts =
