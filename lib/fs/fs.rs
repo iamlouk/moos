@@ -1,4 +1,4 @@
-//! Generic FS ops: every FS driver in this crate (fat32, ext2) implements
+//! Generic FS ops: every FS driver in this crate (fat32, fat16, ext2) implements
 //! this trait over a [`crate::block::BlockDevice`], so the kernel bridge and
 //! the FUSE CLI are FS-agnostic. 9p stays C/C++ outside this crate.
 
@@ -39,6 +39,7 @@ pub trait FileSystem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsKind {
     Fat32,
+    Fat16,
     Ext2,
 }
 
@@ -48,13 +49,44 @@ pub const EXT2_MAGIC_BYTE_OFFSET: usize = 1024 + 56;
 pub const EXT2_SUPER_MAGIC: u16 = 0xEF53;
 
 /// Detect the FS from the first sectors (FAT32: 0x55AA at 510 + "FAT32   ";
+/// FAT16: 0x55AA + 16-bit FAT size + cluster count in the FAT16 range;
 /// ext2: magic 0xEF53 at byte offset 1080).
 pub fn detect<B: BlockDevice>(dev: &mut B) -> Result<FsKind, Error> {
     let ss = dev.sector_size() as usize;
     let mut s0 = alloc::vec![0u8; ss];
     dev.read_sectors(0, &mut s0)?;
-    if ss >= 512 && s0[510] == 0x55 && s0[511] == 0xAA && &s0[82..90] == b"FAT32   " {
-        return Ok(FsKind::Fat32);
+    if ss >= 512 && s0[510] == 0x55 && s0[511] == 0xAA {
+        if &s0[82..90] == b"FAT32   " {
+            return Ok(FsKind::Fat32);
+        }
+        // FAT12/16 boot sector: fat_size_16 != 0; the cluster count decides
+        // FAT12 (< 4085) vs FAT16 (4085..65525) — we only support FAT16.
+        let fat_size_16 = u16::from_le_bytes([s0[22], s0[23]]) as u32;
+        let bps = u16::from_le_bytes([s0[11], s0[12]]) as u32;
+        let spc = s0[13] as u32;
+        let reserved = u16::from_le_bytes([s0[14], s0[15]]) as u32;
+        let num_fats = s0[16] as u32;
+        let root_entries = u16::from_le_bytes([s0[17], s0[18]]) as u32;
+        let total = {
+            let t16 = u16::from_le_bytes([s0[19], s0[20]]) as u32;
+            if t16 != 0 {
+                t16
+            } else {
+                u32::from_le_bytes([s0[32], s0[33], s0[34], s0[35]])
+            }
+        };
+        if fat_size_16 != 0 && bps != 0 && spc != 0 {
+            let root_dir_sectors = (root_entries * 32).div_ceil(bps);
+            let data_start = reserved + num_fats * fat_size_16 + root_dir_sectors;
+            if total > data_start {
+                let clusters = (total - data_start) / spc;
+                if (crate::fat16::FAT16_MIN_CLUSTERS..crate::fat32::FAT32_MIN_CLUSTERS)
+                    .contains(&clusters)
+                {
+                    return Ok(FsKind::Fat16);
+                }
+            }
+        }
     }
     // ext2/3/4 superblock starts at byte 1024
     let sb_sector = (EXT2_MAGIC_BYTE_OFFSET / ss) as u64;
@@ -64,13 +96,14 @@ pub fn detect<B: BlockDevice>(dev: &mut B) -> Result<FsKind, Error> {
     if off + 2 <= ss && u16::from_le_bytes([sb[off], sb[off + 1]]) == EXT2_SUPER_MAGIC {
         return Ok(FsKind::Ext2);
     }
-    Err(Error::NotFat32)
+    Err(Error::Unsupported)
 }
 
 /// Mount any supported FS, auto-detected from the device.
 pub fn mount<B: BlockDevice + 'static>(mut dev: B) -> Result<Box<dyn FileSystem>, Error> {
     match detect(&mut dev)? {
         FsKind::Fat32 => Ok(Box::new(crate::fat32::Fat32::mount(dev)?)),
+        FsKind::Fat16 => Ok(Box::new(crate::fat16::Fat16::mount(dev)?)),
         FsKind::Ext2 => Ok(Box::new(crate::ext2::Ext2::mount(dev)?)),
     }
 }

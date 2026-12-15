@@ -141,6 +141,7 @@ fn err_code(e: Error) -> i32 {
         Error::BadBootSignature => MOOS_FS_EBADBOOT,
         Error::UnsupportedSectorSize => MOOS_FS_ESECTORSIZE,
         Error::NotFat32 => MOOS_FS_ENOTFS,
+        Error::NotFat16 => MOOS_FS_ENOTFS,
         Error::NotExt2 => MOOS_FS_ENOTFS,
         Error::NotFound => MOOS_FS_ENOENT,
         Error::NotADirectory => MOOS_FS_ENOTDIR,
@@ -836,7 +837,7 @@ mod tests {
             let mut errlen = 0usize;
             let m = moos_fs_mount(&ops as *const _, err.as_mut_ptr(), err.len(), &mut errlen);
             assert!(m.is_null());
-            assert!(s(err.as_ptr(), errlen).contains("not a FAT32"));
+            assert!(s(err.as_ptr(), errlen).contains("unsupported file system"));
         }
     }
 
