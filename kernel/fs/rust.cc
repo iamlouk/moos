@@ -276,6 +276,10 @@ const struct vfs_ops rfs_ops = {
     .fstat = rfs_fstat,
     .close = rfs_close,
     .dup = nullptr, /* rust-fs files are not shareable across tasks */
+    /* no poll ops: regular files are always ready (the vfs default) */
+    .poll = nullptr,
+    .poll_arm = nullptr,
+    .poll_disarm = nullptr,
 };
 
 /* ---- mount shell cmd ---- */

@@ -38,12 +38,22 @@ struct vfs_stat {
 #define VFS_S_IFREG 0100000u
 
 struct vfs_ops;
+struct waitq; /* fwd: sched.hh (which includes this file) defines it */
 
 /* a resolved node: what a path names inside a mounted fs. The backend's
  * lookup produces it; open consumes it into the handle. */
 struct vfs_node {
   const struct vfs_ops *ops;
   void *priv; /* backend node: tmpfs tnode*, 9p fid, rust-fs path, ... */
+};
+
+/* poll(2) waiter registration: the poll syscall parks one of these per
+ * polled fd on the fd's backend, and sleeps on its own single waitq; the
+ * backend wakes every registered waitq on any readiness change. Guarded
+ * by sched_lock (like all waitq use). */
+struct vfs_poll_link {
+  struct waitq *wq;
+  struct vfs_poll_link *next;
 };
 
 /* open handle: ops dispatch + backend priv (the node it was opened
@@ -86,6 +96,16 @@ struct vfs_ops {
    * (SPAWN2): the backend fills *out with a FRESH handle (own priv) and
    * bumps its open-end count. NULL = not shareable. */
   int (*dup)(struct vfs_file *f, struct vfs_file *out);
+  /* optional poll(2) support. poll returns the ready subset of events
+   * (MOOSK_POLL* bits) right now, non-blocking, and may add POLLERR/
+   * POLLHUP even when not requested. NULL poll = always ready for
+   * POLLIN|POLLOUT (regular files). poll_arm/poll_disarm register/
+   * remove a poller's waitq (woken on any readiness change); both run
+   * under sched_lock with irqs off. NULL arm = nothing to wait on (the
+   * default-always-ready case). */
+  unsigned (*poll)(struct vfs_file *f, unsigned events);
+  void (*poll_arm)(struct vfs_file *f, struct vfs_poll_link *l);
+  void (*poll_disarm)(struct vfs_file *f, struct vfs_poll_link *l);
 };
 
 /* register ops at abs path (e.g. "/"); longest prefix wins. Pure table
@@ -121,6 +141,18 @@ long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
 int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+
+/* poll(2) readiness of an open handle: the ready subset of events
+ * (MOOSK_POLL* bits), non-blocking; NULL poll op = always ready for
+ * POLLIN|POLLOUT (regular files). */
+unsigned vfs_poll(struct vfs_file *f, unsigned events) MOOSK_NONNULL(1)
+    MOOSK_NO_BLOCK;
+/* register/remove a poller's waitq on the handle's backend; run under
+ * sched_lock with irqs off. No-op when the backend has no poll_arm. */
+void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l)
+    MOOSK_NONNULL(1, 2);
+void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l)
+    MOOSK_NONNULL(1, 2);
 
 /* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'
  * resolved (a '..' at the root stays at the root), duplicate slashes

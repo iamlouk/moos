@@ -188,6 +188,10 @@ static const struct vfs_ops hostfs_ops = {
     .fstat = hostfs_fstat,
     .close = hostfs_close,
     .dup = hostfs_dup,
+    /* no poll ops: regular files are always ready (the vfs default) */
+    .poll = nullptr,
+    .poll_arm = nullptr,
+    .poll_disarm = nullptr,
 };
 
 struct host_node {

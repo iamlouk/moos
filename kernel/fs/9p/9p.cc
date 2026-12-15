@@ -802,5 +802,9 @@ const struct vfs_ops p9_ops = {
     .fstat = p9_vfs_fstat,
     .close = p9_vfs_close,
     .dup = nullptr, /* 9p files are not shareable across tasks */
+    /* no poll ops: regular files are always ready (the vfs default) */
+    .poll = nullptr,
+    .poll_arm = nullptr,
+    .poll_disarm = nullptr,
 };
 } /* namespace moos */

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "moosk/moosk.hh"
+#include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
 #include "printk.hh"
 #include "util.hh"
 #include "vfs.hh"
@@ -170,6 +171,24 @@ int vfs_close(struct vfs_file *f) {
   if (!f)
     return MOOSK_EBADF;
   return f->ops->close(f);
+}
+
+/* default poll for backends without a poll op: regular files and the
+ * like are always readable/writable */
+unsigned vfs_poll(struct vfs_file *f, unsigned events) {
+  if (!f->ops->poll)
+    return events & (MOOSK_POLLIN | MOOSK_POLLOUT);
+  return f->ops->poll(f, events);
+}
+
+void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
+  if (f->ops->poll_arm)
+    f->ops->poll_arm(f, l);
+}
+
+void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
+  if (f->ops->poll_disarm)
+    f->ops->poll_disarm(f, l);
 }
 
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'

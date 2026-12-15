@@ -35,6 +35,7 @@ struct console *console_register(const struct uart_ops *ops,
   c->ops = ops;
   c->base = base;
   c->rx_wq.head = NULL;
+  c->pollers = NULL;
   c->tx = sleep_lock("console tx");
   return c;
 }
@@ -136,16 +137,39 @@ int con_getc(struct console *c) {
   }
 }
 
+/* wake every task parked on this channel by poll(2); call wherever rx
+ * input arrives */
+static void wake_pollers(struct console *c) { sched_wake_pollers(c->pollers); }
+
 void console_rx_isr_con(struct console *c) {
   if (c->ops && c->ops->rx_isr)
     c->ops->rx_isr();
   sched_wake_all(&c->rx_wq);
+  wake_pollers(c);
 }
 
 void con_rx_push(struct console *c, char ch) {
   if (c->ops && c->ops->rx_push)
     c->ops->rx_push(ch);
   sched_wake_all(&c->rx_wq);
+  wake_pollers(c);
+}
+
+/* register/remove a poller's waitq on the channel; under sched_lock */
+void con_poll_arm(struct console *c, struct vfs_poll_link *l) {
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  l->next = c->pollers;
+  c->pollers = l;
+}
+
+void con_poll_disarm(struct console *c, struct vfs_poll_link *l) {
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  struct vfs_poll_link **pp = &c->pollers;
+  while (*pp && *pp != l)
+    pp = &(*pp)->next;
+  if (*pp)
+    *pp = l->next;
+  l->next = NULL;
 }
 
 /* ---- channel-0 shorthands (printk & friends) ---- */
