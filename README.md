@@ -37,9 +37,12 @@ run /bin/rv64/snake
 # steer with the arrow keys in the QEMU window via virtio-keyboard; the wasm binary
 # is auto-run through dtb /chosen/bootargs via qemu -append):
 make snake
+# The WASM Game of Life (q quits, space pauses, r resets) the same way:
+make gol
 # Alternatives if the cocoa window stays black on macOS 26+:
 make snake-vnc     # then connect a VNC client to 127.0.0.1:5900
 make snake-curses  # renders in this terminal (ANSI), arrow keys from here
+make gol-vnc gol-curses  # same for gol
 ```
 
 ## TODOs
@@ -276,9 +279,12 @@ Features still to be planned out in more detail and implemented:
 - [x] VirtIO GPU support (2D framebuffer only, no virgl/3D): drivers/virtio/vgpu.cc
       + `fb` shell cmd (aarch64/rv64 mmio; x86_64 pci deferred), dhall `drivers.gpu`.
       WASM apps render via the `moos.*` host module (fb_map/fb_dims/fb_flush, wasm crate
-      + kernel/wasm.cc); user/snake-wasm = C snake on the fb (clang wasm32 backend).
-      tests/kernel/gpu.test (headless monitor screendump + pixel FileCheck).
-  - [ ] Game of life or so as another userspace/wasm app on the framebuffer
+      + kernel/wasm.cc); user/snake-wasm = C snake on the fb, user/gol-wasm = C Game of
+      Life on the fb (clang wasm32 backend, deterministic fixed-seed pattern).
+      tests/kernel/gpu.test + tests/kernel/gol.test (headless monitor screendump + pixel
+      FileCheck).
+  - [x] Game of life or so as another userspace/wasm app on the framebuffer
+        (user/gol-wasm, `make gol`, tests/kernel/gol.test)
 - [x] QuickJS based JS tasks
       (kernel-space `run-js <file.js>` via the vendored quickjs-ng core in
       `kernel/quickjs/` + libc-shim/libm shims; rv64/arm64 only, x86_64 is
