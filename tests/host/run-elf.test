@@ -30,3 +30,12 @@
 # SPAWN: Hello from user!
 # SPAWN: spawn: exit=0
 # SPAWN: spawn: ok
+#
+# Error paths: a missing guest-side file is a negative errno (ENOENT),
+# and a missing guest ELF reports the load failure with its errno name
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf cat /share/nope.txt > %t.enoent.out 2>&1; test $? -eq 1'
+# RUN: %FileCheck --check-prefix=ENOENT %s < %t.enoent.out
+# ENOENT: cat: open failed: -2
+# RUN: sh -c 'cd %t.dir && %moos-host run ./missing.elf > %t.missing.out 2>&1; test $? -eq 1'
+# RUN: %FileCheck --check-prefix=MISSING %s < %t.missing.out
+# MISSING: host error: ./missing.elf: No such file or directory

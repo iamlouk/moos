@@ -364,11 +364,48 @@ pub fn register_run_task() {
     unsafe { moos_host_set_run_task(run_guest_task, std::ptr::null_mut()) }
 }
 
+/// Name a negative MOOSK_E* return code for error messages (the values
+/// mirror lib/moosk/moosk/moosk.hh, which are already negative).
+fn errno_name(rc: c_long) -> &'static str {
+    match -rc {
+        1 => "EPERM",
+        2 => "ENOENT",
+        5 => "EIO",
+        7 => "E2BIG",
+        8 => "ENOEXEC",
+        9 => "EBADF",
+        12 => "ENOMEM",
+        13 => "EACCES",
+        17 => "EEXIST",
+        21 => "EISDIR",
+        22 => "EINVAL",
+        24 => "EMFILE",
+        28 => "ENOSPC",
+        32 => "EPIPE",
+        36 => "ENAMETOOLONG",
+        38 => "ENOSYS",
+        39 => "ENOTEMPTY",
+        110 => "ETIMEDOUT",
+        _ => "E?",
+    }
+}
+
+/// The guest argv cap (host-core.cc moos_host_run_elf rejects more).
+const GUEST_ARGV_MAX: usize = 32;
+
 /// Load + run a moosk user ELF guest in-process; returns its exit code.
 /// `path` is the moosk VFS path the hosted core loads from; `elf` are the
 /// raw guest bytes (read by the caller from the host FS) used to find the
 /// syscall trampoline slot in the symtab.
 pub fn run_elf(path: &str, elf: &[u8], args: &[String]) -> Result<i32, crate::Error> {
+    if args.len() > GUEST_ARGV_MAX {
+        return Err(crate::Error::Host(format!(
+            "{}: too many guest args ({} > {})",
+            path,
+            args.len(),
+            GUEST_ARGV_MAX
+        )));
+    }
     // find the guest's syscall trampoline slot so run_guest_task can patch it
     let slot = elf64_sym(elf, "moos_host_syscall_fn")
         .ok_or_else(|| crate::Error::Host(format!("{}: no moos_host_syscall_fn symbol", path)))?;
@@ -390,8 +427,10 @@ pub fn run_elf(path: &str, elf: &[u8], args: &[String]) -> Result<i32, crate::Er
     };
     if rc < 0 && rc > -4096 {
         return Err(crate::Error::Host(format!(
-            "run_elf {}: load failed: {}",
-            path, rc
+            "run_elf {}: load failed: {} ({})",
+            path,
+            rc,
+            errno_name(rc)
         )));
     }
     Ok(rc as i32)
