@@ -253,11 +253,21 @@ void shell_run(struct console *con) {
   }
 }
 
+/* queue one input line on the console as if typed */
+static void push_input_line(struct console *con, moosk::strref line) {
+  hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
+  for (unsigned i = 0; i < line.size(); i++)
+    con_rx_push(con, line[i]);
+  con_rx_push(con, '\n');
+  hal::hal_irq_enable();
+}
+
 /* kernel task: the boot shell. Plain task created from kmain with
  * task_create: seed this task's env config from the dhall `extra` list,
  * mount the default shares, auto-run /chosen/bootargs (QEMU -append, ';'-
  * separated, as if typed), then serve the console this task inherited at
- * creation. */
+ * creation. When /chosen/moos,ci-wasm names a wasm module (CI device tree),
+ * run it and power off right after — QEMU exits on the virt test device. */
 void shell_boot_task(struct task *t) {
   for (unsigned i = 0; i < MOOSK_CFG_EXTRA_N; i++)
     task_env_set(t, moosk_cfg_extra[i][0], moosk_cfg_extra[i][1]);
@@ -266,17 +276,33 @@ void shell_boot_task(struct task *t) {
     fs9p_auto_mount(dtb_root());
 #endif
   fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
+  struct console *con = sched_con();
   moosk::strref bootargs = dtb_bootargs();
   if (!bootargs.empty()) {
     printk("moosk: bootargs: %v\n", bootargs.arg());
-    struct console *con = sched_con();
-    hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
-    for (unsigned i = 0; i < bootargs.size(); i++)
-      con_rx_push(con, bootargs[i]);
-    con_rx_push(con, '\n');
-    hal::hal_irq_enable();
+    push_input_line(con, bootargs);
   }
-  shell_run(sched_con());
+  moosk::strref ci_wasm = dtb_ci_wasm();
+  if (!ci_wasm.empty()) {
+    printk("moosk: ci-wasm: %v\n", ci_wasm.arg());
+    /* synthesized as shell input, exactly like bootargs: run, then poweroff */
+    static constexpr moosk::strref CI_PREFIX = "run-wasm ";
+    static constexpr moosk::strref CI_SUFFIX = "; poweroff";
+    if (CI_PREFIX.size() + ci_wasm.size() + CI_SUFFIX.size() < LINE_MAX) {
+      char line[LINE_MAX];
+      unsigned n = 0;
+      memcpy(line, CI_PREFIX.data(), CI_PREFIX.size());
+      n = CI_PREFIX.size();
+      memcpy(line + n, ci_wasm.data(), ci_wasm.size());
+      n += ci_wasm.size();
+      memcpy(line + n, CI_SUFFIX.data(), CI_SUFFIX.size());
+      n += CI_SUFFIX.size();
+      push_input_line(con, moosk::strref(line, n));
+    } else {
+      pr_warn("moosk: ci-wasm path too long, not auto-run\n");
+    }
+  }
+  shell_run(con);
 }
 
 #if MOOSK_CFG_DRIVERS_VSERIAL
