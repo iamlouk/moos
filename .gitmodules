@@ -13,3 +13,6 @@
 [submodule "dhallx/dhall-lang"]
 	path = dhallx/dhall-lang
 	url = git@github.com:dhall-lang/dhall-lang.git
+[submodule "deps/dropbear"]
+	path = deps/dropbear
+	url = https://github.com/mkj/dropbear.git
