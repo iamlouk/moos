@@ -8,6 +8,8 @@
 # RUN: echo 'moosk:/>|sendkey i' >> %t-amon.txt
 # RUN: echo 'moosk:/>|sendkey ret' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
+# RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
+# RUN: echo 'unknown command|sendkey up' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey k' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey b' >> %t-amon.txt
 # RUN: echo 'unknown command|sendkey d' >> %t-amon.txt
