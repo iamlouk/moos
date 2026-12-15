@@ -31,7 +31,9 @@ in
              , { on = d.gpu, src = "drivers/virtio/vgpu.cc" }
              , { on = d.gpu, src = "drivers/display/bochs-display.cc" }
              , { on = d.kbd, src = "drivers/virtio/vkbd.cc" }
+             , { on = d.net, src = "drivers/virtio/vnet.cc" }
              ]
+       -- kernel/net.cc is gated by the same flag via a #if in the file
        let srcExtra =
              List/fold { on : Bool, src : Text } driverSrcs (List Text)
                (λ(e : { on : Bool, src : Text }) ->

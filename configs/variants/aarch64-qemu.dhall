@@ -71,6 +71,7 @@ let cfg : Schema =
               , rust_fs = True
               , gpu = True
               , kbd = True
+              , net = True
               }
             , kernel = { shell2 = True }
             , dev =

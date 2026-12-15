@@ -56,6 +56,7 @@ in
      , rust_fs : Bool
      , gpu : Bool
      , kbd : Bool
+     , net : Bool
      }
    , sched : { tick_hz : Natural }
    , kernel : { shell2 : Bool }
