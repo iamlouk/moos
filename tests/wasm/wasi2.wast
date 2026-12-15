@@ -2,12 +2,13 @@
 ;; protocol, under BOTH backends. Module names carry the wasip2 interface
 ;; names with the @0.2.0 suffix (one import also without the suffix, to
 ;; pin the accepted spellings). The host CLI backend serves: stdio fds
-;; 0/1/2, empty args/environ, real clock, /dev/urandom, and path-open over
-;; the host FS rooted at $MOOS_WASM_P2_ROOT (the .test creates fix.txt in
-;; %t.p2).
-;; errno values asserted below: SUCCESS=0 EBADF=8 EFAULT=21 ENOSYS=52
-;; ENOENT=44. "wasi2-ok\n" = w a s i 2 - o k \n: "wasi"=0x69736177,
-;; "2-ok"=0x6b6f2d32.
+;; 0/1/2, empty args/environ, real clock, /dev/urandom, and the p2 filesystem
+;; surface over the host FS rooted at $MOOS_WASM_P2_ROOT (the .test creates
+;; fix.txt = "wasi2-ok\n" in %t.p2; the later invokes create "sub"/"f.txt",
+;; rename a.txt->b.txt, TRUNC fix.txt, and clean up again).
+;; errno values asserted below: SUCCESS=0 EBADF=8 EEXIST=20 EFAULT=21
+;; ISDIR=31 ENOENT=44 ENOSYS=52 NOTDIR=54 ENOTEMPTY=55.
+;; "wasi2-ok\n" = w a s i 2 - o k \n: "wasi"=0x69736177, "2-ok"=0x6b6f2d32.
 (module
   (import "wasi:cli/stdio@0.2.0" "stdin" (func $stdin (result i32)))
   (import "wasi:cli/stdio@0.2.0" "stdout" (func $stdout (result i32)))
@@ -26,14 +27,26 @@
   (import "wasi:filesystem/filesystem@0.2.0" "fd-seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "fd-close" (func $fd_close (param i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "fd-readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "fd-filestat-get" (func $fd_fstat (param i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "path-filestat-get" (func $p_fstat (param i32 i32 i32 i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "path-create-directory" (func $p_mkdir (param i32 i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "path-unlink-file" (func $p_unlink (param i32 i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "path-remove-directory" (func $p_rmdir (param i32 i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "path-rename" (func $p_rename (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "mystery" (func $mystery (result i32)))
   (memory (export "mem") 1)
   ;; iovec {base=64, len=3} at 0; "hi!" at 64; iovec for reads at 8
   (data (i32.const 0) "\40\00\00\00\03\00\00\00")
   (data (i32.const 64) "hi!")
-  ;; paths: "fix.txt" at 300, "nope.txt" at 320; read buffer at 200
+  ;; paths: "fix.txt" at 300, "nope.txt" at 320, "sub" at 340, "f.txt" at 344,
+  ;; "a.txt" at 360, "b.txt" at 380; read buffer at 200
   (data (i32.const 300) "fix.txt")
   (data (i32.const 320) "nope.txt")
+  (data (i32.const 340) "sub")
+  (data (i32.const 344) "f.txt")
+  (data (i32.const 360) "a.txt")
+  (data (i32.const 380) "b.txt")
   ;; stdout() -> 1, stderr() -> 2, versioned and unversioned module names
   (func (export "stdin") (result i32) (call $stdin))
   (func (export "stdout") (result i32) (call $stdout))
@@ -101,6 +114,110 @@
   (func (export "close-again") (result i32) (call $fd_close (i32.load (i32.const 100))))
   ;; unknown function in a known p2 module -> ENOSYS
   (func (export "mystery") (result i32) (call $mystery))
+  ;; ---- filesystem surface ----
+  ;; memory slots: 100 = scratch out-fd, 104 = file fd, 108 = nwritten,
+  ;; 116 = dir fd, 700 = filestat (64 bytes), 900 = readdir buf_used,
+  ;; 1024.. = readdir buffer
+  ;; mkdir "sub" -> 0, again -> EEXIST
+  (func (export "mkdir") (result i32)
+    (call $p_mkdir (i32.const 3) (i32.const 340) (i32.const 3)))
+  (func (export "mkdir-again") (result i32)
+    (call $p_mkdir (i32.const 3) (i32.const 340) (i32.const 3)))
+  ;; path-open("sub", DIRECTORY) via the preopen -> a second dirfd (fd 5)
+  (func (export "open-dir") (result i32)
+    (call $path_open (i32.const 3) (i32.const 0) (i32.const 340) (i32.const 3)
+      (i32.const 2) (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 116)))
+  (func (export "dirfd") (result i32) (i32.load (i32.const 116)))
+  ;; create "f.txt" via the NEW dirfd (multiple preopens), CREAT|rights rw
+  (func (export "mkfile") (result i32)
+    (call $path_open (i32.load (i32.const 116)) (i32.const 0) (i32.const 344) (i32.const 5)
+      (i32.const 1) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 104)))
+  (func (export "filefd") (result i32) (i32.load (i32.const 104)))
+  ;; write "hi" (iov {64,2} at 8) to the new file
+  (func (export "wrfile") (result i32)
+    (i32.store (i32.const 8) (i32.const 64))
+    (i32.store (i32.const 12) (i32.const 2))
+    (call $fd_write (i32.load (i32.const 104)) (i32.const 8) (i32.const 1) (i32.const 108)))
+  (func (export "wrfile-n") (result i32) (i32.load (i32.const 108)))
+  ;; fd-filestat-get on the file fd: type=regular(7) at 700+16, size=2 at 700+32
+  (func (export "fstat-fd") (result i32)
+    (call $fd_fstat (i32.load (i32.const 104)) (i32.const 700)))
+  (func (export "fstat-fd-type") (result i32) (i32.load8_u (i32.const 716)))
+  (func (export "fstat-fd-size") (result i64) (i64.load (i32.const 732)))
+  ;; path-filestat-get("fix.txt") via the preopen: size 9
+  (func (export "fstat-path") (result i32)
+    (call $p_fstat (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7) (i32.const 700)))
+  (func (export "fstat-path-size") (result i64)
+    (drop (call $p_fstat (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7) (i32.const 700)))
+    (i64.load (i32.const 732)))
+  ;; fd-readdir on the dirfd: one entry "f.txt" (24+5 = 29 bytes used)
+  (func (export "rddir") (result i32)
+    (call $fd_readdir (i32.load (i32.const 116)) (i32.const 1024) (i32.const 512)
+      (i64.const 0) (i32.const 900)))
+  (func (export "rddir-used") (result i32) (i32.load (i32.const 900)))
+  (func (export "rddir-type") (result i32) (i32.load8_u (i32.const 1032)))
+  (func (export "rddir-namlen") (result i64) (i64.load (i32.const 1040)))
+  (func (export "rddir-name0") (result i32) (i32.load (i32.const 1048))) ;; "f.tx"
+  (func (export "rddir-name1") (result i32) (i32.load8_u (i32.const 1052))) ;; "t"
+  ;; cookie past the end -> 0 bytes used
+  (func (export "rddir-end") (result i32)
+    (call $fd_readdir (i32.load (i32.const 116)) (i32.const 1024) (i32.const 512)
+      (i64.const 1) (i32.const 900)))
+  (func (export "rddir-end-used") (result i32) (i32.load (i32.const 900)))
+  ;; fd-readdir on the preopen fd 3: fix.txt + sub = (24+7)+(24+3) = 58
+  (func (export "rddir-preopen") (result i32)
+    (call $fd_readdir (i32.const 3) (i32.const 1024) (i32.const 512)
+      (i64.const 0) (i32.const 900)))
+  (func (export "rddir-preopen-used") (result i32) (i32.load (i32.const 900)))
+  ;; fd-readdir on a file fd -> ENOTDIR
+  (func (export "rddir-notdir") (result i32)
+    (call $fd_readdir (i32.load (i32.const 104)) (i32.const 1024) (i32.const 512)
+      (i64.const 0) (i32.const 900)))
+  ;; CREAT|EXCL on the existing fix.txt -> EEXIST
+  (func (export "excl") (result i32)
+    (call $path_open (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7)
+      (i32.const 5) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 100)))
+  ;; TRUNC (no CREAT) on fix.txt -> opens truncated to size 0
+  (func (export "trunc") (result i32)
+    (call $path_open (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7)
+      (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 100)))
+  (func (export "trunc-zero") (result i64)
+    (drop (call $path_open (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7)
+      (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 100)))
+    (drop (call $fd_fstat (i32.load (i32.const 100)) (i32.const 700)))
+    (i64.load (i32.const 732)))
+  ;; create + write "a.txt" (2 bytes), close it
+  (func (export "mk-a") (result i32)
+    (call $path_open (i32.const 3) (i32.const 0) (i32.const 360) (i32.const 5)
+      (i32.const 1) (i64.const 66) (i64.const 0) (i32.const 0) (i32.const 100)))
+  (func (export "wr-a") (result i32)
+    (call $fd_write (i32.load (i32.const 100)) (i32.const 8) (i32.const 1) (i32.const 108)))
+  (func (export "close-a") (result i32) (call $fd_close (i32.load (i32.const 100))))
+  ;; rename a.txt -> b.txt; b.txt has size 2, a.txt is gone
+  (func (export "rename") (result i32)
+    (call $p_rename (i32.const 3) (i32.const 360) (i32.const 5)
+                    (i32.const 3) (i32.const 380) (i32.const 5)))
+  (func (export "renamed-size") (result i64)
+    (drop (call $p_fstat (i32.const 3) (i32.const 0) (i32.const 380) (i32.const 5) (i32.const 700)))
+    (i64.load (i32.const 732)))
+  (func (export "old-gone") (result i32)
+    (call $p_fstat (i32.const 3) (i32.const 0) (i32.const 360) (i32.const 5) (i32.const 700)))
+  ;; unlink b.txt -> 0, again -> ENOENT; unlink the dir "sub" -> EISDIR;
+  ;; rmdir "sub" while it still holds f.txt -> ENOTEMPTY
+  (func (export "unlink") (result i32)
+    (call $p_unlink (i32.const 3) (i32.const 380) (i32.const 5)))
+  (func (export "unlink-gone") (result i32)
+    (call $p_unlink (i32.const 3) (i32.const 380) (i32.const 5)))
+  (func (export "unlink-isdir") (result i32)
+    (call $p_unlink (i32.const 3) (i32.const 340) (i32.const 3)))
+  (func (export "rmdir-notempty") (result i32)
+    (call $p_rmdir (i32.const 3) (i32.const 340) (i32.const 3)))
+  ;; unlink f.txt via the sub dirfd, then rmdir "sub" -> 0, close the dirfd
+  (func (export "unlink-in-sub") (result i32)
+    (call $p_unlink (i32.load (i32.const 116)) (i32.const 344) (i32.const 5)))
+  (func (export "rmdir") (result i32)
+    (call $p_rmdir (i32.const 3) (i32.const 340) (i32.const 3)))
+  (func (export "close-dir") (result i32) (call $fd_close (i32.load (i32.const 116))))
 )
 (assert_return (invoke "stdin") (i32.const 0))
 (assert_return (invoke "stdout") (i32.const 1))
@@ -135,3 +252,51 @@
 (assert_return (invoke "close") (i32.const 0))
 (assert_return (invoke "close-again") (i32.const 8))
 (assert_return (invoke "mystery") (i32.const 52))
+;; mkdir + open dir as second dirfd (multiple preopens) + create via it
+(assert_return (invoke "mkdir") (i32.const 0))
+(assert_return (invoke "mkdir-again") (i32.const 20))
+(assert_return (invoke "open-dir") (i32.const 0))
+(assert_return (invoke "dirfd") (i32.const 5))
+(assert_return (invoke "mkfile") (i32.const 0))
+(assert_return (invoke "filefd") (i32.const 6))
+(assert_return (invoke "wrfile") (i32.const 0))
+(assert_return (invoke "wrfile-n") (i32.const 2))
+;; filestats: fd (regular, size 2) and path (fix.txt, size 9)
+(assert_return (invoke "fstat-fd") (i32.const 0))
+(assert_return (invoke "fstat-fd-type") (i32.const 7))
+(assert_return (invoke "fstat-fd-size") (i64.const 2))
+(assert_return (invoke "fstat-path") (i32.const 0))
+(assert_return (invoke "fstat-path-size") (i64.const 9))
+;; readdir on the dirfd: "f.txt" = 24+5 = 29 used; then end at cookie 1
+(assert_return (invoke "rddir") (i32.const 0))
+(assert_return (invoke "rddir-used") (i32.const 29))
+(assert_return (invoke "rddir-type") (i32.const 7))
+(assert_return (invoke "rddir-namlen") (i64.const 5))
+(assert_return (invoke "rddir-name0") (i32.const 2020879974)) ;; "f.tx" = 0x78742e66
+(assert_return (invoke "rddir-name1") (i32.const 116)) ;; "t"
+(assert_return (invoke "rddir-end") (i32.const 0))
+(assert_return (invoke "rddir-end-used") (i32.const 0))
+;; preopen fd 3: fix.txt + sub = (24+7)+(24+3) = 58; file fd -> ENOTDIR
+(assert_return (invoke "rddir-preopen") (i32.const 0))
+(assert_return (invoke "rddir-preopen-used") (i32.const 58))
+(assert_return (invoke "rddir-notdir") (i32.const 54))
+;; EXCL on existing -> EEXIST; TRUNC -> size 0
+(assert_return (invoke "excl") (i32.const 20))
+(assert_return (invoke "trunc") (i32.const 0))
+(assert_return (invoke "trunc-zero") (i64.const 0))
+;; rename a.txt -> b.txt (size 2), old name gone
+(assert_return (invoke "mk-a") (i32.const 0))
+(assert_return (invoke "wr-a") (i32.const 0))
+(assert_return (invoke "close-a") (i32.const 0))
+(assert_return (invoke "rename") (i32.const 0))
+(assert_return (invoke "renamed-size") (i64.const 2))
+(assert_return (invoke "old-gone") (i32.const 44))
+;; unlink b.txt, ENOENT on retry, EISDIR on the dir, ENOTEMPTY rmdir,
+;; then unlink f.txt via the sub dirfd and rmdir "sub"
+(assert_return (invoke "unlink") (i32.const 0))
+(assert_return (invoke "unlink-gone") (i32.const 44))
+(assert_return (invoke "unlink-isdir") (i32.const 31))
+(assert_return (invoke "rmdir-notempty") (i32.const 55))
+(assert_return (invoke "unlink-in-sub") (i32.const 0))
+(assert_return (invoke "rmdir") (i32.const 0))
+(assert_return (invoke "close-dir") (i32.const 0))

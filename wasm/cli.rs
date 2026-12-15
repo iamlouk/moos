@@ -99,9 +99,9 @@ struct HostFile {
     off: u64,
     /// host path of this open (dir fds use it as their dirfd base)
     path: PathBuf,
-    /// Some(entries) for directory fds (pre-read at open; the cookie is the
-    /// index), None for regular files
-    entries: Option<Vec<(u8, Vec<u8>)>>,
+    /// true for directory fds (the cookie is the entry index into a fresh
+    /// read_dir on every call, so entries created after the open show up)
+    is_dir: bool,
 }
 
 /// Map a host io error to a WASI errno.
@@ -186,7 +186,7 @@ impl StdWASI {
             return Ok(self.root.clone());
         }
         match self.files.iter().find(|(f, _)| *f == dir_fd) {
-            Some((_, e)) if e.entries.is_some() => Ok(e.path.clone()),
+            Some((_, e)) if e.is_dir => Ok(e.path.clone()),
             Some((_, _)) => Err(errno::NOTDIR),
             None => Err(errno::BADF),
         }
@@ -310,25 +310,13 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
         rights_base: u64,
         _fdflags: u32,
     ) -> Result<u32, u32> {
+        use moos_wasm::wasi::errno;
         use moos_wasm::wasi2::{oflags as p2oflags, rights, FIRST_FILE_FD};
         let full = self.resolve(dir_fd, path)?;
         if oflags & p2oflags::DIRECTORY != 0 {
-            // open a directory as a new dirfd (a further "preopen"): the
-            // entries are read once, the cookie is the entry index
-            return match std::fs::File::open(&full).and_then(|f| {
-                let md = f.metadata()?;
-                if !md.is_dir() {
-                    return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory));
-                }
-                let mut entries = Vec::new();
-                for e in std::fs::read_dir(&full)? {
-                    let e = e?;
-                    let md = e.metadata()?;
-                    entries.push((host_filetype(&md), e.file_name().into_string().unwrap_or_default().into_bytes()));
-                }
-                Ok((f, entries))
-            }) {
-                Ok((file, entries)) => {
+            // open a directory as a new dirfd (a further "preopen")
+            return match std::fs::File::open(&full).and_then(|f| f.metadata().map(|md| (f, md))) {
+                Ok((file, md)) if md.is_dir() => {
                     let fd = self.next_fd.max(FIRST_FILE_FD);
                     self.next_fd = fd + 1;
                     self.files.push((
@@ -337,11 +325,12 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
                             file,
                             off: 0,
                             path: full,
-                            entries: Some(entries),
+                            is_dir: true,
                         },
                     ));
                     Ok(fd)
                 }
+                Ok(_) => Err(errno::NOTDIR),
                 Err(e) => Err(io_errno(&e)),
             };
         }
@@ -374,7 +363,7 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
                         file,
                         off: 0,
                         path: full,
-                        entries: None,
+                        is_dir: false,
                     },
                 ));
                 Ok(fd)
@@ -385,15 +374,31 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
 
     fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
         use moos_wasm::wasi::errno;
-        let Some(e) = self.slot(fd) else {
-            return Err(errno::BADF);
+        let dir = if fd == moos_wasm::wasi2::PREOPEN_FD {
+            self.root.clone()
+        } else {
+            let Some(e) = self.slot(fd) else {
+                return Err(errno::BADF);
+            };
+            if !e.is_dir {
+                return Err(errno::NOTDIR);
+            }
+            e.path.clone()
         };
-        let Some(entries) = &e.entries else {
-            return Err(errno::NOTDIR);
-        };
-        Ok(entries
-            .get(cookie as usize)
-            .map(|(ft, name)| (cookie + 1, *ft, name.clone())))
+        // fresh listing per call: entries created after the open show up
+        let entries = std::fs::read_dir(&dir).map_err(|e| io_errno(&e))?;
+        let mut idx = cookie;
+        for entry in entries {
+            if idx > 0 {
+                idx -= 1;
+                continue;
+            }
+            let entry = entry.map_err(|e| io_errno(&e))?;
+            let md = entry.metadata().map_err(|e| io_errno(&e))?;
+            let name = entry.file_name().into_string().unwrap_or_default().into_bytes();
+            return Ok(Some((cookie + 1, host_filetype(&md), name)));
+        }
+        Ok(None)
     }
 
     fn fd_filestat_get(&mut self, fd: u32) -> Result<moos_wasm::wasi::Filestat, u32> {
