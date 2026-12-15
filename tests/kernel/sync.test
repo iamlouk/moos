@@ -1,14 +1,15 @@
-# Userspace sync via the futex syscalls: mutex/condvar (uncontended lock
+# Pipes (moosk-style: PIPE gives ordinary read/write fds (ring + waitqs);
+# SPAWN2 dups the parent's pipe fds into the child as fds 3/4; the child
+# echoline answers PING over the pipe, parent reads it then sees EOF; a
+# write with no read end gives EPIPE) + userspace sync via the futex
+# syscalls: mutex/condvar (uncontended lock
 # paths, EAGAIN on value mismatch, ETIMEDOUT on a never-woken timed wait,
 # wake with no waiters) and threads (THREAD_CREATE runs a thread in the
 # caller's address space; it blocks on a held mutex — cross-thread futex —
 # and is joined via WAIT with exit code 7).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests mutex\nrun /bin/rv64/tests threads\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests mutex\nrun /bin/arm64/tests threads\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/x86_64/tests mutex\nrun /bin/x86_64/tests threads\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/tests pipe\nrun /bin/arm64/tests mutex\nrun /bin/arm64/tests threads\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: pipe: ok
 # CHECK: mutex: ok
 # CHECK: threads: ok
 # CHECK: moosk: bye

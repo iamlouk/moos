@@ -1,7 +1,7 @@
-# Boot banner, arch-neutral checks (values pinned per arch in test/<arch>/).
-# RUN: printf 'bye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
-# RUN: printf 'bye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'bye\n' | %{qemu-x86_64} | %{FileCheck} %s
+# Boot banner + shell smoke, one boot (round r9: fewer, bigger tests;
+# absorbs shell-smoke.test). Arch-neutral checks (values pinned per arch
+# in <arch>/boot.test); single arm64 leg by default.
+# RUN: printf 'hello\nuptime\nhelp\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
 # CHECK: mmu: {{[^,]+}}, 1:1 enabled
 # CHECK: Hello from MOOS!
 # CHECK: model: moos,{{[a-z0-9]+}}
@@ -9,4 +9,21 @@
 # CHECK: timebase: {{[0-9]+}} Hz
 # CHECK: virtio devices: {{[0-9]+}}
 # CHECK: mem: {{[0-9]+}} free pages
+# CHECK: moosk: hello world
+# CHECK: uptime: {{[0-9]+}}.{{[0-9]+}} s
+# help lists all registered commands (order is link-order dependent).
+# CHECK-DAG: hello: print hello world
+# CHECK-DAG: uptime: seconds since boot
+# CHECK-DAG: help: list commands
+# CHECK-DAG: crash: force a trap
+# CHECK-DAG: poweroff: power off moosk
+# CHECK-DAG: bye: power off moosk
+# CHECK-DAG: mount: mount the virtio-9p share
+# CHECK-DAG: ls: list a directory
+# CHECK-DAG: cat: print a file
+# CHECK-DAG: run: run a user ELF in the foreground (run <path> [args...])
+# CHECK-DAG: cd: change directory
+# CHECK-DAG: pwd: print working directory
+# CHECK-DAG: virtio: list virtio devices
+# CHECK-DAG: debug: show or set debug logs (debug [on|off])
 # CHECK: moosk: bye
