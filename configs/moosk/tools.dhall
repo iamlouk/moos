@@ -51,7 +51,9 @@ let dhallFiles =
         (append Text (duild.glob "*.dhall")
           (append Text (duild.glob "configs/*.dhall")
             (append Text (duild.glob "configs/moosk/*.dhall")
-              (duild.glob "configs/variants/*.dhall"))))
+              (append Text
+                (duild.glob "configs/variants/*.dhall")
+                (duild.glob "configs/ci/*.dhall")))))
         (append Text
           (append Text (duild.glob "kernel/*.dhall")
             (append Text (duild.glob "lib/fs/*.dhall")
