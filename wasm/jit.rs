@@ -156,6 +156,7 @@ pub trait JITBackend {
     fn sxtw(&mut self, rd: Self::Reg, rn: Self::Reg);
     fn clz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn ctz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
+    fn popcnt(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn sdiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn udiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn msub(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, ra: Self::Reg, w: bool); // rd = ra - rn*rm
@@ -287,6 +288,106 @@ fn const_val(i: &Instr) -> Option<(u64, bool)> {
         Instr::I32Const(v) => Some((*v as u32 as u64, true)),
         Instr::I64Const(v) => Some((*v as u64, false)),
         _ => None,
+    }
+}
+
+/// Is this numeric op i32-width?
+fn num_op_is_w(op: NumOp) -> bool {
+    use NumOp::*;
+    matches!(
+        op,
+        I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
+            | I32GeU | I32Add | I32Sub | I32Mul | I32And | I32Or | I32Xor | I32Shl | I32ShrS
+            | I32ShrU | I32Rotl | I32Rotr
+    )
+}
+
+/// Commutative int binops with an immediate variant: `c OP x` == `x OP c`,
+/// so a left-side constant can fuse the same way as a right-side one.
+fn comm_imm_binop(op: NumOp) -> bool {
+    use NumOp::*;
+    matches!(
+        op,
+        I32Eq | I32Ne | I64Eq | I64Ne | I32Add | I64Add | I32And | I64And | I32Or | I64Or
+            | I32Xor | I64Xor
+    )
+}
+
+/// Fold `c1 OP c2` at compile time for the trapless int binops (div/rem are
+/// excluded: a zero divisor must trap at runtime). Returns (value, is_i32);
+/// comparisons always produce an i32 0/1.
+fn fold_const_binop(op: NumOp, a: u64, b: u64, w: bool) -> Option<(u64, bool)> {
+    use NumOp::*;
+    if num_op_is_w(op) != w {
+        return None;
+    }
+    // comparisons (width-checked above) -> i32 0/1; signed i32 compares
+    // reinterpret the zero-extended values as i32
+    let (sa, sb): (i64, i64) = if w {
+        (a as u32 as i32 as i64, b as u32 as i32 as i64)
+    } else {
+        (a as i64, b as i64)
+    };
+    let cmp = match op {
+        I32Eq | I64Eq => Some(a == b),
+        I32Ne | I64Ne => Some(a != b),
+        I32LtS | I64LtS => Some(sa < sb),
+        I32LtU | I64LtU => Some(a < b),
+        I32GtS | I64GtS => Some(sa > sb),
+        I32GtU | I64GtU => Some(a > b),
+        I32LeS | I64LeS => Some(sa <= sb),
+        I32LeU | I64LeU => Some(a <= b),
+        I32GeS | I64GeS => Some(sa >= sb),
+        I32GeU | I64GeU => Some(a >= b),
+        _ => None,
+    };
+    if let Some(r) = cmp {
+        return Some((r as u64, true));
+    }
+    if w {
+        let (a, b) = (a as u32, b as u32);
+        let r: u32 = match op {
+            I32Add => a.wrapping_add(b),
+            I32Sub => a.wrapping_sub(b),
+            I32Mul => a.wrapping_mul(b),
+            I32And => a & b,
+            I32Or => a | b,
+            I32Xor => a ^ b,
+            I32Shl => a.wrapping_shl(b),
+            I32ShrS => (a as i32).wrapping_shr(b) as u32,
+            I32ShrU => a.wrapping_shr(b),
+            I32Rotl => a.rotate_left(b),
+            I32Rotr => a.rotate_right(b),
+            _ => return None,
+        };
+        Some((r as u64, true))
+    } else {
+        let r: u64 = match op {
+            I64Add => a.wrapping_add(b),
+            I64Sub => a.wrapping_sub(b),
+            I64Mul => a.wrapping_mul(b),
+            I64And => a & b,
+            I64Or => a | b,
+            I64Xor => a ^ b,
+            I64Shl => a.wrapping_shl(b as u32),
+            I64ShrS => (a as i64).wrapping_shr(b as u32) as u64,
+            I64ShrU => a.wrapping_shr(b as u32),
+            I64Rotl => a.rotate_left(b as u32),
+            I64Rotr => a.rotate_right(b as u32),
+            _ => return None,
+        };
+        Some((r, false))
+    }
+}
+
+/// Does `instr` push exactly one int-kind value and pop nothing?
+fn single_int_push<B: JITBackend>(cx: &Cx<'_, B>, instr: &Instr) -> bool {
+    match instr {
+        Instr::LocalGet(i) => Kind::of(cx.local_ty(*i)) == Kind::Int,
+        Instr::GlobalGet(i) => {
+            Kind::of(crate::bytecode::global_valtype(cx.m, *i)) == Kind::Int
+        }
+        _ => false,
     }
 }
 
@@ -826,20 +927,41 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             .ldr_x(B::SCRATCH_B, B::SCRATCH_A, L::INST_GLOBALS as u32);
     }
 
+    /// LocalGet body (also called by the left-const peephole, where the
+    /// preceding const is not pushed and `pc`/`depth` are off by one)
+    fn compile_local_get(&mut self, i: u32) {
+        let ty = self.local_ty(i);
+        let loc = self.alloc(Kind::of(ty));
+        match loc {
+            Loc::X(r) => self.ldr_slot_x(i, r),
+            Loc::D(r) => self.ldr_slot_d(i, r),
+            Loc::Mem(_) => unreachable!(),
+        }
+        self.push_val(loc, ty);
+    }
+
+    /// GlobalGet body (see [`Self::compile_local_get`])
+    fn compile_global_get(&mut self, i: u32) {
+        let ty = crate::bytecode::global_valtype(self.m, i);
+        self.globals_ptr();
+        let off = (i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+        match Kind::of(ty) {
+            Kind::Float => {
+                self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
+                self.push_val(Loc::D(B::FP_STAGE), ty);
+            }
+            _ => {
+                self.be.ldr_x(B::INT_STAGE, B::SCRATCH_B, off);
+                self.push_val(Loc::X(B::INT_STAGE), ty);
+            }
+        }
+    }
+
     fn compile_op(&mut self, pc: usize, instr: &Instr) {
         self.pc = pc;
         debug_assert_eq!(self.depth, self.lay.depth[pc]);
         match instr {
-            Instr::LocalGet(i) => {
-                let ty = self.local_ty(*i);
-                let loc = self.alloc(Kind::of(ty));
-                match loc {
-                    Loc::X(r) => self.ldr_slot_x(*i, r),
-                    Loc::D(r) => self.ldr_slot_d(*i, r),
-                    Loc::Mem(_) => unreachable!(),
-                }
-                self.push_val(loc, ty);
-            }
+            Instr::LocalGet(i) => self.compile_local_get(*i),
             Instr::LocalSet(i) => {
                 let (loc, ty) = self.pop();
                 let r = self.mat(loc, ty);
@@ -856,22 +978,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 };
                 self.push_val(stage, ty);
             }
-            Instr::GlobalGet(i) => {
-                let ty = crate::bytecode::global_valtype(self.m, *i);
-                self.globals_ptr();
-                let off =
-                    (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
-                match Kind::of(ty) {
-                    Kind::Float => {
-                        self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
-                        self.push_val(Loc::D(B::FP_STAGE), ty);
-                    }
-                    _ => {
-                        self.be.ldr_x(B::INT_STAGE, B::SCRATCH_B, off);
-                        self.push_val(Loc::X(B::INT_STAGE), ty);
-                    }
-                }
-            }
+            Instr::GlobalGet(i) => self.compile_global_get(*i),
             Instr::GlobalSet(i) => {
                 let (loc, _) = self.pop();
                 self.globals_ptr();
@@ -1276,6 +1383,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 | I32Clz
                 | I32Ctz
                 | I32Popcnt
+                | I64Popcnt
                 | I32Add
                 | I32Sub
                 | I32Mul
@@ -1332,6 +1440,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 | I64Clz
                 | I32Ctz
                 | I64Ctz
+                | I32Popcnt
+                | I64Popcnt
                 | I32Add
                 | I32Sub
                 | I32Mul
@@ -1410,6 +1520,12 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 let (a, _) = self.pop();
                 let ra = self.loc_to_reg(a, B::INT_STAGE);
                 self.be.ctz(ra, ra, w);
+                push_res!(ra);
+            }
+            I32Popcnt | I64Popcnt => {
+                let (a, _) = self.pop();
+                let ra = self.loc_to_reg(a, B::INT_STAGE);
+                self.be.popcnt(ra, ra, w);
                 push_res!(ra);
             }
             I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S
@@ -1554,28 +1670,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// push. Returns false when `op` has no immediate variant of this width.
     fn compile_num_imm(&mut self, pc: usize, op: NumOp, imm: u64, w: bool) -> bool {
         use NumOp::*;
-        let op_w = matches!(
-            op,
-            I32Eqz
-                | I32Eq
-                | I32Ne
-                | I32LtS
-                | I32LtU
-                | I32GtS
-                | I32GtU
-                | I32LeS
-                | I32LeU
-                | I32GeS
-                | I32GeU
-                | I32Add
-                | I32Sub
-                | I32And
-                | I32Or
-                | I32Xor
-                | I32Shl
-                | I32ShrS
-                | I32ShrU
-        );
+        let op_w = num_op_is_w(op);
         let fusable = matches!(
             op,
             I32Eq
@@ -1858,10 +1953,54 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
             // const push entirely
             if pc + 1 < end {
                 if let Some((v, w)) = const_val(&instr) {
+                    // const-fold: const; const; trapless binop -> one const
+                    if pc + 2 < end {
+                        if let Some((v2, w2)) = const_val(&cx.f.code[pc + 1]) {
+                            if w2 == w {
+                                if let Instr::Num(op) = cx.f.code[pc + 2] {
+                                    if let Some((r, rw)) = fold_const_binop(op, v, v2, w) {
+                                        if rw {
+                                            cx.be.mov_imm_w(B::INT_STAGE, r as u32);
+                                        } else {
+                                            cx.be.mov_imm(B::INT_STAGE, r);
+                                        }
+                                        cx.push_val(
+                                            Loc::X(B::INT_STAGE),
+                                            if rw { ValType::I32 } else { ValType::I64 },
+                                        );
+                                        pc += 3;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Instr::Num(op) = cx.f.code[pc + 1] {
                         if cx.compile_num_imm(pc + 1, op, v, w) {
                             pc += 2;
                             continue;
+                        }
+                    }
+                    // left-const: const; single-int-push; commutative binop —
+                    // for commutative ops `c OP x` == `x OP c`, so compile
+                    // the push (without the const), then fuse the const as
+                    // the immediate
+                    if pc + 2 < end {
+                        let mid = cx.f.code[pc + 1].clone();
+                        if single_int_push(cx, &mid) {
+                            if let Instr::Num(op) = cx.f.code[pc + 2] {
+                                if comm_imm_binop(op) && num_op_is_w(op) == w {
+                                    match &mid {
+                                        Instr::LocalGet(i) => cx.compile_local_get(*i),
+                                        Instr::GlobalGet(i) => cx.compile_global_get(*i),
+                                        _ => unreachable!("single_int_push"),
+                                    }
+                                    let fused = cx.compile_num_imm(pc + 2, op, v, w);
+                                    debug_assert!(fused);
+                                    pc += 3;
+                                    continue;
+                                }
+                            }
                         }
                     }
                 }

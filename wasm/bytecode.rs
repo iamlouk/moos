@@ -606,19 +606,19 @@ pub fn func_typeidx(m: &Module, funcidx: u32) -> u32 {
 
 pub fn table_elem_valtype(m: &Module, tidx: u32) -> ValType {
     let (_, n_imp_t, _, _) = m.import_counts();
-    let tt = if tidx < n_imp_t {
+    let elem = if tidx < n_imp_t {
         m.imports
             .iter()
             .filter_map(|i| match &i.desc {
-                crate::binary::ImportDesc::Table(t) => Some(*t),
+                crate::binary::ImportDesc::Table(t) => Some(t.elem),
                 _ => None,
             })
             .nth(tidx as usize)
             .expect("table import")
     } else {
-        m.tables[tidx as usize - n_imp_t as usize]
+        m.tables[tidx as usize - n_imp_t as usize].elem
     };
-    tt.elem.valtype()
+    elem.valtype()
 }
 
 pub fn global_valtype(m: &Module, gidx: u32) -> ValType {

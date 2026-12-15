@@ -91,10 +91,12 @@ pub struct Limits {
     pub max: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableType {
     pub elem: RefType,
     pub limits: Limits,
+    /// inline-init form (0x40 0x00 reftype limits expr); None otherwise
+    pub init: Option<ConstExpr>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -819,6 +821,7 @@ fn decode_imports(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             1 => ImportDesc::Table(TableType {
                 elem: decode_reftype(c)?,
                 limits: decode_limits(c)?,
+                init: None,
             }),
             2 => ImportDesc::Mem(MemType {
                 limits: decode_limits(c)?,
@@ -878,12 +881,20 @@ fn decode_tables(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             }
             let elem = decode_reftype(c)?;
             let limits = decode_limits(c)?;
-            let _init = decode_const_expr(c)?;
-            m.tables.push(TableType { elem, limits });
+            let init = decode_const_expr(c)?;
+            m.tables.push(TableType {
+                elem,
+                limits,
+                init: Some(init),
+            });
         } else {
             let elem = RefType::from_byte(b).ok_or_else(|| c.err("bad reference type"))?;
             let limits = decode_limits(c)?;
-            m.tables.push(TableType { elem, limits });
+            m.tables.push(TableType {
+                elem,
+                limits,
+                init: None,
+            });
         }
     }
     Ok(())
@@ -1445,35 +1456,25 @@ fn decode_fc(c: &mut Cursor) -> Result<Op, Error> {
         7 => I64TruncSatF64U,
         8 => {
             let dataidx = c.u32()?;
-            let zero = c.byte()?;
-            if zero != 0 {
-                return Err(c.err("memory.init reserved byte must be 0"));
+            if c.byte()? != 0 {
+                return Err(c.err("memory.init memidx must be 0"));
             }
             MemoryInit { dataidx }
         }
-        9 => {
-            let dataidx = c.u32()?;
-            let zero = c.byte()?;
-            if zero != 0 {
-                return Err(c.err("data.drop reserved byte must be 0"));
-            }
-            DataDrop(dataidx)
-        }
+        9 => DataDrop(c.u32()?),
         10 => {
-            // memory.copy: both reserved bytes must be 0 (no multi-memory)
+            // memory.copy: dst/src memidx must be 0 (no multi-memory)
             for _ in 0..2 {
                 if c.byte()? != 0 {
-                    return Err(c.err("memory.copy reserved byte must be 0"));
+                    return Err(c.err("memory.copy memidx must be 0"));
                 }
             }
             MemoryCopy
         }
         11 => {
-            // memory.fill: both reserved bytes must be 0 (no multi-memory)
-            for _ in 0..2 {
-                if c.byte()? != 0 {
-                    return Err(c.err("memory.fill reserved byte must be 0"));
-                }
+            // memory.fill: one memidx, must be 0 (no multi-memory)
+            if c.byte()? != 0 {
+                return Err(c.err("memory.fill memidx must be 0"));
             }
             MemoryFill
         }

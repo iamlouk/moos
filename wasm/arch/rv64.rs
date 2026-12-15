@@ -435,6 +435,9 @@ impl JITBackend for Rv64JIT {
     fn ctz(&mut self, rd: Reg, rn: Reg, w: bool) {
         self.word(0x6010_1013 | (rn.x() << 15) | (rd.x() << 7) | if w { OP_IMM32 } else { OP_IMM });
     }
+    fn popcnt(&mut self, rd: Reg, rn: Reg, w: bool) {
+        self.word(0x6020_1013 | (rn.x() << 15) | (rd.x() << 7) | if w { OP_IMM32 } else { OP_IMM }); // Zbb cpop
+    }
     fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         self.alu(1, 4, rd, rn, rm, w)
     }

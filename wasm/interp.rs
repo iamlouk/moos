@@ -534,7 +534,7 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn new(ty: TableType) -> Result<Table, Error> {
+    pub fn new(ty: &TableType) -> Result<Table, Error> {
         let null = Val::default(ty.elem.valtype());
         let mut elems = Vec::new();
         elems.try_reserve(ty.limits.min as usize).map_err(|_| {
@@ -782,7 +782,14 @@ impl Store {
         }
         let mut tables: Vec<Table> = Vec::new();
         for t in &module.tables {
-            tables.push(Table::new(*t)?);
+            let mut tab = Table::new(t)?;
+            if let Some(init) = &t.init {
+                // table init exprs see only imported globals (table section
+                // precedes the global section); `globals` holds those here
+                let v = eval_const(init, &globals)?;
+                tab.elems.fill(v);
+            }
+            tables.push(tab);
         }
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;

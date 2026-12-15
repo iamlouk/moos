@@ -96,9 +96,10 @@ Agents may tick off TODO items in this file.
 - [ ] WASM
   - [x] Rust rewrite done (wasm/ crate, nostd lib + host cli.rs; C engine deleted): one `JITBackend`
         emitter trait per arch (arm64 + rv64), all JIT driving logic shared in jit.rs.
-  - [ ] Simple basic optimizations (target-independent table-driven),
-        e.g. selection of the "with immediate" variants of instrs. if the WASM has a instr. that pushes a constant
-        followed by a arith instr. (assoziativity aware).
+  - [x] Simple basic optimizations (target-independent table-driven):
+        const-immediate fusion for `x; const; binop` (right-const) and `const; x; comm-binop`
+        (left-const, commutative ops only), compile-time fold of `const; const; binop`,
+        native i32/i64.popcnt (was a helper call per op); measured with wasm/tests/bench.py.
   - [x] Move to WASI Preview 2 (pragmatic core-module surface: `wasi:cli/*` +
         `wasi:filesystem/*` host imports resolvable alongside preview1, sharing
         one backend; the full component model is still open)
@@ -223,7 +224,10 @@ Features still to be planned out in more detail and implemented:
         children over pipe fds (`tests/kernel/pipe.test`). v1: child fds 3/4, not stdio 0/1.
 - [ ] More WASM features.
   - [ ] Whatever is still missing test-suite wise.
-  - [ ] WASM memory management related ops.
+  - [x] WASM memory management related ops (bulk-memory encodings fixed per spec:
+        memory.fill = 0xFC 0x0B + one memidx, data.drop = 0xFC 0x09 + dataidx only;
+        memory.copy/init memidx bytes validated; table inline-init exprs decoded,
+        validated and applied).
   - [x] Floating-Point support (via hard float, all 3 arches incl. in-kernel WASM; FP regs saved/restored on traps/interrupts/task-switches).
 - [x] VirtIO RNG (drivers/virtio/vrng.cc, `rng` shell cmd, test/rng.test;
       WASI random_get now uses it when present, xorshift HACK as fallback).

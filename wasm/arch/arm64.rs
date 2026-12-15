@@ -753,6 +753,16 @@ impl JITBackend for Arm64JIT {
         self.rbit(rd, rn, w);
         self.clz(rd, rn, w);
     }
+    fn popcnt(&mut self, rd: Reg, rn: Reg, _w: bool) {
+        // cnt per byte + horizontal sum of the low 8 bytes (the 64-bit
+        // value; i32 values are zero-extended in x regs); result <= 64
+        // fits in the low byte, moved out via 32-bit fmov (zero-extends)
+        let t = rd; // reuse the lane: fmov d, x; cnt; addv; fmov w, s
+        self.fmov_xf(t, rn, true, true);
+        self.word(0x4E20_5800 | (t.d() << 5) | t.d()); // cnt v.16b, v.16b
+        self.word(0x0E31_B800 | (t.d() << 5) | t.d()); // addv b, v.8b
+        self.fmov_xf(rd, t, false, false); // fmov w, s (zero-extends)
+    }
     fn sdiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         Arm64JIT::sdiv(self, rd, rn, rm, w)
     }
