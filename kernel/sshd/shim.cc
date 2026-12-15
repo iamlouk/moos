@@ -1143,7 +1143,9 @@ int kill(pid_t pid, int sig) {
 int getgroups(int size, gid_t list[]) {
   (void)size;
   (void)list;
-  return 0;
+  /* moosk is a non-multiuser kernel: no supplementary groups exist */
+  errno = ENOSYS;
+  return -1;
 }
 int link(const char *oldpath, const char *newpath) {
   (void)oldpath;

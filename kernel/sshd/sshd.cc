@@ -30,6 +30,7 @@
 /* ---- dropbear entry points (deps/dropbear/src, C linkage) ---- */
 extern "C" {
 void svr_getopts(int argc, char **argv); /* defaults only, argc=1 */
+void crypto_init(void);                   /* ltc prng + ltc_mp = ltm_desc (svr-main does this) */
 void load_all_hostkeys(void);             /* reads ED25519_PRIV_FILENAME via shim */
 void seedrandom(void);                    /* getrandom() -> virtio-rng */
 void svr_session(int sock, int childpipe); /* one full SSH session, blocks */
@@ -68,6 +69,7 @@ static void sshd_init_once(void) {
   char arg0[] = "dropbear";
   char *argv[] = {arg0, nullptr};
   svr_getopts(1, argv); /* default svr_opts (ports unused: we listen ourselves) */
+  crypto_init();
   seedrandom();
   load_all_hostkeys(); /* shim open() serves the embedded key */
   initialised = true;
