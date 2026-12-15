@@ -122,9 +122,11 @@ static void bkl_acquire(void) {
   st->acquires++;
   uint64_t spins = 0;
   /* same test-and-set as spinlock::lock, but counted (the BKL is the one
-   * lock whose wait profile we want numbers for) */
+   * lock whose wait profile we want numbers for). The owner token must
+   * still be recorded or unlock()'s non-owner tripwire false-fires. */
   while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE))
     spins++;
+  __atomic_store_n(&bkl.owner, this_cpu(), __ATOMIC_RELEASE);
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
   st->spins += spins;
   if (spins > st->max_spins)
