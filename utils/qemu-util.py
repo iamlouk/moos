@@ -44,24 +44,31 @@ def share_flags(arch, share):
     ]
 
 
-LINE_GAP_S = 0.2
 POLL_S = 0.05
-# how long to wait for the boot marker before falling back to blind pacing
-BOOT_GRACE_S = 15.0
+# how long to wait for the boot marker before falling back to prompt-only
+# pacing (a loaded host can take much longer than the old 15 s to boot)
+BOOT_GRACE_S = 60.0
 # shell banner (shell_run) — first input line goes out only after this
 BOOT_MARKER = b"moosk: shell"
-# matches tests/lit.cfg.py maxIndividualTestTime; a wedged guest still fails
-# at lit's timeout, so giving slow-under-load guests the full window is free
-DEFAULT_BUDGET_S = 60.0
+# per-guest budget; tests/lit.cfg.py maxIndividualTestTime (300 s) backstops
+# the whole test, so a wedged guest still fails as a plain FAIL, while a
+# slow-under-load boot gets room to finish (fat32.test boots three guests
+# per test, so the default must stay well under 300/3)
+DEFAULT_BUDGET_S = 90.0
 
 # The shell prints "moosk:<cwd>> " immediately before it blocks in
 # read_line, so the NEXT prompt means the previous line was consumed.
 # Waiting for it is the flow control: the guest echoes and consumes at its
 # own pace, and both the uart fifo and the rx ring drop bytes on overrun,
 # so a fixed gap loses input whenever the guest is slow (parallel lit runs
-# on a loaded host). PROMPT_WAIT_S bounds the wait so a command that never
-# returns to the prompt still falls back to the fixed gap.
+# on a loaded host). There are NO fixed pacing sleeps any more: every wait
+# is a condition poll. If a prompt takes longer than PROMPT_WAIT_S to appear,
+# the wait resyncs (loud note on stderr, then keeps waiting) up to
+# PROMPT_RESYNC_ATTEMPTS times before giving up and sending anyway — under
+# host load the prompt can be arbitrarily late, and sending on a fixed timer
+# is exactly what used to lose input.
 PROMPT_WAIT_S = 5.0
+PROMPT_RESYNC_ATTEMPTS = 12
 PROMPT_RE = re.compile(rb"moosk:[^\n>]*> ")
 # a prompt whose "> " has not arrived yet: rescanned on the next poll
 PROMPT_PARTIAL_RE = re.compile(rb"moosk:[^\n>]*$")
@@ -88,57 +95,75 @@ class PromptCounter:
         return self.count
 
 
-def _wait_for_prompt(prompts, out_buf, out_lock, seen, is_dead):
-    """Wait until the guest printed a prompt newer than `seen`."""
-    deadline = time.monotonic() + PROMPT_WAIT_S
-    while time.monotonic() < deadline:
+def _wait_until(what, cond, is_dead):
+    """Poll cond() until it holds, the guest is dead, or the resync attempts
+    run out. Each PROMPT_WAIT_S window without progress prints a loud note on
+    stderr and retries — under host load a prompt (or monitor action) can be
+    arbitrarily late, and a fixed-gap fallback is what used to lose input.
+    Returns True if cond()/death was seen, False if attempts ran out."""
+    for attempt in range(1, PROMPT_RESYNC_ATTEMPTS + 1):
+        deadline = time.monotonic() + PROMPT_WAIT_S
+        while time.monotonic() < deadline:
+            if is_dead is not None and is_dead():
+                return True
+            if cond():
+                return True
+            time.sleep(POLL_S)
         if is_dead is not None and is_dead():
             return True
-        with out_lock:
-            if prompts.update(out_buf) > seen:
-                return True
-        time.sleep(POLL_S)
+        print(f"qemu-util: {what} not seen within {PROMPT_WAIT_S:.0f}s, resync "
+              f"(attempt {attempt}/{PROMPT_RESYNC_ATTEMPTS})", file=sys.stderr)
     return False
 
 
-def _wait_for_gate(gate, is_dead):
-    """Hold the next input line until `gate()` says the runner's other
-    machinery (the monitor script) has caught up."""
-    deadline = time.monotonic() + PROMPT_WAIT_S
-    while time.monotonic() < deadline:
-        if is_dead is not None and is_dead():
-            return
-        if gate():
-            return
-        time.sleep(POLL_S)
+def _wait_for_prompt(prompts, out_buf, out_lock, seen, is_dead):
+    """Wait until the guest printed a prompt newer than `seen`."""
+    def cond():
+        with out_lock:
+            return prompts.update(out_buf) > seen
+    return _wait_until(f"shell prompt (seen {seen})", cond, is_dead)
 
 
-def paced_stdin(lines, delay, out_buf, out_lock, wait_marker, is_dead=None,
+def paced_stdin(lines, out_buf, out_lock, wait_marker, is_dead=None,
                 gate=None):
     """Feed lines (each a bytes block) to the child's stdin, paced. When
     wait_marker is set, hold all input until the marker showed up in the
     child's output (or BOOT_GRACE_S elapsed, for non-shell runs).
 
-    Each line is followed by a wait for the next shell prompt, so the host
-    never runs ahead of the guest's input buffer. The last line is not
-    waited for: it is the one that makes the guest exit. `gate`, when set,
-    is polled before each line so a monitor script can act on the previous
-    command's output before the next command runs."""
+    Every line — including the first — is preceded by a wait for the next
+    shell prompt, so the host never runs ahead of the guest's input buffer.
+    The last line is not waited for after sending: it is the one that makes
+    the guest exit. `gate`, when set, is polled before each line so a
+    monitor script can act on the previous command's output before the next
+    command runs. All waits are condition polls with loud resync retries;
+    there are no fixed sleeps."""
     def run(w):
         try:
             if wait_marker is not None:
                 grace = time.monotonic() + BOOT_GRACE_S
+                seen_marker = False
                 while time.monotonic() < grace:
                     with out_lock:
                         if wait_marker in out_buf:
+                            seen_marker = True
                             break
+                    if is_dead is not None and is_dead():
+                        break
                     time.sleep(POLL_S)
-            time.sleep(delay)
+                if not seen_marker and (is_dead is None or not is_dead()):
+                    print(f"qemu-util: boot marker {wait_marker!r} not seen "
+                          f"within {BOOT_GRACE_S:.0f}s, pacing on prompts only",
+                          file=sys.stderr)
             prompts = PromptCounter()
             last = len(lines) - 1
             for i, line in enumerate(lines):
                 if gate is not None:
-                    _wait_for_gate(gate, is_dead)
+                    _wait_until("monitor gate", gate, is_dead)
+                if i == 0:
+                    # no fixed boot delay: hold the first line until the
+                    # shell printed its first prompt (it prints right
+                    # before read_line blocks, so it means "ready for input")
+                    _wait_for_prompt(prompts, out_buf, out_lock, 0, is_dead)
                 with out_lock:
                     seen = prompts.update(out_buf)
                 w.write(line)
@@ -147,7 +172,9 @@ def paced_stdin(lines, delay, out_buf, out_lock, wait_marker, is_dead=None,
                     break
                 if not _wait_for_prompt(prompts, out_buf, out_lock, seen,
                                         is_dead):
-                    time.sleep(LINE_GAP_S)
+                    print("qemu-util: giving up on the prompt, sending the "
+                          "next line anyway (a wedged guest is killed at the "
+                          "budget)", file=sys.stderr)
         except (BrokenPipeError, ValueError, OSError):
             pass
         finally:
@@ -158,7 +185,7 @@ def paced_stdin(lines, delay, out_buf, out_lock, wait_marker, is_dead=None,
     return run
 
 
-def run_with_timeout(argv, input_lines=None, input_delay=0.5, budget=None,
+def run_with_timeout(argv, input_lines=None, budget=None,
                      wait_marker=BOOT_MARKER):
     """Run argv, pacing input_lines onto its stdin; stream output to ours.
     Kills the child after `budget` seconds (MOOS_QEMU_BUDGET overrides) so a
@@ -192,7 +219,7 @@ def run_with_timeout(argv, input_lines=None, input_delay=0.5, budget=None,
         # block in write() forever and would otherwise keep the runner
         # alive past the budget
         t = threading.Thread(
-            target=paced_stdin(input_lines, input_delay, out_buf, out_lock,
+            target=paced_stdin(input_lines, out_buf, out_lock,
                                wait_marker, lambda: p.poll() is not None),
             args=(p.stdin,),
             daemon=True,
