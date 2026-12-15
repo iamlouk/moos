@@ -1221,9 +1221,12 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
     tc.deadline_ticks =
         ticks + (timeout_ms + sched_tick_ms - 1) / sched_tick_ms;
   }
+  /* save/restore, not disable/enable: a caller that already ran with
+   * irqs off must not get them re-enabled on return */
+  uint64_t ie = hal::hal_irq_save();
   hal::hal_irq_disable();
   sched_wait_until(w, timed_wait_pred, &tc);
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return !tc.timed_out;
 }
 
