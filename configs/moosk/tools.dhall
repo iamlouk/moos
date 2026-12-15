@@ -118,14 +118,25 @@ in
                , "--sort"
                , "code"
                ]
+       let fmtBin = ctx.cfg.toolchain.clang_format
+       let fmtVer = ctx.cfg.toolchain.clang_format_version
        let fmtCxx =
              λ(check : Bool) ->
                runIn "../.." (if check then "fmt-check-cxx" else "fmt-cxx")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , "find " ++ C.join fmtDirs ++
+                 , -- pin (user decision 2026-12-15): run only when the resolved
+                   -- binary is exactly the pinned clang-format version, else
+                   -- print a clear message and skip, so a Homebrew bump cannot
+                   -- silently change what "formatted" means
+                   "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version "
+                     ++ fmtVer ++ "\"" ++
+                     " || { echo \"fmt: " ++ fmtBin ++
+                     " is not the pinned clang-format " ++ fmtVer ++
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++
+                     "find " ++ C.join fmtDirs ++
                      " \\( -name '*.cc' -o -name '*.hh' -o -name '*.h' \\) -print0" ++
-                     " | xargs -0 " ++ C.llvmPrefixTool ctx "clang-format" ++
+                     " | xargs -0 \"" ++ fmtBin ++ "\"" ++
                      (if check then " --dry-run --Werror" else " -i")
                  ]
        let fmtRust =
@@ -133,7 +144,14 @@ in
                runIn "../.." (if check then "fmt-check-rust" else "fmt-rust")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , "for c in " ++ C.join fmtCrates ++ "; do (cd \$c && " ++
+                 , -- same pin rule as fmtCxx: run only when the active rustfmt
+                   -- is exactly the pinned version, else skip with a message
+                   C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt "
+                     ++ ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
+                     " || { echo \"fmt: cargo fmt is not the pinned rustfmt " ++
+                     ctx.cfg.toolchain.rust.fmt_version ++
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++
+                     "for c in " ++ C.join fmtCrates ++ "; do (cd \$c && " ++
                      C.cargo ctx ++ " fmt" ++ (if check then " --check" else "") ++
                      ") || exit 1; done"
                  ]
@@ -142,7 +160,14 @@ in
                runIn "../.." (if check then "fmt-check-dhall" else "fmt-dhall")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , "for f in " ++ C.join dhallFiles ++ "; do " ++ dhallFmt ++
+                 , -- same pin rule: run only while the in-tree dhallx is the
+                   -- pinned commit whose --format output is canonical
+                   "git log -1 --format=%h -- dhallx | grep -qx \"" ++
+                     ctx.cfg.toolchain.dhallx_format ++ "\"" ++
+                     " || { echo \"fmt: dhallx moved past pinned " ++
+                     ctx.cfg.toolchain.dhallx_format ++
+                     " (configs/base.dhall), skipping\"; exit 0; };" ++
+                     "for f in " ++ C.join dhallFiles ++ "; do " ++ dhallFmt ++
                      (if check
                      then " --format --format-check"
                      else " --format --in-place") ++ " \"\$f\" || exit 1; done"
@@ -194,7 +219,14 @@ in
                , interactive = True
                , env = litEnv
                , cmd =
-                 [C.stepIn "../.." (C.llvmTool ctx "llvm-lit") ["-v", "tests/"]]
+                 -- moderate default parallelism: lit defaults to one worker
+                 -- per host core, and that many parallel QEMU boots starve
+                 -- each other on a loaded host (input loss, slow boots =
+                 -- flakes). 8 is a deliberate cap below the 10-core host;
+                 -- run llvm-lit directly with a higher -j for a faster but
+                 -- load-sensitive pass.
+                 [C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
+                     ["-v", "-j", "8", "tests/"]]
                }
        let testCargo =
              C.defaults //

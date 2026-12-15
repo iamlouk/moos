@@ -9,8 +9,24 @@ in
    { toolchain :
      { linux : Text
      , clang_format : Text
+     -- exact version string of the pinned clang-format (see base.dhall).
+     -- `make fmt-check`/`make fmt` run only when the clang_format binary
+     -- reports exactly this version; otherwise they print a clear message
+     -- and skip, so a Homebrew bump cannot silently change the canonical
+     -- formatting of the tree.
+     , clang_format_version : Text
+     -- short commit of the dhallx source whose `--format` output is
+     -- canonical for the committed dhall files (fmt-check-dhall skips with
+     -- a message when the in-tree dhallx has moved past it)
+     , dhallx_format : Text
      , host_cxx : Text
-     , rust : { cargo : Text, rustc : Text, target : Text }
+     , rust :
+       { cargo : Text, rustc : Text, target : Text
+       -- pinned rustfmt version (same verify-and-skip rule as
+       -- clang_format_version): fmt-check-rust runs only when
+       -- `cargo fmt --version` reports exactly this version
+       , fmt_version : Text
+       }
      }
    , build : { opt : Text, debug : Bool }
    , arch : Text
