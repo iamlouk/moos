@@ -459,10 +459,10 @@ enum poll_kind { POLL_K_VFS, POLL_K_STDIN, POLL_K_STDOUT, POLL_K_BAD };
 
 struct poll_ent {
   enum poll_kind kind;
-  unsigned events;  /* requested MOOSK_POLL* mask */
-  unsigned revents; /* ready mask, computed by poll_ent_revents */
-  struct vfs_file *f;      /* POLL_K_VFS */
-  struct console *con;      /* POLL_K_STDIN */
+  unsigned events;           /* requested MOOSK_POLL* mask */
+  unsigned revents;          /* ready mask, computed by poll_ent_revents */
+  struct vfs_file *f;        /* POLL_K_VFS */
+  struct console *con;       /* POLL_K_STDIN */
   struct vfs_poll_link link; /* one per entry: the same fd twice is fine */
 };
 
@@ -561,7 +561,7 @@ static long sys_poll_common(struct moosk_pollfd *ufds, long nfds,
       ready++;
   }
   if (!ready && timeout_ms != 0) { /* 0 = nonblocking: just the pass above */
-    struct waitq pwq = {}; /* our single waitq, armed on every source */
+    struct waitq pwq = {};         /* our single waitq, armed on every source */
     for (unsigned i = 0; i < n; i++)
       poll_arm_ent(&ents[i], &pwq, true);
     struct poll_ctx ctx = {ents, n};
@@ -593,8 +593,7 @@ static long sys_poll(struct moosk_pollfd *ufds, long nfds, long timeout_ms) {
  * yet, so a non-NULL sigmask is -MOOSK_ENOSYS rather than silently
  * ignored. */
 static long sys_ppoll(struct moosk_pollfd *ufds, long nfds,
-                      const struct moosk_timespec *uts,
-                      const void *sigmask) {
+                      const struct moosk_timespec *uts, const void *sigmask) {
   if (sigmask)
     return MOOSK_ENOSYS;
   long timeout_ms = -1; /* NULL timespec: wait forever */

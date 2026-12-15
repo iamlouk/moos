@@ -228,12 +228,7 @@ pub fn raw_poll(fds: *mut PollFd, nfds: i64, timeout_ms: i64) -> i64 {
     unsafe { syscall4(SYS_POLL, fds as i64, nfds, timeout_ms, 0) }
 }
 
-pub fn raw_ppoll(
-    fds: *mut PollFd,
-    nfds: i64,
-    timeout: *const Timespec,
-    sigmask: *const u8,
-) -> i64 {
+pub fn raw_ppoll(fds: *mut PollFd, nfds: i64, timeout: *const Timespec, sigmask: *const u8) -> i64 {
     unsafe { syscall4(SYS_PPOLL, fds as i64, nfds, timeout as i64, sigmask as i64) }
 }
 
@@ -427,7 +422,12 @@ pub fn ppoll(fds: &mut [PollFd], timeout: Option<&Timespec>) -> Result<i64, Erro
     } else {
         core::ptr::null()
     };
-    lift(raw_ppoll(fds.as_mut_ptr(), fds.len() as i64, tsp, core::ptr::null()))
+    lift(raw_ppoll(
+        fds.as_mut_ptr(),
+        fds.len() as i64,
+        tsp,
+        core::ptr::null(),
+    ))
 }
 
 /// Monotonic ms since boot.

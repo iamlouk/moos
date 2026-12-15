@@ -32,9 +32,9 @@ struct uart_ops {
 struct console {
   const struct uart_ops *ops;
   uintptr_t base;
-  struct waitq rx_wq;   /* blocked con_getc() readers */
+  struct waitq rx_wq;            /* blocked con_getc() readers */
   struct vfs_poll_link *pollers; /* poll(2) waiters, woken on rx */
-  struct sleep_lock tx; /* tx region: sleeping lock, see sched.hh */
+  struct sleep_lock tx;          /* tx region: sleeping lock, see sched.hh */
 };
 
 /* boot console (channel 0); printk target */

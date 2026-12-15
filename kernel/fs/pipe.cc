@@ -19,7 +19,7 @@ namespace moos {
 #define PIPE_SIZE 4096
 
 struct pipe {
-  struct waitq rq, wq; /* readers wait for data, writers for space */
+  struct waitq rq, wq;           /* readers wait for data, writers for space */
   struct vfs_poll_link *pollers; /* poll(2) waiters, woken on any change */
   unsigned rdfds, wrfds;
   unsigned head, count; /* ring: data at [head .. head+count) mod SIZE */

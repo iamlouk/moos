@@ -174,8 +174,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     if (auto_mode) {
       struct moosk_pollfd pfd = {.fd = 0, .events = MOOSK_POLLIN, .revents = 0};
       moosk_poll(&pfd, 1, AUTO_TICK_MS); /* tick; input ignored */
-    }
-    else {
+    } else {
       int c = key_read(TICK_MS);
       while (c >= 0) { /* drain everything else without waiting */
         handle_key(c);

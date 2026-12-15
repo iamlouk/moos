@@ -145,8 +145,8 @@ int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 /* poll(2) readiness of an open handle: the ready subset of events
  * (MOOSK_POLL* bits), non-blocking; NULL poll op = always ready for
  * POLLIN|POLLOUT (regular files). */
-unsigned vfs_poll(struct vfs_file *f, unsigned events) MOOSK_NONNULL(1)
-    MOOSK_NO_BLOCK;
+unsigned vfs_poll(struct vfs_file *f, unsigned events)
+    MOOSK_NONNULL(1) MOOSK_NO_BLOCK;
 /* register/remove a poller's waitq on the handle's backend; run under
  * sched_lock with irqs off. No-op when the backend has no poll_arm. */
 void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l)
