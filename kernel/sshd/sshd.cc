@@ -18,8 +18,10 @@
 
 #include "console.hh"
 #include "drivers/virtio/vnet.hh"
+#include "earlycon.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
+#include "moosk/printf.hh"
 #include "net.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -43,22 +45,20 @@ int close(int fd);
 
 /* ---- embedded ed25519 host key (openssh private key format, test-only) ----
  * generated with: ssh-keygen -t ed25519 -N '' -C moosk-sshd-test-host-key */
-extern "C" const char moos_sshd_hostkey_ed25519[] =
-    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
-    "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n"
-    "QyNTUxOQAAACBdl5Ma63hEedAUW5p67uXc6EjUHX+PaWdmDUVLb/0ZewAAAKBQkWtxUJFr\n"
-    "cQAAAAtzc2gtZWQyNTUxOQAAACBdl5Ma63hEedAUW5p67uXc6EjUHX+PaWdmDUVLb/0Zew\n"
-    "AAAEA5an7rZ0hk+Ykk35C/1sKGIDZ8rCPzWjSEDSD6Rh3ZVl2XkxrreER50BRbmnru5dzo\n"
-    "SNQdf49pZ2YNRUtv/Rl7AAAAGG1vb3NrLXNzaGQtdGVzdC1ob3N0LWtleQECAwQF\n"
-    "-----END OPENSSH PRIVATE KEY-----\n";
+/* dropbear binary private-key format (string "ssh-ed25519", int 64,
+ * 32-byte seed, 32-byte pubkey) — converted from an openssh-format key with
+ * ssh-keygen; test-only host key */
+extern "C" const char moos_sshd_hostkey_ed25519[] = {
+    0x00, 0x00, 0x00, 0x0b, 0x73, 0x73, 0x68, 0x2d, 0x65, 0x64, 0x32, 0x35, 0x35, 0x31, 0x39, 0x00, 0x00, 0x00, 0x40, 0x39, 0x6a, 0x7e, 0xeb, 0x67, 0x48, 0x64, 0xf9, 0x89, 0x24, 0xdf, 0x90, 0xbf, 0xd6, 0xc2, 0x86, 0x20, 0x36, 0x7c, 0xac, 0x23, 0xf3, 0x5a, 0x34, 0x84, 0x0d, 0x20, 0xfa, 0x46, 0x1d, 0xd9, 0x56, 0x5d, 0x97, 0x93, 0x1a, 0xeb, 0x78, 0x44, 0x79, 0xd0, 0x14, 0x5b, 0x9a, 0x7a, 0xee, 0xe5, 0xdc, 0xe8, 0x48, 0xd4, 0x1d, 0x7f, 0x8f, 0x69, 0x67, 0x66, 0x0d, 0x45, 0x4b, 0x6f, 0xfd, 0x19, 0x7b
+};
 extern "C" const unsigned moos_sshd_hostkey_ed25519_len =
-    sizeof(moos_sshd_hostkey_ed25519) - 1;
+    sizeof(moos_sshd_hostkey_ed25519);
 
 namespace moos {
 namespace sshd {
 
 #define SSHD_DEF_PORT 2222
-#define SSHD_ACCEPT_TIMEOUT_MS 120000
+#define SSHD_ACCEPT_TIMEOUT_MS 30000
 
 static bool initialised;
 static int session_fd;  /* shim fd of the accepted socket */
@@ -89,6 +89,7 @@ struct net_guard {
 struct accept_ctx {
   int handle;
 };
+static int dbg_pred_calls;
 
 static bool accept_pred(void *vctx) {
   struct accept_ctx *c = (struct accept_ctx *)vctx;
@@ -96,6 +97,13 @@ static bool accept_pred(void *vctx) {
   if (flags)
     hal::virtio_net::vnet_rx_wake();
   int st = moos_net_tcp_state(c->handle);
+  dbg_pred_calls++;
+  if (dbg_pred_calls < 40 || dbg_pred_calls % 200 == 0) {
+    char b[64];
+    moosk_snprintf(b, sizeof(b), "DBG pred #%d flags=%u state=%d\n",
+                   dbg_pred_calls, flags, st);
+    moos::earlycon_puts(moosk::strref(b, strlen(b)));
+  }
   return st == NET_TCP_ESTABLISHED || st == NET_TCP_CLOSED || st < 0;
 }
 
@@ -146,7 +154,7 @@ SHELL_CMD(
         st = moos_net_tcp_state(h);
       }
       if (!got || st != NET_TCP_ESTABLISHED) {
-        sh_printf(con, "sshd: no connection (state %d)\n", st);
+        sh_printf(con, "sshd: no connection (state %d, pred calls %d)\n", st, dbg_pred_calls);
         net_guard ng;
         moos_net_tcp_close(h);
         return 0;

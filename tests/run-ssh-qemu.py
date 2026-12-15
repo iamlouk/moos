@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""run-ssh-qemu.py <hostport> <cmd> <qemu-runner...> — lit helper for
+tests/kernel/ssh.test.
+
+QEMU runs with slirp user networking + hostfwd (host 127.0.0.1:<hostport> ->
+guest 10.0.2.15:<guest port the `sshd` command listens on>). The runner's
+stdin/stdout are inherited, so the RUN line stays a simple pipe into
+FileCheck:
+
+  printf 'net addr ...\\nsshd 2222\\nbye\\n' | \\
+    python3 %S/../run-ssh-qemu.py 12222 'moosk-echo' %{qemu-rv64} \\
+      -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12222-:2222 \\
+      -device virtio-net-device,netdev=n0 | %{FileCheck} %s
+
+This script watches the guest output; once it sees the "sshd: listening" line
+it runs a scripted host ssh client (password auth via SSH_ASKPASS, no tty,
+StrictHostKeyChecking off) against 127.0.0.1:<hostport>, user moos, running
+<cmd>. The client's output is printed after the guest stream so the
+FileCheck ordering is deterministic.
+"""
+import os
+import subprocess
+import sys
+import threading
+
+ASKPASS = """#!/bin/sh
+echo moos
+"""
+
+
+def main() -> int:
+    if len(sys.argv) < 4:
+        sys.exit("run-ssh-qemu.py: need <hostport> <cmd> and a qemu runner command")
+    hostport = sys.argv[1]
+    cmd = sys.argv[2]
+    runner = sys.argv[3:]
+
+    askpass = "/tmp/moosk-ssh-askpass.sh"
+    with open(askpass, "w") as f:
+        f.write(ASKPASS)
+    os.chmod(askpass, 0o755)
+
+    qemu = subprocess.Popen(runner, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    ssh_out = []
+    ssh_rc = [-1]
+    ssh_done = threading.Event()
+
+    def run_ssh() -> None:
+        env = dict(os.environ)
+        env["SSH_ASKPASS"] = askpass
+        env["SSH_ASKPASS_REQUIRE"] = "force"
+        env["DISPLAY"] = ":0"
+        ssh_cmd = [
+            "ssh",
+            "-p", hostport,
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "NumberOfPasswordPrompts=1",
+            "-o", "ConnectTimeout=20",
+            "-o", "LogLevel=ERROR",
+            "moos@127.0.0.1",
+            cmd,
+        ]
+        r = subprocess.run(ssh_cmd, capture_output=True, text=True, env=env)
+        ssh_rc[0] = r.returncode
+        ssh_out.append(r.stdout)
+        if r.stderr:
+            ssh_out.append("ssh-stderr: " + r.stderr)
+        ssh_done.set()
+
+    ssh_thread = None
+
+    def feed_guest() -> None:
+        # the RUN line's printf piped stdin: forward to qemu, close at EOF
+        for line in sys.stdin:
+            try:
+                qemu.stdin.write(line.encode())
+                qemu.stdin.flush()
+            except BrokenPipeError:
+                break
+        try:
+            qemu.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    feeder = threading.Thread(target=feed_guest, daemon=True)
+    feeder.start()
+
+    for raw in qemu.stdout:
+        sys.stdout.write(raw.decode(errors="replace"))
+        sys.stdout.flush()
+        if b"sshd: listening" in raw and ssh_thread is None:
+            ssh_thread = threading.Thread(target=run_ssh, daemon=True)
+            ssh_thread.start()
+    qemu.wait()
+    if ssh_thread is not None:
+        ssh_done.wait(timeout=30)
+        ssh_thread.join(timeout=5)
+    for chunk in ssh_out:
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+    if ssh_rc[0] != 0:
+        print(f"ssh client exited {ssh_rc[0]}", flush=True)
+    return qemu.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
