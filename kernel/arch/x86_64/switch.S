@@ -33,9 +33,23 @@ task_switch:
     jz    1f
     movb  $1, (%r8)
 1:
+    /* TRIPWIRE (permanent, SMP): rcx must be &cpus[i] — a wrong per-cpu
+     * pointer means the caller's per-cpu state is corrupt (the silent
+     * SMP wedges). rax/r11 are dead here (rax reloads below). */
+    lea   cpus(%rip), %rax
+    cmp   %rax, %rcx
+    jb    2f
+    add   $128, %rax       /* SMP_MAX_CPUS * sizeof(struct per_cpu) */
+    cmp   %rax, %rcx
+    jae   2f
+    jmp   3f
+2:  lea   panic_stack_top(%rip), %rsp
+    call  x86_trap_bad_percpu_switch /* noreturn, C link */
+3:
     mov   %rdx, %cr3       /* aspace switch (before loading new sp) */
+    mov   %gs:8, %r11      /* this cpu's TSS (per-cpu slot at gs:8) */
     mov   8(%rcx), %rax    /* per_cpu->kstack_top */
-    mov   %rax, tss+4(%rip) /* TSS.RSP0 = incoming task's kstack top */
+    mov   %rax, 4(%r11)    /* TSS.RSP0 = incoming task's kstack top */
     mov   %rsi, %rsp
     mov   %rsp, %rax
     and   $-16, %rax

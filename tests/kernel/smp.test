@@ -43,3 +43,16 @@
 # RV-HELLO: 20
 # RV-EXITED: 20
 # RV-BYE: 1
+#
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'run /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nrun /bin/x86_64/tests hello\nbye\n' | %{qemu-x86_64} -share %t.fs | sed 's/moosk:[^>]*> //g' > %t.x86
+# RUN: grep -cE "^I: moosk: cpu [0-9]+ online$" %t.x86 | %{FileCheck} --check-prefix=X86-ONLINE %s
+# RUN: grep -cE "^run: '.*/tests' started$" %t.x86 | %{FileCheck} --check-prefix=X86-STARTED %s
+# RUN: grep -cE "^Hello from user!$" %t.x86 | %{FileCheck} --check-prefix=X86-HELLO %s
+# RUN: grep -cE "^run: '.*/tests' exited \(0\)$" %t.x86 | %{FileCheck} --check-prefix=X86-EXITED %s
+# RUN: grep -cE "^moosk: bye$" %t.x86 | %{FileCheck} --check-prefix=X86-BYE %s
+# X86-ONLINE: 3
+# X86-STARTED: 20
+# X86-HELLO: 20
+# X86-EXITED: 20
+# X86-BYE: 1

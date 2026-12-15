@@ -47,7 +47,8 @@ extern void *idt_stubs[256];
 
 /* ---- GDT + TSS ---- */
 /* 64-bit TSS, 0x68 bytes (LTR requires limit >= 0x67). switch.S stores
- * the incoming task's kstack top at tss+4 (RSP0). */
+ * the incoming task's kstack top at tss+4 (RSP0) of THIS cpu's TSS
+ * (found via the gs:8 per-cpu slot). */
 struct x86_tss {
   uint32_t rsvd0;
   uint64_t rsp[3]; /* RSP0..RSP2 */
@@ -69,12 +70,27 @@ struct x86_gdt {
   uint64_t tss_lo, tss_hi; /* 0x30 */
 };
 
-struct x86_tss tss __attribute__((aligned(8))); /* asm-visible: RSP0 @ +4 */
+/* SMP: every cpu has its own GDT (LTR loads a per-cpu descriptor) and
+ * its own TSS (RSP0 is per-cpu). Both are asm-visible (start.S,
+ * percpu.S): C linkage, unmangled names. */
+/* used: referenced from asm only (start.S/percpu.S/switch.S), so LTO
+ * must not internalize+drop them */
+extern "C" {
+struct x86_tss x86_tss[moos::SMP_MAX_CPUS] __attribute__((aligned(8), used));
+/* per-cpu slot IA32_GS_BASE points at: gs:0 = this_cpu() (percpu.S),
+ * gs:8 = this cpu's TSS (switch.S RSP0 store) */
+struct x86_percpu_slot {
+  struct per_cpu *pc;
+  struct x86_tss *tss;
+};
+struct x86_percpu_slot x86_gs_slot[moos::SMP_MAX_CPUS]
+    __attribute__((used));
+}
 
 namespace moos {
 namespace hal {
 
-static struct x86_gdt gdt = {
+static const struct x86_gdt gdt_init = {
     .null = 0,
     .code32 = 0x00CF9A000000FFFFUL,
     .kcode = 0x00209A0000000000UL, /* L=1 */
@@ -84,28 +100,35 @@ static struct x86_gdt gdt = {
     .tss_lo = 0,
     .tss_hi = 0,
 };
-
+/* per-cpu GDT + GDTR (this cpu's copy is indexed by this_cpu()->id) */
+static struct x86_gdt gdt[moos::SMP_MAX_CPUS];
 static struct {
   uint16_t limit;
   uint64_t base;
-} __attribute__((packed)) gdtr;
+} __attribute__((packed)) gdtr[moos::SMP_MAX_CPUS];
 
 static void gdt_load(void) {
-  /* TSS descriptor: base = &tss, limit = sizeof(tss)-1, 64-bit sys type */
-  uintptr_t base = (uintptr_t)&tss;
-  uint32_t limit = sizeof(tss) - 1;
-  gdt.tss_lo = (uint64_t)(limit & 0xFFFF) |
-               ((uint64_t)(base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
-               ((uint64_t)(base >> 24) << 56);
-  gdt.tss_hi = 0;
-  gdtr.limit = sizeof(gdt) - 1;
-  gdtr.base = (uintptr_t)&gdt;
-  __asm__ volatile("lgdt %0" : : "m"(gdtr));
+  unsigned id = this_cpu()->id;
+  struct x86_gdt *g = &gdt[id];
+  *g = gdt_init;
+  /* TSS descriptor: base = this cpu's TSS, 64-bit sys type */
+  uintptr_t base = (uintptr_t)&x86_tss[id];
+  uint32_t limit = sizeof(struct x86_tss) - 1;
+  g->tss_lo = (uint64_t)(limit & 0xFFFF) |
+              ((uint64_t)(base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
+              ((uint64_t)(base >> 24) << 56);
+  g->tss_hi = 0;
+  gdtr[id].limit = sizeof(struct x86_gdt) - 1;
+  gdtr[id].base = (uintptr_t)g;
+  __asm__ volatile("lgdt %0" : : "m"(gdtr[id]));
   uint16_t kdata = SEL_KDATA, zero = 0, tss_sel = SEL_TSS;
   __asm__ volatile("mov %0, %%ds\n\tmov %0, %%es\n\tmov %0, %%ss"
                    :
                    : "r"(kdata));
-  __asm__ volatile("mov %0, %%fs\n\tmov %0, %%gs" : : "r"(zero));
+  /* NOT fs/gs: in 64-bit mode a segment load of fs/gs takes the base from
+   * the GDT descriptor (base 0 here), which would CLOBBER the per-cpu
+   * IA32_GS_BASE MSR that this_cpu() (percpu.S) reads via %gs:0 */
+  (void)zero;
   __asm__ volatile("mov %0, %%ax\n\tltr %%ax" : : "r"(tss_sel) : "ax");
 }
 
@@ -152,6 +175,14 @@ static void idt_load(void) {
 static void lapic_write(uint32_t off, uint32_t v) {
   hal_write32(LAPIC_BASE + off, v);
 }
+
+static uint32_t lapic_read(uint32_t off) {
+  return hal_read32(LAPIC_BASE + off);
+}
+
+/* this cpu's xAPIC id (ID register bits 31:24). QEMU pc assigns APIC
+ * ids 0..N-1 in cpu order, so apic id == cpu index (BSP = 0 = cpu 0). */
+static uint32_t lapic_id(void) { return lapic_read(0x20) >> 24; }
 
 static void ioapic_write(uint8_t idx, uint32_t v) {
   hal_write32(IOAPIC_BASE, idx);
@@ -225,8 +256,13 @@ void init(void) {
   pic_mask();
   gdt_load();
   idt_load();
-  lapic_init();
-  tsc_hz = tsc_calibrate();
+  lapic_init(); /* per-cpu: every AP initializes its own LAPIC */
+  /* the PIT is a global device: only the boot cpu calibrates the TSC
+   * (it runs init() before smp_boot_secondaries starts the APs, so
+   * they all see tsc_hz already set; QEMU's virtual TSC is synchronized
+   * across vcpus, so one calibration is valid for all) */
+  if (!tsc_hz)
+    tsc_hz = tsc_calibrate();
 }
 
 void irqs_enable(void) { hal_irq_enable(); }
@@ -416,14 +452,64 @@ void poweroff(void) {
     hal_idle();
 }
 
-/* ---- SMP: single-cpu stubs (x86_64 bring-up is a follow-up) ---- */
+/* ---- SMP: AP bring-up via INIT-SIPI-SIPI + reschedule IPI ----
+ * The BSP copies the AP trampoline (percpu.S) to physical 0x8000 and
+ * sends INIT then SIPI (vector 0x08) to each AP's LAPIC. The AP comes
+ * up in 16-bit real mode at 0x8000, raises long mode on the boot tables
+ * and enters ap_entry64, which parks its per-cpu slot (GS base) and
+ * calls smp_secondary_main(cpu). External I/O stays on the boot cpu:
+ * irq_enable() above targets IOAPIC destination APIC id 0 and the
+ * virtio MSI-X entries target LAPIC address 0xFEE00000 with dest 0. */
+extern "C" {
+extern char ap_trampoline[], ap_trampoline_end[]; /* percpu.S */
+}
 
-} /* namespace hal */
+#define AP_TRAMPOLINE_PA 0x8000UL   /* SIPI vector 0x08; low RAM below 1 MiB,
+                                     * free (allocator starts above the kernel
+                                     * image) and 1:1 mapped in boot_pt */
+#define AP_TRAMPOLINE_VEC 0x08
+/* LAPIC ICR low (0x300) fields: delivery mode in bits 10:8 (QEMU
+ * apic_internal.h: INIT=5, SIPI=6), level assert bit 14, edge trigger,
+ * physical destination mode, destination APIC id in ICR high (0x310) */
+#define ICR_ASSERT (1UL << 14)
+#define ICR_INIT (ICR_ASSERT | (5UL << 8))
+#define ICR_SIPI (ICR_ASSERT | (6UL << 8))
 
-extern "C" struct per_cpu *this_cpu(void) { return &cpus[0]; }
+static void ipi_send(uint32_t apic_id, uint32_t icr_low) {
+  lapic_write(0x310, apic_id << 24); /* ICR high: destination */
+  lapic_write(0x300, icr_low);       /* the low write fires the IPI */
+}
 
-namespace hal {
-void mach_smp_boot_secondaries(unsigned ncpus) { (void)ncpus; }
-void mach_ipi_resched(unsigned cpu) { (void)cpu; }
+/* boot-only busy wait on the TSC (the INIT->SIPI gap is architectural,
+ * and calibration itself already waits on the PIT) */
+static void ap_delay_us(uint64_t us) {
+  uint64_t until = hal_rdtsc() + (uint64_t)tsc_hz * us / 1000000UL;
+  while (hal_rdtsc() < until)
+    ;
+}
+
+void mach_smp_boot_secondaries(unsigned ncpus) {
+  if (ncpus <= 1)
+    return;
+  memcpy((void *)AP_TRAMPOLINE_PA, ap_trampoline,
+         (size_t)(ap_trampoline_end - ap_trampoline));
+  hal_fence_io();
+  for (unsigned c = 1; c < ncpus; c++) {
+    uint32_t apic = smp_cpu_hart(c); /* == c on QEMU pc (APIC id = cpu idx) */
+    ipi_send(apic, ICR_INIT);
+    ap_delay_us(1000); /* INIT -> SIPI gap (spec: >= 200 us) */
+    ipi_send(apic, ICR_SIPI | AP_TRAMPOLINE_VEC);
+    /* one SIPI is enough for QEMU (apic_startup on the first); a
+     * second SIPI would RESET an already-running AP, so none */
+  }
+  pr_info("moosk: smp: sent INIT/SIPI to %u AP(s), lapic id %u\n", ncpus - 1,
+          lapic_id());
+}
+
+/* reschedule IPI: fixed vector vec_ipi to one AP (physical mode) */
+void mach_ipi_resched(unsigned cpu) {
+  ipi_send(smp_cpu_hart(cpu), ICR_ASSERT | hal::vec_ipi);
+}
+
 } /* namespace hal */
 } /* namespace moos */
