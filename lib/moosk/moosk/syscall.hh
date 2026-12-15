@@ -41,6 +41,26 @@
 #define MOOSK_SYS_SPAWN2 27
 #define MOOSK_SYS_SEEK 28
 #define MOOSK_SYS_READDIR 29
+#define MOOSK_SYS_PPOLL 30
+
+/* poll(2)-ish event bits (linux values) */
+#define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
+#define MOOSK_POLLOUT 0x004 /* writable */
+#define MOOSK_POLLERR 0x008 /* error condition (e.g. pipe write end, no readers) */
+#define MOOSK_POLLHUP 0x010 /* hangup (e.g. pipe read end, all writers closed) */
+#define MOOSK_POLLNVAL 0x020 /* fd not open (revents only, never in events) */
+
+/* pollfd array element (linux struct pollfd layout) */
+struct moosk_pollfd {
+  int32_t fd;
+  int16_t events;  /* requested events (MOOSK_POLL*) */
+  int16_t revents; /* returned events, written by the kernel */
+};
+
+struct moosk_timespec {
+  int64_t tv_sec;
+  int64_t tv_nsec;
+};
 
 /* open(2)-ish flags (linux values, 9P2000.L compatible) */
 #define MOOSK_O_RDONLY 0
@@ -172,10 +192,25 @@ static inline long moosk_stat(moosk::strref path, struct moosk_stat *st) {
                         (long)path.size(), (long)(uintptr_t)st, 0);
 }
 
-/* poll(2)-ish, single fd: 1 = readable, 0 = timeout. timeout < 0 =
- * wait forever; only console stdin (fd 0) is pollable for now. */
-static inline long moosk_poll(long fd, long timeout_ms) {
-  return moosk_syscall4(MOOSK_SYS_POLL, fd, timeout_ms, 0, 0);
+/* poll(2)-ish over an array of pollfd in user memory: for each entry the
+ * kernel sets revents to the ready subset of events (plus POLLERR/POLLHUP/
+ * POLLNVAL where applicable). Returns the number of entries with nonzero
+ * revents, 0 on timeout, or a negative MOOSK_E*. timeout_ms < 0 waits
+ * forever, 0 is nonblocking. Blocks on the fds' waitqs (no busy wait). */
+static inline long moosk_poll(struct moosk_pollfd *fds, long nfds,
+                               long timeout_ms) {
+  return moosk_syscall4(MOOSK_SYS_POLL, (long)(uintptr_t)fds, nfds,
+                        timeout_ms, 0);
+}
+
+/* ppoll(2)-ish: like moosk_poll, but the timeout is a timespec (NULL =
+ * wait forever; {0,0} = nonblocking). sigmask must be NULL: moosk has no
+ * signal infrastructure yet, a non-NULL sigmask returns -MOOSK_ENOSYS. */
+static inline long moosk_ppoll(struct moosk_pollfd *fds, long nfds,
+                               const struct moosk_timespec *timeout,
+                               const void *sigmask) {
+  return moosk_syscall4(MOOSK_SYS_PPOLL, (long)(uintptr_t)fds, nfds,
+                        (long)(uintptr_t)timeout, (long)(uintptr_t)sigmask);
 }
 
 /* monotonic ms since boot */

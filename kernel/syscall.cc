@@ -443,26 +443,177 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
   return stat_copy(&st, ust);
 }
 
-/* pred for sys_poll's timed wait: a byte is buffered on the console.
- * The check PEEKS (rx_pending) — popping here would eat bytes meant for
- * another reader (the shell) sharing the console. */
-static bool poll_rx_ready(void *ctx) {
-  return con_rx_pending((struct console *)ctx);
+/* ---- poll(2)/ppoll(2) ----
+ *
+ * Full poll over a user pollfd array: each fd's readiness is checked
+ * through the vfs poll hook (or the console for stdio), and when nothing
+ * is ready the task parks on ONE private waitq that every polled fd
+ * wakes through its vfs_poll_link registration (armed under sched_lock,
+ * so check+enqueue and the producers' wake cannot miss each other) — a
+ * real block in sched_wait_until_timeout, no busy-wait loop. */
+
+/* cap on polled fds per call: the kernel works on a stack copy */
+#define POLL_MAX_FDS 64
+
+enum poll_kind { POLL_K_VFS, POLL_K_STDIN, POLL_K_STDOUT, POLL_K_BAD };
+
+struct poll_ent {
+  enum poll_kind kind;
+  unsigned events;  /* requested MOOSK_POLL* mask */
+  unsigned revents; /* ready mask, computed by poll_ent_revents */
+  struct vfs_file *f;      /* POLL_K_VFS */
+  struct console *con;      /* POLL_K_STDIN */
+  struct vfs_poll_link link; /* one per entry: the same fd twice is fine */
+};
+
+static unsigned poll_ent_revents(struct poll_ent *e) {
+  switch (e->kind) {
+  case POLL_K_STDIN:
+    /* PEEK only (rx_pending) — popping here would eat bytes meant for
+     * another reader (the shell) sharing the console */
+    if ((e->events & MOOSK_POLLIN) && con_rx_pending(e->con))
+      return MOOSK_POLLIN;
+    return 0;
+  case POLL_K_STDOUT: /* console stdio is always writable */
+    return (e->events & MOOSK_POLLOUT) ? MOOSK_POLLOUT : 0;
+  case POLL_K_BAD:
+    return MOOSK_POLLNVAL;
+  case POLL_K_VFS:
+  default:
+    return vfs_poll(e->f, e->events);
+  }
 }
 
-/* poll(2)-ish on console stdin: 1 = readable, 0 = timeout. Blocks on the
- * console rx waitq (woken by the rx path) instead of polling; a negative
- * timeout waits forever. */
-static long sys_poll(long fd, long timeout_ms) {
-  if (fd != 0)
-    return MOOSK_EBADF;
+struct poll_ctx {
+  struct poll_ent *ents;
+  unsigned n;
+};
+
+/* combined pred for the multi-fd wait: recompute every entry's revents
+ * (runs under sched_lock, irqs off) and report ready if any is nonzero */
+static bool poll_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
+  struct poll_ctx *c = (struct poll_ctx *)vctx;
+  for (unsigned i = 0; i < c->n; i++) {
+    c->ents[i].revents = poll_ent_revents(&c->ents[i]);
+    if (c->ents[i].revents)
+      return true;
+  }
+  return false;
+}
+
+/* arm/disarm entry i's poller link on its backend (no-op for stdio
+ * stdout and bad fds) */
+static void poll_arm_ent(struct poll_ent *e, struct waitq *pwq, bool arm) {
+  e->link.wq = pwq;
+  if (e->kind == POLL_K_STDIN) {
+    if (arm)
+      con_poll_arm(e->con, &e->link);
+    else
+      con_poll_disarm(e->con, &e->link);
+  } else if (e->kind == POLL_K_VFS) {
+    if (arm)
+      vfs_poll_arm(e->f, &e->link);
+    else
+      vfs_poll_disarm(e->f, &e->link);
+  }
+}
+
+static long sys_poll_common(struct moosk_pollfd *ufds, long nfds,
+                            long timeout_ms) {
+  if (nfds < 0 || nfds > POLL_MAX_FDS)
+    return MOOSK_EINVAL;
+  long rc = uvirt_check(ufds, (size_t)nfds * sizeof(*ufds));
+  if (rc)
+    return rc;
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return MOOSK_ENOMEM;
   struct console *con = sched_con();
-  if (timeout_ms == 0)
-    return con_rx_pending(con) ? 1 : 0;
-  uint32_t tmo = timeout_ms > 0 ? (uint32_t)timeout_ms : 0; /* <0: forever */
-  if (!sched_wait_until_timeout(&con->rx_wq, poll_rx_ready, con, tmo))
-    return con_rx_pending(con) ? 1 : 0; /* raced with the timeout wake */
-  return 1;
+
+  /* copy the array in: a thread sharing our aspace could mutate it
+   * under us, and revents are written back from this copy at the end */
+  struct poll_ent ents[POLL_MAX_FDS];
+  unsigned n = (unsigned)nfds;
+  for (unsigned i = 0; i < n; i++) {
+    struct poll_ent *e = &ents[i];
+    long fd = ufds[i].fd;
+    e->events = (unsigned)(uint16_t)ufds[i].events;
+    e->revents = 0;
+    e->f = NULL;
+    e->con = NULL;
+    if (fd == 0)
+      e->kind = POLL_K_STDIN, e->con = con;
+    else if (fd == 1 || fd == 2)
+      e->kind = POLL_K_STDOUT;
+    else {
+      struct ufd *u = fd_get(fs, fd);
+      if (!u)
+        e->kind = POLL_K_BAD; /* linux-style: POLLNVAL, not an error */
+      else
+        e->kind = POLL_K_VFS, e->f = &u->f;
+    }
+  }
+
+  unsigned ready = 0;
+  for (unsigned i = 0; i < n; i++) {
+    ents[i].revents = poll_ent_revents(&ents[i]);
+    if (ents[i].revents)
+      ready++;
+  }
+  if (!ready && timeout_ms != 0) { /* 0 = nonblocking: just the pass above */
+    struct waitq pwq = {}; /* our single waitq, armed on every source */
+    for (unsigned i = 0; i < n; i++)
+      poll_arm_ent(&ents[i], &pwq, true);
+    struct poll_ctx ctx = {ents, n};
+    /* sched_wait_until_timeout's 0 means forever: map poll's <0 to it */
+    uint32_t tmo = timeout_ms < 0 ? 0 : (uint32_t)timeout_ms;
+    sched_wait_until_timeout(&pwq, poll_pred, &ctx, tmo);
+    for (unsigned i = 0; i < n; i++)
+      poll_arm_ent(&ents[i], &pwq, false);
+    /* final pass: a producer may have flipped state racing the timeout */
+    ready = 0;
+    for (unsigned i = 0; i < n; i++) {
+      ents[i].revents = poll_ent_revents(&ents[i]);
+      if (ents[i].revents)
+        ready++;
+    }
+  }
+  for (unsigned i = 0; i < n; i++)
+    ufds[i].revents = (int16_t)ents[i].revents;
+  return (long)ready;
+}
+
+/* poll(2)-ish: see sys_poll_common. timeout_ms < 0 waits forever */
+static long sys_poll(struct moosk_pollfd *ufds, long nfds, long timeout_ms) {
+  return sys_poll_common(ufds, nfds, timeout_ms);
+}
+
+/* ppoll(2)-ish: like poll, timeout as a timespec (NULL = forever). The
+ * sigmask argument must be NULL — moosk has no signal infrastructure
+ * yet, so a non-NULL sigmask is -MOOSK_ENOSYS rather than silently
+ * ignored. */
+static long sys_ppoll(struct moosk_pollfd *ufds, long nfds,
+                      const struct moosk_timespec *uts,
+                      const void *sigmask) {
+  if (sigmask)
+    return MOOSK_ENOSYS;
+  long timeout_ms = -1; /* NULL timespec: wait forever */
+  if (uts) {
+    long rc = uvirt_check(uts, sizeof(*uts));
+    if (rc)
+      return rc;
+    int64_t sec = uts->tv_sec, nsec = uts->tv_nsec;
+    if (nsec < 0 || nsec >= 1000000000)
+      return MOOSK_EINVAL;
+    if (sec < 0)
+      return MOOSK_EINVAL;
+    /* ceil to ms; saturate at "forever" on overflow */
+    if (sec > (INT64_MAX - 999) / 1000)
+      timeout_ms = -1;
+    else
+      timeout_ms = (long)(sec * 1000 + (nsec + 999999) / 1000000);
+  }
+  return sys_poll_common(ufds, nfds, timeout_ms);
 }
 
 static long sys_time(void) { return (long)time_uptime_ms(); }
@@ -515,7 +666,10 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return rc ? rc : sys_stat(user_str(a0, a1), (struct moosk_stat *)a2);
   }
   case MOOSK_SYS_POLL:
-    return sys_poll(a0, a1);
+    return sys_poll((struct moosk_pollfd *)a0, a1, a2);
+  case MOOSK_SYS_PPOLL:
+    return sys_ppoll((struct moosk_pollfd *)a0, a1,
+                     (const struct moosk_timespec *)a2, (const void *)a3);
   case MOOSK_SYS_TIME:
     return sys_time();
   case MOOSK_SYS_CONFIG_GET: {
