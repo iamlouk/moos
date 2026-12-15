@@ -156,23 +156,29 @@ static void vnet_isr(void) {
   sched_wake_all(&rx_wq);
 }
 
-int vnet_send(const uint8_t *frame, uint32_t len) {
+int vnet_try_send(const uint8_t *frame, uint32_t len) {
   if (!ready || !len || len > VNET_FRAME_MAX)
     return MOOSK_EIO;
-  for (;;) {
-    bool posted = false;
-    hal_irq_disable();
-    {
-      moosk::guard<moosk::spinlock> g(&tx_lock);
-      if (tx_nfree) {
-        unsigned id = tx_freestk[--tx_nfree];
-        memcpy(tx_bufs[id] + VNET_HDR_LEN, frame, len);
-        tx_post(id, len);
-        posted = true;
-      }
+  /* save/restore like vnet_rx_pop: also called from wait preds (sched_lock
+   * held, irqs already off) */
+  unsigned long flags = hal_irq_save();
+  int rc = MOOSK_EAGAIN;
+  {
+    moosk::guard<moosk::spinlock> g(&tx_lock);
+    if (tx_nfree) {
+      unsigned id = tx_freestk[--tx_nfree];
+      memcpy(tx_bufs[id] + VNET_HDR_LEN, frame, len);
+      tx_post(id, len);
+      rc = 0;
     }
-    hal_irq_enable();
-    if (posted)
+  }
+  hal_irq_restore(flags);
+  return rc;
+}
+
+int vnet_send(const uint8_t *frame, uint32_t len) {
+  for (;;) {
+    if (vnet_try_send(frame, len) == 0)
       return 0;
     if (sched_may_block()) {
       hal_irq_disable();
@@ -215,6 +221,8 @@ bool vnet_rx_wait(bool (*pred)(void *ctx), void *ctx, uint32_t timeout_ms) {
     hal_idle();
   return true;
 }
+
+void vnet_rx_wake(void) { sched_wake_all(&rx_wq); }
 
 unsigned vnet_rx_drops(void) { return rx_drops; }
 

@@ -273,7 +273,9 @@ Features still to be planned out in more detail and implemented:
   - [x] virtio-net driver (drivers/virtio/vnet.cc, `drivers.net` dhall flag) +
         minimal net stack (kernel/net.cc: Ethernet/ARP/IPv4/ICMP/UDP, shell
         `net` cmd: status/addr/arp/ping/udpecho/udp) + tests/kernel/net.test on
-        QEMU user networking (all 3 arches). TCP/SSH still open.
+        QEMU user networking (all 3 arches). TCP via smoltcp 0.14 (lib/net
+        nostd crate behind kernel/net.* ops; `net tcp connect|listen|echo|
+        send|recv|close`, tests/kernel/tcp.test over QEMU slirp). SSH still open.
 - [ ] Rust integration
   - [x] Rust bindings to the moosk syscall iface.
         (`lib/moos-rs` crate: per-arch `syscall4` asm stubs + a thin safe API

@@ -104,23 +104,51 @@ in
                      (Some (C.src ctx s)))
                  (C.glob "kernel/quickjs/*.cc")
              else [] : List Target
-       let kObjs = map Text Target (C.ccObj ctx shared) ccSrcs
+       -- kernel/net.cc drives the Rust net stack (lib/net) through netrs.h, so
+       -- its object additionally depends on the cbindgen header target
+       let netRs = ../lib/net/duild.dhall ctx
+       let netObj =
+             C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
+               [ C.dep shared.configDef
+               , C.dep shared.wasmHeader
+               , C.dep shared.fsHeader
+               , C.dep netRs.header
+               ]
+               "kernel/net.cc" "obj/net.o" (Some (C.src ctx "kernel/net.cc"))
+       let ccSrcsNoNet = C.filterOn ccSrcs (\s : Text -> s != "kernel/net.cc")
+       let kObjs =
+             C.append Target (map Text Target (C.ccObj ctx shared) ccSrcsNoNet) [netObj]
        let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
        let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
        -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
        -- panic_stack in .bss) only reaches +-1 MiB, so .text must stay small
-       -- AFTER the last asm object — the ~1 MiB of quickjs text goes before
-       let objs =
+       -- AFTER the last asm object — the ~1 MiB of quickjs text and the Rust
+       -- staticlibs (wasm/fs/net) all go before
+       let cObjs =
              append Target kObjs
-               (append Target qjsObjs
-                 (append Target qjsGlueObjs (append Target aObjs sObjs)))
-       let objRels = map Target Text (\t : Target -> t.name) objs
+               (append Target qjsObjs (append Target qjsGlueObjs sObjs))
+       let objs = append Target cObjs aObjs
+       let objRels =
+             append Text (map Target Text (\t : Target -> t.name) cObjs)
+               (map Target Text (\t : Target -> t.name) aObjs)
+       let netLibs =
+             if d.net
+             then { deps = [C.dep netRs.staticlib], libs = ["net-kernel/libmoos_net.a"] }
+             else { deps = [] : List Dep, libs = [] : List Text }
+       -- link order: c objects, Rust staticlibs, asm objects last
+       let linkRels =
+             C.append Text (map Target Text (\t : Target -> t.name) cObjs)
+               (C.append Text netLibs.libs
+                 (C.append Text
+                   [ "wasm-kernel/libmoos_wasm.a", "fs-kernel/libmoos_fs.a" ]
+                   (map Target Text (\t : Target -> t.name) aObjs)))
        let link =
              C.defaults //
                { name = "moosk"
                , deps =
                  append Dep (map Target Dep C.dep objs)
-                   [C.dep shared.wasmLib, C.dep shared.fsLib]
+                   (append Dep
+                     [C.dep shared.wasmLib, C.dep shared.fsLib] netLibs.deps)
                , inputs = ["kernel/arch/" ++ arch ++ "/linker.ld"]
                , outputs = ["moosk"]
                , cmd =
@@ -132,10 +160,7 @@ in
                          , "-o"
                          , "moosk"
                          ]
-                         (C.append Text objRels
-                           [ "wasm-kernel/libmoos_wasm.a"
-                           , "fs-kernel/libmoos_fs.a"
-                           ])))
+                         linkRels))
                  ]
                }
        let flatImage : List Target =
@@ -156,7 +181,8 @@ in
                (append Dep [C.dep link] (map Target Dep C.dep flatImage))
        in
           { targets =
-            append Target objs
-              (append Target [link] (append Target flatImage [kernelPhony]))
+            append Target netRs.targets
+              (append Target objs
+                (append Target [link] (append Target flatImage [kernelPhony])))
           , kernel = kernelPhony
           }

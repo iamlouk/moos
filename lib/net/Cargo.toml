@@ -1,0 +1,41 @@
+[package]
+name = "moos-net"
+version = "0.1.0"
+edition = "2024"
+description = "moos(k) nostd no-heap net stack crate — smoltcp 0.14 wrapper (Ethernet/ARP/IPv4/ICMP/UDP/TCP), kernel staticlib + C API"
+license = "BSD-3-Clause"
+
+[lib]
+name = "moos_net"
+path = "lib.rs"
+# rlib for host unit tests, staticlib for the kernel (built with
+# --no-default-features --features kernel, see kernel/duild.dhall).
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = ["std"]
+# std only makes the host-side builds/tests link (panic handler from std);
+# the library code itself is no_std either way.
+std = []
+# kernel: nostd staticlib linked into the kernel; the C API glue (cbindgen
+# header netrs.h) lives in kernel.rs. This crate never allocates, so it needs
+# no global allocator; its panic handler copy is weakened at archive time
+# (lib/net/duild.dhall) and the kernel link resolves the wasm crate's.
+kernel = []
+
+[dependencies]
+# no_std + no-heap: no `alloc`/`std` features, so smoltcp's managed storage is
+# heapless and every buffer is a fixed-size static.
+smoltcp = { version = "0.14", default-features = false, features = [
+  "medium-ethernet",
+  "proto-ipv4",
+  "auto-icmp-echo-reply",
+  "socket-icmp",
+  "socket-udp",
+  "socket-tcp",
+] }
+
+# Debug/dev builds are optimized: -O0 makes the test suites several times
+# slower, and the extra debug info is still there (house rule).
+[profile.dev]
+opt-level = 1
