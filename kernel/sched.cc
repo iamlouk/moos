@@ -823,8 +823,8 @@ static void task_start_user_locked(struct task *t, const struct user_spawn *u)
   t->con = sched_con(); /* inherit the spawning task's console */
   t->fn = user_trampoline;
   t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
-  hal::user_tf_init((struct trapframe *)t->userframe, u->entry, u->usp,
-                    u->a0, u->a1);
+  hal::user_tf_init((struct trapframe *)t->userframe, u->entry, u->usp, u->a0,
+                    u->a1);
   t->state = T_READY;
   t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
   ready_push_tail(t);

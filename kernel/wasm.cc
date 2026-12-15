@@ -414,7 +414,7 @@ const MoosWASMOps k_wasm_ops = {
  * serializes this). */
 
 struct wasm_run {
-  moosk::string path;                 /* argv[1]: the module file to load */
+  moosk::string path;                /* argv[1]: the module file to load */
   moosk::string args[WASM_MAX_ARGS]; /* guest argv: [0] = the module path */
   unsigned nargs = 0;
   bool use_jit = false;
