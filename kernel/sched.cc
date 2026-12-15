@@ -1710,5 +1710,8 @@ void moosk_alloc_may_alloc_check(void) {
  * violations panic loudly via earlycon */
 const void *moosk_spinlock_owner(void) { return moos::this_cpu(); }
 void moosk_lock_violation(const char *what, const void *lock) {
-  moos::panic("spinlock %p: %s (cpu %u)\n", lock, what, moos::this_cpu()->id);
+  const moosk::spinlock *l = (const moosk::spinlock *)lock;
+  moos::panic("spinlock %p: %s (cpu %u, held %u, owner %p, caller %p)\n", lock,
+              what, moos::this_cpu()->id, (unsigned)l->held, l->owner,
+              __builtin_return_address(0));
 }
