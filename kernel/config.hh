@@ -20,6 +20,9 @@ inline constexpr bool drivers_uart_ns16550a = MOOSK_CFG_DRIVERS_UART_NS16550A;
 inline constexpr bool drivers_uart_ns16550a_pio =
     MOOSK_CFG_DRIVERS_UART_NS16550A_PIO;
 inline constexpr bool drivers_uart_pl011 = MOOSK_CFG_DRIVERS_UART_PL011;
+inline constexpr bool drivers_uart_host_console =
+    MOOSK_CFG_DRIVERS_UART_HOST_CONSOLE;
+inline constexpr bool drivers_hostfs = MOOSK_CFG_DRIVERS_HOSTFS;
 inline constexpr bool drivers_virtio = MOOSK_CFG_DRIVERS_VIRTIO;
 inline constexpr bool drivers_virtio_mmio = MOOSK_CFG_DRIVERS_VIRTIO_MMIO;
 inline constexpr bool drivers_virtio_pci = MOOSK_CFG_DRIVERS_VIRTIO_PCI;

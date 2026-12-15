@@ -15,6 +15,9 @@
 #if MOOSK_CFG_DRIVERS_P9
 #include "fs/9p/9p.hh"
 #endif
+#if MOOSK_CFG_DRIVERS_HOSTFS
+#include "arch/host/hostfs.hh"
+#endif
 #include "fs/tmpfs.hh"
 #if MOOSK_CFG_DRIVERS_VSERIAL
 #include "drivers/virtio/vserial.hh"
@@ -274,6 +277,10 @@ void shell_boot_task(struct task *t) {
 #if MOOSK_CFG_DRIVERS_P9
   if (cfg::drivers_p9)
     fs9p_auto_mount(dtb_root());
+#endif
+#if MOOSK_CFG_DRIVERS_HOSTFS
+  if (cfg::drivers_hostfs)
+    fs_hostfs_auto_mount(dtb_root());
 #endif
   fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
   struct console *con = sched_con();

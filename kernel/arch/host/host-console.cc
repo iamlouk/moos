@@ -1,0 +1,111 @@
+/* host-console — kernel-side driver for the host runner's console device.
+ * The register layout is PL011's (DR/FR/CR/IMSC/ICR), so the host runner can
+ * emulate one UART model and wire it to host stdin/stdout; this driver is
+ * only ever selected when the dtb has a "moos,host-console" node, i.e.
+ * when running in host userspace. See host-console.hh. */
+#include <stdint.h>
+
+#include "drivers/rxring.hh"
+#include "hal.hh"
+#include "host-console.hh"
+#include "sched.hh"
+namespace moos {
+namespace hal {
+namespace host_console {
+
+enum {
+  DR = 0x00,
+  FR = 0x18,
+  CR = 0x30,
+  IMSC = 0x38,
+  ICR = 0x44,
+};
+
+#define FR_TXFF 0x20
+#define FR_RXFE 0x10
+#define CR_UARTEN_RX_TX 0x301
+#define IMSC_RXIM 0x10
+#define IMSC_TXIM 0x20
+
+#define RXRING 256
+
+static uintptr_t rx_base;
+static volatile char rxbuf[RXRING];
+static struct rxring rx;
+static struct waitq tx_wq;
+
+static void init(uintptr_t base, uint32_t clock_hz) {
+  (void)clock_hz; /* the host side needs no baud setup */
+  hal_write32(base + CR, 0x00);
+  hal_write32(base + ICR, 0x7ff); /* clear pending */
+  hal_write32(base + CR, CR_UARTEN_RX_TX);
+}
+
+/* pred for the tx wait: fifo drained, arming the tx irq before sleeping */
+static bool tx_not_full(void *ctx) {
+  uintptr_t base = (uintptr_t)ctx;
+  if (!(hal_read32(base + FR) & FR_TXFF))
+    return true;
+  hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_TXIM);
+  return false;
+}
+
+static void uart_putc(uintptr_t base, char c) {
+  /* same discipline as pl011: task context sleeps on the tx waitq, irq
+   * context polls (bounded) */
+  if (sched_may_block()) {
+    hal_irq_disable();
+    sched_wait_until(&tx_wq, tx_not_full, (void *)base);
+    hal_write32(base + DR, (uint8_t)c);
+    hal_irq_enable();
+    return;
+  }
+  while (hal_read32(base + FR) & FR_TXFF)
+    ;
+  hal_write32(base + DR, (uint8_t)c);
+}
+
+static void uart_puts(uintptr_t base, moosk::strref s) {
+  for (unsigned i = 0; i < s.size(); i++)
+    uart_putc(base, s[i]);
+}
+
+static void irq_enable(uintptr_t base) {
+  rx_base = base;
+  rx.init(rxbuf, RXRING);
+  hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_RXIM);
+}
+
+static void rx_isr(void) {
+  while (!(hal_read32(rx_base + FR) & FR_RXFE))
+    rx.push((char)hal_read32(rx_base + DR));
+  if (!(hal_read32(rx_base + FR) & FR_TXFF)) {
+    hal_write32(rx_base + IMSC,
+                hal_read32(rx_base + IMSC) & ~IMSC_TXIM); /* + wake */
+    sched_wake_all(&tx_wq);
+  }
+}
+
+static int getc_nb(void) { return rx.pop(); }
+
+static bool rx_pending(void) { return rx.pending(); }
+
+static void rx_push(char c) { rx.push(c); }
+
+static unsigned rx_drops(void) { return rx.drops; }
+
+const struct uart_ops host_console_uart_ops = {
+    .name = "host-console",
+    .init = init,
+    .putc = uart_putc,
+    .puts = uart_puts,
+    .irq_enable = irq_enable,
+    .rx_isr = rx_isr,
+    .getc_nb = getc_nb,
+    .rx_pending = rx_pending,
+    .rx_push = rx_push,
+    .rx_drops = rx_drops,
+};
+} /* namespace host_console */
+} /* namespace hal */
+} /* namespace moos */

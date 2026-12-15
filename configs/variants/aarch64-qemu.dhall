@@ -24,7 +24,13 @@ let cfg : Schema =
               , "-march=armv8-a+fp"
               , "-mstrict-align"
               ]
-            , ldarchflags = ["-m", "aarch64elf"]
+            , ldarchflags =
+              -- --emit-relocs keeps the static relocs in the ELF (non-alloc
+              -- sections, invisible to QEMU/hardware loads) so the host
+              -- runner can load this SAME binary at a host-mappable base
+              -- (macOS arm64 only allows MAP_FIXED at >= 1 TiB) and apply
+              -- the load delta itself; QEMU loads the PT_LOADs unchanged.
+              [ "-m", "aarch64elf", "--emit-relocs" ]
             , qemu =
               { binary = "qemu-system-aarch64"
               , mem = "128M"
@@ -60,6 +66,8 @@ let cfg : Schema =
               { uart_ns16550a = False
               , uart_ns16550a_pio = False
               , uart_pl011 = True
+              , uart_host_console = True
+              , hostfs = True
               , virtio = True
               , virtio_mmio = True
               , virtio_pci = False
