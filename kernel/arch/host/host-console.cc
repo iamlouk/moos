@@ -156,14 +156,18 @@ static int host_errno(void) {
 }
 
 /* handler forward decls so the ops table can be defined before them */
-static int hostfs_lookup(moosk::strref path, struct vfs_node *out);
+static int hostfs_root(struct vfs_node *out);
+static int hostfs_lookup_at(struct vfs_node *base, moosk::strref rel,
+                            struct vfs_node *out);
 static int hostfs_open(struct vfs_node *n, uint32_t flags,
                        struct vfs_file *out);
 static int hostfs_create(moosk::strref path, uint32_t flags,
                          struct vfs_file *out);
-static int hostfs_mkdir(moosk::strref path);
-static int hostfs_unlink(moosk::strref path);
-static int hostfs_rmdir(moosk::strref path);
+static int hostfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf);
+static int hostfs_unlink_at(struct vfs_node *dir, moosk::strref leaf);
+static int hostfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf);
+static int hostfs_rename_at(struct vfs_node *old_dir, moosk::strref old_leaf,
+                            struct vfs_node *new_dir, moosk::strref new_leaf);
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st);
 static int hostfs_release(struct vfs_node *n);
 static long hostfs_read(struct vfs_file *f, void *buf, size_t len,
@@ -178,12 +182,14 @@ static int hostfs_dup(struct vfs_file *f, struct vfs_file *out);
 
 static const struct vfs_ops hostfs_ops = {
     .name = "hostfs",
-    .lookup = hostfs_lookup,
+    .root = hostfs_root,
+    .lookup_at = hostfs_lookup_at,
     .open = hostfs_open,
     .create = hostfs_create,
-    .mkdir = hostfs_mkdir,
-    .unlink = hostfs_unlink,
-    .rmdir = hostfs_rmdir,
+    .mkdir_at = hostfs_mkdir_at,
+    .unlink_at = hostfs_unlink_at,
+    .rmdir_at = hostfs_rmdir_at,
+    .rename_at = hostfs_rename_at, /* host rename(2): atomic, real rename */
     .stat = hostfs_stat,
     .release = hostfs_release,
     .read = hostfs_read,
@@ -199,29 +205,57 @@ static const struct vfs_ops hostfs_ops = {
 };
 
 struct host_node {
-  char *path; /* resolved host path, owned */
+  char *path; /* resolved ABSOLUTE host path, owned */
 };
 struct host_file {
   int fd;
   char *path; /* owned, for fstat/readdir */
 };
 
-static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
-  moosk::string hp = host_path(path);
-  char buf[HOST_PATH_MAX];
-  const char *p = cpath(hp, buf, sizeof(buf));
-  if (!p)
-    return MOOSK_ENAMETOOLONG;
+/* stat an absolute host path into a node */
+static int hostfs_node_at(const char *p, struct vfs_node *out) {
   struct stat st;
   if (stat(p, &st) != 0)
     return host_errno();
   struct host_node *n = (struct host_node *)calloc(1, sizeof(*n));
   if (!n)
     return MOOSK_ENOMEM;
-  n->path = strdup(buf);
+  n->path = strdup(p);
   out->ops = &hostfs_ops;
   out->priv = n;
   return 0;
+}
+
+/* the mount point itself: the host root dir */
+static int hostfs_root(struct vfs_node *out) {
+  char buf[HOST_PATH_MAX];
+  if (g_root_len >= sizeof(buf))
+    return MOOSK_ENAMETOOLONG;
+  memcpy(buf, g_root, g_root_len);
+  buf[g_root_len] = 0;
+  return hostfs_node_at(buf, out);
+}
+
+/* join a dir node's absolute host path with rel into an owning string */
+static moosk::string host_join(const char *base, moosk::strref rel) {
+  moosk::string out;
+  out.push(base, (unsigned)strlen(base));
+  if (!rel.empty() && rel.data()[0] != '/')
+    out.push("/", 1);
+  out.push(rel);
+  return out;
+}
+
+/* resolve rel against the base node (empty rel = the base itself) */
+static int hostfs_lookup_at(struct vfs_node *base, moosk::strref rel,
+                            struct vfs_node *out) {
+  struct host_node *b = (struct host_node *)base->priv;
+  moosk::string hp = host_join(b->path, rel);
+  char buf[HOST_PATH_MAX];
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
+  return hostfs_node_at(p, out);
 }
 
 static int hostfs_open(struct vfs_node *n, uint32_t flags,
@@ -274,29 +308,50 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
   return 0;
 }
 
-static int hostfs_mkdir(moosk::strref path) {
-  moosk::string hp = host_path(path);
+/* leaf op helper: resolve dir node + leaf to a host path buffer */
+static const char *hostfs_leaf_path(struct vfs_node *dir, moosk::strref leaf,
+                                    moosk::string *hp, char *buf, size_t cap) {
+  struct host_node *d = (struct host_node *)dir->priv;
+  *hp = host_join(d->path, leaf);
+  return cpath(*hp, buf, cap);
+}
+
+static int hostfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  moosk::string hp;
   char buf[HOST_PATH_MAX];
-  const char *p = cpath(hp, buf, sizeof(buf));
+  const char *p = hostfs_leaf_path(dir, leaf, &hp, buf, sizeof(buf));
   if (!p)
     return MOOSK_ENAMETOOLONG;
   return mkdir(p, 0755) ? host_errno() : 0;
 }
-static int hostfs_unlink(moosk::strref path) {
-  moosk::string hp = host_path(path);
+static int hostfs_unlink_at(struct vfs_node *dir, moosk::strref leaf) {
+  moosk::string hp;
   char buf[HOST_PATH_MAX];
-  const char *p = cpath(hp, buf, sizeof(buf));
+  const char *p = hostfs_leaf_path(dir, leaf, &hp, buf, sizeof(buf));
   if (!p)
     return MOOSK_ENAMETOOLONG;
   return unlink(p) ? host_errno() : 0;
 }
-static int hostfs_rmdir(moosk::strref path) {
-  moosk::string hp = host_path(path);
+static int hostfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  moosk::string hp;
   char buf[HOST_PATH_MAX];
-  const char *p = cpath(hp, buf, sizeof(buf));
+  const char *p = hostfs_leaf_path(dir, leaf, &hp, buf, sizeof(buf));
   if (!p)
     return MOOSK_ENAMETOOLONG;
   return rmdir(p) ? host_errno() : 0;
+}
+/* real rename via the host: atomic, replaces an existing dest file */
+static int hostfs_rename_at(struct vfs_node *old_dir, moosk::strref old_leaf,
+                            struct vfs_node *new_dir, moosk::strref new_leaf) {
+  moosk::string hp_old, hp_new;
+  char buf_old[HOST_PATH_MAX], buf_new[HOST_PATH_MAX];
+  const char *po =
+      hostfs_leaf_path(old_dir, old_leaf, &hp_old, buf_old, sizeof(buf_old));
+  const char *pn =
+      hostfs_leaf_path(new_dir, new_leaf, &hp_new, buf_new, sizeof(buf_new));
+  if (!po || !pn)
+    return MOOSK_ENAMETOOLONG;
+  return rename(po, pn) ? host_errno() : 0;
 }
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct host_node *hn = (struct host_node *)n->priv;
