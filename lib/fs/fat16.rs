@@ -4,7 +4,7 @@
 
 use crate::block::BlockDevice;
 use crate::fat32::{to_short_name, DirEntry, ATTR_LFN};
-use crate::fs::{ATTR_DIRECTORY, ATTR_VOLUME_ID};
+use crate::fs::{le_u16, le_u32, ATTR_DIRECTORY, ATTR_VOLUME_ID};
 use crate::Error;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -23,13 +23,6 @@ pub const CLUSTER_BAD: u16 = 0xFFF7;
 const DIR_ENTRY_SIZE: usize = 32;
 const DIR_END: u8 = 0x00;
 const DIR_DELETED: u8 = 0xE5;
-
-fn le_u16(b: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([b[off], b[off + 1]])
-}
-fn le_u32(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bpb {

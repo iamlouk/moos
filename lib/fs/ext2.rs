@@ -5,7 +5,7 @@
 //! On-disk layout reference: linux/fs/ext2/{super.c,inode.c,dir.c,namei.c}.
 
 use crate::block::BlockDevice;
-use crate::fs::ATTR_DIRECTORY;
+use crate::fs::{le_u16, le_u32, put_u16, ATTR_DIRECTORY};
 use crate::Error;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -38,16 +38,6 @@ const EXTENTS_FL: u32 = 0x0008_0000;
 
 const DIR_ENTRY_FIXED: usize = 8; // inode + rec_len + name_len + file_type
 const NAME_MAX: usize = 255;
-
-fn le_u16(b: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([b[off], b[off + 1]])
-}
-fn le_u32(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
-}
-fn put_u16(b: &mut [u8], off: usize, v: u16) {
-    b[off..off + 2].copy_from_slice(&v.to_le_bytes());
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuperBlock {
