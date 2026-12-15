@@ -365,12 +365,13 @@ static void task_link_locked(struct task *t) MOOSK_REQUIRES(sched_lock) {
   tasks_all_tail = t;
 }
 
-/* make a fresh task runnable from its trampoline (sched_lock held) */
+/* make a fresh kernel task runnable from its trampoline (sched_lock held) */
 static void task_start(struct task *t, moosk::fn<void(struct task *)> fn)
     MOOSK_REQUIRES(sched_lock) {
   t->fn = fn;
   t->state = T_READY;
   t->bkl_held = true; /* kernel task: takes the BKL when switched in */
+  t->con = sched_con(); /* inherit the spawner's console, like user tasks */
   t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
   ready_push_tail(t);
   t->saved = true; /* task_sp_init built a complete context */
@@ -479,21 +480,51 @@ static void kick_others(void) {
       hal::mach_ipi_resched(i);
 }
 
-int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
+/* Common creation path for EVERY task (kernel fn, user, thread — there is
+ * no special "shell"/"wasm" kind): allocate and inherit OUTSIDE sched_lock
+ * (alloc + string copies take the buddy lock, never under sched_lock),
+ * then link + start under it. kernel=true gets CAP_ALL (trusted); user
+ * tasks inherit the creator's caps. */
+static struct task *task_create_base(moosk::strref name, bool kernel) {
   struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
   if (!t)
-    return MOOSK_ENOMEM;
-  t->caps = MOOSK_CAP_ALL; /* kernel tasks are trusted */
+    return NULL;
+  struct task *creator = sched_current();
+  if (creator)
+    t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
   task_env_inherit(t); /* copies strings: allocates, so outside the lock */
+  t->caps = kernel ? MOOSK_CAP_ALL /* kernel tasks are trusted */
+                   : (creator ? creator->caps : 0); /* caps inherit like env */
+  return t;
+}
+
+/* create a plain kernel task; wait=true is for a creator that will
+ * sched_wait_task it (born held, exactly like elf_run's user children) */
+static struct task *task_create_fn(moosk::strref name,
+                                   moosk::fn<void(struct task *)> fn,
+                                   bool wait) {
+  struct task *t = task_create_base(name, /*kernel=*/true);
+  if (!t)
+    return NULL;
   hal::hal_irq_disable();
   {
     sched_guard g;
     task_link_locked(t);
-    task_start(t, fn);
+    t->hold = wait; /* reaper holds it for sched_wait_task */
+    task_start(t, moosk::move(fn));
   }
   hal::hal_irq_enable();
   kick_others();
-  return 0;
+  return t;
+}
+
+int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
+  return task_create_fn(name, moosk::move(fn), false) ? 0 : MOOSK_ENOMEM;
+}
+
+struct task *task_create_held(moosk::strref name,
+                              moosk::fn<void(struct task *)> fn) {
+  return task_create_fn(name, moosk::move(fn), true);
 }
 
 /* switch to the picked task. Irqs off, sched_lock NOT held: the lock is
@@ -765,41 +796,64 @@ static void user_trampoline(struct task *t) {
   __builtin_unreachable();
 }
 
+/* the two user-task variants (spawned process, thread) share everything
+ * except the address-space ownership and the entry frame */
+struct user_spawn {
+  void *aspace;
+  bool owns_aspace;
+  uintptr_t entry, usp;
+  unsigned long a0, a1; /* first-entry argument registers (argc/argv, arg) */
+  bool wait;
+  const long *dup_fd;
+  const struct vfs_file *dup_file;
+};
+
+/* link + start a user task (sched_lock held): frame, trampoline, ready */
+static void task_start_user_locked(struct task *t, const struct user_spawn *u)
+    MOOSK_REQUIRES(sched_lock) {
+  task_link_locked(t);
+  t->hold = u->wait; /* reaper holds it for sched_wait_task */
+  t->aspace = u->aspace;
+  t->owns_aspace = u->owns_aspace;
+  if (u->dup_fd && u->dup_file)
+    for (int i = 0; i < 2; i++) {
+      t->dup_fd[i] = u->dup_fd[i];
+      t->dup_file[i] = u->dup_file[i];
+    }
+  t->con = sched_con(); /* inherit the spawning task's console */
+  t->fn = user_trampoline;
+  t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
+  hal::user_tf_init((struct trapframe *)t->userframe, u->entry, u->usp, u->a0,
+                    u->a1);
+  t->state = T_READY;
+  t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
+  ready_push_tail(t);
+  t->saved = true; /* task_sp_init built a complete context */
+}
+
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               uintptr_t usp, int argc, uintptr_t argv_va,
                               bool wait, const long *dup_fd,
                               const struct vfs_file *dup_file) {
-  /* all allocations OUTSIDE sched_lock (see task_new): task, stack, cwd,
-   * inherited env */
-  struct task *t = task_new(name);
+  /* all allocations OUTSIDE sched_lock (see task_create_base) */
+  struct task *t = task_create_base(name, /*kernel=*/false);
   if (!t)
     return NULL;
-  t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
-  task_env_inherit(t);      /* inherit the spawning task's env config */
-  struct task *creator = sched_current();
-  t->caps = creator ? creator->caps : 0; /* caps inherit like env */
-
+  struct user_spawn u = {
+      .aspace = aspace,
+      .owns_aspace = true, /* this task created the tables (elf_run) */
+      .entry = entry,
+      .usp = usp,
+      .a0 = (unsigned long)argc,
+      .a1 = (unsigned long)argv_va,
+      .wait = wait,
+      .dup_fd = dup_fd,
+      .dup_file = dup_file,
+  };
   hal::hal_irq_disable();
   {
     sched_guard g;
-    task_link_locked(t);
-    t->hold = wait; /* reaper holds it for sched_wait_task */
-    t->aspace = aspace;
-    t->owns_aspace = true; /* this task created the tables (elf_run) */
-    if (dup_fd && dup_file)
-      for (int i = 0; i < 2; i++) {
-        t->dup_fd[i] = dup_fd[i];
-        t->dup_file[i] = dup_file[i];
-      }
-    t->con = sched_con(); /* inherit the spawning shell's console */
-    t->fn = user_trampoline;
-    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
-    hal::user_tf_init((struct trapframe *)t->userframe, entry, usp, argc,
-                      (unsigned long)argv_va);
-    t->state = T_READY;
-    t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
-    ready_push_tail(t);
-    t->saved = true; /* task_sp_init built a complete context */
+    task_start_user_locked(t, &u);
   }
   hal::hal_irq_enable();
   kick_others();
@@ -812,30 +866,24 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
 struct task *task_create_thread(moosk::strref name, void *aspace,
                                 uintptr_t entry, uintptr_t arg,
                                 uintptr_t ustack_top, bool wait) {
-  struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
+  struct task *t = task_create_base(name, /*kernel=*/false);
   if (!t)
     return NULL;
-  t->init_cwd = task_cwd(); /* inherited cwd, copied into the task */
-  task_env_inherit(t);      /* inherit the spawning task's env config */
-  struct task *creator = sched_current();
-  t->caps = creator ? creator->caps : 0; /* caps inherit like env */
-
+  struct user_spawn u = {
+      .aspace = aspace, /* shared with the creator */
+      .owns_aspace = false, /* the creator's task owns the tables */
+      .entry = entry,
+      .usp = ustack_top & ~15UL,
+      .a0 = (unsigned long)arg, /* the entry gets its arg in a0 */
+      .a1 = 0,
+      .wait = wait,
+      .dup_fd = NULL,
+      .dup_file = NULL,
+  };
   hal::hal_irq_disable();
   {
     sched_guard g;
-    task_link_locked(t);
-    t->hold = wait; /* reaper holds it for sched_wait_task_id */
-    t->aspace = aspace;      /* shared with the creator */
-    t->owns_aspace = false;  /* the creator's task owns the tables */
-    t->con = sched_con();    /* inherit the spawning task's console */
-    t->fn = user_trampoline;
-    t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
-    hal::user_tf_init((struct trapframe *)t->userframe, entry,
-                      ustack_top & ~15UL, arg, 0);
-    t->state = T_READY;
-    t->sp = task_sp_init(t->userframe, (void *)user_trampoline);
-    ready_push_tail(t);
-    t->saved = true;
+    task_start_user_locked(t, &u);
   }
   hal::hal_irq_enable();
   kick_others();

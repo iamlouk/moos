@@ -214,7 +214,10 @@ Features still to be planned out in more detail and implemented:
         inherited on spawn/thread (kernel tasks hold all), checked by SPAWN (CAP_SPAWN) and
         THREAD_CREATE (CAP_THREAD), irreversibly droppable via `MOOSK_SYS_CAP_DROP` (25) +
         readable via CAP_GET (24); `tests/kernel/task-attrs.test`.
-  - [ ] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
+  - [x] The kernel-space shells and kernel-space WASM tasks are all also just tasks (that happen to run in kernel-space).
+        One creation path for every task kind (task_create_base + task_start/task_start_user_locked in sched.cc);
+        kmain just task_create's the shell tasks, and run-wasm spawns a plain "wasm" task (task_create_held +
+        sched_wait_task, foreground like `run`) instead of running the guest inline in the shell task.
 - [ ] More WASI, more syscalls.
   - [ ] To be decided which WASI parts and syscalls exactly...
   - [x] Unix-like pipes, but moosk-style: an impl. of the console read/write as files —

@@ -38,6 +38,15 @@ struct shell_cmd {
 
 /* run an interactive shell on console channel con */
 void shell_run(struct console *con);
+
+struct task;
+/* Kernel-space shell task entries — plain tasks, created from kmain with
+ * an ordinary task_create (no special task kind): the boot shell, and the
+ * second shell on the virtio-serial console. The console to serve is the
+ * one the task inherited at creation (sched_con), except the vserial shell
+ * which switches to its probed port. */
+void shell_boot_task(struct task *t);
+void shell_vserial_task(struct task *t);
 /* printf on the given console, tx-locked (one tx region per call) */
 void sh_printf(struct console *con, const char *fmt, ...);
 /* printf on the given console with the caller's tx region already held:

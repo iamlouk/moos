@@ -152,6 +152,11 @@ void sched_secondary_init(void);
 /* reschedule IPI handler (arch trap glue) */
 void sched_ipi(void);
 int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
+/* like task_create, but returns the new task (NULL on OOM) born held, for
+ * a creator that wants to wait on it with sched_wait_task — the same shape
+ * elf_run's user tasks use. Kernel tasks are plain tasks like any other. */
+struct task *task_create_held(moosk::strref name,
+                              moosk::fn<void(struct task *)> fn);
 /* argv_va is the USER virtual address of the guest argv[] array (the
  * loader already packed it onto the user stack) */
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
