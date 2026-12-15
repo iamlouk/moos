@@ -28,7 +28,7 @@ in
        let apps =
              C.filterOn
                (map Text Text (\x : Text -> Text/replace "user/" "" x) appDirs)
-               (\x : Text -> x != "snake-wasm")
+               (\x : Text -> x != "snake-wasm" && x != "gol-wasm")
        let appElf =
              λ(app : Text) ->
                let src = app ++ "/" ++ app ++ ".cc"
@@ -95,27 +95,63 @@ in
                      ]
                  ]
                }
-       let snakeWasmLink =
-             let dest = C.src ctx "tests/fixture/bin/snake-wasm.wasm"
-             in
-                C.defaults //
-                  { name = dest
-                  , deps = [C.dep snakeWasm]
-                  , outputs = [dest]
-                  , cmd =
-                    [ C.step "mkdir" ["-p", C.src ctx "tests/fixture/bin"]
-                    , C.step "ln" ["-f", "snake-wasm.wasm", dest]
-                    ]
-                  }
+       let wasmApp =
+             λ(app : Text) ->
+               let wasm =
+                     C.defaults //
+                       { name = app ++ ".wasm"
+                       , inputs = ["user/" ++ app ++ "/" ++ app ++ ".cc"]
+                       , outputs = [app ++ ".wasm"]
+                       , cmd =
+                         [ C.step (C.cxx ctx)
+                             [ "--target=wasm32-unknown-unknown"
+                             , "-O2"
+                             , "-g"
+                             , "-nostdlib"
+                             , "-Wl,--no-entry"
+                             , "-Wl,--export=_start"
+                             , "-o"
+                             , app ++ ".wasm"
+                             , C.src ctx ("user/" ++ app ++ "/" ++ app ++ ".cc")
+                             ]
+                         ]
+                       }
+               let link =
+                     let dest = C.src ctx ("tests/fixture/bin/" ++ app ++ ".wasm")
+                     in
+                       C.defaults //
+                         { name = dest
+                         , deps = [C.dep wasm]
+                         , outputs = [dest]
+                         , cmd =
+                           [ C.step "mkdir"
+                               ["-p", C.src ctx "tests/fixture/bin"]
+                           , C.step "ln" ["-f", app ++ ".wasm", dest]
+                           ]
+                         }
+               in  { wasm = wasm, link = link }
+       let snakeWasm = (wasmApp "snake-wasm").wasm
+       let snakeWasmLink = (wasmApp "snake-wasm").link
+       let golWasm = (wasmApp "gol-wasm").wasm
+       let golWasmLink = (wasmApp "gol-wasm").link
        let links = map { app : Text, elf : Target } Target appLink appElves
        let userPhony =
              C.phony "user"
                (append Dep (map Target Dep C.dep links)
-                 [C.dep snakeWasmLink, C.dep shared.rustUser])
+                 [ C.dep snakeWasmLink
+                 , C.dep golWasmLink
+                 , C.dep shared.rustUser
+                 ])
        in
           { targets =
             append Target [crt0]
               (append Target (map Text Target appElf apps)
-                (append Target links [snakeWasm, snakeWasmLink, userPhony]))
+                (append Target links
+                  [ snakeWasm
+                  , snakeWasmLink
+                  , golWasm
+                  , golWasmLink
+                  , userPhony
+                  ]))
           , user = userPhony
           }
