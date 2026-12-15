@@ -123,7 +123,10 @@ static void bkl_acquire(void) {
   uint64_t spins = 0;
   /* same test-and-set as spinlock::lock, but counted (the BKL is the one
    * lock whose wait profile we want numbers for). The owner token must
-   * still be recorded or unlock()'s non-owner tripwire false-fires. */
+   * still be recorded or unlock()'s non-owner tripwire false-fires, and
+   * bkl.ie must hold the irq state from acquire time because
+   * bkl_release goes through spinlock::unlock(), which restores it. */
+  bkl.ie = hal::hal_irq_save(); /* also masks irqs while spinning/holding */
   while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE))
     spins++;
   __atomic_store_n(&bkl.owner, this_cpu(), __ATOMIC_RELEASE);
@@ -1754,8 +1757,11 @@ void moosk_alloc_may_alloc_check(void) {
 
 /* spinlock tripwire hooks (moosk.hh): owner = this cpu (spinlocks are
  * held with irqs off, so the holder is always on the current hart);
- * violations panic loudly via earlycon */
+ * violations panic loudly via earlycon. The irq hooks make spinlock::lock
+ * mask irqs while held (hal_irq_save/restore). */
 const void *moosk_spinlock_owner(void) { return moos::this_cpu(); }
+unsigned long moosk_irq_save(void) { return moos::hal::hal_irq_save(); }
+void moosk_irq_restore(unsigned long ie) { moos::hal::hal_irq_restore(ie); }
 void moosk_lock_violation(const char *what, const void *lock) {
   const moosk::spinlock *l = (const moosk::spinlock *)lock;
   moos::panic("spinlock %p: %s (cpu %u, held %u, owner %p, caller %p)\n", lock,
