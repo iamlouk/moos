@@ -1,0 +1,25 @@
+// config.def — the HOSTED build's target config (host/glue is on the include
+// path, so kernel/config.hh picks this up instead of a generated
+// build/<variant>/config.def). Mirrors configs/def.dhall for the magic host
+// target: arch "host", no MMIO devices (the console is a host pipe, the
+// 9p share maps to a host dir), everything else off.
+#define MOOSK_CFG_ARCH "host"
+#define MOOSK_CFG_DEBUG true
+#define MOOSK_CFG_SCHED_TICK_HZ 100
+#define MOOSK_CFG_KERNEL_SHELL2 0
+#define MOOSK_CFG_DRIVERS_UART_NS16550A 0
+#define MOOSK_CFG_DRIVERS_UART_NS16550A_PIO 0
+#define MOOSK_CFG_DRIVERS_UART_PL011 0
+#define MOOSK_CFG_DRIVERS_VIRTIO 0
+#define MOOSK_CFG_DRIVERS_VIRTIO_MMIO 0
+#define MOOSK_CFG_DRIVERS_VIRTIO_PCI 0
+#define MOOSK_CFG_DRIVERS_VSERIAL 0
+#define MOOSK_CFG_DRIVERS_VRNG 0
+#define MOOSK_CFG_DRIVERS_P9 0
+#define MOOSK_CFG_DRIVERS_BLOCK 0
+#define MOOSK_CFG_DRIVERS_VIRTIO_BLK 0
+#define MOOSK_CFG_DRIVERS_RUST_FS 0
+#define MOOSK_CFG_DRIVERS_GPU 0
+#define MOOSK_CFG_DRIVERS_KBD 0
+#define MOOSK_CFG_EXTRA_N 0
+inline constexpr moosk::strref moosk_cfg_extra[][2] = {};

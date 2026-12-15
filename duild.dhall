@@ -55,6 +55,7 @@ let mkBuild : Args -> duild.Build =
         let fs = ./lib/fs/duild.dhall ctx
         let moosRs = ./lib/moos-rs/duild.dhall ctx
         let libmoosk = ./lib/moosk/duild.dhall ctx
+        let hostRunner = ./host/duild.dhall ctx
         let shared =
               { configDef = configDef
               , wasmHeader = wasm.header
@@ -70,7 +71,13 @@ let mkBuild : Args -> duild.Build =
               ./configs/moosk/run.dhall ctx
                 { kernel = kernel.kernel, dtb = dtb, user = user.user }
         let all = C.phony "all" [C.dep kernel.kernel, C.dep dtb, C.dep user.user]
-        let host = C.phony "host" [C.dep wasm.cli, C.dep fs.cli]
+        let host =
+              C.phony "host"
+                [ C.dep wasm.cli
+                , C.dep fs.cli
+                , C.dep hostRunner.cli
+                , C.dep hostRunner.guest
+                ]
         let tools =
               ./configs/moosk/tools.dhall ctx
                 { all = C.dep all
@@ -78,6 +85,8 @@ let mkBuild : Args -> duild.Build =
                 , user = C.dep user.user
                 , wasmCli = C.dep wasm.cli
                 , fsCli = C.dep fs.cli
+                , hostCli = C.dep hostRunner.cli
+                , hostGuest = C.dep hostRunner.guest
                 }
         in
            { rootEnv = tcLib.toEnv a.tc
@@ -88,8 +97,9 @@ let mkBuild : Args -> duild.Build =
                    (append Target wasm.targets
                      (append Target fs.targets
                        (append Target moosRs.targets
-                         (append Target libmoosk.targets
-                           (append Target run.targets tools.targets)))))))
+                         (append Target hostRunner.targets
+                           (append Target libmoosk.targets
+                             (append Target run.targets tools.targets))))))))
            , default = ["all"]
            }
 in { MooskVariant = MooskVariant, Args = Args, mkBuild = mkBuild }

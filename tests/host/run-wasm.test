@@ -1,0 +1,23 @@
+# RUN: wat2wasm %S/../wasm/hello.wat -o %t.wasm
+# RUN: sh -c '%moos-host run %t.wasm > %t.out 2>&1; test $? -eq 42'
+# RUN: %FileCheck %s < %t.out
+# CHECK: Hello from moos-wasm Rust!
+#
+# RUN: wat2wasm %S/args.wat -o %t.args.wasm
+# RUN: sh -c '%moos-host run %t.args.wasm one two > %t.args.out 2>&1; test $? -eq 3'
+# RUN: %FileCheck --check-prefix=ARGS %s < %t.args.out
+# ARGS: {{.*}}args.wasm
+# ARGS: one
+# ARGS: two
+#
+# RUN: sh -c '%moos-host run %S/../fixture/hello.txt > %t.bad.out 2>&1; test $? -eq 1'
+# RUN: %FileCheck --check-prefix=BAD %s < %t.bad.out
+# BAD: not a moosk guest
+#
+# WASI p2 filesystem guest: path-open + fd-read + fd-write go through the
+# hosted moosk VFS (/share = the CWD the test runs in)
+# RUN: mkdir -p %t.dir && printf 'wasi2-ok\n' > %t.dir/fix.txt
+# RUN: wat2wasm %S/wasi-fs.wat -o %t.dir/wasi-fs.wasm
+# RUN: sh -c 'cd %t.dir && %moos-host run ./wasi-fs.wasm > %t.fs.out 2>&1; test $? -eq 0'
+# RUN: %FileCheck --check-prefix=FS %s < %t.fs.out
+# FS: wasi2-ok

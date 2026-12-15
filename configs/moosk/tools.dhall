@@ -34,7 +34,15 @@ let runIn =
                   , interactive = True
                   , cmd = [C.stepIn dir exe args]
                   }
-let Boots = { all : Dep, kernel : Dep, user : Dep, wasmCli : Dep, fsCli : Dep }
+let Boots =
+      { all : Dep
+      , kernel : Dep
+      , user : Dep
+      , wasmCli : Dep
+      , fsCli : Dep
+      , hostCli : Dep
+      , hostGuest : Dep
+      }
 let dhallFmt = "build/dhallx/debug/dhall"
 let dhallFiles =
       -- The in-tree dhallx binary formats the build dhall files (the root Makefile
@@ -51,9 +59,9 @@ let dhallFiles =
                 (duild.glob "lib/moos-rs/*.dhall"))))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
-            (duild.glob "utils/duild/*.dhall")))
+            (append Text (duild.glob "host/*.dhall") (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
-let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild"]
+let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
 in
    λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->
@@ -163,13 +171,26 @@ in
                , { mapKey = "DUILD_BIN"
                  , mapValue = "build/duild/release/duild"
                  }
+               , { mapKey = "MOOS_HOST_BIN"
+                 , mapValue = "build/host/host/debug/moos-host"
+                 }
+               , { mapKey = "MOOS_HOST_GUEST_BIN"
+                 , mapValue = "build/host/guest/tests.elf"
+                 }
                , { mapKey = "MOOS_LLVM_BIN", mapValue = C.llvmBuildBin ctx }
                , { mapKey = "MOOS_HOST_CXX", mapValue = C.hostCxx ctx }
                ]
        let testLit =
              C.defaults //
                { name = "test-lit"
-               , deps = [boots.kernel, boots.user, boots.wasmCli, boots.fsCli]
+               , deps =
+                 [ boots.kernel
+                 , boots.user
+                 , boots.wasmCli
+                 , boots.fsCli
+                 , boots.hostCli
+                 , boots.hostGuest
+                 ]
                , interactive = True
                , env = litEnv
                , cmd =
@@ -249,7 +270,7 @@ in
        let checkLit =
              C.defaults //
                { name = "check-lit"
-               , deps = [boots.wasmCli, boots.fsCli]
+               , deps = [boots.wasmCli, boots.fsCli, boots.hostCli, boots.hostGuest]
                , interactive = True
                , env = litEnv
                , cmd =
@@ -261,6 +282,7 @@ in
                      , "tests/fat32"
                      , "tests/ext2"
                      , "tests/moosk"
+                     , "tests/host"
                      ]
                  ]
                }
@@ -269,6 +291,7 @@ in
                [ boots.all
                , boots.wasmCli
                , boots.fsCli
+               , boots.hostCli
                , C.dep checkDhall
                , C.dep checkLit
                ]
