@@ -104,7 +104,8 @@ void host_console_pump(unsigned timeout_ms) {
 /* ---- hostfs: moosk VFS node backend over a host directory ---- */
 /* host-side cap for a resolved path copied into a NUL-terminated buffer
  * (the one place a NUL is added — see cpath); moosk paths themselves are
- * unbounded, a longer one fails with ENAMETOOLONG */
+ * unbounded, a longer one fails with ENAMETOOLONG (never silently truncated
+ * — a truncated path would address a DIFFERENT host file) */
 #define HOST_PATH_MAX 4096
 static char
     g_root[HOST_PATH_MAX]; /* the host dir this backend is mounted from */
@@ -120,11 +121,14 @@ static moosk::string host_path(moosk::strref rel) {
 }
 
 /* moosk::string is not NUL-terminated by contract; the host libc wants a
- * C string, so copy into a caller buffer (the one place a NUL is added) */
+ * C string, so copy into a caller buffer (the one place a NUL is added).
+ * NULL when the path does not fit — callers report ENAMETOOLONG rather than
+ * stat a truncated path. */
 static const char *cpath(const moosk::string &s, char *buf, size_t cap) {
-  size_t n = s.size() < cap - 1 ? s.size() : cap - 1;
-  memcpy(buf, s.data(), n);
-  buf[n] = 0;
+  if (s.size() >= cap)
+    return NULL;
+  memcpy(buf, s.data(), s.size());
+  buf[s.size()] = 0;
   return buf;
 }
 
@@ -201,8 +205,11 @@ struct host_file {
 static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
   moosk::string hp = host_path(path);
   char buf[HOST_PATH_MAX];
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
   struct stat st;
-  if (stat(cpath(hp, buf, sizeof(buf)), &st) != 0)
+  if (stat(p, &st) != 0)
     return host_errno();
   struct host_node *n = (struct host_node *)calloc(1, sizeof(*n));
   if (!n)
@@ -245,7 +252,10 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
   (void)flags;
   moosk::string hp = host_path(path);
   char buf[HOST_PATH_MAX];
-  int fd = open(cpath(hp, buf, sizeof(buf)), O_WRONLY | O_CREAT, 0644);
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
+  int fd = open(p, O_WRONLY | O_CREAT, 0644);
   if (fd < 0)
     return host_errno();
   struct host_file *hf = (struct host_file *)calloc(1, sizeof(*hf));
@@ -263,17 +273,26 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
 static int hostfs_mkdir(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[HOST_PATH_MAX];
-  return mkdir(cpath(hp, buf, sizeof(buf)), 0755) ? host_errno() : 0;
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
+  return mkdir(p, 0755) ? host_errno() : 0;
 }
 static int hostfs_unlink(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[HOST_PATH_MAX];
-  return unlink(cpath(hp, buf, sizeof(buf))) ? host_errno() : 0;
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
+  return unlink(p) ? host_errno() : 0;
 }
 static int hostfs_rmdir(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[HOST_PATH_MAX];
-  return rmdir(cpath(hp, buf, sizeof(buf))) ? host_errno() : 0;
+  const char *p = cpath(hp, buf, sizeof(buf));
+  if (!p)
+    return MOOSK_ENAMETOOLONG;
+  return rmdir(p) ? host_errno() : 0;
 }
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct host_node *hn = (struct host_node *)n->priv;
