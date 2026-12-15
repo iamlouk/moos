@@ -152,6 +152,7 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out)
 static int hostfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out);
 static int hostfs_mkdir(moosk::strref path);
 static int hostfs_unlink(moosk::strref path);
+static int hostfs_rmdir(moosk::strref path);
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st);
 static int hostfs_release(struct vfs_node *n);
 static long hostfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
@@ -168,6 +169,7 @@ static const struct vfs_ops hostfs_ops = {
     .create = hostfs_create,
     .mkdir = hostfs_mkdir,
     .unlink = hostfs_unlink,
+    .rmdir = hostfs_rmdir,
     .stat = hostfs_stat,
     .release = hostfs_release,
     .read = hostfs_read,
@@ -256,6 +258,11 @@ static int hostfs_unlink(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[4096];
   return unlink(cpath(hp, buf, sizeof(buf))) ? host_errno() : 0;
+}
+static int hostfs_rmdir(moosk::strref path) {
+  moosk::string hp = host_path(path);
+  char buf[4096];
+  return rmdir(cpath(hp, buf, sizeof(buf))) ? host_errno() : 0;
 }
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct host_node *hn = (struct host_node *)n->priv;
