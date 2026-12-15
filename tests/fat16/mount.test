@@ -1,0 +1,35 @@
+# FUSE-mount a copy of the generated fixture image (tests/fat16/fixtures/
+# basic.img, built by `make fs-fixtures`) and exercise the FS through the
+# mount: readdir, read, write, mkdir, unlink, and persistence across
+# unmount/remount. Requires macFUSE (skipped where /dev/macFUSE is absent).
+# REQUIRES: macfuse
+# RUN: cp %S/fixtures/basic.img %t.img
+# RUN: mkdir -p %t.mnt
+# RUN: sh -c '%fs mount %t.img %t.mnt >%t.mount.log 2>&1 &'
+# RUN: sh -c 'for i in $(seq 1 50); do mount | grep -q %t.mnt && break; sleep 0.2; done'
+# RUN: ls %t.mnt | %{FileCheck} %s --check-prefix=ROOT
+# ROOT-DAG: HELLO.TXT
+# ROOT-DAG: DOCS
+# RUN: cat %t.mnt/HELLO.TXT | %{FileCheck} %s --check-prefix=CAT
+# CAT: Hello, FAT16!
+# RUN: cat %t.mnt/DOCS/A.TXT | %{FileCheck} %s --check-prefix=CATA
+# CATA: aaaa
+# write + mkdir through the mount, then read back
+# RUN: echo "written via FUSE" > %t.mnt/NEW.TXT
+# RUN: mkdir %t.mnt/NEWDIR
+# RUN: cat %t.mnt/NEW.TXT | %{FileCheck} %s --check-prefix=NEW
+# NEW: written via FUSE
+# RUN: ls %t.mnt > %t.ls2 && %{FileCheck} %s --check-prefix=ROOT2 %t.ls2
+# ROOT2-DAG: NEW.TXT
+# ROOT2-DAG: NEWDIR
+# RUN: rm %t.mnt/NEW.TXT
+# RUN: ls %t.mnt > %t.ls3 && %{not} %{FileCheck} %s --check-prefix=GONE %t.ls3
+# GONE: NEW.TXT
+# writes persist across unmount/remount
+# RUN: umount %t.mnt
+# RUN: sh -c '%fs mount %t.img %t.mnt >>%t.mount.log 2>&1 &'
+# RUN: sh -c 'for i in $(seq 1 50); do mount | grep -q %t.mnt && break; sleep 0.2; done'
+# RUN: ls %t.mnt > %t.ls4 && %{FileCheck} %s --check-prefix=ROOT3 %t.ls4
+# ROOT3-DAG: NEWDIR
+# ROOT3-NOT: NEW.TXT
+# RUN: umount %t.mnt

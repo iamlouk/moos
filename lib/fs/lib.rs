@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod block;
 pub mod ext2;
+pub mod fat16;
 pub mod fat32;
 pub mod fs;
 // also compiled under `test` so host unit tests can exercise the ops-table
@@ -23,6 +24,7 @@ pub enum Error {
     BadBootSignature,
     UnsupportedSectorSize,
     NotFat32,
+    NotFat16,
     NotExt2,
     NotFound,
     NotADirectory,
@@ -41,6 +43,7 @@ impl fmt::Display for Error {
             Error::BadBootSignature => "bad boot signature",
             Error::UnsupportedSectorSize => "unsupported sector size",
             Error::NotFat32 => "not a FAT32 volume",
+            Error::NotFat16 => "not a FAT16 volume",
             Error::NotExt2 => "not an ext2 volume",
             Error::NotFound => "not found",
             Error::NotADirectory => "not a directory",

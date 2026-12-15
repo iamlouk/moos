@@ -231,6 +231,7 @@ in
        let test = C.phony "test" [C.dep testLit, C.dep testCargo]
        let fsBin = "../host/fs/debug/moos-fs"
        let fat32Img = "../../tests/fat32/fixtures/basic.img"
+       let fat16Img = "../../tests/fat16/fixtures/basic.img"
        let ext2Img = "../../tests/ext2/fixtures/basic.img"
        let fat32Fixture =
              C.defaults //
@@ -244,6 +245,20 @@ in
                      ["write", fat32Img, "/HELLO.TXT", "Hello, FAT32!"]
                  , C.step fsBin ["mkdir", fat32Img, "/DOCS"]
                  , C.step fsBin ["write", fat32Img, "/DOCS/A.TXT", "aaaa"]
+                 ]
+               }
+       let fat16Fixture =
+             C.defaults //
+               { name = "fs-fixture-fat16"
+               , deps = [boots.fsCli]
+               , outputs = [fat16Img]
+               , cmd =
+                 [ C.step "mkdir" ["-p", "../../tests/fat16/fixtures"]
+                 , C.step fsBin ["mkfs-fat16", fat16Img, "32"]
+                 , C.step fsBin
+                     ["write", fat16Img, "/HELLO.TXT", "Hello, FAT16!"]
+                 , C.step fsBin ["mkdir", fat16Img, "/DOCS"]
+                 , C.step fsBin ["write", fat16Img, "/DOCS/A.TXT", "aaaa"]
                  ]
                }
        let ext2Fixture =
@@ -260,7 +275,7 @@ in
                  ]
                }
        let fsFixtures =
-             C.phony "fs-fixtures" [C.dep fat32Fixture, C.dep ext2Fixture]
+             C.phony "fs-fixtures" [C.dep fat32Fixture, C.dep fat16Fixture, C.dep ext2Fixture]
        let checkDhall =
              runIn "../.." "check-dhall" ([] : List Dep) "/bin/sh"
                [ "-c"
@@ -280,6 +295,7 @@ in
                      , "tests/dhallx"
                      , "tests/wasm"
                      , "tests/fat32"
+                     , "tests/fat16"
                      , "tests/ext2"
                      , "tests/moosk"
                      , "tests/host"
@@ -319,6 +335,7 @@ in
               , testCargo
               , test
               , fat32Fixture
+              , fat16Fixture
               , ext2Fixture
               , fsFixtures
               , checkDhall

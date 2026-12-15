@@ -120,6 +120,6 @@ clean:
 
 clean-all: clean
 	rm -rf $(CURDIR)/tests/fixture/bin $(CURDIR)/tests/fat32/fixtures \
-	       $(CURDIR)/tests/ext2/fixtures
+	       $(CURDIR)/tests/fat16/fixtures $(CURDIR)/tests/ext2/fixtures
 
 .PHONY: all test clean clean-all compile-commands dhallx duild
