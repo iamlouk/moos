@@ -2,7 +2,7 @@
 name = "moos-host"
 version = "0.1.0"
 edition = "2021"
-description = "moos(k) host runner — run moosk ELF and WASM guests in-process on the host"
+description = "moos(k) host runner — boot-load the arm64 moosk kernel in-process on an arm64 host"
 license = "BSD-3-Clause"
 
 [lib]
@@ -14,12 +14,9 @@ name = "moos-host"
 path = "cli.rs"
 
 [dependencies]
-# the WASM guest engine is a path dependency: the same crate that the kernel
-# links as a staticlib drives guests here on the host
-moos-wasm = { path = "../wasm" }
 clap = { version = "4.6.7", features = ["derive"] }
 
-# Debug/dev builds are optimized: -O0 makes the interpreter and the test
-# suites several times slower, and the extra debug info is still there.
+# Debug/dev builds are optimized: -O0 makes the emulator several times
+# slower, and the extra debug info is still there.
 [profile.dev]
 opt-level = 1

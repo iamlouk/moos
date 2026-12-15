@@ -83,7 +83,6 @@ let mkBuild : Args -> duild.Build =
                 [ C.dep wasm.cli
                 , C.dep fs.cli
                 , C.dep hostRunner.cli
-                , C.dep hostRunner.guest
                 ]
         let tools =
               ./configs/moosk/tools.dhall ctx
@@ -93,7 +92,6 @@ let mkBuild : Args -> duild.Build =
                 , wasmCli = C.dep wasm.cli
                 , fsCli = C.dep fs.cli
                 , hostCli = C.dep hostRunner.cli
-                , hostGuest = C.dep hostRunner.guest
                 }
         in
            { rootEnv = tcLib.toEnv a.tc

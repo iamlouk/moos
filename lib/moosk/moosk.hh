@@ -4,11 +4,11 @@
 #include "moosk/string.hh" /* freestanding memcpy & friends (::memcpy) */
 
 /* The kernel and userspace builds are freestanding, so the fixed-width
- * types are spelled out here. A hosted build (the .cc files under
- * tests/moosk, compiled and run natively by lit) must NOT redefine them:
- * the host spells
+ * types are spelled out here. A native build (the .cc files under
+ * tests/moosk, compiled and run natively by lit with -DMOOSK_NATIVE) must
+ * NOT redefine them: the host spells
  * int64_t as `long long`, and a conflicting typedef is a hard error. */
-#ifdef MOOSK_HOSTED
+#ifdef MOOSK_NATIVE
 #include <cstdint>
 #include <sys/types.h> /* ssize_t */
 #else

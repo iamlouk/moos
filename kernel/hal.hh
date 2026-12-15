@@ -42,13 +42,7 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
 }
 
 /* ---- arch page geometry (the only place the size is defined) ---- */
-#ifdef MOOSK_HOSTED
-/* host runner: the host page size (macOS arm64 = 16 KiB); MAP_FIXED
- * mappings must be host-page aligned */
-inline constexpr unsigned long page_shift = 14;
-#else
 inline constexpr unsigned long page_shift = 12;
-#endif
 inline constexpr unsigned long page_size = 1UL << page_shift;
 inline constexpr unsigned long page_mask = page_size - 1;
 

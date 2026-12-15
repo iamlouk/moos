@@ -1,37 +1,33 @@
 # host/ — the moos(k) host runner (`moos-host`)
 
-Runs moosk WASM and host-arch moosk user ELF guests **in-process on the
-host** (no QEMU): the kernel/lib subset is compiled for the host
-(`-DMOOSK_HOSTED`) and linked into the runner.
+Boot-loads the arm64 bare-metal moosk kernel image **in-process on an arm64
+host** (no QEMU): one pthread per emulated hart, SIGPROF timeslices delivered
+as timer IRQs through the generic `host_trapframe`, signal-based IPIs, a
+synthesized DTB, an emulated virtio-9p device backed by a 9p server, and
+the PL011 console on host stdin/stdout.
 
 ```
-moos-host boot                          # boot the hosted core + self-check
-moos-host run <guest> [args...]         # run a .wasm or moosk ELF guest
+moos-host [--kernel build/aarch64-host/moosk] [--share DIR] [--cpus N] [--no-threads]
 ```
 
-The process exit code is the guest's exit code.
+The process exit code is the guest kernel's exit code (poweroff).
 
 ## Map
 
 - `cli.rs`, `lib.rs` — CLI and crate root (flat, like wasm/).
-- `hosted.rs` — FFI to the hosted core + the runner-built FDT blob + guest
-  ELF symtab patching.
-- `vfswasi.rs` — WASI backend over the **hosted moosk VFS** (preopen dir =
-  `/share` = the runner's CWD); `wasi.rs` — plain stdio backend.
-- `build.rs` — compiles the hosted core (the `kernel/arch/host` host machine
-  + the kernel/lib subset) with the host clang++ into `libmoos_host_core.a`.
-- `duild.dhall` — the magic host target: the `moos-host` cargo CLI (shared
-  `build/host/host/`) and the host-arch guest ELF (`build/host/guest/tests.elf`).
-- `../kernel/arch/host/` — the "host machine" the hosted core runs on:
-  `hal_arch.hh`/`trapframe.hh`/`config.def` (host arch shims picked up via
-  `-I`), `host-trapframe.{hh,cc}` (generic host trapframe skeleton for the
-  pthread-per-hart rework), `host-machine.cc` (hal over host mmap, one cpu,
-  earlycon on stderr), `host-sched.cc` (single-task sched shim),
-  `host-console.cc` (host-pipe console + hostfs, the 9p-share equivalent),
-  `host-core.{hh,cc}` (the extern "C" API), and the host-guest bits
-  (`guest-crt0.S`, `guest-rt.cc`, `guest.ld`).
-
-## Tests
-
-`tests/host/` (`boot.test`, `run-elf.test`, `run-wasm.test`), driven via the
-`%moos-host` / `%{moos-host-guest}` lit substitutions; part of `check-lit`.
+- `dtb.rs` — the synthesized FDT blob for the emulated QEMU-virt-style
+  machine (cpus, memory, GIC, PL011 UART, virtio-mmio transports).
+- `elf.rs` — kernel ELF loader (segments + symtab) feeding the C++ side.
+- `ninep/` — vendored minimal 9P2000.L server (from ~/dev/projects/050-9p-fs)
+  serving the `--share` directory; called from the emulated virtio-9p device.
+- `duild.dhall` — the `moos-host` cargo CLI (shared `build/host/host/`) plus
+  the `bmLib` edge compiling the machine emulation below.
+- `../kernel/arch/host/` — the host machine emulation the kernel runs on:
+  `host-trapframe.{hh,cc}` (generic register context saved on preemption),
+  `host-harts.cc` (pthread per hart, per-hart SIGPROF timeslice timer,
+  SIGUSR1 resched IPI, condvar idle), `host-trap.cc` (signal-based trap
+  emulation: arm64 sysreg/instruction decode, exception entry/eret, MMIO
+  and page-fault dispatch), `host-devices.cc` (RAM map, ELF load, PL011,
+  GIC-lite, virtio-mmio + 9p).
+- `../configs/variants/aarch64-host.dhall` — the arm64 kernel linked at a
+  host-mappable (high) base, boot-loaded by the runner.

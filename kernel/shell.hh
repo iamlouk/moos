@@ -20,14 +20,7 @@ struct shell_cmd {
  * The symbol name uses __COUNTER__ so several lambdas can live in one TU. */
 #define MOOSK_SHELL_CAT_(_a, _b) _a##_b
 #define MOOSK_SHELL_CAT(_a, _b) MOOSK_SHELL_CAT_(_a, _b)
-#ifdef MOOSK_HOSTED
-/* hosted core (host runner): no linker-section command registry exists on
- * the host (mach-o rejects the custom section), and no shell runs — keep
- * the static registration so the TU still compiles unchanged */
-#define MOOSK_SHELL_SECTION
-#else
 #define MOOSK_SHELL_SECTION section(".shell_cmds")
-#endif
 #define SHELL_CMD(_name, _help, _fn)                                           \
   static const struct shell_cmd MOOSK_SHELL_CAT(__shell_cmd_, __COUNTER__)     \
       __attribute__((used, MOOSK_SHELL_SECTION)) = {                           \
