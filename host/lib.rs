@@ -9,6 +9,7 @@
 use std::path::Path;
 
 pub mod hosted;
+pub mod vfswasi;
 pub mod wasi;
 
 /// Runner error type.
@@ -127,14 +128,14 @@ pub fn boot_selfcheck() -> Result<(), Error> {
 }
 
 /// Run a WASM guest module: load + instantiate + invoke `_start` with WASI
-/// (preview1 + the preview2 surface) over the runner's backend. Guest args
+/// (preview1 + the preview2 surface) over the hosted moosk VFS. Guest args
 /// after the module path are passed through WASI `args`.
 pub fn run_wasm(bytes: &[u8], args: &[String], backend: Backend) -> Result<(), Error> {
     if matches!(backend, Backend::Jit) && cfg!(not(target_arch = "aarch64")) {
         return Err(Error::Host("jit backend: arm64 host only for now".into()));
     }
     let mut store = moos_wasm::interp::Store::new();
-    store.set_wasi(wasi::backend(args));
+    store.set_wasi(vfswasi::backend(args));
     store.set_jit(matches!(backend, Backend::Jit));
     store.load_module("main", bytes)?;
     let inst = store
@@ -146,4 +147,15 @@ pub fn run_wasm(bytes: &[u8], args: &[String], backend: Backend) -> Result<(), E
         Err(moos_wasm::Error::Exit(code)) => Err(Error::Exit(code)),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Boot the hosted moosk core for a guest run and mount the CWD at /share
+/// (the guest-visible share; WASI preopen and ELF guest paths resolve
+/// through it).
+pub fn boot_for_guest() -> Result<(), Error> {
+    hosted::boot(None)?;
+    hosted::register_run_task();
+    let cwd = std::env::current_dir().map_err(|e| Error::Host(format!("cwd: {}", e)))?;
+    hosted::mount_hostfs(cwd.to_str().unwrap(), "/share")?;
+    Ok(())
 }

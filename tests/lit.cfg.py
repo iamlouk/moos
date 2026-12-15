@@ -26,7 +26,7 @@ config.test_exec_root = config.test_source_root
 config.maxIndividualTestTime = 300
 # 9p share fixtures + dhall import data dirs are not tests
 # lit matches excludes against basenames only
-config.excludes = ["fixture", "fixtures", "data", "Output", "cli.wat", "hello.wat", "args.wat"]
+config.excludes = ["fixture", "fixtures", "data", "Output", "cli.wat", "hello.wat", "args.wat", "wasi-fs.wat"]
 
 
 

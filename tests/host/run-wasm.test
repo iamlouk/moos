@@ -13,3 +13,11 @@
 # RUN: sh -c '%moos-host run %S/../fixture/hello.txt > %t.bad.out 2>&1; test $? -eq 1'
 # RUN: %FileCheck --check-prefix=BAD %s < %t.bad.out
 # BAD: not a moosk guest
+#
+# WASI p2 filesystem guest: path-open + fd-read + fd-write go through the
+# hosted moosk VFS (/share = the CWD the test runs in)
+# RUN: mkdir -p %t.dir && printf 'wasi2-ok\n' > %t.dir/fix.txt
+# RUN: wat2wasm %S/wasi-fs.wat -o %t.dir/wasi-fs.wasm
+# RUN: sh -c 'cd %t.dir && %moos-host run ./wasi-fs.wasm > %t.fs.out 2>&1; test $? -eq 0'
+# RUN: %FileCheck --check-prefix=FS %s < %t.fs.out
+# FS: wasi2-ok
