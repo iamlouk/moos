@@ -291,6 +291,39 @@ fn const_val(i: &Instr) -> Option<(u64, bool)> {
     }
 }
 
+/// Is this numeric op i32-width?
+fn num_op_is_w(op: NumOp) -> bool {
+    use NumOp::*;
+    matches!(
+        op,
+        I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
+            | I32GeU | I32Add | I32Sub | I32Mul | I32And | I32Or | I32Xor | I32Shl | I32ShrS
+            | I32ShrU | I32Rotl | I32Rotr
+    )
+}
+
+/// Commutative int binops with an immediate variant: `c OP x` == `x OP c`,
+/// so a left-side constant can fuse the same way as a right-side one.
+fn comm_imm_binop(op: NumOp) -> bool {
+    use NumOp::*;
+    matches!(
+        op,
+        I32Eq | I32Ne | I64Eq | I64Ne | I32Add | I64Add | I32And | I64And | I32Or | I64Or
+            | I32Xor | I64Xor
+    )
+}
+
+/// Does `instr` push exactly one int-kind value and pop nothing?
+fn single_int_push<B: JITBackend>(cx: &Cx<'_, B>, instr: &Instr) -> bool {
+    match instr {
+        Instr::LocalGet(i) => Kind::of(cx.local_ty(*i)) == Kind::Int,
+        Instr::GlobalGet(i) => {
+            Kind::of(crate::bytecode::global_valtype(cx.m, *i)) == Kind::Int
+        }
+        _ => false,
+    }
+}
+
 /// Val discriminant for a slot tag (pinned by interp's layout test).
 fn tag_of(ty: ValType) -> u32 {
     match ty {
@@ -827,20 +860,41 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             .ldr_x(B::SCRATCH_B, B::SCRATCH_A, L::INST_GLOBALS as u32);
     }
 
+    /// LocalGet body (also called by the left-const peephole, where the
+    /// preceding const is not pushed and `pc`/`depth` are off by one)
+    fn compile_local_get(&mut self, i: u32) {
+        let ty = self.local_ty(i);
+        let loc = self.alloc(Kind::of(ty));
+        match loc {
+            Loc::X(r) => self.ldr_slot_x(i, r),
+            Loc::D(r) => self.ldr_slot_d(i, r),
+            Loc::Mem(_) => unreachable!(),
+        }
+        self.push_val(loc, ty);
+    }
+
+    /// GlobalGet body (see [`Self::compile_local_get`])
+    fn compile_global_get(&mut self, i: u32) {
+        let ty = crate::bytecode::global_valtype(self.m, i);
+        self.globals_ptr();
+        let off = (i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+        match Kind::of(ty) {
+            Kind::Float => {
+                self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
+                self.push_val(Loc::D(B::FP_STAGE), ty);
+            }
+            _ => {
+                self.be.ldr_x(B::INT_STAGE, B::SCRATCH_B, off);
+                self.push_val(Loc::X(B::INT_STAGE), ty);
+            }
+        }
+    }
+
     fn compile_op(&mut self, pc: usize, instr: &Instr) {
         self.pc = pc;
         debug_assert_eq!(self.depth, self.lay.depth[pc]);
         match instr {
-            Instr::LocalGet(i) => {
-                let ty = self.local_ty(*i);
-                let loc = self.alloc(Kind::of(ty));
-                match loc {
-                    Loc::X(r) => self.ldr_slot_x(*i, r),
-                    Loc::D(r) => self.ldr_slot_d(*i, r),
-                    Loc::Mem(_) => unreachable!(),
-                }
-                self.push_val(loc, ty);
-            }
+            Instr::LocalGet(i) => self.compile_local_get(*i),
             Instr::LocalSet(i) => {
                 let (loc, ty) = self.pop();
                 let r = self.mat(loc, ty);
@@ -857,22 +911,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 };
                 self.push_val(stage, ty);
             }
-            Instr::GlobalGet(i) => {
-                let ty = crate::bytecode::global_valtype(self.m, *i);
-                self.globals_ptr();
-                let off =
-                    (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
-                match Kind::of(ty) {
-                    Kind::Float => {
-                        self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
-                        self.push_val(Loc::D(B::FP_STAGE), ty);
-                    }
-                    _ => {
-                        self.be.ldr_x(B::INT_STAGE, B::SCRATCH_B, off);
-                        self.push_val(Loc::X(B::INT_STAGE), ty);
-                    }
-                }
-            }
+            Instr::GlobalGet(i) => self.compile_global_get(*i),
             Instr::GlobalSet(i) => {
                 let (loc, _) = self.pop();
                 self.globals_ptr();
@@ -1564,28 +1603,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// push. Returns false when `op` has no immediate variant of this width.
     fn compile_num_imm(&mut self, pc: usize, op: NumOp, imm: u64, w: bool) -> bool {
         use NumOp::*;
-        let op_w = matches!(
-            op,
-            I32Eqz
-                | I32Eq
-                | I32Ne
-                | I32LtS
-                | I32LtU
-                | I32GtS
-                | I32GtU
-                | I32LeS
-                | I32LeU
-                | I32GeS
-                | I32GeU
-                | I32Add
-                | I32Sub
-                | I32And
-                | I32Or
-                | I32Xor
-                | I32Shl
-                | I32ShrS
-                | I32ShrU
-        );
+        let op_w = num_op_is_w(op);
         let fusable = matches!(
             op,
             I32Eq
@@ -1872,6 +1890,28 @@ fn compile_block<B: JITBackend>(cx: &mut Cx<B>, start: usize, end: usize) {
                         if cx.compile_num_imm(pc + 1, op, v, w) {
                             pc += 2;
                             continue;
+                        }
+                    }
+                    // left-const: const; single-int-push; commutative binop —
+                    // for commutative ops `c OP x` == `x OP c`, so compile
+                    // the push (without the const), then fuse the const as
+                    // the immediate
+                    if pc + 2 < end {
+                        let mid = cx.f.code[pc + 1].clone();
+                        if single_int_push(cx, &mid) {
+                            if let Instr::Num(op) = cx.f.code[pc + 2] {
+                                if comm_imm_binop(op) && num_op_is_w(op) == w {
+                                    match &mid {
+                                        Instr::LocalGet(i) => cx.compile_local_get(*i),
+                                        Instr::GlobalGet(i) => cx.compile_global_get(*i),
+                                        _ => unreachable!("single_int_push"),
+                                    }
+                                    let fused = cx.compile_num_imm(pc + 2, op, v, w);
+                                    debug_assert!(fused);
+                                    pc += 3;
+                                    continue;
+                                }
+                            }
                         }
                     }
                 }
