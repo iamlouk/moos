@@ -1,5 +1,5 @@
-// config.def — the HOSTED build's target config (host/glue is on the include
-// path, so kernel/config.hh picks this up instead of a generated
+// config.def — the HOSTED build's target config (kernel/arch/host is on the
+// include path, so kernel/config.hh picks this up instead of a generated
 // build/<variant>/config.def). Mirrors configs/def.dhall for the magic host
 // target: arch "host", no MMIO devices (the console is a host pipe, the
 // 9p share maps to a host dir), everything else off.
