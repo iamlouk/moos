@@ -275,7 +275,11 @@ Features still to be planned out in more detail and implemented:
         `net` cmd: status/addr/arp/ping/udpecho/udp) + tests/kernel/net.test on
         QEMU user networking (all 3 arches). TCP via smoltcp 0.14 (lib/net
         nostd crate behind kernel/net.* ops; `net tcp connect|listen|echo|
-        send|recv|close`, tests/kernel/tcp.test over QEMU slirp). SSH still open.
+        send|recv|close`, tests/kernel/tcp.test over QEMU slirp).
+  - [x] SSH server: in-kernel dropbear (deps/dropbear submodule, kernel/sshd/,
+        `sshd [port]` shell cmd, password auth moos/moos, exec channels run a
+        fixed in-kernel command); scripted ssh-login lit test over QEMU slirp
+        hostfwd (tests/kernel/ssh.test, arm64).
 - [ ] Rust integration
   - [x] Rust bindings to the moosk syscall iface.
         (`lib/moos-rs` crate: per-arch `syscall4` asm stubs + a thin safe API
