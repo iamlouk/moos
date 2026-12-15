@@ -611,9 +611,9 @@ impl File {
         }
 
         // Import keywords/prefixes (`missing`, `env:…`, `http(s)://…`,
-        // `sha256:…`); these fall back to a plain identifier when the
-        // following characters don't match the import syntax
-        if matches!(first_char, 'm' | 'e' | 'h' | 's') {
+        // `sha256:…`, `text:…`); these fall back to a plain identifier when
+        // the following characters don't match the import syntax
+        if matches!(first_char, 'm' | 'e' | 'h' | 's' | 't') {
             if let Some(tok) = self.read_import_keyword(state, sloc.clone())? {
                 return Ok((sloc, tok));
             }
@@ -1555,6 +1555,19 @@ impl File {
                     Ok(None)
                 }
             }
+            // `text:./x.txt` — dhallx extension: a remote-scheme import whose
+            // `text:` scheme reads the path as raw Text. The path after the
+            // scheme uses the local-path character set (so `text:~/x`,
+            // `text:/abs`, `text:../x` all lex); it is reclassified as a
+            // remote import so the parser/resolver treat it as a URL.
+            "text" if self.peek_char() == Some(':') => {
+                self.read_char(); // ':'
+                let (_, tok) = self.read_import_path(state, sloc, "text:", false)?;
+                match tok {
+                    Tok::ImportPath(p) => Ok(Some(Tok::RemoteImport(p))),
+                    _ => unreachable!("local path charset never yields a remote token"),
+                }
+            }
             _ => Ok(None),
         }
     }
@@ -1623,7 +1636,8 @@ impl File {
                         }
                     }
                 }
-                Some(c) if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') => {
+                // `~` is an unreserved path char and lets `text:~/x` lex
+                Some(c) if c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~') => {
                     self.read_char();
                     state.buf.push(c);
                 }
@@ -2992,6 +3006,33 @@ mod test {
         // `env` without a variable name is a plain identifier
         assert_eq!(lex("env"), vec![Tok::Id(Rc::from("env"))]);
         assert_eq!(lex("sha256"), vec![Tok::Id(Rc::from("sha256"))]);
+        // `text:` URLs lex as remote imports with a local-style path
+        assert_eq!(
+            lex("text:./notes.txt"),
+            vec![Tok::RemoteImport(Rc::from("text:./notes.txt"))]
+        );
+        assert_eq!(
+            lex("text:/abs/path.txt"),
+            vec![Tok::RemoteImport(Rc::from("text:/abs/path.txt"))]
+        );
+        assert_eq!(
+            lex("text:~/notes.txt"),
+            vec![Tok::RemoteImport(Rc::from("text:~/notes.txt"))]
+        );
+        assert_eq!(
+            lex("text:../up.txt"),
+            vec![Tok::RemoteImport(Rc::from("text:../up.txt"))]
+        );
+        assert_eq!(
+            lex("text:./\"a b.txt\" as Text"),
+            vec![
+                Tok::RemoteImport(Rc::from("text:./a b.txt")),
+                Tok::As,
+                Tok::Id(Rc::from("Text"))
+            ]
+        );
+        // `text` without a path is a plain identifier
+        assert_eq!(lex("text"), vec![Tok::Id(Rc::from("text"))]);
     }
 
     #[test]

@@ -225,6 +225,25 @@ pub fn fetch_local_import(
         }
         joined
     };
+    // `text:` URLs (dhallx extension): the part after the scheme is a local
+    // path read as raw UTF-8 Text; `as Text` is accepted, other modes are not
+    if let Some(path) = match &import.kind {
+        ImportKind::Remote(url) => url.strip_prefix("text:"),
+        _ => None,
+    } {
+        if !matches!(import.mode, None | Some(ImportMode::Text)) {
+            return Err(Error::Import(
+                sloc,
+                format!("`text:` imports only support `as Text`, not `as {:?}`", import.mode),
+            ));
+        }
+        let full = resolve_local_path(base, path);
+        let bytes = std::fs::read(&full)
+            .map_err(|e| Error::Import(sloc.clone(), format!("{}: {}", full, e)))?;
+        let s = String::from_utf8(bytes)
+            .map_err(|e| Error::Import(sloc.clone(), format!("{}: not UTF-8: {}", full, e)))?;
+        return Ok(Rc::new(Expr::text(Rc::from(s.as_str()), sloc)));
+    }
     match &import.kind {
         ImportKind::Missing => Err(Error::Import(
             sloc,
