@@ -16,6 +16,7 @@
 #include "dtb.hh"
 #include "hal.hh"
 #include "moosk/alloc.hh"
+#include "moosk/moosk.hh"
 #include "host-glue.hh"
 #include "mm.hh"
 #include "platform.hh"
@@ -34,15 +35,17 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   (void)ram_size;
 }
 
-/* host address space: a small struct tracking the mapped user pages so
- * aspace_destroy can munmap them; pa == va identity throughout */
+/* host address space: tracks every mapped user page so aspace_destroy can
+ * munmap it and host_finish_exec can flip its X pages; pa == va identity
+ * throughout. The track arrays GROW (a fixed cap used to silently drop
+ * pages past it — aspace_destroy then leaked them and host_finish_exec
+ * left X pages RW, violating W^X) */
 struct host_aspace {
-  uintptr_t pages[4096];
-  unsigned prots[4096];
-  unsigned npages;
+  moosk::buf<uintptr_t> pages;
+  moosk::buf<unsigned> prots;
 };
 
-void *aspace_create(void) { return calloc(1, sizeof(struct host_aspace)); }
+void *aspace_create(void) { return new host_aspace; }
 
 static unsigned host_prot(unsigned prot) {
   unsigned p = PROT_READ;
@@ -77,10 +80,9 @@ void *host_map_page(void *as, uintptr_t va, unsigned prot) {
   if (v == MAP_FAILED)
     return NULL;
   struct host_aspace *h = (struct host_aspace *)as;
-  if (h && h->npages < 4096) {
-    h->pages[h->npages] = va;
-    h->prots[h->npages] = prot;
-    h->npages++;
+  if (h) {
+    h->pages.push(va);
+    h->prots.push(prot);
   }
   return v;
 }
@@ -89,7 +91,7 @@ void host_finish_exec(void *as) {
   struct host_aspace *h = (struct host_aspace *)as;
   if (!h)
     return;
-  for (unsigned i = 0; i < h->npages; i++)
+  for (unsigned i = 0; i < h->pages.size(); i++)
     if (h->prots[i] & MMU_PROT_X)
       mprotect((void *)h->pages[i], page_size, PROT_READ | PROT_EXEC);
 }
@@ -136,9 +138,9 @@ void aspace_destroy(void *as) {
   struct host_aspace *h = (struct host_aspace *)as;
   if (!h)
     return;
-  for (unsigned i = 0; i < h->npages; i++)
+  for (unsigned i = 0; i < h->pages.size(); i++)
     munmap((void *)h->pages[i], page_size);
-  free(h);
+  delete h; /* runs the buf dtors */
 }
 
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
@@ -230,7 +232,9 @@ void *mm_pages_alloc_contig(size_t n) {
                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   return p == MAP_FAILED ? NULL : p;
 }
-unsigned long mm_free_pages(void) { return 1u << 20; }
+/* fake free-page count for the hosted mm layer (nothing consults it) */
+#define HOST_MM_FREE_PAGES (1u << 20)
+unsigned long mm_free_pages(void) { return HOST_MM_FREE_PAGES; }
 void *mm_alloc(size_t size, size_t align) { return moosk_alloc_aligned(size, align); }
 void mm_free(void *p) { free(p); }
 
