@@ -123,6 +123,29 @@ static const char *cpath(const moosk::string &s, char *buf, size_t cap) {
   return buf;
 }
 
+/* map the host errno to a moosk one (raw -1 from POSIX confused the
+ * loader; unmapped cases fall back to EIO) */
+static int host_errno(void) {
+  switch (errno) {
+  case ENOENT:
+    return -MOOSK_ENOENT;
+  case EACCES:
+    return -MOOSK_EACCES;
+  case EISDIR:
+    return -MOOSK_EISDIR;
+  case ENOTEMPTY:
+    return -MOOSK_ENOTEMPTY;
+  case ENOSPC:
+    return -MOOSK_ENOSPC;
+  case ENOMEM:
+    return -MOOSK_ENOMEM;
+  case EINVAL:
+    return -MOOSK_EINVAL;
+  default:
+    return -MOOSK_EIO;
+  }
+}
+
 /* handler forward decls so the ops table can be defined before them */
 static int hostfs_lookup(moosk::strref path, struct vfs_node *out);
 static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
@@ -168,7 +191,7 @@ static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
   char buf[4096];
   struct stat st;
   if (stat(cpath(hp, buf, sizeof(buf)), &st) != 0)
-    return -MOOSK_ENOENT;
+    return host_errno();
   struct host_node *n = (struct host_node *)calloc(1, sizeof(*n));
   if (!n)
     return -MOOSK_ENOMEM;
@@ -185,9 +208,11 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out)
     oflags = O_RDWR;
   else if (flags & VFS_O_WRONLY)
     oflags = O_WRONLY;
+  if (flags & VFS_O_DIRECTORY)
+    oflags |= O_DIRECTORY;
   int fd = open(hn->path, oflags);
   if (fd < 0)
-    return -MOOSK_ENOENT;
+    return host_errno();
   struct host_file *hf = (struct host_file *)calloc(1, sizeof(*hf));
   if (!hf) {
     close(fd);
@@ -209,7 +234,7 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
   char buf[4096];
   int fd = open(cpath(hp, buf, sizeof(buf)), O_WRONLY | O_CREAT, 0644);
   if (fd < 0)
-    return -MOOSK_ENOENT;
+    return host_errno();
   struct host_file *hf = (struct host_file *)calloc(1, sizeof(*hf));
   if (!hf) {
     close(fd);
@@ -225,18 +250,18 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
 static int hostfs_mkdir(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[4096];
-  return mkdir(cpath(hp, buf, sizeof(buf)), 0755) ? -MOOSK_EIO : 0;
+  return mkdir(cpath(hp, buf, sizeof(buf)), 0755) ? host_errno() : 0;
 }
 static int hostfs_unlink(moosk::strref path) {
   moosk::string hp = host_path(path);
   char buf[4096];
-  return unlink(cpath(hp, buf, sizeof(buf))) ? -MOOSK_ENOENT : 0;
+  return unlink(cpath(hp, buf, sizeof(buf))) ? host_errno() : 0;
 }
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct host_node *hn = (struct host_node *)n->priv;
   struct stat s;
   if (stat(hn->path, &s) != 0)
-    return -MOOSK_ENOENT;
+    return host_errno();
   st->size = (uint64_t)s.st_size;
   st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : 0;
   return 0;
@@ -254,7 +279,7 @@ static long hostfs_read(struct vfs_file *f, void *buf, size_t len,
   struct host_file *hf = (struct host_file *)f->priv;
   ssize_t n = pread(hf->fd, buf, len, (off_t)off);
   if (n < 0)
-    return -MOOSK_EIO;
+    return host_errno();
   return (long)n;
 }
 static long hostfs_write(struct vfs_file *f, const void *buf, size_t len,
@@ -262,7 +287,7 @@ static long hostfs_write(struct vfs_file *f, const void *buf, size_t len,
   struct host_file *hf = (struct host_file *)f->priv;
   ssize_t n = pwrite(hf->fd, buf, len, (off_t)off);
   if (n < 0)
-    return -MOOSK_EIO;
+    return host_errno();
   return (long)n;
 }
 static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
@@ -270,7 +295,7 @@ static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
   struct host_file *hf = (struct host_file *)f->priv;
   DIR *d = opendir(hf->path);
   if (!d)
-    return -MOOSK_EIO;
+    return host_errno();
   uint64_t i = 0;
   struct dirent *e;
   long ret = 0;
@@ -294,7 +319,7 @@ static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   struct host_file *hf = (struct host_file *)f->priv;
   struct stat s;
   if (fstat(hf->fd, &s) != 0)
-    return -MOOSK_EIO;
+    return host_errno();
   st->size = (uint64_t)s.st_size;
   st->mode = S_ISDIR(s.st_mode) ? VFS_S_IFDIR : 0;
   return 0;
@@ -313,7 +338,7 @@ static int hostfs_dup(struct vfs_file *f, struct vfs_file *out) {
   struct host_file *hf = (struct host_file *)f->priv;
   int fd = dup(hf->fd);
   if (fd < 0)
-    return -MOOSK_EIO;
+    return host_errno();
   struct host_file *nf = (struct host_file *)calloc(1, sizeof(*nf));
   nf->fd = fd;
   nf->path = strdup(hf->path);

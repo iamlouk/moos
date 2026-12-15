@@ -224,6 +224,56 @@ static long sys_close(long fd) {
   return rc;
 }
 
+/* lseek(2)-ish: reposition the fd's offset (ufd->pos), which read/write
+ * then consume. Returns the new offset (>= 0) or a negative errno. */
+static long sys_seek(long fd, long off, long whence) {
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return MOOSK_EBADF;
+  uint64_t base;
+  switch (whence) {
+  case MOOSK_SEEK_SET:
+    base = 0;
+    break;
+  case MOOSK_SEEK_CUR:
+    base = ufd->pos;
+    break;
+  case MOOSK_SEEK_END: {
+    struct vfs_stat st;
+    long rc = vfs_fstat(&ufd->f, &st);
+    if (rc)
+      return rc; /* pipes etc. have no size: not seekable */
+    base = st.size;
+    break;
+  }
+  default:
+    return MOOSK_EINVAL;
+  }
+  /* overflow-safe negative check: -(off+1)+1 never overflows, not even
+   * for LONG_MIN */
+  if (off < 0 && base < (uint64_t)(-(off + 1)) + 1)
+    return MOOSK_EINVAL; /* would land before the start of the file */
+  ufd->pos = base + (uint64_t)off;
+  return (long)ufd->pos;
+}
+
+/* readdir(2)-ish: one entry name per call; *cookie is the in/out cursor,
+ * 0 starts the iteration. Returns the name length, 0 = end, -errno. */
+static long sys_readdir(long fd, uint64_t *cookie, char *name, size_t cap) {
+  long rc = uvirt_check(cookie, sizeof(*cookie));
+  if (rc)
+    return rc;
+  rc = uvirt_check(name, cap);
+  if (rc)
+    return rc;
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return MOOSK_EBADF;
+  return vfs_readdir(&ufd->f, cookie, name, cap);
+}
+
 static long sys_mkdir(moosk::strref path) {
   struct task_fs *fs = fs_init();
   if (!fs)
@@ -430,6 +480,10 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   }
   case MOOSK_SYS_CLOSE:
     return sys_close(a0);
+  case MOOSK_SYS_SEEK:
+    return sys_seek(a0, a1, a2);
+  case MOOSK_SYS_READDIR:
+    return sys_readdir(a0, (uint64_t *)a1, (char *)a2, (size_t)a3);
   case MOOSK_SYS_MKDIR: {
     long rc = ustr_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_mkdir(user_str(a0, a1));
