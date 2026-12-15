@@ -60,6 +60,47 @@ in
      }
    , sched : { tick_hz : Natural }
    , kernel : { shell2 : Bool }
+   , limits :
+     -- compile-time resource caps, grouped by subsystem (inventory of the
+     -- formerly hard-coded kernel constants, round r4). Each knob is
+     -- emitted into config.def as MOOSK_CFG_<GROUP>_<NAME> plus one row of
+     -- the moosk_cfg_static[] table, so it is visible (read-only) via the
+     -- `config` shell cmd / CONFIG_GET; consumers adopt it via the cfg::
+     -- constexprs in kernel/config.hh. Defaults match the old #defines.
+     { fs :
+       { pipe_size : Natural   -- pipe ring size in bytes (PIPE_SIZE)
+       , p9_msize : Natural    -- 9p msize; also sizes the static tbuf/rbuf
+       , p9_chunk : Natural   -- 9p max bytes per read/write
+       , max_mounts : Natural -- VFS mount table size
+       , max_fds : Natural     -- per-task fd table size (VFS_NOFILE)
+       }
+     , sched :
+       { futex_buckets : Natural  -- futex waitq hash buckets
+       , task_stack_kib : Natural -- kernel task stack size in KiB
+       }
+     , wasm :
+       { max_args : Natural      -- wasm argv entries (WASM_MAX_ARGS)
+       , max_arg_len : Natural   -- max length of one wasm arg
+       , max_file_fds : Natural  -- open fds a wasm task may hold
+       }
+     , shell :
+       { line_max : Natural  -- shell input line buffer
+       , max_args : Natural  -- max words per shell command line
+       }
+     , net :
+       { rx_bufs : Natural   -- virtio-net permanently posted rx buffers
+       , tx_bufs : Natural   -- virtio-net tx frame buffers
+       , arp_cache : Natural -- ARP cache entries
+       }
+     , con :
+       { rx_ring : Natural  -- vserial rx ring entries
+       , buf_size : Natural  -- vserial buffer size in bytes
+       }
+     , rng :
+       { pool : Natural  -- entropy pool ring capacity
+       , bufs : Natural   -- posted buffers max
+       }
+     }
    , dev :
      -- kernel runtime behavior switches
      -- structured device tree (rendered to dts text by configs/dts.dhall)

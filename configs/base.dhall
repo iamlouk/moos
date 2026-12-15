@@ -40,6 +40,41 @@ let base : Schema =
         }
       , sched = { tick_hz = 100 }
       , kernel = { shell2 = False }
+      , limits =
+        { fs =
+          { pipe_size = 4096
+          , p9_msize = 524288
+          , p9_chunk = 2048
+          , max_mounts = 4
+          , max_fds = 8
+          }
+        , sched =
+          { futex_buckets = 64
+          , task_stack_kib = 16
+          }
+        , wasm =
+          { max_args = 9
+          , max_arg_len = 128
+          , max_file_fds = 8
+          }
+        , shell =
+          { line_max = 256
+          , max_args = 16
+          }
+        , net =
+          { rx_bufs = 8
+          , tx_bufs = 4
+          , arp_cache = 8
+          }
+        , con =
+          { rx_ring = 1024
+          , buf_size = 512
+          }
+        , rng =
+          { pool = 4096
+          , bufs = 8
+          }
+        }
       , dev =
         { archdts =
           ArchDts.X86_64
