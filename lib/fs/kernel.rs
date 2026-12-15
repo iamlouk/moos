@@ -12,7 +12,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::block::BlockDevice;
-use crate::fs::{FileSystem, ATTR_ARCHIVE};
+use crate::fs::{FileHandle, FileSystem, ATTR_ARCHIVE};
 use crate::Error;
 
 /// Engine version string (NUL-terminated).
@@ -156,6 +156,58 @@ fn err_code(e: Error) -> i32 {
 pub struct MoosFSMount {
     fs: Box<dyn FileSystem>,
     last_error: RefCell<Vec<u8>>,
+    /// open handles (id -> handle, None = free slot); a handle is the
+    /// real identity of an open file, so unlink-while-open can defer the
+    /// free until the last close
+    handles: RefCell<Vec<Option<FileHandle>>>,
+}
+
+impl MoosFSMount {
+    fn handle_alloc(&self, h: FileHandle) -> u32 {
+        let mut v = self.handles.borrow_mut();
+        for (i, slot) in v.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(h);
+                return i as u32;
+            }
+        }
+        v.push(Some(h));
+        (v.len() - 1) as u32
+    }
+
+    fn handle_take(&self, id: u32) -> Option<FileHandle> {
+        self.handles
+            .borrow_mut()
+            .get_mut(id as usize)
+            .and_then(|s| s.take())
+    }
+
+    fn handle_get(&self, id: u32) -> Option<usize> {
+        let v = self.handles.borrow();
+        match v.get(id as usize) {
+            Some(Some(_)) => Some(id as usize),
+            _ => None,
+        }
+    }
+
+    /// paths of currently open handles (for unlink-while-open deferral)
+    fn open_path_count(&self, path: &str) -> usize {
+        self.handles
+            .borrow()
+            .iter()
+            .filter(|s| s.as_ref().is_some_and(|h| h.path == path))
+            .count()
+    }
+
+    fn mark_handle_deleted(&self, path: &str) {
+        for slot in self.handles.borrow_mut().iter_mut() {
+            if let Some(h) = slot {
+                if h.path == path {
+                    h.deleted = true;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(all(feature = "kernel", not(test)))]
@@ -233,6 +285,7 @@ pub unsafe extern "C" fn moos_fs_mount(
         Ok(fs) => Box::into_raw(Box::new(MoosFSMount {
             fs,
             last_error: RefCell::new(Vec::new()),
+            handles: RefCell::new(Vec::new()),
         })),
         Err(e) => {
             let msg = alloc::format!("{}", e);
@@ -495,8 +548,165 @@ pub unsafe extern "C" fn moos_fs_unlink(
         Ok(p) => p,
         Err(c) => return c,
     };
-    match m.fs.unlink(path) {
+    // unlink-while-open: with open handles on the path, only the dir
+    // entry goes away now (mark_deleted); the resources are freed by
+    // moos_fs_close on the last handle (deferred delete)
+    let rc = if m.open_path_count(path) > 0 {
+        m.mark_handle_deleted(path);
+        m.fs.mark_deleted(path)
+    } else {
+        m.fs.unlink(path)
+    };
+    match rc {
         Ok(()) => MOOS_FS_OK,
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e)
+        }
+    }
+}
+
+/// Open `path` (creating it with `attr` when `create` != 0) and return a
+/// handle id (>= 0) — the open file's real identity, usable with
+/// [`moos_fs_read_handle`]/[`moos_fs_write_handle`]/[`moos_fs_stat_handle`]
+/// even after the path is unlinked. Negative MOOS_FS_* code on error.
+/// # Safety
+/// raw pointers must be valid for the call; `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_open(
+    m: *mut MoosFSMount,
+    path: *const u8,
+    path_len: usize,
+    create: u8,
+    attr: u8,
+) -> i32 {
+    let m = &mut *m;
+    let path = match str_in(path, path_len) {
+        Ok(p) => p,
+        Err(c) => return c,
+    };
+    match m.fs.open(path, create != 0, attr) {
+        Ok(h) => m.handle_alloc(h) as i32,
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e)
+        }
+    }
+}
+
+/// Close a handle; when the file was unlinked while open, its resources
+/// are freed now. Returns a MOOS_FS_* code.
+/// # Safety
+/// `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_close(m: *mut MoosFSMount, handle: u32) -> i32 {
+    let m = &mut *m;
+    let Some(h) = m.handle_take(handle) else {
+        return MOOS_FS_EINVAL;
+    };
+    match m.fs.close_handle(h) {
+        Ok(()) => MOOS_FS_OK,
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e)
+        }
+    }
+}
+
+/// Read up to `len` bytes through `handle` at absolute `off`; returns
+/// bytes read (>= 0) or a negative MOOS_FS_* code.
+/// # Safety
+/// raw pointers must be valid for the call; `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_read_handle(
+    m: *mut MoosFSMount,
+    handle: u32,
+    off: u64,
+    buf: *mut u8,
+    len: usize,
+) -> i64 {
+    let m = &mut *m;
+    if buf.is_null() && len > 0 {
+        return MOOS_FS_EINVAL as i64;
+    }
+    let Some(idx) = m.handle_get(handle) else {
+        return MOOS_FS_EINVAL as i64;
+    };
+    let buf: &mut [u8] = if len == 0 {
+        &mut []
+    } else {
+        core::slice::from_raw_parts_mut(buf, len)
+    };
+    let handles = m.handles.borrow();
+    let h = handles[idx].as_ref().unwrap();
+    match m.fs.read_handle(h, off, buf) {
+        Ok(n) => n as i64,
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e) as i64
+        }
+    }
+}
+
+/// Write `len` bytes of `buf` through `handle` at absolute `off`; returns
+/// bytes written (>= 0) or a negative MOOS_FS_* code.
+/// # Safety
+/// raw pointers must be valid for the call; `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_write_handle(
+    m: *mut MoosFSMount,
+    handle: u32,
+    off: u64,
+    buf: *const u8,
+    len: usize,
+) -> i64 {
+    let m = &mut *m;
+    if buf.is_null() && len > 0 {
+        return MOOS_FS_EINVAL as i64;
+    }
+    let Some(idx) = m.handle_get(handle) else {
+        return MOOS_FS_EINVAL as i64;
+    };
+    let buf: &[u8] = if len == 0 {
+        &[]
+    } else {
+        core::slice::from_raw_parts(buf, len)
+    };
+    let mut handles = m.handles.borrow_mut();
+    let h = handles[idx].as_mut().unwrap();
+    match m.fs.write_handle(h, off, buf) {
+        Ok(n) => n as i64,
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e) as i64
+        }
+    }
+}
+
+/// Stat through `handle` (no path re-resolution); fills `out`.
+/// Returns a MOOS_FS_* code.
+/// # Safety
+/// raw pointers must be valid for the call; `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_stat_handle(
+    m: *mut MoosFSMount,
+    handle: u32,
+    out: *mut MoosFSEntryInfo,
+) -> i32 {
+    let m = &mut *m;
+    if out.is_null() {
+        return MOOS_FS_EINVAL;
+    }
+    let Some(idx) = m.handle_get(handle) else {
+        return MOOS_FS_EINVAL;
+    };
+    let handles = m.handles.borrow();
+    let h = handles[idx].as_ref().unwrap();
+    match m.fs.stat_handle(h) {
+        Ok(e) => {
+            *out = entry_info(&e);
+            MOOS_FS_OK
+        }
         Err(e) => {
             set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
             err_code(e)
@@ -807,6 +1017,75 @@ mod tests {
                     &mut info
                 ),
                 MOOS_FS_ENOENT
+            );
+            moos_fs_mount_destroy(m);
+        }
+    }
+
+    #[test]
+    fn c_api_handle_unlink_while_open() {
+        let ops = disk_ops();
+        unsafe {
+            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0, core::ptr::null_mut());
+            assert!(!m.is_null());
+            let path = b"/OPEN.TXT";
+            // create + open through the handle API
+            let h = moos_fs_open(m, path.as_ptr(), path.len(), 1, ATTR_ARCHIVE);
+            assert!(h >= 0, "open failed");
+            let data = b"still readable";
+            let n = moos_fs_write_handle(m, h as u32, 0, data.as_ptr(), data.len());
+            assert_eq!(n, data.len() as i64);
+            assert_eq!(moos_fs_flush(m), MOOS_FS_OK);
+
+            // unlink while open: path lookup fails, but the handle's
+            // read/stat still work (deferred delete)
+            assert_eq!(
+                moos_fs_unlink(m, path.as_ptr(), path.len()),
+                MOOS_FS_OK
+            );
+            let mut name = [0u8; 64];
+            let mut info = MoosFSEntryInfo {
+                attr: 0,
+                first_cluster: 0,
+                size: 0,
+            };
+            assert_eq!(
+                moos_fs_lookup(m, path.as_ptr(), path.len(), name.as_mut_ptr(), name.len(), &mut info),
+                MOOS_FS_ENOENT
+            );
+            let mut buf = [0u8; 64];
+            let n = moos_fs_read_handle(m, h as u32, 0, buf.as_mut_ptr(), buf.len());
+            assert_eq!(n, data.len() as i64);
+            assert_eq!(&buf[..n as usize], data);
+            let mut info2 = MoosFSEntryInfo {
+                attr: 0,
+                first_cluster: 0,
+                size: 0,
+            };
+            assert_eq!(moos_fs_stat_handle(m, h as u32, &mut info2), MOOS_FS_OK);
+            assert_eq!(info2.size, data.len() as u64);
+            // write through the unlinked handle also works
+            let more = b"+more";
+            let n = moos_fs_write_handle(m, h as u32, data.len() as u64, more.as_ptr(), more.len());
+            assert_eq!(n, more.len() as i64);
+            // last close frees the entry (deferred delete): a fresh
+            // create of the same name must succeed and read back empty
+            assert_eq!(moos_fs_close(m, h as u32), MOOS_FS_OK);
+            let h2 = moos_fs_open(m, path.as_ptr(), path.len(), 1, ATTR_ARCHIVE);
+            assert!(h2 >= 0);
+            let mut info3 = MoosFSEntryInfo {
+                attr: 0,
+                first_cluster: 0,
+                size: 0,
+            };
+            assert_eq!(moos_fs_stat_handle(m, h2 as u32, &mut info3), MOOS_FS_OK);
+            assert_eq!(info3.size, 0);
+            assert_eq!(moos_fs_close(m, h2 as u32), MOOS_FS_OK);
+            // bad handle ids are EINVAL, not a panic
+            assert_eq!(moos_fs_close(m, 9999), MOOS_FS_EINVAL);
+            assert_eq!(
+                moos_fs_read_handle(m, 9999, 0, buf.as_mut_ptr(), buf.len()),
+                MOOS_FS_EINVAL as i64
             );
             moos_fs_mount_destroy(m);
         }
