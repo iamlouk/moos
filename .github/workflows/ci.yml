@@ -25,13 +25,15 @@ jobs:
           apk update
           apk add --no-cache \
             bash make python3 git ca-certificates curl build-base \
-            clang lld llvm dtc cbindgen binaryen qemu-system-riscv64
+            clang lld llvm dtc binaryen qemu-system-riscv64 ninja
           # rust with the bare-metal target the kernel's wasm crate needs
           # (alpine's rust package does not ship riscv64gc-unknown-none-elf)
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --default-toolchain stable \
+            | sh -s -- -y --default-toolchain 1.98.1 \
                 --target riscv64gc-unknown-none-elf
           export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cbindgen --locked
+          cbindgen --version
           rustc --version
 
       - name: bootstrap duild + dhallx and build the CI variant
@@ -39,7 +41,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           make dhallx duild
           build/duild/release/duild --root "$PWD" build \
-            configs/ci/rv64-qemu-ci.dhall all
+            configs/ci/rv64-qemu-ci.dhall kernel dtb
 
       - name: assemble the hello .wat and boot rv64 in QEMU
         run: |
