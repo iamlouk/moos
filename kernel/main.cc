@@ -25,6 +25,10 @@
 #if MOOSK_CFG_DRIVERS_VSERIAL
 #include "drivers/virtio/vserial.hh"
 #endif
+#if MOOSK_CFG_DRIVERS_NET
+#include "drivers/virtio/vnet.hh"
+#include "net.hh"
+#endif
 #include "fs/tmpfs.hh"
 
 /* kernel task: mount the default 9p share, then run the boot shell */
@@ -126,6 +130,12 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
 #if MOOSK_CFG_DRIVERS_KBD
   if (moos::hal::virtio_kbd::vkbd_init() == 0)
     moos::printk("moosk: virtio-keyboard up\n");
+#endif
+#if MOOSK_CFG_DRIVERS_NET
+  if (moos::hal::virtio_net::vnet_init() == 0) {
+    moos::printk("moosk: virtio-net up\n");
+    moos::net::net_init();
+  }
 #endif
   moos::task_create("shell", shell_task);
 
