@@ -97,11 +97,20 @@ static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
       *pa_out = c->e[i].pa;
       return 0;
     }
+#ifdef MOOSK_HOSTED
+  /* host runner: the user VA is a real host address — map the page there
+   * directly (pa == va identity; the anonymous mmap zeroes it) */
+  void *p = hal::host_map_page(as, va, prot);
+  if (!p)
+    return MOOSK_ENOMEM;
+  int rc = 0;
+#else
   void *p = mm_page_alloc();
   if (!p)
     return MOOSK_ENOMEM;
   memset(p, 0, hal::page_size);
   int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
+#endif
   if (rc) {
     /* EEXIST here = the VA was already mapped but is not in the cache,
      * which the upfront sizing in elf_run makes impossible — loud, not

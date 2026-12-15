@@ -19,6 +19,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Boot the hosted moosk core in-process and run its builtin self-check
+    Boot,
     /// Load and run a moosk guest binary (WASM module or moosk user ELF);
     /// the process exit code is the guest's exit code
     Run {
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), Error> {
     match &cli.cmd {
+        Cmd::Boot => moos_host::boot_selfcheck(),
         Cmd::Run {
             guest,
             args,
@@ -57,10 +60,22 @@ fn run(cli: &Cli) -> Result<(), Error> {
             full_args.extend(args.iter().cloned());
             match moos_host::guest_kind(&bytes) {
                 Some(GuestKind::Wasm) => moos_host::run_wasm(&bytes, &full_args, *backend),
-                Some(GuestKind::Elf) => Err(Error::Host(format!(
-                    "{}: moosk ELF guests are not wired up yet (hosted-core stage)",
-                    guest.display()
-                ))),
+                Some(GuestKind::Elf) => {
+                    // hosted core: boot moosk-as-OS in-process, mount the
+                    // CWD as the guest share, run the ELF through the
+                    // hosted syscall/VFS layer
+                    moos_host::hosted::boot(None)?;
+                    moos_host::hosted::register_run_task();
+                    let cwd =
+                        std::env::current_dir().map_err(|e| Error::Host(format!("cwd: {}", e)))?;
+                    moos_host::hosted::mount_hostfs(cwd.to_str().unwrap(), "/share")?;
+                    let guest_path = guest.display().to_string();
+                    let moosk_path = format!("/share/{}", guest_path.trim_start_matches('/'));
+                    match moos_host::hosted::run_elf(&moosk_path, &full_args) {
+                        Ok(code) => Err(Error::Exit(code as u32)),
+                        Err(e) => Err(e),
+                    }
+                }
                 None => Err(Error::Host(format!(
                     "{}: not a moosk guest (no WASM/ELF magic)",
                     guest.display()

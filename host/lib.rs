@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+pub mod hosted;
 pub mod wasi;
 
 /// Runner error type.
@@ -76,14 +77,61 @@ pub enum Backend {
     Jit,
 }
 
+/// Boot the hosted moosk core in-process and run a builtin self-check
+/// through the hosted syscall layer (write + a tmpfs round-trip), proving
+/// the core boots to a prompt-less init on the host.
+pub fn boot_selfcheck() -> Result<(), Error> {
+    hosted::boot(None)?;
+    hosted::register_run_task();
+    hosted::write(1, b"moos-host: hosted core alive\n");
+    // tmpfs round-trip via the hosted syscall layer, all pointer args
+    // staged into the user VA window (the kernel's trust boundary)
+    let path = b"/tmp/host-check.txt";
+    let payload = b"hosted-vfs-ok\n";
+    let (ppath, plen) = hosted::stage(path);
+    let fd = hosted::syscall(
+        hosted::SYS_OPEN,
+        ppath as i64,
+        plen as i64,
+        hosted::O_WRONLY | hosted::O_CREAT,
+        0,
+    );
+    if fd < 0 {
+        return Err(Error::Host(format!("open /tmp failed: {}", fd)));
+    }
+    let (ppay, plen2) = hosted::stage_at(payload, 256);
+    let w = hosted::syscall(hosted::SYS_WRITE, fd, ppay as i64, plen2 as i64, 0);
+    hosted::syscall(hosted::SYS_CLOSE, fd, 0, 0, 0);
+    let fd = hosted::syscall(
+        hosted::SYS_OPEN,
+        ppath as i64,
+        plen as i64,
+        hosted::O_RDONLY,
+        0,
+    );
+    if fd < 0 {
+        return Err(Error::Host(format!("reopen /tmp failed: {}", fd)));
+    }
+    let (pbuf, _) = hosted::stage_at(&[0u8; 64], 512);
+    let n = hosted::syscall(hosted::SYS_READ, fd, pbuf as i64, 64, 0);
+    hosted::syscall(hosted::SYS_CLOSE, fd, 0, 0, 0);
+    let got = unsafe { std::slice::from_raw_parts(pbuf, if n > 0 { n as usize } else { 0 }) };
+    if w != payload.len() as i64 || n < 0 || got != payload {
+        return Err(Error::Host(format!(
+            "tmpfs round-trip mismatch: w={} n={}",
+            w, n
+        )));
+    }
+    hosted::write(1, b"moos-host: tmpfs round-trip ok\n");
+    Ok(())
+}
+
 /// Run a WASM guest module: load + instantiate + invoke `_start` with WASI
 /// (preview1 + the preview2 surface) over the runner's backend. Guest args
 /// after the module path are passed through WASI `args`.
 pub fn run_wasm(bytes: &[u8], args: &[String], backend: Backend) -> Result<(), Error> {
     if matches!(backend, Backend::Jit) && cfg!(not(target_arch = "aarch64")) {
-        return Err(Error::Host(
-            "jit backend: arm64 host only for now".into(),
-        ));
+        return Err(Error::Host("jit backend: arm64 host only for now".into()));
     }
     let mut store = moos_wasm::interp::Store::new();
     store.set_wasi(wasi::backend(args));

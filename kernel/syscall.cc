@@ -25,6 +25,17 @@ namespace moos {
 
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
  * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */
+#ifdef MOOSK_HOSTED
+/* host runner: the user window must be host-mmap-able with MAP_FIXED —
+ * macOS arm64 only allows fixed mappings in the high user range, and
+ * enforces W^X, so the window lives at 0x10000000000 (user/user.ld's
+ * 0x50000000 base is not mappable on the host) */
+#define USTACK_TOP 0x10000010000UL
+#define USTACK_PAGES 4
+#define MMAP_BASE 0x10000020000UL
+#define MMAP_MAX 0x10000000UL
+#define USER_VA_BASE 0x10000000000UL /* host/glue guest.ld */
+#else
 #define USTACK_TOP 0x60000000UL
 #define USTACK_PAGES 4
 #define MMAP_BASE 0x70000000UL
@@ -35,6 +46,7 @@ namespace moos {
  * 0x40200000 < USER_VA_BASE), so a pointer inside the window can never
  * alias kernel memory even though that map is shared into task spaces */
 #define USER_VA_BASE 0x50000000UL /* user/user.ld */
+#endif
 #define USER_VA_TOP (MMAP_BASE + MMAP_MAX)
 
 /* SPAWN argv cap: the kernel copies the user argv array into a stack
@@ -239,6 +251,16 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   int err = 0;
   size_t mapped = 0;
   for (size_t i = 0; i < npages; i++) {
+#ifdef MOOSK_HOSTED
+    /* host runner: the mmap window is real host address space — map the
+     * page directly at the user VA (pa == va identity, zeroed by mmap) */
+    void *page = hal::host_map_page(aspace, base + i * hal::page_size,
+                                    MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
+    if (!page) {
+      err = MOOSK_ENOMEM;
+      break;
+    }
+#else
     void *page = mm_page_alloc();
     if (!page) {
       err = MOOSK_ENOMEM;
@@ -252,6 +274,7 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
       err = rc;
       break;
     }
+#endif
     mapped++;
   }
   if (err) {

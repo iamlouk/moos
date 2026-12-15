@@ -58,9 +58,9 @@ let dhallFiles =
                 (duild.glob "lib/moos-rs/*.dhall"))))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
-            (duild.glob "utils/duild/*.dhall")))
+            (append Text (duild.glob "host/*.dhall") (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
-let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild"]
+let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
 in
    λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->
