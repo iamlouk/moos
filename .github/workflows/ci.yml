@@ -15,6 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:3.21
     steps:
+      # the job container is alpine without git; actions/checkout needs git
+      # for submodules, so install it first
+      - name: install git for checkout
+        run: apk add --no-cache git ca-certificates
+
       - name: checkout (submodules recursive)
         uses: actions/checkout@v4
         with:
