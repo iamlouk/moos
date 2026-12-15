@@ -13,6 +13,7 @@ in  { id = "deps"
         , Rust = None { cargo : Text, rustc : Text, target : Text }
         , QEMU = None { binary : Text, flags : List Text }
         , llvm = None { prefix : Text, build : Text }
+        , dtc = None Text
         }
     , build =
         { rootEnv = Map/empty Text Text

@@ -34,10 +34,17 @@ let MooskVariant =
       , toolchains : duild.Toolchains
       , build : duild.Build
       }
-let Args = { id : Text, cfg : Schema, tc : duild.Toolchains }
+let Args =
+      { id : Text, cfg : Schema, tc : duild.Toolchains, variant : Text }
 let mkBuild : Args -> duild.Build =
       λ(a : Args) ->
-        let ctx = ({ id = a.id, cfg = a.cfg, tc = a.tc, root = C.up } : C.Ctx)
+        let ctx =
+              ({ id = a.id
+               , cfg = a.cfg
+               , tc = a.tc
+               , root = C.up
+               , variantFile = a.variant
+               } : C.Ctx)
         let configDef = C.generated ctx "configs/def.dhall" "config.def"
         let dts = C.generated ctx "configs/dts.dhall" "moos.dts"
         let dtbFile =

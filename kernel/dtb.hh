@@ -47,6 +47,9 @@ uint64_t dtb_prop_u64(const struct dtb_prop *p, unsigned idx);
 moosk::strref dtb_prop_str(const struct dtb_prop *p);
 /* /chosen/bootargs (QEMU -append lands here on arm/riscv), empty if absent */
 moosk::strref dtb_bootargs(void);
+/* /chosen/moos,ci-wasm: CI auto-run wasm path (guest VFS path), empty if
+ * absent */
+moosk::strref dtb_ci_wasm(void);
 
 } /* namespace moos */
 

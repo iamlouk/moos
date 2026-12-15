@@ -276,4 +276,9 @@ moosk::strref dtb_bootargs(void) {
   const struct dtb_node *chosen = dtb_get_child(root_node, "chosen");
   return dtb_prop_str(chosen ? dtb_get_prop(chosen, "bootargs") : NULL);
 }
+
+moosk::strref dtb_ci_wasm(void) {
+  const struct dtb_node *chosen = dtb_get_child(root_node, "chosen");
+  return dtb_prop_str(chosen ? dtb_get_prop(chosen, "moosk,ci-wasm") : NULL);
+}
 } /* namespace moos */

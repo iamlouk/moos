@@ -11,6 +11,8 @@ let Toolchains =
       , Rust : Optional Rust
       , QEMU : Optional { binary : Text, flags : List Text }
       , llvm : Optional { prefix : Text, build : Text }
+      -- dtc binary for dts -> dtb; None = the project default (see ctx)
+      , dtc : Optional Text
       }
 let Step = { exe : Text, args : List Text, dir : Optional Text }
 let step =
