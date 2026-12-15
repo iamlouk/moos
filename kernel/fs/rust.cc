@@ -106,9 +106,10 @@ inline const uint8_t *bytes(moosk::strref s) {
 extern const struct vfs_ops rfs_ops; /* defined below, used by rfs_open */
 
 /* ---- vfs nodes + per-open state ----
- * The moos-fs crate's C API is path-based (no handle/inode ids), so a
- * rust-fs node and handle both carry the resolved mount-relative path;
- * true node identity would need a handle API in lib/fs (TODO). */
+ * A rust-fs node carries the resolved mount-relative path plus the
+ * entry attr; open turns it into a handle id from the crate's handle
+ * API (moos_fs_open), so handle I/O never re-resolves a path string
+ * (unlink-while-open works through the handle). */
 
 /* out-buffer cap for the crate's name/err strings (names truncate at 255
  * inside the crate; the buffer just has to hold one entry name) */
@@ -120,16 +121,32 @@ struct rfs_node {
 };
 
 struct rustfs_file {
-  moosk::string path; /* owning: the handle outlives the caller's buffer */
+  uint32_t handle; /* crate handle id: the open file's real identity */
+  moosk::string path; /* owning: for readdir (dirs stay path-addressed) */
   uint64_t cookie;    /* readdir position */
 };
 
-int rfs_lookup(moosk::strref path, struct vfs_node *out);
+int rfs_root(struct vfs_node *out);
+int rfs_lookup_at(struct vfs_node *base, moosk::strref rel,
+                  struct vfs_node *out);
 int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out);
 int rfs_release(struct vfs_node *node);
 
+/* join a dir node's mount-relative path with a rel/leaf path into an
+ * owning path for the crate (the crate treats "" and "/" as root) */
+static void rfs_join(moosk::string &out, moosk::strref base,
+                     moosk::strref rel) {
+  if (rel.empty()) {
+    out = base.empty() ? moosk::string("/") : moosk::string(base);
+    return;
+  }
+  moosk::strref b = base.empty() ? moosk::strref("/") : base;
+  vfs_path_join(out, b, rel); /* result is "/"-rooted; the crate's
+                                 lookup splits on '/' and skips empties */
+}
+
 /* resolve a mount-relative path to a node via the crate's lookup */
-int rfs_lookup(moosk::strref path, struct vfs_node *out) {
+static int rfs_lookup_path(moosk::strref path, struct vfs_node *out) {
   if (!g_mount)
     return MOOSK_ENOENT;
   if (path.empty())
@@ -148,12 +165,24 @@ int rfs_lookup(moosk::strref path, struct vfs_node *out) {
   return 0;
 }
 
+/* the mount point itself as a node: the fs root */
+int rfs_root(struct vfs_node *out) { return rfs_lookup_path("/", out); }
+
+/* resolve rel against the base node: join the node's path with rel */
+int rfs_lookup_at(struct vfs_node *base, moosk::strref rel,
+                  struct vfs_node *out) {
+  struct rfs_node *b = (struct rfs_node *)base->priv;
+  moosk::string joined;
+  rfs_join(joined, b->path.ref(), rel);
+  return rfs_lookup_path(joined.ref(), out);
+}
+
 int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out) {
   struct rfs_node *n = (struct rfs_node *)node->priv;
   if ((flags & VFS_O_DIRECTORY) && !(n->attr & ATTR_DIRECTORY))
     return MOOSK_EINVAL; /* node not consumed: the caller releases it */
 
-  struct rustfs_file *f = new rustfs_file{moosk::move(n->path), 0};
+  struct rustfs_file *f = new rustfs_file{0, moosk::move(n->path), 0};
   if (!f)
     return MOOSK_ENOMEM; /* node not consumed */
   delete n; /* consumed on success: the path moved into the handle */
@@ -169,7 +198,7 @@ int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   if (rc != MOOS_FS_OK)
     return fs_err(rc);
   struct vfs_node n;
-  rc = rfs_lookup(path, &n);
+  rc = rfs_lookup_path(path, &n);
   if (rc)
     return rc;
   rc = rfs_open(&n, flags, out);
@@ -178,19 +207,25 @@ int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   return rc;
 }
 
-int rfs_mkdir(moosk::strref path) {
+int rfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
   if (!g_mount)
     return MOOSK_ENOENT;
-  return fs_err(moos_fs_mkdir(g_mount, bytes(path), path.size()));
+  struct rfs_node *d = (struct rfs_node *)dir->priv;
+  moosk::string joined;
+  rfs_join(joined, d->path.ref(), leaf);
+  return fs_err(moos_fs_mkdir(g_mount, bytes(joined.ref()), joined.size()));
 }
 
 /* no rmdir in the moos-fs C API yet */
-int rfs_rmdir(moosk::strref) { return MOOSK_ENOSYS; }
+int rfs_rmdir_at(struct vfs_node *, moosk::strref) { return MOOSK_ENOSYS; }
 
-int rfs_unlink(moosk::strref path) {
+int rfs_unlink_at(struct vfs_node *dir, moosk::strref leaf) {
   if (!g_mount)
     return MOOSK_ENOENT;
-  int rc = fs_err(moos_fs_unlink(g_mount, bytes(path), path.size()));
+  struct rfs_node *d = (struct rfs_node *)dir->priv;
+  moosk::string joined;
+  rfs_join(joined, d->path.ref(), leaf);
+  int rc = fs_err(moos_fs_unlink(g_mount, bytes(joined.ref()), joined.size()));
   if (rc == 0)
     fs_err(moos_fs_flush(g_mount));
   return rc;
@@ -262,12 +297,14 @@ int rfs_close(struct vfs_file *vf) {
 
 const struct vfs_ops rfs_ops = {
     .name = "rust-fs",
-    .lookup = rfs_lookup,
+    .root = rfs_root,
+    .lookup_at = rfs_lookup_at,
     .open = rfs_open,
     .create = rfs_create,
-    .mkdir = rfs_mkdir,
-    .unlink = rfs_unlink,
-    .rmdir = rfs_rmdir,
+    .mkdir_at = rfs_mkdir_at,
+    .unlink_at = rfs_unlink_at,
+    .rmdir_at = rfs_rmdir_at,
+    .rename_at = nullptr, /* no rename in the moos-fs C API: fallback */
     .stat = rfs_stat,
     .release = rfs_release,
     .read = rfs_read,

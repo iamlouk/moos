@@ -65,21 +65,35 @@ struct vfs_file {
 
 struct vfs_ops {
   moosk::strref name;
-  /* resolve a mount-relative path (no leading '/') to a node, no open.
-   * 0 on success; the caller owns the node and must release it with
-   * vfs_node_release (or hand it to open, which consumes it). */
-  int (*lookup)(moosk::strref path, struct vfs_node *out);
+  /* the fs root — the mount point itself — as a node. Every resolution
+   * walk starts here: the mount table picks the fs (longest prefix), the
+   * root node is the mount point, and lookup_at walks the rest from it. */
+  int (*root)(struct vfs_node *out);
+  /* resolve `rel` against the node `base` (same fs; empty rel = base
+   * itself; no leading '/' required). 0 on success; the caller owns *out
+   * and must release it with vfs_node_release (or hand it to open, which
+   * consumes it). */
+  int (*lookup_at)(struct vfs_node *base, moosk::strref rel,
+                   struct vfs_node *out);
   /* open a resolved node. On success CONSUMES the node (its priv moves
    * into the handle); on failure the caller still owns and releases it. */
   int (*open)(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
   /* create + open a new file at path (VFS_O_CREAT): creation is not a
    * pure node op (the backend splits parent/leaf itself). */
   int (*create)(moosk::strref path, uint32_t flags, struct vfs_file *out);
-  int (*mkdir)(moosk::strref path);
-  int (*unlink)(moosk::strref path);
+  /* leaf ops on a resolved parent DIR node (the VFS resolves the parent
+   * of the path to a node and passes the last component as leaf) */
+  int (*mkdir_at)(struct vfs_node *dir, moosk::strref leaf);
+  int (*unlink_at)(struct vfs_node *dir, moosk::strref leaf);
   /* remove an EMPTY directory (rmdir); NULL = not supported (ENOSYS).
    * unlink stays file-only (a dir unlink fails with EISDIR/ENOTEMPTY). */
-  int (*rmdir)(moosk::strref path);
+  int (*rmdir_at)(struct vfs_node *dir, moosk::strref leaf);
+  /* rename old_leaf (in old_dir) to new_leaf (in new_dir), both dirs in
+   * this fs. Replaces an existing dest (TRUNC semantics) where the fs
+   * supports it. NULL = not supported: vfs_rename falls back to
+   * streamed copy + unlink. */
+  int (*rename_at)(struct vfs_node *old_dir, moosk::strref old_leaf,
+                   struct vfs_node *new_dir, moosk::strref new_leaf);
   /* stat a resolved node */
   int (*stat)(struct vfs_node *n, struct vfs_stat *st);
   /* release a node that was looked up but not opened */
@@ -122,6 +136,10 @@ int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out)
 int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_rmdir(moosk::strref path) MOOSK_MAY_BLOCK;
+/* rename oldp to newp: dispatches to the backend's rename_at when both
+ * parents live in one fs that supports it, else streamed copy + unlink.
+ * rename(x, x) is a no-op. */
+int vfs_rename(moosk::strref oldp, moosk::strref newp) MOOSK_MAY_BLOCK;
 int vfs_stat(moosk::strref path, struct vfs_stat *st)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
 

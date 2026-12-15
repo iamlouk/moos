@@ -48,14 +48,22 @@ static void pipe_poll_arm(struct vfs_file *f, struct vfs_poll_link *l);
 static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l);
 /* path/node-based ops never apply: pipe fds are created by PIPE, not
  * open()/lookup() — a pipe is not addressable by a path */
-static int pipe_no_path(moosk::strref) { return MOOSK_ENOSYS; }
-static int pipe_no_lookup(moosk::strref, struct vfs_node *) {
+static int pipe_no_root(struct vfs_node *) { return MOOSK_ENOSYS; }
+static int pipe_no_lookup_at(struct vfs_node *, moosk::strref,
+                             struct vfs_node *) {
   return MOOSK_ENOSYS;
 }
 static int pipe_no_open(struct vfs_node *, uint32_t, struct vfs_file *) {
   return MOOSK_ENOSYS;
 }
 static int pipe_no_create(moosk::strref, uint32_t, struct vfs_file *) {
+  return MOOSK_ENOSYS;
+}
+static int pipe_no_leaf(struct vfs_node *, moosk::strref) {
+  return MOOSK_ENOSYS;
+}
+static int pipe_no_rename(struct vfs_node *, moosk::strref, struct vfs_node *,
+                          moosk::strref) {
   return MOOSK_ENOSYS;
 }
 static int pipe_no_stat(struct vfs_node *, struct vfs_stat *) {
@@ -68,12 +76,14 @@ static long pipe_no_readdir(struct vfs_file *, uint64_t *, char *, size_t) {
 
 static const struct vfs_ops pipe_ops = {
     .name = "pipe",
-    .lookup = pipe_no_lookup,
+    .root = pipe_no_root,
+    .lookup_at = pipe_no_lookup_at,
     .open = pipe_no_open,
     .create = pipe_no_create,
-    .mkdir = pipe_no_path,
-    .unlink = pipe_no_path,
-    .rmdir = pipe_no_path,
+    .mkdir_at = pipe_no_leaf,
+    .unlink_at = pipe_no_leaf,
+    .rmdir_at = pipe_no_leaf,
+    .rename_at = pipe_no_rename,
     .stat = pipe_no_stat,
     .release = pipe_no_release,
     .read = pipe_read,
