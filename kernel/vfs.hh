@@ -130,6 +130,9 @@ int vfs_stat(moosk::strref path, struct vfs_stat *st)
 int vfs_lookup(moosk::strref path, struct vfs_node *out)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
 int vfs_node_release(struct vfs_node *n) MOOSK_MAY_BLOCK;
+/* stat an already-resolved node (no path re-resolution) */
+int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st)
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 
 /* handle wrappers (dispatch through the file's ops) */
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)

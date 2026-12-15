@@ -88,6 +88,12 @@ int vfs_node_release(struct vfs_node *n) {
   return n->ops->release(n);
 }
 
+int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st) {
+  if (!n || !n->ops)
+    return MOOSK_EBADF;
+  return n->ops->stat(n, st);
+}
+
 int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
