@@ -209,8 +209,20 @@ static void sw_log_forget_locked(struct task *t,
 }
 
 /* THE one place a context switch happens. Validates the incoming snapshot,
- * records it, then switches. saved == NULL for the boot/secondary context,
- * which has no task to mark.
+ * records it, publishes the incoming task as this cpu's current, then
+ * switches. saved == NULL for the boot/secondary context, which has no
+ * task to mark.
+ *
+ * pc->current is published HERE, at the switch point — not in
+ * pick_next_locked: publishing at pick left a window where pc->current
+ * named the incoming task while the outgoing stack was still executing
+ * (the "stale current" class the sched_check_current tripwire catches).
+ * Between the publish below and the stack change inside task_switch only
+ * asm runs with irqs off, so no tripwire or per-task decision can observe
+ * the intermediate state; once task_switch loads the incoming context,
+ * pc->current already names it. The tripwire therefore stays strict and
+ * sound: at every C-observable point, pc->current is the live stack's
+ * owner.
  *
  * TRIPWIRE (permanent): next->sp must be a saved frame inside next's OWN
  * stack. A stale ->sp (a task picked while its context is still live on
@@ -231,6 +243,10 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
           prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
           where.arg());
   note_switch(where, pc, prev, next);
+  /* publish the incoming task as current exactly at the switch point (see
+   * above); kstack_top travels with it (trap_entry reads it per trap) */
+  pc->current = next;
+  pc->kstack_top = next->stack + STACK_USABLE;
   /* prev == NULL is the boot/secondary context: it has no task, so its
    * outgoing sp goes to the per-cpu boot slot (never resumed) */
   void **old_sp = prev ? &prev->sp : &boot_sp[pc->id];
@@ -258,17 +274,12 @@ static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
   ready_tail = t;
 }
 
-/* pick the next task for this cpu: oldest READY task with a saved
- * context, else this cpu's idle. A task whose current context is still
- * live (saved == false: running here, or in-flight between its block
- * commit and its context save) stays on the list: picking it would
- * resume a stale sp on another cpu while it still executes here. Call
- * with sched_lock held; marks the pick running. */
 /* TRIPWIRE (permanent): pc->current must be the task whose stack we are
  * actually running on. Once it goes stale the scheduler stops switching
  * (reschedule sees prev == next and returns), so every per-task decision
  * — irq depth, idle checks, console tx ownership — silently acts on the
- * wrong task. */
+ * wrong task. pc->current is published at the switch point (switch_to),
+ * never early, so this check is sound at every call site. */
 void sched_check_current(moosk::strref where) MOOSK_NO_TSA;
 void sched_check_current(moosk::strref where) {
   per_cpu *pc = this_cpu();
@@ -288,6 +299,14 @@ void sched_check_current(moosk::strref where) {
           pc->id, sw_log[pc->id].seq, sw_log[pc->id].where.arg());
 }
 
+/* pick the next task for this cpu: oldest READY task with a saved
+ * context, else this cpu's idle. A task whose current context is still
+ * live (saved == false: running here, or in-flight between its block
+ * commit and its context save) stays on the list: picking it would
+ * resume a stale sp on another cpu while it still executes here. Call
+ * with sched_lock held; marks the pick running. Does NOT publish
+ * pc->current — the publish happens in switch_to at the switch point,
+ * so pc->current always names the live stack's owner (see switch_to). */
 static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   per_cpu *pc = this_cpu();
   /* TRIPWIRE (permanent): pc->current must be the task whose stack we
@@ -327,8 +346,9 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   }
   t->state = T_RUNNING;
   t->saved = false; /* the context in ->sp is now live on this cpu */
-  pc->current = t;
-  pc->kstack_top = t->stack + STACK_USABLE;
+  /* pc->current is NOT published here: switch_to publishes it at the
+   * switch point, keeping current == live-stack owner at every
+   * C-observable point (the stale-current window is gone) */
   return t;
 }
 
@@ -1086,8 +1106,10 @@ void sched_run(void) {
   }
   if (next->bkl_held)
     bkl_acquire(); /* boot/secondary context never held it */
-  /* boot/secondary context retired: no saved flag to set */
-  switch_to("boot", pc, pc->current, next, nullptr);
+  /* boot/secondary context retired (prev == NULL: pc->current is still
+   * unset before the first switch — pick no longer publishes it); no
+   * saved flag to set */
+  switch_to("boot", pc, nullptr, next, nullptr);
   __builtin_unreachable();
 }
 
@@ -1115,11 +1137,9 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   if (!prev)
     panic("sched: wait_until with no current task (cpu %u)\n", pc->id);
   /* TRIPWIRE (permanent): the LIVE stack must belong to pc->current.
-   * pick_next_locked() publishes the incoming task (pc->current = next)
-   * BEFORE task_switch actually runs, so anything that reads
-   * sched_current() in that window — or a switch that never happens —
-   * makes every per-task decision (irq depth, idle checks, console tx
-   * ownership) act on the wrong task. */
+   * pc->current is published at the switch point (switch_to), so this
+   * holds at every task-context entry; a mismatch here means a switch
+   * published without happening — real corruption, panic. */
   sched_check_current("wait_until");
   if (prev->is_idle)
     panic("sched: idle task blocked on waitq %p (cpu %u, caller %p)\n",

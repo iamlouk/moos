@@ -265,9 +265,10 @@ moosk::strref sched_stack_owner(const void *p);
 void sched_check_current(moosk::strref where);
 struct task *sched_current(void);
 /* The task whose stack contains p (the LIVE-stack owner), NULL if none.
- * Ground truth for "whose code is executing", unlike sched_current(),
- * which transiently mismatches during the pick->switch window (see
- * pick_next_locked). The walk runs under sched_lock (see sched.cc):
+ * Ground truth for "whose code is executing"; sched_current() agrees with
+ * it at every task-context point (pc->current is published at the switch
+ * point in switch_to, never early — see sched.cc). The walk runs under
+ * sched_lock (see sched.cc):
  * another hart's tick frees reaped tasks concurrently, so a lockless
  * walk over the all-tasks list would be a use-after-free. Callers in
  * arbitrary context (e.g. con_putc per byte, possibly in an irq) are
