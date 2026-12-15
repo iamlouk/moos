@@ -94,11 +94,13 @@ static void pipe_wait(struct pipe *p, bool want_data) {
 
 static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  hal::hal_irq_disable();
+  /* save/restore, not disable/enable: the wait needs irqs off, but a caller
+   * that already had them off must not get them re-enabled on return */
+  uint64_t ie = hal::hal_irq_save();
   pipe_wait(e->p, true);
   struct pipe *p = e->p;
   if (p->count == 0) { /* EOF: no writers left */
-    hal::hal_irq_enable();
+    hal::hal_irq_restore(ie);
     return 0;
   }
   size_t n = len < p->count ? len : p->count;
@@ -109,22 +111,22 @@ static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
   p->head = (p->head + n) % PIPE_SIZE;
   p->count -= (unsigned)n;
   sched_wake_all(&p->wq); /* space may have appeared */
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return (long)n;
 }
 
 static long pipe_write(struct vfs_file *f, const void *buf, size_t len,
                        uint64_t) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   struct pipe *p = e->p;
   if (p->rdfds == 0) {
-    hal::hal_irq_enable();
+    hal::hal_irq_restore(ie);
     return MOOSK_EPIPE;
   }
   pipe_wait(p, false);
   if (p->rdfds == 0) { /* readers vanished while we waited */
-    hal::hal_irq_enable();
+    hal::hal_irq_restore(ie);
     return MOOSK_EPIPE;
   }
   size_t space = PIPE_SIZE - p->count;
@@ -134,22 +136,22 @@ static long pipe_write(struct vfs_file *f, const void *buf, size_t len,
     p->buf[(p->head + p->count + i) % PIPE_SIZE] = in[i];
   p->count += (unsigned)n;
   sched_wake_all(&p->rq); /* data appeared */
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return (long)n;
 }
 
 static int pipe_fstat(struct vfs_file *f, struct vfs_stat *st) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   st->size = e->p->count;
   st->mode = 0;
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return 0;
 }
 
 static int pipe_close(struct vfs_file *f) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   struct pipe *p = e->p;
   if (e->wr)
     p->wrfds--;
@@ -160,7 +162,7 @@ static int pipe_close(struct vfs_file *f) {
   sched_wake_all(&p->rq);
   sched_wake_all(&p->wq);
   bool dead = p->rdfds == 0 && p->wrfds == 0;
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   delete e;
   if (dead)
     delete p;
@@ -172,12 +174,12 @@ static int pipe_dup(struct vfs_file *f, struct vfs_file *out) {
   struct pipe_end *ne = new pipe_end();
   if (!ne)
     return MOOSK_ENOMEM;
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   if (e->wr)
     e->p->wrfds++;
   else
     e->p->rdfds++;
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   ne->p = e->p;
   ne->wr = e->wr;
   out->ops = &pipe_ops;
