@@ -29,6 +29,7 @@
 #include "shell.hh"
 #include "smp.hh"
 #include "syscall.hh"
+#include "time.hh"
 #include "trap.hh"
 #include "util.hh"
 
@@ -121,12 +122,23 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
 bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
                               void *ctx, uint32_t timeout_ms) {
   (void)w;
+  /* 0 = forever per the sched.hh contract — host_console_pump(0) would be
+   * a NON-blocking poll, so a forever-wait would busy-spin the host; map it
+   * to the pump's infinite timeout. With a real timeout, loop until the
+   * wall-clock deadline: one pump can return early on unrelated input, and
+   * giving up then would report a timeout before the budget elapsed. */
+  uint64_t deadline = time_uptime_ms() + timeout_ms;
   for (;;) {
     if (pred(ctx))
       return true;
-    host_console_pump(timeout_ms);
-    if (timeout_ms && !pred(ctx))
-      return false; /* hosted: one pump per timeout budget */
+    if (!timeout_ms) {
+      host_console_pump(0xffffffffu);
+      continue;
+    }
+    uint64_t now = time_uptime_ms();
+    if (now >= deadline)
+      return false;
+    host_console_pump((unsigned)(deadline - now));
   }
 }
 void sched_sleep_ms(uint32_t ms) {
@@ -150,7 +162,11 @@ long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
 long sched_futex_wake(void *aspace, uintptr_t addr, long n) {
   (void)aspace;
   (void)addr;
-  return n < 0 ? 0 : n;
+  (void)n;
+  /* no waiter can exist single-threaded (a matching futex_wait returns
+   * immediately), so the truthful woken count is 0 — the kernel returns
+   * the real count, guests must not see n claimed woken */
+  return 0;
 }
 
 /* ---- env-like per-task key/value namespace ---- */
