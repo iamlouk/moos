@@ -25,6 +25,7 @@ fn main() {
         "../kernel/arch/host/host-sched.cc",
         "../kernel/arch/host/host-console.cc",
         "../kernel/arch/host/host-core.cc",
+        "../kernel/arch/host/host-trapframe.cc",
         // lib/moosk hosted build
         "../lib/moosk/string.cc",
         "../lib/moosk/printf.cc",
