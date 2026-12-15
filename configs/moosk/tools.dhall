@@ -47,12 +47,13 @@ let dhallFiles =
         (append Text
           (append Text (duild.glob "kernel/*.dhall")
             (append Text (duild.glob "lib/fs/*.dhall")
-              (duild.glob "lib/moosk/*.dhall")))
+              (append Text (duild.glob "lib/moosk/*.dhall")
+                (duild.glob "lib/moos-rs/*.dhall"))))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
             (duild.glob "utils/duild/*.dhall")))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
-let fmtCrates = ["dhallx", "wasm", "lib/fs", "utils/duild"]
+let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild"]
 in
    λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->
@@ -193,6 +194,11 @@ in
                      [ "-c"
                      , "CARGO_TARGET_DIR=build/host/fs " ++ C.cargo ctx ++
                          " test --lib --manifest-path lib/fs/Cargo.toml"
+                     ]
+                 , C.stepIn "../.." "/bin/sh"
+                     [ "-c"
+                     , "CARGO_TARGET_DIR=build/host/moos-rs " ++ C.cargo ctx ++
+                         " test --lib --manifest-path lib/moos-rs/Cargo.toml"
                      ]
                  , C.stepIn "../.." "/bin/sh"
                      [ "-c"

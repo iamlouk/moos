@@ -240,8 +240,15 @@ Features still to be planned out in more detail and implemented:
   - [ ] Don't use simple string paths, instead track something like VFS nodes.
 - [ ] VirtIO Networking (SSHing in is the goal)
 - [ ] Rust integration
-  - [ ] Rust bindings to the moosk syscall iface.
-  - [ ] Rust nostd user-space support.
+  - [x] Rust bindings to the moosk syscall iface.
+        (`lib/moos-rs` crate: per-arch `syscall4` asm stubs + a thin safe API
+        over the full MOOSK_SYS_* surface in `syscall.rs`; `StrRef` matches
+        the 16-byte `moosk::strref` ABI.)
+  - [x] Rust nostd user-space support.
+        (`lib/moos-rs` feature `user`: `_start` with the crt0.S stack ABI,
+        panic handler, bump global allocator over the mmap syscall; the
+        `hello-rs` example ELF is built per variant by duild and run by
+        `tests/kernel/rust-user.test` on all 3 arches.)
 - [x] VirtIO GPU support (2D framebuffer only, no virgl/3D): drivers/virtio/vgpu.cc
       + `fb` shell cmd (aarch64/rv64 mmio; x86_64 pci deferred), dhall `drivers.gpu`.
       WASM apps render via the `moos.*` host module (fb_map/fb_dims/fb_flush, wasm crate
