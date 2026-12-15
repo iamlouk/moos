@@ -122,9 +122,11 @@ static void bkl_acquire(void) {
   st->acquires++;
   uint64_t spins = 0;
   /* same test-and-set as spinlock::lock, but counted (the BKL is the one
-   * lock whose wait profile we want numbers for) */
+   * lock whose wait profile we want numbers for). The owner token must
+   * still be recorded or unlock()'s non-owner tripwire false-fires. */
   while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE))
     spins++;
+  __atomic_store_n(&bkl.owner, this_cpu(), __ATOMIC_RELEASE);
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
   st->spins += spins;
   if (spins > st->max_spins)
@@ -1451,18 +1453,6 @@ void sched_tick(void) {
   sched_check_current("tick");
 }
 
-/* ---- alloc guard (overrides the weak no-op in lib/moosk/alloc.cc) ----
- * Panics instead of silently deadlocking: allocation/free inside an irq
- * handler, or while a sched_lock section is open anywhere, is a bug that
- * would wedge SMP (see sched_lock_depth). Note panic() itself must not
- * allocate: it emits via con_emit only. */
-void moosk_alloc_may_alloc_check(void) {
-  if (sched_lock_depths[this_cpu()->id])
-    panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");
-  if (trap_in_irq())
-    panic("alloc: malloc/free inside an irq handler\n");
-}
-
 /* ---- big kernel lock: trap entry/exit hooks (see sched.hh) ---- */
 
 void bkl_trap_begin(bool from_user) {
@@ -1697,3 +1687,31 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
             return 0;
           });
 } /* namespace moos */
+
+/* ---- global-scope context hooks (weak defaults in lib/moosk/alloc.cc) ----
+ * alloc.hh/moosk.hh declare these at global scope and alloc.cc calls them
+ * unqualified from global scope: a definition inside namespace moos would
+ * mangle to a DIFFERENT symbol and silently never override the weak no-op
+ * (the alloc guard was dead exactly that way until 2026-12-15). */
+
+/* alloc guard: panics instead of silently deadlocking — allocation/free
+ * inside an irq handler, or while a sched_lock section is open anywhere,
+ * wedges SMP (see sched_lock_depths). panic() itself must not allocate:
+ * it emits via con_emit only. */
+void moosk_alloc_may_alloc_check(void) {
+  if (moos::sched_lock_depths[moos::this_cpu()->id])
+    moos::panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");
+  if (moos::trap_in_irq())
+    moos::panic("alloc: malloc/free inside an irq handler\n");
+}
+
+/* spinlock tripwire hooks (moosk.hh): owner = this cpu (spinlocks are
+ * held with irqs off, so the holder is always on the current hart);
+ * violations panic loudly via earlycon */
+const void *moosk_spinlock_owner(void) { return moos::this_cpu(); }
+void moosk_lock_violation(const char *what, const void *lock) {
+  const moosk::spinlock *l = (const moosk::spinlock *)lock;
+  moos::panic("spinlock %p: %s (cpu %u, held %u, owner %p, caller %p)\n", lock,
+              what, moos::this_cpu()->id, (unsigned)l->held, l->owner,
+              __builtin_return_address(0));
+}

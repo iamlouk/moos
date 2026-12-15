@@ -202,6 +202,14 @@ static bool in_guest;
 void host_task_exit(int code) {
   if (!in_guest || !exit_jmp_depth)
     panic("host: task exit outside a guest run\n");
+  /* Host twin of the kernel task_die hook (992aa94): destroy the per-task
+   * fs ctx on EVERY exit path before unwinding. task_do_exit already did
+   * this (and cleared ctx) on the SYS_EXIT path, but a guest that simply
+   * returns from its entry must not leak its ctx either; idempotent. */
+  if (void *ctx = sched_ctx()) {
+    sys_task_ctx_destroy(ctx);
+    sched_set_ctx(NULL);
+  }
   exit_code = code;
   in_guest = false;
   longjmp(exit_jmp[exit_jmp_depth - 1], 1);

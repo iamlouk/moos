@@ -14,9 +14,18 @@ namespace moos {
 struct tnode {
   moosk::string name;
   bool is_dir = false;
+  /* refs = the tree link (while attached) + each open handle + each
+   * outstanding looked-up node. unlink/rmdir detach the node and drop
+   * the tree ref, but an open handle keeps it alive: read/write on an
+   * fd whose path was unlinked still work (POSIX unlink-while-open). */
+  unsigned refs = 1;
   moosk::buf<char> data;           /* file payload */
   moosk::buf<struct tnode *> kids; /* dir children (owned) */
 };
+
+/* moosk::buf lengths are unsigned: a file can never exceed this, a write
+ * past it fails loudly instead of truncating the size to 32 bits */
+#define TMPFS_MAX_SIZE 0xffffffffULL
 
 static struct tnode *root; /* allocated by the first mount */
 static sleep_lock tmpfs_lock("tmpfs");
@@ -57,7 +66,9 @@ static struct tnode *find_kid(struct tnode *dir, moosk::strref name,
   return NULL;
 }
 
-/* resolve a mount-relative path ("a/b/c") to a node, or NULL */
+/* resolve a mount-relative path ("a/b/c") to a node, or NULL. A segment
+ * below a non-directory resolves to NULL — "file/x" must not resolve to
+ * "file" (the walk only descends through dirs) */
 static struct tnode *resolve(moosk::strref path) {
   struct tnode *cur = root;
   unsigned off = 0;
@@ -65,7 +76,9 @@ static struct tnode *resolve(moosk::strref path) {
     unsigned slash = off;
     while (slash < path.size() && path[slash] != '/')
       slash++;
-    if (slash > off && cur->is_dir) {
+    if (slash > off) {
+      if (!cur->is_dir)
+        return NULL;
       struct tnode *kid = find_kid(cur, path.slice(off, slash), NULL);
       if (!kid)
         return NULL;
@@ -105,6 +118,13 @@ static void node_free(struct tnode *n) {
   delete n;
 }
 
+/* drop one ref (tree link, handle or looked-up node); frees at 0.
+ * Callers hold tmpfs_lock. */
+static void node_unref(struct tnode *n) {
+  if (--n->refs == 0)
+    node_free(n);
+}
+
 /* resolve a mount-relative path to its node (the tmpfs node IS the vfs
  * node priv) */
 static int tmpfs_lookup(moosk::strref path, struct vfs_node *out) {
@@ -112,6 +132,7 @@ static int tmpfs_lookup(moosk::strref path, struct vfs_node *out) {
   struct tnode *n = resolve(path);
   if (!n)
     return MOOSK_ENOENT;
+  n->refs++; /* the looked-up node holds one ref (open consumes it) */
   out->ops = &tmpfs_ops;
   out->priv = n;
   return 0;
@@ -145,12 +166,13 @@ static int tmpfs_create(moosk::strref path, uint32_t flags,
     n = node_new(leaf, false);
     if (!n)
       return MOOSK_ENOMEM;
-    dir->kids.push(n);
+    dir->kids.push(n); /* tree link: n->refs is already 1 */
   }
   if ((flags & VFS_O_DIRECTORY) && !n->is_dir)
     return MOOSK_EINVAL; /* no ENOTDIR in the moosk errno set */
   if (!(flags & VFS_O_DIRECTORY) && n->is_dir)
     return MOOSK_EISDIR;
+  n->refs++; /* the handle takes one ref (resolve() took none) */
   out->ops = &tmpfs_ops;
   out->priv = n;
   return 0;
@@ -183,11 +205,12 @@ static int tmpfs_unlink(moosk::strref path) {
     return MOOSK_ENOENT;
   if (n->is_dir)
     return n->kids.size() ? MOOSK_ENOTEMPTY : MOOSK_EISDIR;
-  /* shift the kids table down over the removed slot */
+  /* shift the kids table down over the removed slot, then drop the
+   * tree ref — the node survives while an open handle holds a ref */
   for (unsigned i = idx; i + 1 < dir->kids.size(); i++)
     dir->kids[i] = dir->kids[i + 1];
   dir->kids.length--;
-  node_free(n);
+  node_unref(n);
   return 0;
 }
 
@@ -209,7 +232,7 @@ static int tmpfs_rmdir(moosk::strref path) {
   for (unsigned i = idx; i + 1 < dir->kids.size(); i++)
     dir->kids[i] = dir->kids[i + 1];
   dir->kids.length--;
-  node_free(n);
+  node_unref(n);
   return 0;
 }
 
@@ -225,7 +248,8 @@ static int tmpfs_stat(struct vfs_node *node, struct vfs_stat *st) {
 }
 
 static int tmpfs_release(struct vfs_node *node) {
-  (void)node; /* tree nodes are shared, nothing per-lookup to release */
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  node_unref((struct tnode *)node->priv);
   return 0;
 }
 
@@ -249,6 +273,10 @@ static long tmpfs_write(struct vfs_file *f, const void *buf, size_t len,
   struct tnode *n = (struct tnode *)f->priv;
   if (n->is_dir)
     return MOOSK_EISDIR;
+  /* overflow-safe: buf lengths are unsigned, a bigger file can't be
+   * represented — fail loudly instead of truncating (off + len) */
+  if (off > TMPFS_MAX_SIZE || len > TMPFS_MAX_SIZE - off)
+    return MOOSK_ENOSPC;
   if (off + len > n->data.capacity)
     n->data.resize((unsigned)(off + len));
   memcpy(n->data.data() + off, buf, len);
@@ -280,7 +308,10 @@ static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
 }
 
 static int tmpfs_close(struct vfs_file *f) {
-  (void)f; /* nodes are shared, nothing per-handle to release */
+  /* the handle's ref goes away here (the node may have been unlinked
+   * while open — it is freed only when the last ref drops) */
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  node_unref((struct tnode *)f->priv);
   return 0;
 }
 

@@ -145,6 +145,18 @@ static void *alloc_block(int o, unsigned *arena) MOOSK_REQUIRES(&buddy_lock) {
 /* weak no-op default: userspace has no irq/lock contexts to enforce */
 __attribute__((weak)) void moosk_alloc_may_alloc_check(void) {}
 
+/* weak defaults for the spinlock tripwire hooks (moosk.hh): a fixed owner
+ * token (single-context default) and a trap on violation — the kernel and
+ * the host runner override both to panic with a message */
+__attribute__((weak)) const void *moosk_spinlock_owner(void) {
+  static const char token = 0;
+  return &token;
+}
+__attribute__((weak, noreturn)) void moosk_lock_violation(const char *,
+                                                          const void *) {
+  __builtin_trap();
+}
+
 #if MOOSK_DEBUG
 /* Live-allocation registry for leak detection: open-addressing hash of
  * ptr -> {requested size, caller}. Updated under buddy_lock (the impl

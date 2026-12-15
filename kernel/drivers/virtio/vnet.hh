@@ -14,10 +14,11 @@ namespace virtio_net {
 inline constexpr unsigned VNET_HDR_LEN = 12;
 inline constexpr unsigned VNET_FRAME_MAX = 1514;
 inline constexpr unsigned VNET_BUF_SIZE = VNET_HDR_LEN + VNET_FRAME_MAX;
+inline constexpr unsigned VNET_MAC_LEN = 6;
 
 int vnet_init(void); /* probe + bring up; 0 = device up */
 bool vnet_up(void);
-void vnet_mac(uint8_t mac[6]); /* valid when vnet_up() */
+void vnet_mac(uint8_t mac[VNET_MAC_LEN]); /* valid when vnet_up() */
 bool vnet_link_up(void);
 
 /* transmit one raw ethernet frame (task ctx, may block until a tx buffer

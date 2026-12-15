@@ -36,9 +36,11 @@ namespace moos {
 namespace net {
 
 #define ETH_HDR_LEN 14
+#define ETH_TYPE_OFF 12 /* ethertype field offset in the frame */
 #define ETH_TYPE_IPV4 0x0800u
 #define ETH_TYPE_ARP 0x0806u
 #define IP_HDR_MIN 20
+#define IP_PROTO_OFF 9 /* protocol field offset inside the IPv4 header */
 #define IP_PROTO_ICMP 1
 #define IP_PROTO_TCP 6
 #define IP_PROTO_UDP 17
@@ -54,7 +56,7 @@ namespace net {
 #define NET_TCP_RECV_BUF 512
 
 static bool up;
-static uint8_t mac[6];
+static uint8_t mac[hal::virtio_net::VNET_MAC_LEN];
 static uint32_t ip_addr, gw_addr; /* host byte order, 0 = unset */
 static struct iface_stats stats;
 
@@ -101,7 +103,7 @@ static uint16_t get_be16(const void *p) {
 }
 
 static bool mac_eq(const uint8_t *a, const uint8_t *b) {
-  for (int i = 0; i < 6; i++)
+  for (unsigned i = 0; i < hal::virtio_net::VNET_MAC_LEN; i++)
     if (a[i] != b[i])
       return false;
   return true;
@@ -112,7 +114,7 @@ static void count_rx(const uint8_t *frame, uint32_t len) {
   stats.rx_bytes += len;
   if (len < ETH_HDR_LEN)
     return;
-  uint16_t type = get_be16(frame + 12);
+  uint16_t type = get_be16(frame + ETH_TYPE_OFF);
   if (type == ETH_TYPE_ARP) {
     stats.arp_rx++;
     return;
@@ -120,7 +122,7 @@ static void count_rx(const uint8_t *frame, uint32_t len) {
   if (type != ETH_TYPE_IPV4 || len < ETH_HDR_LEN + IP_HDR_MIN)
     return;
   stats.ip_rx++;
-  switch (frame[ETH_HDR_LEN + 9]) {
+  switch (frame[ETH_HDR_LEN + IP_PROTO_OFF]) {
   case IP_PROTO_ICMP:
     stats.icmp_rx++;
     break;
@@ -136,14 +138,14 @@ static void count_rx(const uint8_t *frame, uint32_t len) {
 static void count_tx_proto(const uint8_t *frame, uint32_t len) {
   if (len < ETH_HDR_LEN)
     return;
-  uint16_t type = get_be16(frame + 12);
+  uint16_t type = get_be16(frame + ETH_TYPE_OFF);
   if (type == ETH_TYPE_ARP) {
     stats.arp_tx++;
     return;
   }
   if (type != ETH_TYPE_IPV4 || len < ETH_HDR_LEN + IP_HDR_MIN)
     return;
-  switch (frame[ETH_HDR_LEN + 9]) {
+  switch (frame[ETH_HDR_LEN + IP_PROTO_OFF]) {
   case IP_PROTO_ICMP:
     stats.icmp_tx++;
     break;
@@ -306,7 +308,7 @@ static void net_task(struct task *t) {
 
 struct arp_wait_ctx {
   uint32_t ip;
-  uint8_t mac[6];
+  uint8_t mac[hal::virtio_net::VNET_MAC_LEN];
 };
 
 static bool arp_pred(void *ctx) {
@@ -394,7 +396,8 @@ static void print_ip(struct console *con, uint32_t ip) {
             (ip >> 8) & 0xff, ip & 0xff);
 }
 
-static void print_mac(struct console *con, const uint8_t m[6]) {
+static void print_mac(struct console *con,
+                      const uint8_t m[hal::virtio_net::VNET_MAC_LEN]) {
   sh_printf(con, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4],
             m[5]);
 }
@@ -562,6 +565,26 @@ SHELL_CMD(
         return 0;
       }
       if (argv[1] == "tcp") {
+        if (argc == 2) {
+          /* `net tcp` — list sockets (argv[2] must not be read at argc 2:
+           * the shell passes no sentinel entry) */
+          uint32_t n;
+          {
+            net_lock nl;
+            n = moos_net_tcp_count();
+          }
+          sh_printf(con, "net: tcp sockets %u\n", n);
+          for (int i = 0; i < MAX_TCP_SOCKETS; i++) {
+            int st;
+            {
+              net_lock nl;
+              st = moos_net_tcp_state(i);
+            }
+            if (st >= 0)
+              sh_printf(con, "net: tcp %d state %d\n", i, st);
+          }
+          return 0;
+        }
         if (argv[2] == "connect" && argc >= 5) {
           uint32_t ip;
           uint32_t port;
@@ -674,25 +697,6 @@ SHELL_CMD(
                      rc == 0 ? "closed" : "bad handle");
           return 0;
         }
-        if (argc == 2) {
-          /* `net tcp` — list sockets */
-          uint32_t n;
-          {
-            net_lock nl;
-            n = moos_net_tcp_count();
-          }
-          sh_printf(con, "net: tcp sockets %u\n", n);
-          for (int i = 0; i < MAX_TCP_SOCKETS; i++) {
-            int st;
-            {
-              net_lock nl;
-              st = moos_net_tcp_state(i);
-            }
-            if (st >= 0)
-              sh_printf(con, "net: tcp %d state %d\n", i, st);
-          }
-          return 0;
-        }
       }
       sh_printf(con, "moosk: net: unknown subcommand\n");
       return 0;
@@ -718,7 +722,9 @@ int net_init(void) {
 }
 
 bool net_up(void) { return up; }
-void net_mac(uint8_t out[6]) { memcpy(out, mac, 6); }
+void net_mac(uint8_t out[hal::virtio_net::VNET_MAC_LEN]) {
+  memcpy(out, mac, hal::virtio_net::VNET_MAC_LEN);
+}
 bool net_addr(uint32_t *ipv4, uint32_t *gw) {
   *ipv4 = ip_addr;
   *gw = gw_addr;

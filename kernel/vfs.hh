@@ -33,7 +33,9 @@ struct vfs_stat {
   uint64_t size;
   uint32_t mode; /* unix-ish bits; S_IFDIR 0x0040000 */
 };
+#define VFS_S_IFMT 0170000u /* unix-ish type mask */
 #define VFS_S_IFDIR 0040000u
+#define VFS_S_IFREG 0100000u
 
 struct vfs_ops;
 

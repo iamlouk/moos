@@ -307,6 +307,11 @@ static int t_tmpfs(void) {
     moosk_puts("tmpfs: mount resolution wrong\n");
     return 1;
   }
+  /* a segment below a regular file must not resolve to the file */
+  if (moosk_stat(moosk::strref("/tmp/d/f/x"), &st) != MOOSK_ENOENT) {
+    moosk_puts("tmpfs: path below a file resolved\n");
+    return 1;
+  }
   moosk_puts("tmpfs: ok\n");
   return 0;
 }

@@ -25,6 +25,17 @@ typedef uint64_t size_t;
 typedef int64_t ssize_t;
 #endif
 
+/* Lock-discipline tripwire hooks for moosk::spinlock (global scope like
+ * moosk_alloc_may_alloc_check in alloc.hh — context hooks, not API).
+ * Weak defaults live in alloc.cc (fixed owner token + trap); the kernel
+ * and the host runner override them to panic with a message.
+ * moosk_spinlock_owner() identifies the current execution context — the
+ * per-cpu pointer in the kernel, a fixed token elsewhere — so a spinlock
+ * can tell "held by another hart" (spin) from "held by ME" (recursive,
+ * would self-deadlock). */
+const void *moosk_spinlock_owner(void);
+[[noreturn]] void moosk_lock_violation(const char *what, const void *lock);
+
 namespace moosk {
 
 template <typename T> struct remove_reference {
@@ -312,21 +323,38 @@ template <typename T1, typename T2, typename T3> struct tuple3 {
  * around guard<spinlock>. MOOSK_LOCKABLE + the empty MOOSK_ACQUIRE()/
  * MOOSK_RELEASE() (= "this") on lock/unlock let clang -Wthread-safety
  * track it. try_lock is deliberately unannotated: try_capability cannot
- * take `this`. */
+ * take `this`.
+ *
+ * Permanent tripwires (owner recorded on acquire, like sleep_lock): a
+ * recursive acquire by the holder and an unlock by a non-holder are loud
+ * failures, not a silent self-deadlock or a flag cleared under the
+ * holder's feet. Sound because spinlocks are only ever held with irqs
+ * off, so the holder is always on the current cpu. */
 struct MOOSK_LOCKABLE spinlock {
   volatile unsigned char held = 0;
+  const void *owner = nullptr; /* holder token, valid while held */
 
   void lock() noexcept MOOSK_ACQUIRE() {
+    const void *me = moosk_spinlock_owner();
+    if (__atomic_load_n(&held, __ATOMIC_ACQUIRE) && owner == me)
+      moosk_lock_violation("recursive lock", this);
     while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
       ;
+    __atomic_store_n(&owner, me, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   }
   void unlock() noexcept MOOSK_RELEASE() {
+    const void *me = moosk_spinlock_owner();
+    if (!__atomic_load_n(&held, __ATOMIC_ACQUIRE) || owner != me)
+      moosk_lock_violation("unlock by non-owner", this);
+    __atomic_store_n(&owner, nullptr, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_clear(&held, __ATOMIC_RELEASE);
   }
   bool try_lock() noexcept {
     bool succ = !__atomic_test_and_set(&held, __ATOMIC_ACQUIRE);
+    if (succ)
+      __atomic_store_n(&owner, moosk_spinlock_owner(), __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return succ;
   }

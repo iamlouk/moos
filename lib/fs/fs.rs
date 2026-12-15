@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 
 pub const ATTR_VOLUME_ID: u8 = 0x08;
 pub const ATTR_DIRECTORY: u8 = 0x10;
+pub const ATTR_ARCHIVE: u8 = 0x20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntry {

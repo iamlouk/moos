@@ -12,7 +12,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::block::BlockDevice;
-use crate::fs::FileSystem;
+use crate::fs::{FileSystem, ATTR_ARCHIVE};
 use crate::Error;
 
 /// Engine version string (NUL-terminated).
@@ -733,7 +733,7 @@ mod tests {
 
             let path = b"/HELLO.TXT";
             assert_eq!(
-                moos_fs_create(m, path.as_ptr(), path.len(), 0x20),
+                moos_fs_create(m, path.as_ptr(), path.len(), ATTR_ARCHIVE),
                 MOOS_FS_OK
             );
             let data = b"hello kernel fs";
@@ -859,7 +859,7 @@ mod tests {
             assert!(!m.is_null());
             let path = b"/HELLO.TXT";
             assert_eq!(
-                moos_fs_create(m, path.as_ptr(), path.len(), 0x20),
+                moos_fs_create(m, path.as_ptr(), path.len(), ATTR_ARCHIVE),
                 MOOS_FS_OK
             );
             // len 0 with null buf is fine (no from_raw_parts on null)
