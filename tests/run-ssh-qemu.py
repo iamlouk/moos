@@ -3,29 +3,27 @@
 tests/kernel/ssh.test.
 
 QEMU runs with slirp user networking + hostfwd (host 127.0.0.1:<hostport> ->
-guest 10.0.2.15:<guest port the `sshd` command listens on>). The runner's
-stdin/stdout are inherited, so the RUN line stays a simple pipe into
-FileCheck:
+guest 10.0.2.15:2222, the port the guest `sshd` command listens on). The
+runner's stdin/stdout are inherited/forwarded, so the RUN line stays a simple
+pipe into FileCheck:
 
-  printf 'net addr ...\\nsshd 2222\\nbye\\n' | \\
-    python3 %S/../run-ssh-qemu.py 12222 'moosk-echo' %{qemu-rv64} \\
-      -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12222-:2222 \\
-      -device virtio-net-device,netdev=n0 | %{FileCheck} %s
+  printf 'net addr 10.0.2.15 10.0.2.2\\nsshd 2222\\nbye\\n' | \\
+    python3 %S/../run-ssh-qemu.py 12322 'moosk-echo' %{qemu-arm64} \\
+      -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12322-:2222 \\
+      -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
 
-This script watches the guest output; once it sees the "sshd: listening" line
-it runs a scripted host ssh client (password auth via SSH_ASKPASS, no tty,
-StrictHostKeyChecking off) against 127.0.0.1:<hostport>, user moos, running
-<cmd>. The client's output is printed after the guest stream so the
-FileCheck ordering is deterministic.
+Deterministic, no fixed sleeps: the host ssh client is started exactly once,
+as soon as the guest's "sshd: listening" line has been seen (buffered scan, so
+a marker split across reads still matches). The client's output is printed
+after the guest stream, so FileCheck ordering is deterministic. Input
+pacing is prompt-gated by the qemu runner itself.
 """
 import os
 import subprocess
 import sys
 import threading
 
-ASKPASS = """#!/bin/sh
-echo moos
-"""
+ASKPASS = "#!/bin/sh\necho moos\n"
 
 
 def main() -> int:
@@ -35,7 +33,7 @@ def main() -> int:
     cmd = sys.argv[2]
     runner = sys.argv[3:]
 
-    askpass = "/tmp/moosk-ssh-askpass.sh"
+    askpass = f"/tmp/moosk-ssh-askpass-{hostport}.sh"
     with open(askpass, "w") as f:
         f.write(ASKPASS)
     os.chmod(askpass, 0o755)
@@ -70,7 +68,7 @@ def main() -> int:
             ssh_out.append("ssh-stderr: " + r.stderr)
         ssh_done.set()
 
-    ssh_thread = None
+    ssh_started = False
 
     def feed_guest() -> None:
         # the RUN line's printf piped stdin: forward to qemu, close at EOF
@@ -88,16 +86,17 @@ def main() -> int:
     feeder = threading.Thread(target=feed_guest, daemon=True)
     feeder.start()
 
+    seen = b""
     for raw in qemu.stdout:
         sys.stdout.write(raw.decode(errors="replace"))
         sys.stdout.flush()
-        if b"sshd: listening" in raw and ssh_thread is None:
-            ssh_thread = threading.Thread(target=run_ssh, daemon=True)
-            ssh_thread.start()
+        seen += raw
+        if not ssh_started and b"sshd: listening" in seen:
+            ssh_started = True
+            threading.Thread(target=run_ssh, daemon=True).start()
     qemu.wait()
-    if ssh_thread is not None:
+    if ssh_started:
         ssh_done.wait(timeout=30)
-        ssh_thread.join(timeout=5)
     for chunk in ssh_out:
         sys.stdout.write(chunk)
         sys.stdout.flush()
