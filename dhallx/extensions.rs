@@ -234,7 +234,10 @@ pub fn fetch_local_import(
         if !matches!(import.mode, None | Some(ImportMode::Text)) {
             return Err(Error::Import(
                 sloc,
-                format!("`text:` imports only support `as Text`, not `as {:?}`", import.mode),
+                format!(
+                    "`text:` imports only support `as Text`, not `as {:?}`",
+                    import.mode
+                ),
             ));
         }
         let full = resolve_local_path(base, path);

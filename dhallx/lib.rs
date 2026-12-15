@@ -1645,7 +1645,9 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             } else if text.ends_with('\n') {
                 parts.pop();
             }
-            Ok(list_lit(parts.into_iter().map(|p| text_lit(p.to_string())).collect()))
+            Ok(list_lit(
+                parts.into_iter().map(|p| text_lit(p.to_string())).collect(),
+            ))
         }
         // `Text/trim text`: strip leading/trailing Unicode whitespace
         // (Haskell `Text.strip`)
@@ -1707,7 +1709,11 @@ fn eval_builtin(ctx: &Context, name: &str, args: &[Rc<Expr>]) -> Result<Rc<Expr>
             if len >= n {
                 Ok(text_lit(text.to_string()))
             } else {
-                Ok(text_lit(format!("{}{}", " ".repeat((n - len) as usize), text)))
+                Ok(text_lit(format!(
+                    "{}{}",
+                    " ".repeat((n - len) as usize),
+                    text
+                )))
             }
         }
         "Natural/toHex" => Ok(text_lit(format!("{:x}", arg_natural(args, 0)?))),
@@ -2449,7 +2455,10 @@ mod tests {
             format!("{}", crate::eval::normalize(&ctx, &node))
         };
         // split keeps empty segments; empty separator splits into chars
-        assert_eq!(norm("Text/split \",\" \"a,,b,\""), "[\"a\", \"\", \"b\", \"\"]");
+        assert_eq!(
+            norm("Text/split \",\" \"a,,b,\""),
+            "[\"a\", \"\", \"b\", \"\"]"
+        );
         assert_eq!(norm("Text/split \",\" \"\""), "[\"\"]");
         assert_eq!(norm("Text/split \"\" \"ab\""), "[\"a\", \"b\"]");
         assert_eq!(norm("Text/split \"ab\" \"abxab\""), "[\"\", \"x\", \"\"]");
@@ -2457,7 +2466,10 @@ mod tests {
         assert_eq!(norm("Text/toCharacters \"\""), "[]");
         // words: runs of whitespace, empties dropped; lines: '\n' only, no
         // trailing empty after a final newline, '\r' kept
-        assert_eq!(norm("Text/words \"  a \\t b\\n c  \""), "[\"a\", \"b\", \"c\"]");
+        assert_eq!(
+            norm("Text/words \"  a \\t b\\n c  \""),
+            "[\"a\", \"b\", \"c\"]"
+        );
         assert_eq!(norm("Text/words \"\""), "[]");
         assert_eq!(norm("Text/lines \"a\\nb\""), "[\"a\", \"b\"]");
         assert_eq!(norm("Text/lines \"a\\n\""), "[\"a\"]");
@@ -2473,12 +2485,21 @@ mod tests {
         assert_eq!(norm("Text/toNatural \"\""), "None Natural");
         assert_eq!(norm("Text/toNatural \"+42\""), "None Natural");
         assert_eq!(norm("Text/toNatural \"4x\""), "None Natural");
-        assert_eq!(norm("Text/toNatural \"18446744073709551616\""), "None Natural");
+        assert_eq!(
+            norm("Text/toNatural \"18446744073709551616\""),
+            "None Natural"
+        );
         assert_eq!(norm("Text/toInteger \"+42\""), "Some 42");
         assert_eq!(norm("Text/toInteger \"-42\""), "Some -42");
         assert_eq!(norm("Text/toInteger \"-\""), "None Integer");
-        assert_eq!(norm("Text/toInteger \"9223372036854775808\""), "None Integer");
-        assert_eq!(norm("Text/toInteger \"-9223372036854775808\""), "Some -9223372036854775808");
+        assert_eq!(
+            norm("Text/toInteger \"9223372036854775808\""),
+            "None Integer"
+        );
+        assert_eq!(
+            norm("Text/toInteger \"-9223372036854775808\""),
+            "Some -9223372036854775808"
+        );
         // replicate / spaces / pad (pad is left-pad with spaces to min length)
         assert_eq!(norm("Text/replicate 3 \"ha\""), "\"hahaha\"");
         assert_eq!(norm("Text/replicate 0 \"ha\""), "\"\"");
@@ -2488,9 +2509,8 @@ mod tests {
         assert_eq!(norm("Text/pad 2 \"hi\""), "\"hi\"");
         assert_eq!(norm("Text/pad 3 \"hé\""), "\" hé\"");
         // stuck on abstract args (refusal, not an error)
-        let node = Rc::new(
-            Parser::parse_source_with_ctx("\\(x : Text) -> Text/trim x", &ctx).unwrap(),
-        );
+        let node =
+            Rc::new(Parser::parse_source_with_ctx("\\(x : Text) -> Text/trim x", &ctx).unwrap());
         typecheck(&ctx, &node).expect("should typecheck");
         assert_eq!(
             format!("{}", crate::eval::normalize(&ctx, &node)),
