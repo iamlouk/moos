@@ -36,7 +36,7 @@ pub fn validate(m: &Module) -> Result<(), Error> {
 
     let mut table_types: Vec<RefType> = Vec::new();
     for imp in &m.imports {
-        match imp.desc {
+        match &imp.desc {
             ImportDesc::Table(t) => {
                 check_limits(&t.limits, MAX_TABLE_ENTRIES)?;
                 table_types.push(t.elem);
@@ -64,6 +64,17 @@ pub fn validate(m: &Module) -> Result<(), Error> {
         let v = ev.eval(&g.init)?;
         if v != g.ty.val {
             return Err(verr("global init type mismatch"));
+        }
+    }
+
+    // table inline-init exprs: the table section precedes the global section
+    // in the binary format, so only imported globals are visible there
+    for t in &m.tables {
+        if let Some(init) = &t.init {
+            let mut ev = ConstEval::new(m, n_ig, 0, &declared);
+            if ev.eval(init)? != t.elem.valtype() {
+                return Err(verr("table init type mismatch"));
+            }
         }
     }
 

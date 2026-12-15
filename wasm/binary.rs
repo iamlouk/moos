@@ -91,10 +91,12 @@ pub struct Limits {
     pub max: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableType {
     pub elem: RefType,
     pub limits: Limits,
+    /// inline-init form (0x40 0x00 reftype limits expr); None otherwise
+    pub init: Option<ConstExpr>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -819,6 +821,7 @@ fn decode_imports(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             1 => ImportDesc::Table(TableType {
                 elem: decode_reftype(c)?,
                 limits: decode_limits(c)?,
+                init: None,
             }),
             2 => ImportDesc::Mem(MemType {
                 limits: decode_limits(c)?,
@@ -878,12 +881,20 @@ fn decode_tables(c: &mut Cursor, m: &mut Module) -> Result<(), Error> {
             }
             let elem = decode_reftype(c)?;
             let limits = decode_limits(c)?;
-            let _init = decode_const_expr(c)?;
-            m.tables.push(TableType { elem, limits });
+            let init = decode_const_expr(c)?;
+            m.tables.push(TableType {
+                elem,
+                limits,
+                init: Some(init),
+            });
         } else {
             let elem = RefType::from_byte(b).ok_or_else(|| c.err("bad reference type"))?;
             let limits = decode_limits(c)?;
-            m.tables.push(TableType { elem, limits });
+            m.tables.push(TableType {
+                elem,
+                limits,
+                init: None,
+            });
         }
     }
     Ok(())
