@@ -98,7 +98,8 @@ void mach_ipi_resched(unsigned cpu);
 } /* namespace moos */
 
 /* arch-specific inline primitives: hal_irq_disable/enable/save/restore,
- * hal_idle, hal_fence_i/io, arch register access (same moos::hal ns) */
+ * hal_idle, hal_cpu_relax, hal_fence_i/io, arch register access
+ * (same moos::hal ns) */
 #include "hal_arch.hh"
 
 #endif /* HAL_H */

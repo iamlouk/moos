@@ -84,6 +84,11 @@ static inline void hal_irq_restore(unsigned long f) {
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("hlt"); }
 
+/* spin-loop relax hint (pause): cuts the burn of short irq-off spins */
+static inline void hal_cpu_relax(void) {
+  __asm__ volatile("pause" ::: "memory");
+}
+
 /* full fence; x86 has a coherent icache, so code fences are data fences */
 static inline void hal_fence_i(void) {
   __asm__ volatile("mfence" ::: "memory");

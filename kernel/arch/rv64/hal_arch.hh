@@ -59,6 +59,10 @@ static inline void hal_irq_restore(unsigned long s) {
 /* wait for interrupt: lowest-power idle */
 static inline void hal_idle(void) { __asm__ volatile("wfi"); }
 
+/* spin-loop relax hint: no zihintpause in our -march, so just a compiler
+ * barrier — the spin loops here are short irq-off windows regardless */
+static inline void hal_cpu_relax(void) { __asm__ volatile("" ::: "memory"); }
+
 /* full memory + io fence, e.g. after writing code */
 static inline void hal_fence_i(void) { __asm__ volatile("fence iorw, iorw"); }
 

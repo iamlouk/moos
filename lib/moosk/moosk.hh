@@ -41,6 +41,11 @@ const void *moosk_spinlock_owner(void);
  * single context); the kernel overrides them with hal_irq_save/restore. */
 unsigned long moosk_irq_save(void);
 void moosk_irq_restore(unsigned long ie);
+/* Spin-loop relax hint (arch pause/yield) for the provably-short irq-off
+ * spins (spinlock::lock, the BKL). Weak no-op default in alloc.cc; the
+ * kernel overrides it with hal_cpu_relax(). Purely a burn hint — the
+ * spin itself is unchanged. */
+void moosk_cpu_relax(void);
 
 namespace moosk {
 
@@ -348,8 +353,10 @@ struct MOOSK_LOCKABLE spinlock {
     const void *me = moosk_spinlock_owner();
     if (__atomic_load_n(&held, __ATOMIC_ACQUIRE) && owner == me)
       moosk_lock_violation("recursive lock", this);
+    /* provably-short irq-off spin (irqs masked above): real waits use
+     * waitqs, this is only the uncontended-mostly fast path + contention */
     while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
-      ;
+      moosk_cpu_relax();
     __atomic_store_n(&owner, me, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   }

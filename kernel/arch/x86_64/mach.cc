@@ -216,8 +216,10 @@ static uint32_t tsc_calibrate(void) {
   hal_out8(0x42, (uint8_t)(count & 0xFF));
   hal_out8(0x42, (uint8_t)(count >> 8));
   uint64_t t0 = hal_rdtsc();
+  /* boot-only one-shot (~50 ms, no scheduler yet): OUT2 high when the
+   * count expires */
   while (!(hal_in8(0x61) & 0x20))
-    ; /* OUT2 high when the count expires */
+    ;
   uint64_t t1 = hal_rdtsc();
   hal_out8(0x61, hal_in8(0x61) & ~0x01); /* gate off */
   return (uint32_t)((t1 - t0) * 1193182UL / count);

@@ -90,6 +90,9 @@ static int vblk_req(uint32_t type, uint64_t sector, void *data, uint32_t len) {
     sched_wait_until(&q.wq, vq_done, &q);
     hal_irq_enable();
   } else {
+    /* boot ctx: bounded poll, NOT a waitq — no scheduler yet and the
+     * device irq is not enabled, so nothing guaranteed wakes a parked
+     * hart (see vq_xfer); the device DMA-updates the used ring */
     while (q.used->idx == q.last_used)
       hal_idle();
   }

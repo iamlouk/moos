@@ -435,6 +435,8 @@ void init(void) {
   /* wake THIS hart's redistributor (per-cpu: secondaries run init()
    * too, and a sleeping redistributor never delivers PPIs/SGIs) */
   hal_write32(gicr_self() + GICR_WAKER, 0);
+  /* hw handshake poll: the redistributor clears ChildrenAsleep in bounded
+   * time (init only, irqs off) — a real wait does not exist this early */
   while (hal_read32(gicr_self() + GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP)
     ;
 
@@ -447,6 +449,8 @@ void init(void) {
    * secondary rewriting GICD_CTLR would clear the group enables) */
   if (this_cpu()->id == 0) {
     hal_write32(gicd_base + GICD_CTLR, GICD_CTLR_EN_GRP1);
+    /* hw handshake poll: RWP clears once the distributor drains (bounded,
+     * init only, irqs off) */
     while (hal_read32(gicd_base + GICD_CTLR) & GICD_CTLR_RWP)
       ;
   }
