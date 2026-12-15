@@ -3,7 +3,7 @@
 # hand-written .wat hello world from the HOST DISK over 9p (the share is
 # <repo>/user, mount_tag=hostshare), the CI device tree's /chosen/moos,ci-wasm
 # makes the kernel auto-run it at boot and power off; pass = the serial
-# output contains the marker. No lit/FileCheck here — plain shell + grep.
+# output contains "Hello, World!". No lit/FileCheck here — plain shell + grep.
 name: ci
 
 on:
@@ -61,4 +61,4 @@ jobs:
             -device virtio-9p-device,fsdev=fsdev,mount_tag=hostshare \
             > serial.log 2>&1
           cat serial.log
-          grep -q "moos-hello-wasm-ok" serial.log
+          grep -q "Hello, World!" serial.log
