@@ -156,6 +156,7 @@ pub trait JITBackend {
     fn sxtw(&mut self, rd: Self::Reg, rn: Self::Reg);
     fn clz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn ctz(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
+    fn popcnt(&mut self, rd: Self::Reg, rn: Self::Reg, w: bool);
     fn sdiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn udiv(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, w: bool);
     fn msub(&mut self, rd: Self::Reg, rn: Self::Reg, rm: Self::Reg, ra: Self::Reg, w: bool); // rd = ra - rn*rm
@@ -1276,6 +1277,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 | I32Clz
                 | I32Ctz
                 | I32Popcnt
+                | I64Popcnt
                 | I32Add
                 | I32Sub
                 | I32Mul
@@ -1332,6 +1334,8 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 | I64Clz
                 | I32Ctz
                 | I64Ctz
+                | I32Popcnt
+                | I64Popcnt
                 | I32Add
                 | I32Sub
                 | I32Mul
@@ -1410,6 +1414,12 @@ impl<'a, B: JITBackend> Cx<'a, B> {
                 let (a, _) = self.pop();
                 let ra = self.loc_to_reg(a, B::INT_STAGE);
                 self.be.ctz(ra, ra, w);
+                push_res!(ra);
+            }
+            I32Popcnt | I64Popcnt => {
+                let (a, _) = self.pop();
+                let ra = self.loc_to_reg(a, B::INT_STAGE);
+                self.be.popcnt(ra, ra, w);
                 push_res!(ra);
             }
             I32Extend8S | I32Extend16S | I64Extend8S | I64Extend16S | I64Extend32S
