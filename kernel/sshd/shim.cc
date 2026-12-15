@@ -57,11 +57,10 @@
 void *moosk_cpp_malloc(size_t n) asm("_Z6mallocm");
 void moosk_cpp_free(void *p) asm("_Z4freePv");
 void *moosk_cpp_calloc(size_t n, size_t m) asm("_Z6callocmm");
-void *moosk_cpp_realloc(void *p, size_t n) asm("_Z7reallocPvm");
 
 /* the embedded ed25519 host key (openssh private key format), defined in
  * sshd.cc */
-extern "C" const char moos_sshd_hostkey_ed25519[];
+extern "C" const unsigned char moos_sshd_hostkey_ed25519[];
 extern "C" const unsigned moos_sshd_hostkey_ed25519_len;
 
 namespace moos {
@@ -89,7 +88,7 @@ struct shim_fd {
   int type = FD_FREE;
   int handle = -1;        /* FD_TCP: the moos_net tcp handle */
   pipe_ring *ring = nullptr; /* FD_PIPE_* */
-  const char *data = nullptr; /* FD_MEM */
+  const unsigned char *data = nullptr; /* FD_MEM */
   size_t len = 0, pos = 0;    /* FD_MEM */
   uint8_t rxbuf[TCP_RX_BUF];  /* FD_TCP: bytes already recv'd (select() peeks) */
   unsigned rxlen = 0;
@@ -401,7 +400,23 @@ char **environ;
 /* ---- allocator ---- */
 SHIM_WEAK void *malloc(size_t n) { return moosk_cpp_malloc(n); }
 SHIM_WEAK void *calloc(size_t n, size_t m) { return moosk_cpp_calloc(n, m); }
-SHIM_WEAK void *realloc(void *p, size_t n) { return moosk_cpp_realloc(p, n); }
+SHIM_WEAK void *realloc(void *p, size_t n) {
+  /* buddy allocator: 16-byte header holds the block order below the pointer */
+  if (!p)
+    return malloc(n);
+  if (!n) {
+    free(p);
+    return NULL;
+  }
+  uint32_t order = *(const uint32_t *)((const uint8_t *)p - 16);
+  size_t old = (size_t)1 << order;
+  void *q = malloc(n);
+  if (!q)
+    return NULL;
+  memcpy(q, p, old < n ? old : n);
+  free(p);
+  return q;
+}
 SHIM_WEAK void free(void *p) { moosk_cpp_free(p); }
 
 SHIM_WEAK void abort(void) { moos::panic("sshd shim: abort()"); }
@@ -440,6 +455,7 @@ unsigned long strtoul(const char *s, char **endp, int base) {
 }
 long atol(const char *s) { return strtol(s, NULL, 10); }
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
+#if !defined(__x86_64__) /* double return needs SSE, disabled on x86_64; unused by the server files */
 SHIM_WEAK double strtod(const char *s, char **endp) {
   double v = 0;
   while (*s >= '0' && *s <= '9') {
@@ -450,6 +466,7 @@ SHIM_WEAK double strtod(const char *s, char **endp) {
     *endp = (char *)s;
   return v;
 }
+#endif
 char *getenv(const char *name) {
   (void)name;
   return NULL;
@@ -725,7 +742,7 @@ int open(const char *path, int flags, ...) {
     }
     shim_fd *f = fd_of(fd);
     f->type = FD_MEM;
-    f->data = SHIM_SHELLS;
+    f->data = (const unsigned char *)SHIM_SHELLS;
     f->len = strlen(SHIM_SHELLS);
     f->pos = 0;
     return fd;
