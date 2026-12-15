@@ -115,9 +115,244 @@ in
                , C.dep netRs.header
                ]
                "kernel/net.cc" "obj/net.o" (Some (C.src ctx "kernel/net.cc"))
+       -- sshd: the dropbear port (kernel/sshd/*). The vendored tree
+       -- (deps/dropbear) is copied into the build dir, the moosk patch is
+       -- applied and default_options_guard.h is generated, then the server
+       -- file set + vendored crypto libs are compiled against the shim
+       -- headers in kernel/sshd/shim. In a git worktree the submodule
+       -- content may sit one level deeper — probe which spelling exists.
+       let dbDir =
+             if C.exists "deps/dropbear/src/svr-session.c"
+             then "deps/dropbear"
+             else "deps/dropbear/dropbear"
+       -- upstream Makefile.in object lists minus client/main/pam/agent/x11
+       let dbSrcs =
+             [ "dbutil", "buffer", "dbhelpers", "dss", "bignum", "signkey", "rsa"
+             , "dbrandom", "queue", "atomicio", "compat", "fake-rfc2553"
+             , "ltc_prng", "ecc", "ecdsa", "sk-ecdsa", "crypto_desc", "curve25519"
+             , "ed25519", "sk-ed25519", "dbmalloc", "gensignkey", "gendss"
+             , "genrsa", "gened25519"
+             , "common-session", "packet", "common-algo", "common-kex"
+             , "common-channel", "common-chansession", "termcodes", "loginrec"
+             , "tcp-accept", "listener", "process-packet", "dh_groups"
+             , "common-runopts", "circbuffer", "list", "netio", "chachapoly"
+             , "gcm", "kex-x25519", "kex-dh", "kex-ecdh", "kex-pqhybrid"
+             , "sntrup761", "mlkem768"
+             , "svr-kex", "svr-auth", "sshpty", "svr-authpasswd"
+             , "svr-authpubkey", "svr-authpubkeyoptions", "svr-session"
+             , "svr-service", "svr-chansession", "svr-runopts", "svr-tcpfwd"
+             ]
+       let dbPrepInputs =
+             C.append Text
+               (C.globAll
+                 [ dbDir ++ "/src/*.c"
+                 , dbDir ++ "/src/*.h"
+                 , dbDir ++ "/libtomcrypt/src/*/*.c"
+                 , dbDir ++ "/libtomcrypt/src/headers/*.h"
+                 , dbDir ++ "/libtommath/*.c"
+                 , dbDir ++ "/libtommath/*.h"
+                 ])
+               ["kernel/sshd/dropbear-moosk.patch"]
+       let dbPrep =
+             C.defaults //
+               { name = "dropbear-prep"
+               , inputs = dbPrepInputs
+               , outputs = ["dropbear/.prepared"]
+               , cmd =
+                 [ C.sh
+                     ("rm -rf dropbear && mkdir -p dropbear && cp -r " ++
+                       C.src ctx (dbDir ++ "/src") ++ " " ++
+                       C.src ctx (dbDir ++ "/libtomcrypt") ++ " " ++
+                       C.src ctx (dbDir ++ "/libtommath") ++
+                       " dropbear/ && sh " ++
+                       C.src ctx (dbDir ++ "/src/ifndef_wrapper.sh") ++
+                       " < dropbear/src/default_options.h > dropbear/src/default_options_guard.h && patch -d dropbear -p1 < " ++
+                       C.src ctx "kernel/sshd/dropbear-moosk.patch" ++
+                       " && touch dropbear/.prepared")
+                 ]
+               }
+       let dbCFlags =
+             C.append Text ctx.cfg.archflags
+               [ "-Os"
+               , "-ffreestanding"
+               , "-fno-builtin"
+               , "-fno-stack-protector"
+               , "-w" -- vendored code is not held to -Werror
+               , "-DLOCALOPTIONS_H_EXISTS"
+               , "-DBUNDLED_LIBTOM" -- use the vendored libtomcrypt/libtommath
+               , "-I" ++ C.src ctx "kernel/sshd/shim"
+               , "-I" ++ C.src ctx "kernel/sshd"
+               , "-Idropbear/src"
+               , "-Idropbear/libtomcrypt/src/headers"
+               , "-Idropbear/libtommath"
+               , "-MMD"
+               , "-MP"
+               ]
+       -- one object from the patched build-dir copy: rel is relative to
+       -- dropbear/ (build-dir), objRel the output
+       let dbObj =
+             λ(rel : Text) ->
+               λ(objRel : Text) ->
+                 C.defaults //
+                   { name = objRel
+                   , deps = [C.dep dbPrep] -- order-only: the source is the
+                     -- patched build-dir copy, repo inputs live on dbPrep
+                   , inputs = [] : List Text
+                   , outputs = [objRel]
+                   , cmd =
+                     [ C.step (C.cc ctx)
+                         (C.append Text dbCFlags
+                           ["-c", "dropbear/" ++ rel, "-o", objRel])
+                     ]
+                   , depfile = Some (Text/replace ".o" ".d" objRel)
+                   , restat = True
+                   }
+       -- repo-relative glob path -> patched-copy-relative path
+       let dbRel = \p : Text -> "dropbear/" ++ Text/replace (dbDir ++ "/") "" p
+       let dbSrcObjs =
+             map Text Target
+               (\f : Text -> dbObj ("src/" ++ f ++ ".c") ("obj/sshd/db/" ++ f ++ ".o"))
+               dbSrcs
+       let ltcCFlags =
+             C.append Text dbCFlags
+               ["-DLTC_SOURCE", "-DUSE_LTM", "-DLTM_DESC"]
+       let ltcObj =
+             \p : Text ->
+               let rel = Text/replace (dbDir ++ "/") "" p
+               in  C.defaults //
+                     { name = "obj/sshd/ltc/" ++ rel ++ ".o"
+                     , deps = [C.dep dbPrep]
+                     , inputs = [] : List Text
+                     , outputs = ["obj/sshd/ltc/" ++ rel ++ ".o"]
+                     , cmd =
+                       [ C.step (C.cc ctx)
+                           (C.append Text ltcCFlags
+                             ["-c", "dropbear/" ++ rel, "-o",
+                              "obj/sshd/ltc/" ++ rel ++ ".o"])
+                       ]
+                     , depfile = Some ("obj/sshd/ltc/" ++ rel ++ ".d")
+                     , restat = True
+                     }
+       let ltcObjs =
+             map Text Target ltcObj
+               (C.filterOn
+                 (C.globAll
+                   [ dbDir ++ "/libtomcrypt/src/ciphers/*.c"
+                   , dbDir ++ "/libtomcrypt/src/ciphers/aes/*.c"
+                   , dbDir ++ "/libtomcrypt/src/ciphers/safer/*.c"
+                   , dbDir ++ "/libtomcrypt/src/ciphers/twofish/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/ccm/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/chachapoly/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/eax/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/gcm/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/ocb/*.c"
+                   , dbDir ++ "/libtomcrypt/src/encauth/ocb3/*.c"
+                   , dbDir ++ "/libtomcrypt/src/hashes/*.c"
+                   , dbDir ++ "/libtomcrypt/src/hashes/chc/*.c"
+                   , dbDir ++ "/libtomcrypt/src/hashes/helper/*.c"
+                   , dbDir ++ "/libtomcrypt/src/hashes/sha2/*.c"
+                   , dbDir ++ "/libtomcrypt/src/hashes/whirl/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/blake2/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/f9/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/hmac/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/omac/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/pelican/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/pmac/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/poly1305/*.c"
+                   , dbDir ++ "/libtomcrypt/src/mac/xcbc/*.c"
+                   , dbDir ++ "/libtomcrypt/src/math/*.c"
+                   , dbDir ++ "/libtomcrypt/src/math/fp/*.c"
+                   , dbDir ++ "/libtomcrypt/src/misc/*.c"
+                   , dbDir ++ "/libtomcrypt/src/misc/base64/*.c"
+                   , dbDir ++ "/libtomcrypt/src/misc/crypt/*.c"
+                   , dbDir ++ "/libtomcrypt/src/misc/hkdf/*.c"
+                   , dbDir ++ "/libtomcrypt/src/misc/pkcs5/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/cbc/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/cfb/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/ctr/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/ecb/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/f8/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/lrw/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/ofb/*.c"
+                   , dbDir ++ "/libtomcrypt/src/modes/xts/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/bit/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/boolean/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/choice/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/generalizedtime/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/ia5/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/integer/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/object_identifier/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/octet/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/printable_string/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/sequence/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/set/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/short_integer/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/teletex_string/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/utctime/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/asn1/der/utf8/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/dh/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/dsa/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/ecc/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/katja/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/pkcs1/*.c"
+                   , dbDir ++ "/libtomcrypt/src/pk/rsa/*.c"
+                   , dbDir ++ "/libtomcrypt/src/prngs/*.c"
+                   , dbDir ++ "/libtomcrypt/src/stream/chacha/*.c"
+                   , dbDir ++ "/libtomcrypt/src/stream/rc4/*.c"
+                   , dbDir ++ "/libtomcrypt/src/stream/sober128/*.c"
+                   ])
+                 (\p : Text ->
+                   -- sober128tab.c is an unguarded table for a disabled prng
+                   Text/replace "/sober128tab.c" "" p == p))
+
+       -- libtommath: same flags as the dropbear sources + its own dir
+       let ltmCFlags = C.append Text dbCFlags ["-Idropbear/libtommath"]
+       let ltmObj =
+             \p : Text ->
+               let f = Text/replace (dbDir ++ "/libtommath/") "" p
+               in  C.defaults //
+                     { name = "obj/sshd/ltm/" ++ f ++ ".o"
+                     , deps = [C.dep dbPrep]
+                     , inputs = [] : List Text
+                     , outputs = ["obj/sshd/ltm/" ++ f ++ ".o"]
+                     , cmd =
+                       [ C.step (C.cc ctx)
+                           (C.append Text ltmCFlags
+                             ["-c", "dropbear/libtommath/" ++ f, "-o",
+                              "obj/sshd/ltm/" ++ f ++ ".o"])
+                       ]
+                     , depfile = Some ("obj/sshd/ltm/" ++ f ++ ".d")
+                     , restat = True
+                     }
+       let ltmObjs = map Text Target ltmObj (C.glob (dbDir ++ "/libtommath/*.c"))
+       -- our glue: compiled with the kernel flags + the shim include dir
+       let sshdGlueFlags =
+             C.append Text (C.kernelFlags ctx)
+               [ "-I" ++ C.src ctx "kernel/sshd"
+               , "-I" ++ C.src ctx "kernel/sshd/shim"
+               ]
+       let shimObj =
+             C.obj ctx (C.cxx ctx) sshdGlueFlags
+               [C.dep shared.configDef, C.dep netRs.header]
+               "kernel/sshd/shim.cc" "obj/sshd-shim.o"
+               (Some (C.src ctx "kernel/sshd/shim.cc"))
+       let sshdObj =
+             C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
+               [ C.dep shared.configDef
+               , C.dep shared.wasmHeader
+               , C.dep shared.fsHeader
+               , C.dep netRs.header
+               ]
+               "kernel/sshd/sshd.cc" "obj/sshd.o" (Some (C.src ctx "kernel/sshd/sshd.cc"))
+       let sshdObjs =
+             if d.net
+             then C.append Target [shimObj, sshdObj]
+                    (C.append Target dbSrcObjs (C.append Target ltcObjs ltmObjs))
+             else [] : List Target
        let ccSrcsNoNet = C.filterOn ccSrcs (\s : Text -> s != "kernel/net.cc")
        let kObjs =
-             C.append Target (map Text Target (C.ccObj ctx shared) ccSrcsNoNet) [netObj]
+             C.append Target (map Text Target (C.ccObj ctx shared) ccSrcsNoNet)
+               (C.append Target [netObj] sshdObjs)
        let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
        let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
        -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
@@ -183,6 +418,9 @@ in
           { targets =
             append Target netRs.targets
               (append Target objs
-                (append Target [link] (append Target flatImage [kernelPhony])))
+                (append Target [link]
+                  (append Target flatImage
+                    (append Target [kernelPhony]
+                      (if d.net then [dbPrep] else [] : List Target)))))
           , kernel = kernelPhony
           }

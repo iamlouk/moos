@@ -33,6 +33,12 @@ struct iface_stats {
 
 int net_init(void); /* 0 = virtio-net device present, stack enabled */
 bool net_up(void);
+/* Pump the engine (moos_net_poll) + flush pending tx frames non-blockingly
+ * (vnet_try_send). ONLY callable with sched_lock held — i.e. from inside
+ * wait preds (sched_wait_until* runs preds under sched_lock, which is NOT
+ * recursive: a pred must never call the sched_wake family, it pumps and
+ * flushes directly instead). */
+void net_pump_locked(void);
 void net_mac(uint8_t out[6]);
 bool net_addr(uint32_t *ipv4,
               uint32_t *gw); /* host byte order, false = unset */

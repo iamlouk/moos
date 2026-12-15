@@ -224,8 +224,6 @@ bool vnet_rx_wait(bool (*pred)(void *ctx), void *ctx, uint32_t timeout_ms) {
   return true;
 }
 
-void vnet_rx_wake(void) { sched_wake_all(&rx_wq); }
-
 unsigned vnet_rx_drops(void) { return rx_drops; }
 
 bool vnet_up(void) { return ready; }

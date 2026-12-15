@@ -1,0 +1,30 @@
+--- a/src/svr-chansession.c	2026-12-15 12:29:28
++++ b/src/svr-chansession.c	2026-12-15 12:29:28
+@@ -50,6 +50,9 @@
+ static void execchild(const void *user_data_chansess);
+ static void addchildpid(struct ChanSess *chansess, pid_t pid);
+ static void sesssigchild_handler(int val);
++/* moosk port: no fork/pty — the exec channel runs in-process (sshd.cc) */
++extern int moosk_spawn_command(int *ret_writefd, int *ret_readfd,
++		int *ret_errfd, int *ret_pid, const char *cmd);
+ static void closechansess(const struct Channel *channel);
+ static void cleanupchansess(const struct Channel *channel);
+ static int newchansess(struct Channel *channel);
+@@ -762,9 +765,14 @@
+ 	int ret;
+ 
+ 	TRACE(("enter noptycommand"))
+-	ret = spawn_command(execchild, chansess, 
+-			&channel->writefd, &channel->readfd, &channel->errfd,
+-			&chansess->pid);
++	ret = moosk_spawn_command(&channel->writefd, &channel->readfd,
++			&channel->errfd, (int *)&chansess->pid, chansess->cmd);
++	if (ret == DROPBEAR_SUCCESS) {
++		/* moosk: no child process exists; report exit status 0 right away */
++		svr_ses.lastexit.exitpid = chansess->pid;
++		svr_ses.lastexit.exitstatus = 0;
++		svr_ses.lastexit.exitsignal = -1;
++	}
+ 
+ 	if (ret == DROPBEAR_FAILURE) {
+ 		return ret;
