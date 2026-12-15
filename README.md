@@ -237,7 +237,10 @@ Features still to be planned out in more detail and implemented:
         (kernel/drivers/virtio/vblk.cc); kernel VFS glue kernel/fs/rust.cc
         (`mountfs`), host FUSE CLI `moos-fs mount <img> <mnt>` (macFUSE).
         ext2 later in the same crate. tests/kernel/fat32.test + tests/fat32/.
-  - [ ] Not just 9p, but still something simple, FAT16/32, ISO9660, ext2, ...? (9p stays)
+  - [x] FAT16 (read+write, 8.3) in the same crate (lib/fs/fat16.rs, auto-detected
+        by cluster count; host CLI `mkfs-fat16`); tests/fat16/ incl. fsck_msdos
+        cross-check.
+  - [ ] Not just 9p, but still something simple, ISO9660, ...? (9p stays; FAT16/32 + ext2 done)
   - [x] On top of a block device layer (which itself may just be VirtIO).
   - [ ] Unix-like mounting of FSes into a existing tree, a better VFS abstraction.
   - [x] TmpFS support. In-memory VFS backend (`kernel/fs/tmpfs.cc`, node tree + growable
