@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdio.h> /* rename(2) */
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
