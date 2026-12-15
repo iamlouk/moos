@@ -1,5 +1,6 @@
 //! Bytecode VM: match-dispatch over an explicit value stack + frame pools
 //! (never C-stack recursion — nothing >2 KiB on a kernel stack; a trap kills
+//! the guest instance, never the host).
 
 use alloc::rc::Rc;
 use alloc::string::String;

@@ -266,21 +266,8 @@ pub fn call(
         WASI2Op::WallResolution | WASI2Op::MonoResolution => {
             stack.push(Val::I64(CLOCK_RESOLUTION_NS as i64))
         }
-        WASI2Op::GetRandomBytes => {
-            let len = pop_i32(stack) as u32;
-            let ptr = pop_i32(stack) as u32;
-            if !wasi::buf_in_bounds(inst, ptr, len) {
-                push_i32(stack, errno::FAULT as i32);
-                return Ok(());
-            }
-            let mut buf = alloc::vec![0u8; len as usize];
-            be.random(&mut buf);
-            if !wasi::mem_write(inst, ptr, &buf) {
-                push_i32(stack, errno::FAULT as i32);
-                return Ok(());
-            }
-            push_i32(stack, errno::SUCCESS as i32);
-        }
+        // same wire shape as preview1 random_get (ptr, len) -> errno
+        WASI2Op::GetRandomBytes => wasi::random_get(inst, stack, be),
         WASI2Op::GetRandomU64 => {
             let mut buf = [0u8; 8];
             be.random(&mut buf);
