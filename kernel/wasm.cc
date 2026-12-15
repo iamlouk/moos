@@ -90,8 +90,11 @@ void k_code_free(uint8_t *base, size_t size) {
  * virtio-serial) can invoke run-wasm concurrently — the args are guarded
  * by this lock, held from before the args are set until the invoke ends.
  * The preview2 file-fd table below is guarded by the same lock. */
-#define WASM_MAX_ARGS 9
-#define WASM_MAX_ARG_LEN 128
+/* wasm argv/fd limits: the dhall limits.wasm knobs (canonical in
+ * configs/schema.dhall, exposed as cfg::wasm_* in config.hh) */
+#define WASM_MAX_ARGS cfg::wasm_max_args
+#define WASM_MAX_ARG_LEN cfg::wasm_max_arg_len
+#define WASM_MAX_FILE_FDS cfg::wasm_max_file_fds
 static moos::sleep_lock g_wasm_args_lock("run-wasm args");
 static char g_wasm_args[WASM_MAX_ARGS][WASM_MAX_ARG_LEN] MOOSK_GUARDED_BY(
     g_wasm_args_lock);
@@ -107,7 +110,6 @@ static uint32_t g_wasm_nargs MOOSK_GUARDED_BY(g_wasm_args_lock);
  * guest run and closes any slots the guest left open on the way out. */
 #define WASM_PREOPEN_FD 3u
 #define WASM_FIRST_FILE_FD 4u
-#define WASM_MAX_FILE_FDS 8
 struct wasm_file_fd {
   struct vfs_file f;
   uint64_t off;
@@ -130,40 +132,58 @@ static bool g_wasm_preopen_open MOOSK_GUARDED_BY(g_wasm_args_lock);
 #define WASI2_RIGHT_FD_READ (1ull << 1)
 #define WASI2_RIGHT_FD_WRITE (1ull << 6)
 
+/* WASI errno values (the shared WASI errno list — preview1 and preview2 use
+ * the same numbering; mirrors wasi::errno in the wasm crate, which is Rust
+ * and cannot be included from C++) */
+static constexpr uint32_t WASI_EACCES = 2;
+static constexpr uint32_t WASI_EBADF = 8;
+static constexpr uint32_t WASI_EEXIST = 20;
+static constexpr uint32_t WASI_EFAULT = 21;
+static constexpr uint32_t WASI_EINVAL = 28;
+static constexpr uint32_t WASI_EIO = 29;
+static constexpr uint32_t WASI_EISDIR = 31;
+static constexpr uint32_t WASI_ENAMETOOLONG = 37;
+static constexpr uint32_t WASI_ENOENT = 44;
+static constexpr uint32_t WASI_ENOMEM = 48;
+static constexpr uint32_t WASI_ENOSPC = 51;
+static constexpr uint32_t WASI_ENOSYS = 52;
+static constexpr uint32_t WASI_ENOTDIR = 54;
+static constexpr uint32_t WASI_ENOTEMPTY = 55;
+
 /* map a VFS error (negative MOOSK_E*) to a WASI errno */
 static uint32_t wasi_err_from_vfs(int e) {
   if (e == 0)
     return 0;
   switch (e) {
   case MOOSK_ENOENT:
-    return 44; /* ENOENT */
+    return WASI_ENOENT;
   case MOOSK_EACCES:
   case MOOSK_EPERM:
-    return 2; /* EACCES */
+    return WASI_EACCES;
   case MOOSK_EISDIR:
-    return 31; /* EISDIR */
+    return WASI_EISDIR;
   case MOOSK_EBADF:
-    return 8; /* EBADF */
+    return WASI_EBADF;
   case MOOSK_EEXIST:
-    return 20; /* EEXIST */
+    return WASI_EEXIST;
   case MOOSK_EFAULT:
-    return 21; /* EFAULT */
+    return WASI_EFAULT;
   case MOOSK_EINVAL:
-    return 28; /* EINVAL */
+    return WASI_EINVAL;
   case MOOSK_EIO:
-    return 29; /* EIO */
+    return WASI_EIO;
   case MOOSK_ERANGE: /* == MOOSK_ENAMETOOLONG */
-    return 37; /* ENAMETOOLONG */
+    return WASI_ENAMETOOLONG;
   case MOOSK_ENOMEM:
-    return 48; /* ENOMEM */
+    return WASI_ENOMEM;
   case MOOSK_ENOSPC:
-    return 51; /* ENOSPC */
+    return WASI_ENOSPC;
   case MOOSK_ENOSYS:
-    return 52; /* ENOSYS */
+    return WASI_ENOSYS;
   case MOOSK_ENOTEMPTY:
-    return 55; /* ENOTEMPTY */
+    return WASI_ENOTEMPTY;
   default:
-    return 29; /* EIO */
+    return WASI_EIO;
   }
 }
 
@@ -173,19 +193,19 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd >= WASM_FIRST_FILE_FD) {
     if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
-      return 8; /* EBADF */
+      return WASI_EBADF;
     struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
     if (!s->used)
       return 8;
     long r = vfs_write(&s->f, buf, len, s->off);
     if (r < 0)
-      return 29; /* EIO */
+      return WASI_EIO;
     s->off += (uint64_t)r;
     return 0;
   }
   struct console *c = sched_con();
   if (!c || fd > 2)
-    return 8; /* EBADF */
+    return WASI_EBADF;
   {           /* whole buffer: a print region, see console.hh */
     moosk::guard<sleep_lock> g(&c->tx);
     for (size_t i = 0; i < len; i++)
@@ -198,19 +218,19 @@ int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd >= WASM_FIRST_FILE_FD) {
     if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
-      return -8; /* -EBADF */
+      return -(int)WASI_EBADF;
     struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
     if (!s->used)
       return -8;
     long r = vfs_read(&s->f, buf, len, s->off);
     if (r < 0)
-      return -29; /* -EIO */
+      return -(int)WASI_EIO;
     s->off += (uint64_t)r;
     return (int64_t)r;
   }
   struct console *c = sched_con();
   if (!c || fd > 0)
-    return -8; /* -EBADF */
+    return -(int)WASI_EBADF;
   /* non-blocking: drain what is pending, 0 = no input (callers like the
    * snake game poll stdin in their loop; a blocking read here would stall
    * them before their first frame) */
@@ -228,7 +248,7 @@ uint32_t k_wasi_close(uint32_t fd) MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd < WASM_FIRST_FILE_FD)
     return 0;
   if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
-    return 8; /* EBADF */
+    return WASI_EBADF;
   struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
   if (!s->used)
     return 8;
@@ -240,9 +260,9 @@ uint32_t k_wasi_close(uint32_t fd) MOOSK_REQUIRES(&g_wasm_args_lock) {
 uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
                      uint64_t *new_offset) MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd < WASM_FIRST_FILE_FD)
-    return 52; /* NOSYS: the console is not seekable */
+    return WASI_ENOSYS; /* console is not seekable */
   if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
-    return 8; /* EBADF */
+    return WASI_EBADF;
   struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
   if (!s->used)
     return 8;
@@ -257,16 +277,16 @@ uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
   case 2: { /* END */
     struct vfs_stat st;
     if (vfs_fstat(&s->f, &st))
-      return 29; /* EIO */
+      return WASI_EIO;
     base = st.size;
     break;
   }
   default:
-    return 28; /* EINVAL */
+    return WASI_EINVAL;
   }
   int64_t newoff = (int64_t)base + offset;
   if (newoff < 0)
-    return 28; /* EINVAL */
+    return WASI_EINVAL;
   s->off = (uint64_t)newoff;
   *new_offset = s->off;
   return 0;
@@ -282,18 +302,18 @@ static uint32_t dir_fd_parts(uint32_t fd, struct vfs_file **f_out,
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd == WASM_PREOPEN_FD) {
     if (!g_wasm_preopen_open)
-      return 8; /* EBADF */
+      return WASI_EBADF;
     *f_out = &g_wasm_preopen;
     *base_out = moosk::strref{"/", 1};
     return 0;
   }
   if (fd < WASM_FIRST_FILE_FD || fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
-    return 8; /* EBADF */
+    return WASI_EBADF;
   struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
   if (!s->used)
-    return 8; /* EBADF */
+    return WASI_EBADF;
   if (!s->is_dir)
-    return 54; /* ENOTDIR */
+    return WASI_ENOTDIR;
   *f_out = &s->f;
   *base_out = s->dir_path.ref();
   return 0;
@@ -308,19 +328,29 @@ static uint32_t wasi_resolve(uint32_t dir_fd, moosk::strref rel,
   if (e)
     return e;
   if (vfs_path_join(out, base, rel) < 0)
-    return 28; /* EINVAL */
+    return WASI_EINVAL;
   return 0;
 }
+
+/* vfs_stat mode bits: vfs.hh names only VFS_S_IFDIR; the type mask and the
+ * regular-file bit are the classic unix values */
+static constexpr uint32_t VFS_S_IFMT = 0170000u;
+static constexpr uint32_t VFS_S_IFREG = 0100000u;
+
+/* wasip2 filetype values (mirrors wasi::filetype in the wasm crate) */
+static constexpr uint8_t WASI_FTYPE_UNKNOWN = 0;
+static constexpr uint8_t WASI_FTYPE_DIRECTORY = 3;
+static constexpr uint8_t WASI_FTYPE_REGULAR = 7;
 
 /* wasip2 filetype from a vfs_stat mode (tmpfs reports plain files as mode 0,
  * not S_IFREG, so 0 counts as regular here) */
 static uint8_t vfs_mode_filetype(uint32_t mode) {
-  uint32_t m = mode & 0170000u;
+  uint32_t m = mode & VFS_S_IFMT;
   if (m == VFS_S_IFDIR)
-    return 3; /* directory */
-  if (m == 0 || m == 0100000u)
-    return 7; /* regular file */
-  return 0; /* unknown */
+    return WASI_FTYPE_DIRECTORY;
+  if (m == 0 || m == VFS_S_IFREG)
+    return WASI_FTYPE_REGULAR;
+  return WASI_FTYPE_UNKNOWN;
 }
 
 /* preview2 path-open: `dir_fd` is the preopen (fd 3 = "/") or any directory
@@ -354,10 +384,10 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
     if (oflags & WASI2_OFLAG_EXCL) {
       /* O_EXCL without O_CREAT is invalid; with it, an existing file fails */
       if (!(oflags & WASI2_OFLAG_CREAT))
-        return 28; /* EINVAL */
+        return WASI_EINVAL;
       struct vfs_stat st;
       if (vfs_stat(absref, &st) == 0)
-        return 20; /* EEXIST */
+        return WASI_EEXIST;
     }
     if (oflags & WASI2_OFLAG_TRUNC) {
       /* no truncate op in the VFS: stat (ENOENT without CREAT), then
@@ -371,13 +401,13 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
     }
   }
   int slot = -1;
-  for (int i = 0; i < WASM_MAX_FILE_FDS; i++)
+  for (unsigned i = 0; i < WASM_MAX_FILE_FDS; i++)
     if (!g_wasm_fds[i].used) {
       slot = i;
       break;
     }
   if (slot < 0)
-    return 51; /* ENOSPC: fd table full (pragmatic cap) */
+    return WASI_ENOSPC; /* fd table full */
   struct vfs_file f;
   int r = vfs_open(absref, flags, &f);
   if (r)
@@ -435,7 +465,7 @@ uint32_t k_wasi_fd_filestat_get(uint32_t fd, MoosWASMFilestat *out)
   struct vfs_file *f;
   moosk::strref base;
   uint32_t e = dir_fd_parts(fd, &f, &base);
-  if (e == 54) {
+  if (e == WASI_ENOTDIR) {
     /* a regular file fd is fine for fd-filestat-get: only the handle is
      * needed, not the dirfd base */
     if (fd < WASM_FIRST_FILE_FD || fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
@@ -494,9 +524,9 @@ static uint32_t path_remove(uint32_t dir_fd, const uint8_t *path, size_t path_le
   int r = vfs_stat(abs.ref(), &st);
   if (r)
     return wasi_err_from_vfs(r);
-  bool is_dir = (st.mode & 0170000u) == VFS_S_IFDIR;
+  bool is_dir = (st.mode & VFS_S_IFMT) == VFS_S_IFDIR;
   if (is_dir != want_dir)
-    return is_dir ? 31 : 54; /* EISDIR / ENOTDIR */
+    return is_dir ? WASI_EISDIR : WASI_ENOTDIR;
   r = want_dir ? vfs_rmdir(abs.ref()) : vfs_unlink(abs.ref());
   return wasi_err_from_vfs(r);
 }
@@ -524,11 +554,11 @@ static int wasi_rename_abs(moosk::strref oldp, moosk::strref newp) {
   int rc = vfs_stat(oldp, &st);
   if (rc)
     return rc;
-  if ((st.mode & 0170000u) == VFS_S_IFDIR)
+  if ((st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
     return MOOSK_ENOSYS;
   struct vfs_stat st2;
   if (vfs_stat(newp, &st2) == 0) {
-    if ((st2.mode & 0170000u) == VFS_S_IFDIR)
+    if ((st2.mode & VFS_S_IFMT) == VFS_S_IFDIR)
       return MOOSK_EISDIR;
     rc = vfs_unlink(newp);
     if (rc)
@@ -592,7 +622,9 @@ uint32_t k_wasi_path_rename(uint32_t old_dir_fd, const uint8_t *old_path,
   return wasi_err_from_vfs(wasi_rename_abs(old_abs.ref(), new_abs.ref()));
 }
 
-uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * 1000000ull; }
+static constexpr uint64_t NS_PER_MS = 1000000ull;
+
+uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * NS_PER_MS; }
 
 void k_wasi_random(uint8_t *buf, size_t len) {
 #if MOOSK_CFG_DRIVERS_VRNG
@@ -653,15 +685,15 @@ uint32_t k_moos_fb_flush(const uint8_t *src, uint32_t len) {
 #if MOOSK_CFG_DRIVERS_GPU
   struct fb f;
   if (moos::fb_get(&f) != 0)
-    return 29; /* EIO */
+    return WASI_EIO;
   if (len != f.stride * f.height)
-    return 22; /* EINVAL */
+    return WASI_EINVAL; /* fb frame size mismatch */
   memcpy(f.base, src, len);
   return moos::fb_flush() == 0 ? 0 : 29;
 #else
   (void)src;
   (void)len;
-  return 52; /* ENOSYS */
+  return WASI_ENOSYS;
 #endif
 }
 
@@ -763,11 +795,10 @@ static void wasm_run_task(struct wasm_run *wr) {
     goto out;
   }
 #endif
-  /* resolve against this task's inherited cwd (sched_init_cwd) directly:
-   * task_path would lazily allocate a per-task fs ctx, and a kernel task
-   * that dies via task_die has no exit path that frees it (only the
-   * syscall exit frees ctx) — that would leak one task_fs per run */
-  abslen = vfs_path_join(abs, sched_init_cwd(), wr->path.ref());
+  /* resolve against this task's inherited cwd; task_path lazily allocates
+   * the per-task fs ctx, which task_die now destroys on every exit path
+   * (sys_task_ctx_destroy), so no leak */
+  abslen = task_path(abs, wr->path.ref());
   if (abslen < 0) {
     sh_printf(con, "run-wasm: bad path\n");
     goto out;
@@ -778,7 +809,9 @@ static void wasm_run_task(struct wasm_run *wr) {
     goto out;
   }
   f_open = 1;
-  if (vfs_fstat(&f, &st) || st.size == 0 || st.size > (16u << 20)) {
+  /* largest module we load into kernel memory in one go */
+  static constexpr uint64_t WASM_MAX_MODULE_SIZE = 16u << 20;
+  if (vfs_fstat(&f, &st) || st.size == 0 || st.size > WASM_MAX_MODULE_SIZE) {
     sh_printf(con, "run-wasm: bad file size\n");
     goto out;
   }
@@ -787,13 +820,13 @@ static void wasm_run_task(struct wasm_run *wr) {
     sh_printf(con, "run-wasm: out of memory\n");
     goto out;
   }
-  /* 9p caps reads at P9_CHUNK; read in 1 KiB pieces */
+  /* 9p caps reads at its chunk size; read in cfg::fs_p9_chunk pieces */
   while (total < st.size) {
     size_t want = st.size - total;
     long r;
 
-    if (want > 1024)
-      want = 1024;
+    if (want > cfg::fs_p9_chunk)
+      want = cfg::fs_p9_chunk;
     r = vfs_read(&f, buf + total, want, off + total);
     if (r <= 0)
       break;
@@ -837,7 +870,7 @@ static void wasm_run_task(struct wasm_run *wr) {
 
 out:
   /* the guest may have exited (proc_exit) with files still open */
-  for (int i = 0; i < WASM_MAX_FILE_FDS; i++)
+  for (unsigned i = 0; i < WASM_MAX_FILE_FDS; i++)
     if (g_wasm_fds[i].used) {
       vfs_close(&g_wasm_fds[i].f);
       g_wasm_fds[i].used = false;
