@@ -20,13 +20,65 @@ pub mod errno {
     pub const SUCCESS: u32 = 0;
     pub const ACCES: u32 = 2; // EACCES
     pub const BADF: u32 = 8; // EBADF: bad fd
+    pub const EXIST: u32 = 20; // EEXIST
     pub const FAULT: u32 = 21; // EFAULT: bad guest pointer
-    pub const IO: u32 = 29; // EIO
     pub const INVAL: u32 = 28; // EINVAL
-    pub const NOSYS: u32 = 52; // ENOSYS: unsupported op
-    pub const NOENT: u32 = 44; // ENOENT: no such file
+    pub const IO: u32 = 29; // EIO
     pub const ISDIR: u32 = 31; // EISDIR
+    pub const NOENT: u32 = 44; // ENOENT: no such file
+    pub const NOMEM: u32 = 48; // ENOMEM
+    pub const NOSPC: u32 = 51; // ENOSPC
+    pub const NOSYS: u32 = 52; // ENOSYS: unsupported op
     pub const NOTDIR: u32 = 54; // ENOTDIR
+    pub const NOTEMPTY: u32 = 55; // ENOTEMPTY
+    pub const XDEV: u32 = 76; // EXDEV
+}
+
+/// wasip2 `filetype` values (the `filetype` byte of a filestat and the
+/// `d_type` byte of a dirent).
+pub mod filetype {
+    pub const UNKNOWN: u8 = 0;
+    pub const BLOCK_DEVICE: u8 = 1;
+    pub const CHARACTER_DEVICE: u8 = 2;
+    pub const DIRECTORY: u8 = 3;
+    pub const FIFO: u8 = 4;
+    pub const SOCKET: u8 = 5;
+    pub const SYMBOLIC_LINK: u8 = 6;
+    pub const REGULAR_FILE: u8 = 7;
+}
+
+/// Byte size of a wasip2 `filestat` in guest memory.
+pub const FILESTAT_SIZE: usize = 64;
+
+/// wasip2 `filestat`: dev/ino/nlink/size/atim/mtim/ctim are u64, filetype
+/// is a u8 at offset 16 (7 bytes padding follow), so the struct is exactly
+/// the 64-byte guest-memory layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filestat {
+    pub dev: u64,
+    pub ino: u64,
+    pub filetype: u8,
+    pub nlink: u64,
+    pub size: u64,
+    pub atim: u64,
+    pub mtim: u64,
+    pub ctim: u64,
+}
+
+impl Filestat {
+    /// The 64-byte little-endian guest-memory encoding (wasip2 layout).
+    pub fn to_bytes(&self) -> [u8; FILESTAT_SIZE] {
+        let mut b = [0u8; FILESTAT_SIZE];
+        b[0..8].copy_from_slice(&self.dev.to_le_bytes());
+        b[8..16].copy_from_slice(&self.ino.to_le_bytes());
+        b[16] = self.filetype;
+        b[24..32].copy_from_slice(&self.nlink.to_le_bytes());
+        b[32..40].copy_from_slice(&self.size.to_le_bytes());
+        b[40..48].copy_from_slice(&self.atim.to_le_bytes());
+        b[48..56].copy_from_slice(&self.mtim.to_le_bytes());
+        b[56..64].copy_from_slice(&self.ctim.to_le_bytes());
+        b
+    }
 }
 
 /// One preview1 host function, looked up by import name.
@@ -152,6 +204,50 @@ pub trait WASIBackend {
         fdflags: u32,
     ) -> Result<u32, u32> {
         let _ = (dir_fd, path, oflags, rights_base, fdflags);
+        Err(errno::NOSYS)
+    }
+    /// preview2 fd-readdir: one entry at `cookie` on the directory `fd`.
+    /// `Ok(Some((next_cookie, filetype, name)))`, `Ok(None)` = end of
+    /// directory, `Err(errno)`. Default: ENOSYS.
+    fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
+        let _ = (fd, cookie);
+        Err(errno::NOSYS)
+    }
+    /// preview2 fd-filestat-get. Default: ENOSYS.
+    fn fd_filestat_get(&mut self, fd: u32) -> Result<Filestat, u32> {
+        let _ = fd;
+        Err(errno::NOSYS)
+    }
+    /// preview2 path-filestat-get (`flags` bit 0 = symlink-follow; there are
+    /// no symlinks in this surface, so it is ignored). Default: ENOSYS.
+    fn path_filestat_get(&mut self, dir_fd: u32, flags: u32, path: &[u8]) -> Result<Filestat, u32> {
+        let _ = (dir_fd, flags, path);
+        Err(errno::NOSYS)
+    }
+    /// preview2 path-create-directory. Default: ENOSYS.
+    fn path_create_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let _ = (dir_fd, path);
+        Err(errno::NOSYS)
+    }
+    /// preview2 path-unlink-file. Default: ENOSYS.
+    fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let _ = (dir_fd, path);
+        Err(errno::NOSYS)
+    }
+    /// preview2 path-remove-directory. Default: ENOSYS.
+    fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let _ = (dir_fd, path);
+        Err(errno::NOSYS)
+    }
+    /// preview2 path-rename. Default: ENOSYS.
+    fn path_rename(
+        &mut self,
+        old_dir_fd: u32,
+        old_path: &[u8],
+        new_dir_fd: u32,
+        new_path: &[u8],
+    ) -> Result<(), u32> {
+        let _ = (old_dir_fd, old_path, new_dir_fd, new_path);
         Err(errno::NOSYS)
     }
     /// Framebuffer size in bytes (0 = no framebuffer). Default: none.

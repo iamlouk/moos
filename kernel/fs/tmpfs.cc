@@ -27,6 +27,7 @@ static int tmpfs_create(moosk::strref path, uint32_t flags,
                         struct vfs_file *out);
 static int tmpfs_mkdir(moosk::strref path);
 static int tmpfs_unlink(moosk::strref path);
+static int tmpfs_rmdir(moosk::strref path);
 static int tmpfs_stat(struct vfs_node *n, struct vfs_stat *st);
 static int tmpfs_release(struct vfs_node *n);
 static long tmpfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
@@ -39,9 +40,9 @@ static int tmpfs_close(struct vfs_file *f);
 
 static const struct vfs_ops tmpfs_ops = {
     "tmpfs",       tmpfs_lookup, tmpfs_open,    tmpfs_create, tmpfs_mkdir,
-    tmpfs_unlink,  tmpfs_stat,   tmpfs_release, tmpfs_read,   tmpfs_write,
-    tmpfs_readdir, tmpfs_fstat,  tmpfs_close,   nullptr, /* dup: tmpfs files
-                   are not shareable across tasks */
+    tmpfs_unlink,  tmpfs_rmdir,  tmpfs_stat,    tmpfs_release, tmpfs_read,
+    tmpfs_write,  tmpfs_readdir, tmpfs_fstat, tmpfs_close,  nullptr, /* dup:
+                   tmpfs files are not shareable across tasks */
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */
@@ -183,6 +184,28 @@ static int tmpfs_unlink(moosk::strref path) {
   if (n->is_dir)
     return n->kids.size() ? MOOSK_ENOTEMPTY : MOOSK_EISDIR;
   /* shift the kids table down over the removed slot */
+  for (unsigned i = idx; i + 1 < dir->kids.size(); i++)
+    dir->kids[i] = dir->kids[i + 1];
+  dir->kids.length--;
+  node_free(n);
+  return 0;
+}
+
+/* rmdir: only an empty directory (unlink stays file-only) */
+static int tmpfs_rmdir(moosk::strref path) {
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  moosk::strref leaf;
+  struct tnode *dir = resolve_parent(path, &leaf);
+  if (!dir || leaf.empty())
+    return MOOSK_ENOENT;
+  unsigned idx;
+  struct tnode *n = find_kid(dir, leaf, &idx);
+  if (!n)
+    return MOOSK_ENOENT;
+  if (!n->is_dir)
+    return MOOSK_EINVAL; /* no ENOTDIR in the moosk errno set */
+  if (n->kids.size())
+    return MOOSK_ENOTEMPTY;
   for (unsigned i = idx; i + 1 < dir->kids.size(); i++)
     dir->kids[i] = dir->kids[i + 1];
   dir->kids.length--;

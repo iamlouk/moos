@@ -28,9 +28,58 @@ pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
 }
 
 /// Version of the [`MoosWASMWASIOps`] table layout. 2 added `path_open`
-/// (WASI preview2 `wasi:filesystem` surface).
-pub const WASI_OPS_VERSION: u32 = 2;
+/// (WASI preview2 `wasi:filesystem` surface); 3 added the rest of the
+/// preview2 filesystem surface (readdir, filestat, mkdir, unlink, rename).
+pub const WASI_OPS_VERSION: u32 = 3;
 pub const MOOS_OPS_VERSION: u32 = 1;
+
+/// wasip2 `filestat` as the C side fills it — exactly the 64-byte
+/// guest-memory layout (dev/ino/nlink/size/atim/mtim/ctim u64, filetype u8
+/// at offset 16), so the engine can copy it into guest memory verbatim.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MoosWASMFilestat {
+    pub dev: u64,
+    pub ino: u64,
+    pub filetype: u8,
+    pub _pad: [u8; 7],
+    pub nlink: u64,
+    pub size: u64,
+    pub atim: u64,
+    pub mtim: u64,
+    pub ctim: u64,
+}
+
+impl From<MoosWASMFilestat> for crate::wasi::Filestat {
+    fn from(f: MoosWASMFilestat) -> Self {
+        crate::wasi::Filestat {
+            dev: f.dev,
+            ino: f.ino,
+            filetype: f.filetype,
+            nlink: f.nlink,
+            size: f.size,
+            atim: f.atim,
+            mtim: f.mtim,
+            ctim: f.ctim,
+        }
+    }
+}
+
+impl From<crate::wasi::Filestat> for MoosWASMFilestat {
+    fn from(f: crate::wasi::Filestat) -> Self {
+        MoosWASMFilestat {
+            dev: f.dev,
+            ino: f.ino,
+            filetype: f.filetype,
+            _pad: [0; 7],
+            nlink: f.nlink,
+            size: f.size,
+            atim: f.atim,
+            mtim: f.mtim,
+            ctim: f.ctim,
+        }
+    }
+}
 
 /// Versioned WASI ops table filled in by the kernel and handed to the engine.
 #[repr(C)]
@@ -59,6 +108,42 @@ pub struct MoosWASMWASIOps {
         rights_base: u64,
         fdflags: u32,
         out_fd: *mut u32,
+    ) -> u32,
+    /// preview2 fd-readdir: one entry at `cookie` on directory `fd`, copied
+    /// into `name` (cap `name_cap`); on success stores the next cookie, the
+    /// filetype and the name length (`*out_len == 0` = end of directory).
+    /// Returns a WASI errno either way.
+    pub dir_read: extern "C" fn(
+        fd: u32,
+        cookie: u64,
+        name: *mut u8,
+        name_cap: usize,
+        next: *mut u64,
+        ftype: *mut u8,
+        out_len: *mut usize,
+    ) -> u32,
+    /// preview2 fd-filestat-get / path-filestat-get (`flags` = wasip2
+    /// lookupflags; no symlinks exist, so it is ignored).
+    pub fd_filestat_get: extern "C" fn(fd: u32, out: *mut MoosWASMFilestat) -> u32,
+    pub path_filestat_get: extern "C" fn(
+        dir_fd: u32,
+        flags: u32,
+        path: *const u8,
+        path_len: usize,
+        out: *mut MoosWASMFilestat,
+    ) -> u32,
+    /// preview2 path-create-directory / path-unlink-file /
+    /// path-remove-directory / path-rename.
+    pub path_create_directory: extern "C" fn(dir_fd: u32, path: *const u8, path_len: usize) -> u32,
+    pub path_unlink_file: extern "C" fn(dir_fd: u32, path: *const u8, path_len: usize) -> u32,
+    pub path_remove_directory: extern "C" fn(dir_fd: u32, path: *const u8, path_len: usize) -> u32,
+    pub path_rename: extern "C" fn(
+        old_dir_fd: u32,
+        old_path: *const u8,
+        old_path_len: usize,
+        new_dir_fd: u32,
+        new_path: *const u8,
+        new_path_len: usize,
     ) -> u32,
 }
 
@@ -153,6 +238,103 @@ impl WASIBackend for KernelWASI {
         };
         if e == crate::wasi::errno::SUCCESS {
             Ok(fd)
+        } else {
+            Err(e)
+        }
+    }
+    fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
+        let mut next = 0u64;
+        let mut ftype = 0u8;
+        let mut len = 0usize;
+        let mut name = alloc::vec![0u8; 256];
+        let e = unsafe {
+            ((*self.ops).dir_read)(
+                fd,
+                cookie,
+                name.as_mut_ptr(),
+                name.len(),
+                &mut next,
+                &mut ftype,
+                &mut len,
+            )
+        };
+        if e != crate::wasi::errno::SUCCESS {
+            return Err(e);
+        }
+        if len == 0 {
+            return Ok(None);
+        }
+        name.truncate(len);
+        Ok(Some((next, ftype, name)))
+    }
+    fn fd_filestat_get(&mut self, fd: u32) -> Result<crate::wasi::Filestat, u32> {
+        let mut st = MoosWASMFilestat::default();
+        let e = unsafe { ((*self.ops).fd_filestat_get)(fd, &mut st) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(st.into())
+        } else {
+            Err(e)
+        }
+    }
+    fn path_filestat_get(
+        &mut self,
+        dir_fd: u32,
+        flags: u32,
+        path: &[u8],
+    ) -> Result<crate::wasi::Filestat, u32> {
+        let mut st = MoosWASMFilestat::default();
+        let e = unsafe {
+            ((*self.ops).path_filestat_get)(dir_fd, flags, path.as_ptr(), path.len(), &mut st)
+        };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(st.into())
+        } else {
+            Err(e)
+        }
+    }
+    fn path_create_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).path_create_directory)(dir_fd, path.as_ptr(), path.len()) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+    fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).path_unlink_file)(dir_fd, path.as_ptr(), path.len()) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+    fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).path_remove_directory)(dir_fd, path.as_ptr(), path.len()) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+    fn path_rename(
+        &mut self,
+        old_dir_fd: u32,
+        old_path: &[u8],
+        new_dir_fd: u32,
+        new_path: &[u8],
+    ) -> Result<(), u32> {
+        let e = unsafe {
+            ((*self.ops).path_rename)(
+                old_dir_fd,
+                old_path.as_ptr(),
+                old_path.len(),
+                new_dir_fd,
+                new_path.as_ptr(),
+                new_path.len(),
+            )
+        };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
         } else {
             Err(e)
         }
@@ -669,6 +851,77 @@ mod tests {
         unsafe { *out_fd = 4 };
         0
     }
+    extern "C" fn mock_dir_read(
+        fd: u32,
+        cookie: u64,
+        name: *mut u8,
+        name_cap: usize,
+        next: *mut u64,
+        ftype: *mut u8,
+        out_len: *mut usize,
+    ) -> u32 {
+        if fd != 3 {
+            return 8; // EBADF
+        }
+        if cookie > 0 {
+            unsafe { *out_len = 0 }; // end
+            return 0;
+        }
+        let n = b"entry".len().min(name_cap);
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"entry".as_ptr(), name, n);
+            *next = 1;
+            *ftype = 7; // regular file
+            *out_len = n;
+        }
+        0
+    }
+    extern "C" fn mock_fd_filestat_get(fd: u32, out: *mut MoosWASMFilestat) -> u32 {
+        if fd != 3 {
+            return 8; // EBADF
+        }
+        unsafe {
+            (*out).filetype = 3; // directory
+            (*out).size = 42;
+        }
+        0
+    }
+    extern "C" fn mock_path_filestat_get(
+        dir_fd: u32,
+        _flags: u32,
+        path: *const u8,
+        path_len: usize,
+        out: *mut MoosWASMFilestat,
+    ) -> u32 {
+        assert_eq!(dir_fd, 3);
+        let p = unsafe { core::slice::from_raw_parts(path, path_len) };
+        if p == b"nope" {
+            return 44;
+        }
+        unsafe {
+            (*out).filetype = 7;
+            (*out).size = 9;
+        }
+        0
+    }
+    extern "C" fn mock_path_leaf(dir_fd: u32, _path: *const u8, _path_len: usize) -> u32 {
+        assert_eq!(dir_fd, 3);
+        0
+    }
+    extern "C" fn mock_path_rename(
+        old_dir: u32,
+        _old: *const u8,
+        _old_len: usize,
+        new_dir: u32,
+        _new: *const u8,
+        _new_len: usize,
+    ) -> u32 {
+        if old_dir == 3 && new_dir == 3 {
+            0
+        } else {
+            8 // EBADF
+        }
+    }
 
     fn mock_ops() -> MoosWASMWASIOps {
         MoosWASMWASIOps {
@@ -686,6 +939,13 @@ mod tests {
             environ_len: mock_nop_len,
             environ_copy: mock_nop_copy,
             path_open: mock_path_open,
+            dir_read: mock_dir_read,
+            fd_filestat_get: mock_fd_filestat_get,
+            path_filestat_get: mock_path_filestat_get,
+            path_create_directory: mock_path_leaf,
+            path_unlink_file: mock_path_leaf,
+            path_remove_directory: mock_path_leaf,
+            path_rename: mock_path_rename,
         }
     }
 
@@ -711,6 +971,26 @@ mod tests {
             be.path_open(crate::wasi2::PREOPEN_FD, b"nope", 0, 0, 0),
             Err(44)
         );
+        // the preview2 filesystem ops forward to the new table entries
+        assert_eq!(
+            be.readdir(3, 0),
+            Ok(Some((1, 7, b"entry".to_vec())))
+        );
+        assert_eq!(be.readdir(3, 1), Ok(None));
+        assert_eq!(be.readdir(9, 0), Err(8));
+        let st = be.fd_filestat_get(3).unwrap();
+        assert_eq!(st.filetype, 3);
+        assert_eq!(st.size, 42);
+        assert_eq!(be.fd_filestat_get(9), Err(8));
+        let st = be.path_filestat_get(3, 0, b"x").unwrap();
+        assert_eq!(st.filetype, 7);
+        assert_eq!(st.size, 9);
+        assert_eq!(be.path_filestat_get(3, 0, b"nope"), Err(44));
+        assert_eq!(be.path_create_directory(3, b"d"), Ok(()));
+        assert_eq!(be.path_unlink_file(3, b"f"), Ok(()));
+        assert_eq!(be.path_remove_directory(3, b"d"), Ok(()));
+        assert_eq!(be.path_rename(3, b"a", 3, b"b"), Ok(()));
+        assert_eq!(be.path_rename(9, b"a", 3, b"b"), Err(8));
     }
 
     extern "C" fn mock_alloc(size: usize, align: usize) -> *mut c_void {

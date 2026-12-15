@@ -97,6 +97,68 @@ const STDERR_FD: u32 = 2;
 struct HostFile {
     file: std::fs::File,
     off: u64,
+    /// host path of this open (dir fds use it as their dirfd base)
+    path: PathBuf,
+    /// true for directory fds (the cookie is the entry index into a fresh
+    /// read_dir on every call, so entries created after the open show up)
+    is_dir: bool,
+}
+
+/// Map a host io error to a WASI errno.
+fn io_errno(e: &std::io::Error) -> u32 {
+    use moos_wasm::wasi::errno;
+    match e.kind() {
+        std::io::ErrorKind::NotFound => errno::NOENT,
+        std::io::ErrorKind::PermissionDenied => errno::ACCES,
+        std::io::ErrorKind::AlreadyExists => errno::EXIST,
+        std::io::ErrorKind::DirectoryNotEmpty => errno::NOTEMPTY,
+        std::io::ErrorKind::IsADirectory => errno::ISDIR,
+        _ => errno::IO,
+    }
+}
+
+/// wasip2 filetype of a host path (no symlink distinction: file_type() of a
+/// symlink is the link itself, so use metadata() to follow).
+fn host_filetype(md: &std::fs::Metadata) -> u8 {
+    use moos_wasm::wasi::filetype;
+    if md.is_dir() {
+        filetype::DIRECTORY
+    } else if md.is_file() {
+        filetype::REGULAR_FILE
+    } else if md.is_symlink() {
+        filetype::SYMBOLIC_LINK
+    } else {
+        filetype::UNKNOWN
+    }
+}
+
+/// A filestat from host metadata (ino/dev/nlink/times only where the host
+/// exposes them; zeros elsewhere).
+fn host_filestat(md: &std::fs::Metadata) -> moos_wasm::wasi::Filestat {
+    use moos_wasm::wasi::Filestat;
+    let mut st = Filestat {
+        filetype: host_filetype(md),
+        size: md.len(),
+        nlink: 1,
+        ..Default::default()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        st.dev = md.dev();
+        st.ino = md.ino();
+        st.nlink = md.nlink();
+        let ns = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0)
+        };
+        st.mtim = ns(md.modified());
+        st.atim = ns(md.accessed());
+        st.ctim = ns(md.created());
+    }
+    st
 }
 
 /// Host WASI backend: fd1/2 out, fd0 in, open files via path-open on the
@@ -114,6 +176,31 @@ impl StdWASI {
             .iter_mut()
             .find(|(f, _)| *f == fd)
             .map(|(_, e)| e)
+    }
+
+    /// Base dir of a dirfd: the preopen (fd 3) is the root, any open
+    /// directory fd is its own host path (multiple preopens).
+    fn dir_base(&self, dir_fd: u32) -> Result<PathBuf, u32> {
+        use moos_wasm::wasi::errno;
+        if dir_fd == moos_wasm::wasi2::PREOPEN_FD {
+            return Ok(self.root.clone());
+        }
+        match self.files.iter().find(|(f, _)| *f == dir_fd) {
+            Some((_, e)) if e.is_dir => Ok(e.path.clone()),
+            Some((_, _)) => Err(errno::NOTDIR),
+            None => Err(errno::BADF),
+        }
+    }
+
+    /// Resolve a guest path against a dirfd to a host path under the root.
+    fn resolve(&self, dir_fd: u32, path: &[u8]) -> Result<PathBuf, u32> {
+        use moos_wasm::wasi::errno;
+        let Ok(pstr) = std::str::from_utf8(path) else {
+            return Err(errno::INVAL);
+        };
+        let mut full = self.dir_base(dir_fd)?;
+        full.push(pstr.trim_start_matches('/'));
+        Ok(full)
     }
 }
 
@@ -224,18 +311,29 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
         _fdflags: u32,
     ) -> Result<u32, u32> {
         use moos_wasm::wasi::errno;
-        use moos_wasm::wasi2::{oflags as p2oflags, rights, FIRST_FILE_FD, PREOPEN_FD};
-        if dir_fd != PREOPEN_FD {
-            return Err(errno::BADF);
-        }
+        use moos_wasm::wasi2::{oflags as p2oflags, rights, FIRST_FILE_FD};
+        let full = self.resolve(dir_fd, path)?;
         if oflags & p2oflags::DIRECTORY != 0 {
-            return Err(errno::NOSYS); // no readdir on the host backend
+            // open a directory as a new dirfd (a further "preopen")
+            return match std::fs::File::open(&full).and_then(|f| f.metadata().map(|md| (f, md))) {
+                Ok((file, md)) if md.is_dir() => {
+                    let fd = self.next_fd.max(FIRST_FILE_FD);
+                    self.next_fd = fd + 1;
+                    self.files.push((
+                        fd,
+                        HostFile {
+                            file,
+                            off: 0,
+                            path: full,
+                            is_dir: true,
+                        },
+                    ));
+                    Ok(fd)
+                }
+                Ok(_) => Err(errno::NOTDIR),
+                Err(e) => Err(io_errno(&e)),
+            };
         }
-        let Ok(pstr) = std::str::from_utf8(path) else {
-            return Err(errno::INVAL);
-        };
-        let mut full = self.root.clone();
-        full.push(pstr.trim_start_matches('/'));
         let want_read = rights_base & rights::FD_READ != 0;
         let want_write = rights_base & rights::FD_WRITE != 0;
         let mut oo = std::fs::OpenOptions::new();
@@ -259,15 +357,109 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
             Ok(file) => {
                 let fd = self.next_fd.max(FIRST_FILE_FD);
                 self.next_fd = fd + 1;
-                self.files.push((fd, HostFile { file, off: 0 }));
+                self.files.push((
+                    fd,
+                    HostFile {
+                        file,
+                        off: 0,
+                        path: full,
+                        is_dir: false,
+                    },
+                ));
                 Ok(fd)
             }
-            Err(e) => match e.kind() {
-                std::io::ErrorKind::NotFound => Err(errno::NOENT),
-                std::io::ErrorKind::PermissionDenied => Err(errno::ACCES),
-                _ => Err(errno::IO),
-            },
+            Err(e) => Err(io_errno(&e)),
         }
+    }
+
+    fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
+        use moos_wasm::wasi::errno;
+        let dir = if fd == moos_wasm::wasi2::PREOPEN_FD {
+            self.root.clone()
+        } else {
+            let Some(e) = self.slot(fd) else {
+                return Err(errno::BADF);
+            };
+            if !e.is_dir {
+                return Err(errno::NOTDIR);
+            }
+            e.path.clone()
+        };
+        // fresh listing per call: entries created after the open show up
+        let entries = std::fs::read_dir(&dir).map_err(|e| io_errno(&e))?;
+        let mut idx = cookie;
+        for entry in entries {
+            if idx > 0 {
+                idx -= 1;
+                continue;
+            }
+            let entry = entry.map_err(|e| io_errno(&e))?;
+            let md = entry.metadata().map_err(|e| io_errno(&e))?;
+            let name = entry.file_name().into_string().unwrap_or_default().into_bytes();
+            return Ok(Some((cookie + 1, host_filetype(&md), name)));
+        }
+        Ok(None)
+    }
+
+    fn fd_filestat_get(&mut self, fd: u32) -> Result<moos_wasm::wasi::Filestat, u32> {
+        use moos_wasm::wasi::errno;
+        if fd == moos_wasm::wasi2::PREOPEN_FD {
+            let md = std::fs::metadata(&self.root).map_err(|e| io_errno(&e))?;
+            return Ok(host_filestat(&md));
+        }
+        match self.slot(fd) {
+            None => Err(errno::BADF),
+            Some(e) => e
+                .file
+                .metadata()
+                .map(|md| host_filestat(&md))
+                .map_err(|e| io_errno(&e)),
+        }
+    }
+
+    fn path_filestat_get(
+        &mut self,
+        dir_fd: u32,
+        _flags: u32,
+        path: &[u8],
+    ) -> Result<moos_wasm::wasi::Filestat, u32> {
+        let full = self.resolve(dir_fd, path)?;
+        std::fs::metadata(&full)
+            .map(|md| host_filestat(&md))
+            .map_err(|e| io_errno(&e))
+    }
+
+    fn path_create_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let full = self.resolve(dir_fd, path)?;
+        std::fs::create_dir(&full).map_err(|e| io_errno(&e))
+    }
+
+    fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let full = self.resolve(dir_fd, path)?;
+        if std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(moos_wasm::wasi::errno::ISDIR);
+        }
+        std::fs::remove_file(&full).map_err(|e| io_errno(&e))
+    }
+
+    fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
+        let full = self.resolve(dir_fd, path)?;
+        if !std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false) {
+            return Err(moos_wasm::wasi::errno::NOTDIR);
+        }
+        std::fs::remove_dir(&full).map_err(|e| io_errno(&e))
+    }
+
+    fn path_rename(
+        &mut self,
+        old_dir_fd: u32,
+        old_path: &[u8],
+        new_dir_fd: u32,
+        new_path: &[u8],
+    ) -> Result<(), u32> {
+        let old = self.resolve(old_dir_fd, old_path)?;
+        let new = self.resolve(new_dir_fd, new_path)?;
+        std::fs::rename(&old, &new).map_err(|e| io_errno(&e))
     }
 
     fn now_nanos(&mut self, _clock_id: u32) -> u64 {

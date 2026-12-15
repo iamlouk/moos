@@ -171,6 +171,9 @@ int rfs_mkdir(moosk::strref path) {
   return fs_err(moos_fs_mkdir(g_mount, bytes(path), path.size()));
 }
 
+/* no rmdir in the moos-fs C API yet */
+int rfs_rmdir(moosk::strref) { return MOOSK_ENOSYS; }
+
 int rfs_unlink(moosk::strref path) {
   if (!g_mount)
     return MOOSK_ENOENT;
@@ -256,6 +259,7 @@ const struct vfs_ops rfs_ops = {
     .create = rfs_create,
     .mkdir = rfs_mkdir,
     .unlink = rfs_unlink,
+    .rmdir = rfs_rmdir,
     .stat = rfs_stat,
     .release = rfs_release,
     .read = rfs_read,

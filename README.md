@@ -105,7 +105,11 @@ Agents may tick off TODO items in this file.
         native i32/i64.popcnt (was a helper call per op); measured with wasm/tests/bench.py.
   - [x] Move to WASI Preview 2 (pragmatic core-module surface: `wasi:cli/*` +
         `wasi:filesystem/*` host imports resolvable alongside preview1, sharing
-        one backend; the full component model is still open)
+        one backend; the full component model is still open). The p2 filesystem
+        surface covers path-open (CREAT/EXCL/TRUNC/DIRECTORY), fd-read/write/
+        seek/close, fd-readdir, fd/path-filestat-get, path-create-directory/
+        unlink-file/remove-directory/rename, and directory fds from path-open
+        work as dirfds (multiple preopens beyond fd 3 = "/").
   - [ ] Any other drive-by cleanups/deduplications/fixes
 - [x] Subagent-based review (and fixing) of coding style in the repo based on what is described in this file and memories
       (rounds 1-3 done; durable findings consolidated into ~/dev/memories, per-round reports in moos/scratch/r*-*.md).

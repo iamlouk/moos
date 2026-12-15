@@ -122,6 +122,16 @@ int vfs_unlink(moosk::strref path) {
   return m->ops->unlink(rest);
 }
 
+int vfs_rmdir(moosk::strref path) {
+  moosk::strref rest;
+  struct mount *m = find_mount(path, &rest);
+  if (!m)
+    return MOOSK_ENOENT;
+  if (!m->ops->rmdir)
+    return MOOSK_ENOSYS;
+  return m->ops->rmdir(rest);
+}
+
 int vfs_stat(moosk::strref path, struct vfs_stat *st) {
   struct mount *m;
   struct vfs_node n;
