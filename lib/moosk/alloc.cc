@@ -157,6 +157,11 @@ __attribute__((weak, noreturn)) void moosk_lock_violation(const char *,
   __builtin_trap();
 }
 
+/* spinlocks are held with irqs off (moosk.hh); outside the kernel there are
+ * no irqs to mask, so the save/restore hooks default to no-ops */
+__attribute__((weak)) unsigned long moosk_irq_save(void) { return 0; }
+__attribute__((weak)) void moosk_irq_restore(unsigned long) {}
+
 #if MOOSK_DEBUG
 /* Live-allocation registry for leak detection: open-addressing hash of
  * ptr -> {requested size, caller}. Updated under buddy_lock (the impl

@@ -35,6 +35,12 @@ typedef int64_t ssize_t;
  * would self-deadlock). */
 const void *moosk_spinlock_owner(void);
 [[noreturn]] void moosk_lock_violation(const char *what, const void *lock);
+/* Irq-masking hooks used by moosk::spinlock so a lock is never HELD across
+ * a preemption (the owner token is the per-cpu pointer, only valid while
+ * irqs are off). Weak no-op defaults live in alloc.cc (host/userspace,
+ * single context); the kernel overrides them with hal_irq_save/restore. */
+unsigned long moosk_irq_save(void);
+void moosk_irq_restore(unsigned long ie);
 
 namespace moosk {
 
@@ -318,23 +324,27 @@ template <typename T1, typename T2, typename T3> struct tuple3 {
   const T3 &tir() const { return t3; }
 };
 
-/* Test-and-set spinlock. Does NOT touch interrupt state: callers must
- * run with irqs disabled (kernel lock discipline) or use irq save/restore
- * around guard<spinlock>. MOOSK_LOCKABLE + the empty MOOSK_ACQUIRE()/
- * MOOSK_RELEASE() (= "this") on lock/unlock let clang -Wthread-safety
- * track it. try_lock is deliberately unannotated: try_capability cannot
- * take `this`.
+/* Test-and-set spinlock. lock() masks irqs (moosk_irq_save) and unlock()
+ * restores them, so a spinlock is NEVER held across a preemption — the
+ * holder cannot be preempted and migrated to another hart while holding
+ * (which made the per-cpu owner token mismatch on unlock: a false-looking
+ * "unlock by non-owner", and worse, the next task could wedge on the
+ * migrated lock). MOOSK_LOCKABLE + the empty MOOSK_ACQUIRE()/MOOSK_RELEASE()
+ * (= "this") on lock/unlock let clang -Wthread-safety track it. try_lock is
+ * deliberately unannotated: try_capability cannot take `this`.
  *
  * Permanent tripwires (owner recorded on acquire, like sleep_lock): a
  * recursive acquire by the holder and an unlock by a non-holder are loud
  * failures, not a silent self-deadlock or a flag cleared under the
- * holder's feet. Sound because spinlocks are only ever held with irqs
- * off, so the holder is always on the current cpu. */
+ * holder's feet. Sound because the lock is held with irqs off, so the
+ * holder is always on the current cpu. */
 struct MOOSK_LOCKABLE spinlock {
   volatile unsigned char held = 0;
   const void *owner = nullptr; /* holder token, valid while held */
+  unsigned long ie = 0;         /* irq state saved by lock(), restored by unlock */
 
   void lock() noexcept MOOSK_ACQUIRE() {
+    ie = moosk_irq_save();
     const void *me = moosk_spinlock_owner();
     if (__atomic_load_n(&held, __ATOMIC_ACQUIRE) && owner == me)
       moosk_lock_violation("recursive lock", this);
@@ -350,11 +360,15 @@ struct MOOSK_LOCKABLE spinlock {
     __atomic_store_n(&owner, nullptr, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_clear(&held, __ATOMIC_RELEASE);
+    moosk_irq_restore(ie);
   }
   bool try_lock() noexcept {
+    ie = moosk_irq_save();
     bool succ = !__atomic_test_and_set(&held, __ATOMIC_ACQUIRE);
     if (succ)
       __atomic_store_n(&owner, moosk_spinlock_owner(), __ATOMIC_RELEASE);
+    else
+      moosk_irq_restore(ie);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return succ;
   }

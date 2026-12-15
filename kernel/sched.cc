@@ -123,7 +123,10 @@ static void bkl_acquire(void) {
   uint64_t spins = 0;
   /* same test-and-set as spinlock::lock, but counted (the BKL is the one
    * lock whose wait profile we want numbers for). The owner token must
-   * still be recorded or unlock()'s non-owner tripwire false-fires. */
+   * still be recorded or unlock()'s non-owner tripwire false-fires, and
+   * bkl.ie must hold the irq state from acquire time because
+   * bkl_release goes through spinlock::unlock(), which restores it. */
+  bkl.ie = hal::hal_irq_save(); /* also masks irqs while spinning/holding */
   while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE))
     spins++;
   __atomic_store_n(&bkl.owner, this_cpu(), __ATOMIC_RELEASE);
@@ -209,8 +212,20 @@ static void sw_log_forget_locked(struct task *t,
 }
 
 /* THE one place a context switch happens. Validates the incoming snapshot,
- * records it, then switches. saved == NULL for the boot/secondary context,
- * which has no task to mark.
+ * records it, publishes the incoming task as this cpu's current, then
+ * switches. saved == NULL for the boot/secondary context, which has no
+ * task to mark.
+ *
+ * pc->current is published HERE, at the switch point — not in
+ * pick_next_locked: publishing at pick left a window where pc->current
+ * named the incoming task while the outgoing stack was still executing
+ * (the "stale current" class the sched_check_current tripwire catches).
+ * Between the publish below and the stack change inside task_switch only
+ * asm runs with irqs off, so no tripwire or per-task decision can observe
+ * the intermediate state; once task_switch loads the incoming context,
+ * pc->current already names it. The tripwire therefore stays strict and
+ * sound: at every C-observable point, pc->current is the live stack's
+ * owner.
  *
  * TRIPWIRE (permanent): next->sp must be a saved frame inside next's OWN
  * stack. A stale ->sp (a task picked while its context is still live on
@@ -231,6 +246,10 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
           prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
           where.arg());
   note_switch(where, pc, prev, next);
+  /* publish the incoming task as current exactly at the switch point (see
+   * above); kstack_top travels with it (trap_entry reads it per trap) */
+  pc->current = next;
+  pc->kstack_top = next->stack + STACK_USABLE;
   /* prev == NULL is the boot/secondary context: it has no task, so its
    * outgoing sp goes to the per-cpu boot slot (never resumed) */
   void **old_sp = prev ? &prev->sp : &boot_sp[pc->id];
@@ -258,36 +277,50 @@ static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
   ready_tail = t;
 }
 
+/* TRIPWIRE (permanent): pc->current must be the task whose stack we are
+ * actually running on. Once it goes stale the scheduler stops switching
+ * (reschedule sees prev == next and returns), so every per-task decision
+ * — irq depth, idle checks, console tx ownership — silently acts on the
+ * wrong task. pc->current is published at the switch point (switch_to),
+ * never early, so this check is sound at every call site.
+ *
+ * The check itself must run with irqs off: this_cpu() and the current load
+ * are separate instructions, and a tick between them can preempt AND
+ * MIGRATE this task to another hart — the cached per-cpu pointer then
+ * names the OLD cpu, whose current is now some other task (the false
+ * "stale current idleN, real shell" panic under -smp 4 + load). With irqs
+ * off, no switch can happen between the reads, and since the publish in
+ * switch_to also happens with irqs off, current == live-stack owner is
+ * guaranteed at the check. */
+void sched_check_current(moosk::strref where) MOOSK_NO_TSA;
+void sched_check_current(moosk::strref where) {
+  uint64_t ie = hal::hal_irq_save();
+  per_cpu *pc = this_cpu();
+  if (pc->current) {
+    uintptr_t sp = (uintptr_t)&pc;
+    if (sp < (uintptr_t)pc->current->stack ||
+        sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
+      panic("sched: stale current %v (state %d), real %v (cpu %u, at %v, "
+            "lastsw %v->%v@%u#%u/%v)\n",
+            pc->current->name->arg(), (int)pc->current->state,
+            sched_stack_owner(&pc).arg(), pc->id, where.arg(),
+            sw_log[pc->id].prev.get() ? sw_log[pc->id].prev.get()->arg()
+                                      : moosk::strarg{"-", 1},
+            sw_log[pc->id].next.get() ? sw_log[pc->id].next.get()->arg()
+                                      : moosk::strarg{"-", 1},
+            pc->id, sw_log[pc->id].seq, sw_log[pc->id].where.arg());
+  }
+  hal::hal_irq_restore(ie);
+}
+
 /* pick the next task for this cpu: oldest READY task with a saved
  * context, else this cpu's idle. A task whose current context is still
  * live (saved == false: running here, or in-flight between its block
  * commit and its context save) stays on the list: picking it would
  * resume a stale sp on another cpu while it still executes here. Call
- * with sched_lock held; marks the pick running. */
-/* TRIPWIRE (permanent): pc->current must be the task whose stack we are
- * actually running on. Once it goes stale the scheduler stops switching
- * (reschedule sees prev == next and returns), so every per-task decision
- * — irq depth, idle checks, console tx ownership — silently acts on the
- * wrong task. */
-void sched_check_current(moosk::strref where) MOOSK_NO_TSA;
-void sched_check_current(moosk::strref where) {
-  per_cpu *pc = this_cpu();
-  if (!pc->current)
-    return;
-  uintptr_t sp = (uintptr_t)&pc;
-  if (sp < (uintptr_t)pc->current->stack ||
-      sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
-    panic("sched: stale current %v (state %d), real %v (cpu %u, at %v, "
-          "lastsw %v->%v@%u#%u/%v)\n",
-          pc->current->name->arg(), (int)pc->current->state,
-          sched_stack_owner(&pc).arg(), pc->id, where.arg(),
-          sw_log[pc->id].prev.get() ? sw_log[pc->id].prev.get()->arg()
-                                    : moosk::strarg{"-", 1},
-          sw_log[pc->id].next.get() ? sw_log[pc->id].next.get()->arg()
-                                    : moosk::strarg{"-", 1},
-          pc->id, sw_log[pc->id].seq, sw_log[pc->id].where.arg());
-}
-
+ * with sched_lock held; marks the pick running. Does NOT publish
+ * pc->current — the publish happens in switch_to at the switch point,
+ * so pc->current always names the live stack's owner (see switch_to). */
 static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   per_cpu *pc = this_cpu();
   /* TRIPWIRE (permanent): pc->current must be the task whose stack we
@@ -327,8 +360,9 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   }
   t->state = T_RUNNING;
   t->saved = false; /* the context in ->sp is now live on this cpu */
-  pc->current = t;
-  pc->kstack_top = t->stack + STACK_USABLE;
+  /* pc->current is NOT published here: switch_to publishes it at the
+   * switch point, keeping current == live-stack owner at every
+   * C-observable point (the stale-current window is gone) */
   return t;
 }
 
@@ -1086,8 +1120,10 @@ void sched_run(void) {
   }
   if (next->bkl_held)
     bkl_acquire(); /* boot/secondary context never held it */
-  /* boot/secondary context retired: no saved flag to set */
-  switch_to("boot", pc, pc->current, next, nullptr);
+  /* boot/secondary context retired (prev == NULL: pc->current is still
+   * unset before the first switch — pick no longer publishes it); no
+   * saved flag to set */
+  switch_to("boot", pc, nullptr, next, nullptr);
   __builtin_unreachable();
 }
 
@@ -1115,11 +1151,9 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   if (!prev)
     panic("sched: wait_until with no current task (cpu %u)\n", pc->id);
   /* TRIPWIRE (permanent): the LIVE stack must belong to pc->current.
-   * pick_next_locked() publishes the incoming task (pc->current = next)
-   * BEFORE task_switch actually runs, so anything that reads
-   * sched_current() in that window — or a switch that never happens —
-   * makes every per-task decision (irq depth, idle checks, console tx
-   * ownership) act on the wrong task. */
+   * pc->current is published at the switch point (switch_to), so this
+   * holds at every task-context entry; a mismatch here means a switch
+   * published without happening — real corruption, panic. */
   sched_check_current("wait_until");
   if (prev->is_idle)
     panic("sched: idle task blocked on waitq %p (cpu %u, caller %p)\n",
@@ -1208,6 +1242,13 @@ static bool sleep_lock_acquire(void *ctx) MOOSK_REQUIRES(sched_lock) {
 
 void sleep_lock::lock(moosk::strref where) {
   depth++;
+  /* Read current/owner with irqs off: pc->current is published with irqs
+   * off at the switch point, so an irqs-on read of this_cpu()->current can
+   * straddle a tick that preempts AND migrates this task — the cached
+   * per-cpu pointer then names the old cpu's current (false tripwire
+   * fires under -smp 4 + load; that was the residual "unlock by non-owner
+   * / stale current" panic). */
+  uint64_t ie = hal::hal_irq_save();
   /* the owner is recorded from sched_current(), so a stale current would
    * record the WRONG owner and the tripwires would fire on an innocent
    * user. Check at the door. */
@@ -1216,13 +1257,16 @@ void sleep_lock::lock(moosk::strref where) {
   struct task *prev = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
   /* TRIPWIRE (permanent): re-acquiring a held lock from the task that
    * already holds it self-deadlocks on the waitq. Panic loudly instead. */
-  if (prev && prev == cur)
+  if (prev && prev == cur) {
+    hal::hal_irq_restore(ie);
     panic("%v: recursive lock (task %v, cpu %u, at %v)\n", name.arg(),
           prev->name->arg(), this_cpu()->id, where.arg());
+  }
   if (!started) {
     /* boot ctx: single sequential user. owner stays NULL: the per-cpu
      * current task does not exist yet. */
     busy = true;
+    hal::hal_irq_restore(ie);
     return;
   }
   if (!sched_may_block()) {
@@ -1235,39 +1279,45 @@ void sleep_lock::lock(moosk::strref where) {
     while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))
       ;
     __atomic_store_n(&owner, cur, __ATOMIC_RELEASE);
+    hal::hal_irq_restore(ie);
     return;
   }
-  hal::hal_irq_disable();
   sched_wait_until(&wq, sleep_lock_acquire, this); /* records owner */
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 void sleep_lock::unlock(moosk::strref where) {
+  /* Same irqs-off snapshot as lock(): an irqs-on this_cpu()->current read
+   * can straddle a preempt+migrate tick and observe the old cpu's
+   * current, false-firing the non-owner tripwire. */
+  uint64_t ie = hal::hal_irq_save();
   struct task *cur = sched_current();
   struct task *own = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
   /* TRIPWIRE (permanent): only the holder may release. A stray unlock
    * clears the flag under the holder's feet, so a second user walks into
    * the middle of its critical section. */
-  if (started && own != cur)
+  if (started && own != cur) {
+    hal::hal_irq_restore(ie);
     panic("%v: unlock by non-owner (owner %v@%p, current %v@%p, cpu %u, at "
           "%v)\n",
           name.arg(), own ? own->name->arg() : moosk::strarg{"none", 4},
           (void *)own, cur ? cur->name->arg() : moosk::strarg{"none", 4},
           (void *)cur, this_cpu()->id, where.arg());
+  }
   depth--;
   if (!started) {
     owner = NULL;
     busy = false;
+    hal::hal_irq_restore(ie);
     return;
   }
-  hal::hal_irq_disable();
   /* owner-clear and busy-clear are one release step: a woken acquirer
    * sees busy free only together with owner == NULL, then records itself
    * in the pred — the owner is never stale while the lock is held. */
   __atomic_store_n(&owner, NULL, __ATOMIC_RELEASE);
   __atomic_clear(&busy, __ATOMIC_RELEASE);
   sched_wake_all(&wq);
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 /* move one waitq waiter to the ready list (sched_lock held) */
@@ -1695,20 +1745,32 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
  * (the alloc guard was dead exactly that way until 2026-12-15). */
 
 /* alloc guard: panics instead of silently deadlocking — allocation/free
- * inside an irq handler, or while a sched_lock section is open anywhere,
- * wedges SMP (see sched_lock_depths). panic() itself must not allocate:
- * it emits via con_emit only. */
+ * while a sched_lock section is open on this cpu wedges SMP (lock-order
+ * inversion, see sched_lock_depths). panic() itself must not allocate:
+ * it emits via con_emit only.
+ *
+ * NOTE: there is deliberately NO "in irq handler" panic here anymore.
+ * That check guarded the pre-3fef1fe wedge, where buddy_lock was held
+ * with irqs ENABLED: a tick nested on the buddy holder could preempt and
+ * migrate it, and an ISR freeing on the same hart then spun on buddy_lock
+ * forever. Since spinlock::lock/unlock mask/restore irqs (moosk_irq_save/
+ * moosk_irq_restore hooks), the buddy holder always runs with irqs off, so
+ * it can never be preempted mid-hold and an ISR can never find its own
+ * hart inside a buddy section — irq-context alloc/free (e.g. sched_tick's
+ * free_tasks reaping dead tasks) can only spin cross-hart on a holder
+ * that is guaranteed to release. Safe by construction now. */
 void moosk_alloc_may_alloc_check(void) {
   if (moos::sched_lock_depths[moos::this_cpu()->id])
     moos::panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");
-  if (moos::trap_in_irq())
-    moos::panic("alloc: malloc/free inside an irq handler\n");
 }
 
 /* spinlock tripwire hooks (moosk.hh): owner = this cpu (spinlocks are
  * held with irqs off, so the holder is always on the current hart);
- * violations panic loudly via earlycon */
+ * violations panic loudly via earlycon. The irq hooks make spinlock::lock
+ * mask irqs while held (hal_irq_save/restore). */
 const void *moosk_spinlock_owner(void) { return moos::this_cpu(); }
+unsigned long moosk_irq_save(void) { return moos::hal::hal_irq_save(); }
+void moosk_irq_restore(unsigned long ie) { moos::hal::hal_irq_restore(ie); }
 void moosk_lock_violation(const char *what, const void *lock) {
   const moosk::spinlock *l = (const moosk::spinlock *)lock;
   moos::panic("spinlock %p: %s (cpu %u, held %u, owner %p, caller %p)\n", lock,

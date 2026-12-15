@@ -33,6 +33,10 @@ const void *moosk_spinlock_owner(void) { return g_owner; }
   std::longjmp(g_jmp, 1);
 }
 
+/* host has no irqs to mask: no-op save/restore */
+unsigned long moosk_irq_save(void) { return 0; }
+void moosk_irq_restore(unsigned long) {}
+
 /* run fn(); returns true if it tripped a violation, false if it returned */
 template <typename F> static bool trips(F fn) {
   if (setjmp(g_jmp) == 0) {
