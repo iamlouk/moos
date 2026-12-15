@@ -249,7 +249,11 @@ Features still to be planned out in more detail and implemented:
         Remaining: mount points as nodes in the resolution walk (the mount table is
         still longest-prefix string match), cwd as a node, and a handle API in lib/fs
         so rust-fs nodes are real identities instead of resolved paths.
-- [ ] VirtIO Networking (SSHing in is the goal)
+- [x] VirtIO Networking (SSHing in is the goal)
+  - [x] virtio-net driver (drivers/virtio/vnet.cc, `drivers.net` dhall flag) +
+        minimal net stack (kernel/net.cc: Ethernet/ARP/IPv4/ICMP/UDP, shell
+        `net` cmd: status/addr/arp/ping/udpecho/udp) + tests/kernel/net.test on
+        QEMU user networking (all 3 arches). TCP/SSH still open.
 - [ ] Rust integration
   - [x] Rust bindings to the moosk syscall iface.
         (`lib/moos-rs` crate: per-arch `syscall4` asm stubs + a thin safe API

@@ -36,6 +36,7 @@ let base : Schema =
         , rust_fs = True
         , gpu = False
         , kbd = False
+        , net = False
         }
       , sched = { tick_hz = 100 }
       , kernel = { shell2 = False }
