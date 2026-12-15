@@ -130,6 +130,10 @@ Features still to be planned out in more detail and implemented:
   - [x] Device trees also extended/generated via Dhall?
   - [x] Something (maybe a python helper script) generates a C header from the Dhall config.
   - [ ] I want basically everything configurable via that!
+    (round r4: the hard-coded kernel constants inventory lives in the dhall
+    `limits` groups — buffer sizes, queue depths, caps — emitted to
+    config.def as MOOSK_CFG_* + cfg:: constexprs and listed read-only by the
+    `config` shell cmd; subsystems adopt the cfg:: knobs incrementally)
 - [ ] SMP (multicore support, all architectures)
   - [x] RV64 (QEMU virt): works at -smp 1/2/3/4 (the rare -smp 4 shell wedge
         investigated 2026-11-09 no longer reproduces). Boot hart may be any
