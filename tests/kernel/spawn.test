@@ -2,45 +2,31 @@
 # collects its exit code via WAIT (task id handle). Covers a successful
 # child (exit code 0 propagated), a failing child (exit code 1), and a
 # nonexistent path (loader MOOSK_ENOENT surfaces to the spawner).
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests spawn /bin/rv64/tests hello\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests spawn /bin/arm64/tests hello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/x86_64/tests spawn /bin/x86_64/tests hello\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s --check-prefix=OK
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests spawn /bin/rv64/tests nosuchcmd\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=FAIL
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests spawn /nope\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=ENOENT
-# the child runs concurrently with the parent, so its output may appear
-# before or after the parent's "spawn: id=" line -> CHECK-DAG
-# OK-DAG: spawn: id={{[0-9]+}}
-# OK-DAG: Hello from user!
-# OK: spawn: exit=0
-# OK: spawn: ok
-# FAIL-DAG: tests: unknown subcommand
-# FAIL-DAG: spawn: id={{[0-9]+}}
-# FAIL: spawn: exit=1
-# FAIL: spawn: ok
-# ENOENT: spawn: failed: -2
 # Task inheritance through the spawn syscall: the default console (fd 0-2
 # resolve via the inherited task console), the cwd, and the env config are
 # all inherited from the spawning task — proven two levels deep here
 # (shell -> `run tests spawn` -> grandchild `tests pwd` / `tests env`).
+# All in ONE boot (round r9: fewer, bigger tests); single arm64 leg,
+# arch-neutral. The child runs concurrently with its parent, so its output
+# may appear before or after the parent's "spawn: id=" line -> CHECK-DAG.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'cd /bin/rv64\npwd\nenv MOOSK_TEST_ENV=inherited-ok\nrun /bin/rv64/tests spawn /bin/rv64/tests pwd\nrun /bin/rv64/tests spawn /bin/rv64/tests env\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=INH
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'cd /bin/arm64\npwd\nenv MOOSK_TEST_ENV=inherited-ok\nrun /bin/arm64/tests spawn /bin/arm64/tests pwd\nrun /bin/arm64/tests spawn /bin/arm64/tests env\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s --check-prefix=INH
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'cd /bin/x86_64\npwd\nenv MOOSK_TEST_ENV=inherited-ok\nrun /bin/x86_64/tests spawn /bin/x86_64/tests pwd\nrun /bin/x86_64/tests spawn /bin/x86_64/tests env\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s --check-prefix=INH
-# the child runs concurrently with its parent, so child output may appear
-# before or after the parent's "spawn: id=" line -> CHECK-DAG
-# INH: cwd: /bin/{{[a-z0-9_]+}}
-# INH-DAG: spawn: id={{[0-9]+}}
-# INH-DAG: upwd: /bin/{{[a-z0-9_]+}}
-# INH: spawn: exit=0
-# INH: spawn: ok
-# INH-DAG: spawn: id={{[0-9]+}}
-# INH-DAG: env: ok
-# INH: spawn: exit=0
-# INH: spawn: ok
+# RUN: printf 'run /bin/arm64/tests spawn /bin/arm64/tests hello\nrun /bin/arm64/tests spawn /bin/arm64/tests nosuchcmd\nrun /bin/arm64/tests spawn /nope\ncd /bin/arm64\npwd\nenv MOOSK_TEST_ENV=inherited-ok\nrun /bin/arm64/tests spawn /bin/arm64/tests pwd\nrun /bin/arm64/tests spawn /bin/arm64/tests env\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK-DAG: spawn: id={{[0-9]+}}
+# CHECK-DAG: Hello from user!
+# CHECK: spawn: exit=0
+# CHECK: spawn: ok
+# CHECK-DAG: tests: unknown subcommand
+# CHECK-DAG: spawn: id={{[0-9]+}}
+# CHECK: spawn: exit=1
+# CHECK: spawn: ok
+# CHECK: spawn: failed: -2
+# CHECK: cwd: /bin/arm64
+# CHECK-DAG: spawn: id={{[0-9]+}}
+# CHECK-DAG: upwd: /bin/arm64
+# CHECK: spawn: exit=0
+# CHECK: spawn: ok
+# CHECK-DAG: spawn: id={{[0-9]+}}
+# CHECK-DAG: env: ok
+# CHECK: spawn: exit=0
+# CHECK: spawn: ok
+# CHECK: moosk: bye

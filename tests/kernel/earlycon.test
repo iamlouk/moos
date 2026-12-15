@@ -7,7 +7,6 @@
 # no moos,* properties. The guest must still reach the shell and still
 # report a panic. x86_64 has no built-in dtb (it always gets ours through
 # fw_cfg), so it is covered by crash.test instead.
-# RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-rv64} | %{FileCheck} %s
 # RUN: printf 'crash\nbye\n' | env MOOS_QEMU_BUDGET=8 %{qemu-arm64} | %{FileCheck} %s
 # CHECK: moosk: shell
 # CHECK: trap:

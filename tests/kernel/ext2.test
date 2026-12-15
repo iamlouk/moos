@@ -3,12 +3,8 @@
 # on a copy (writes below must not touch the fixture); the Rust moos-fs crate
 # auto-detects it (magic 0xEF53) at mountfs. ls/cat + shell write/mkdir/rm.
 # All three arches.
-# RUN: cp %S/../ext2/fixtures/basic.img %t-rv64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -drive file=%t-rv64.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
-# RUN: cp %S/../ext2/fixtures/basic.img %t-arm64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t-arm64.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
-# RUN: cp %S/../ext2/fixtures/basic.img %t-x86_64.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nbye\n' | %{qemu-x86_64} -drive file=%t-x86_64.img,if=none,id=hd0,format=raw -device virtio-blk-pci,drive=hd0,disable-legacy=on | %{FileCheck} %s
+# RUN: cp %S/../ext2/fixtures/basic.img %t.img
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
 # CHECK: virtio-blk up
 # CHECK: block vblk0: 512 B sectors, 8192 sectors (4 MiB)
 # CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk

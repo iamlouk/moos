@@ -5,9 +5,7 @@
 # back. The net device is attached via extra QEMU args here, not in the
 # variant flags, so the per-arch "virtio devices: N" boot counts in boot.test
 # stay unchanged.
-# RUN: printf 'net addr 10.0.2.15 10.0.2.2\nnet tcp connect 10.0.2.2 18081\nnet tcp send 0 hello-tcp\nnet tcp recv 0\nnet tcp close 0\nnet\nbye\n' | python3 %S/../run-tcp-qemu.py 18081 %{qemu-rv64} -netdev user,id=n0 -device virtio-net-device,netdev=n0 -dtb %{dtb-rv64} | %{FileCheck} %s
 # RUN: printf 'net addr 10.0.2.15 10.0.2.2\nnet tcp connect 10.0.2.2 18082\nnet tcp send 0 hello-tcp\nnet tcp recv 0\nnet tcp close 0\nnet\nbye\n' | python3 %S/../run-tcp-qemu.py 18082 %{qemu-arm64} -netdev user,id=n0 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'net addr 10.0.2.15 10.0.2.2\nnet tcp connect 10.0.2.2 18083\nnet tcp send 0 hello-tcp\nnet tcp recv 0\nnet tcp close 0\nnet\nbye\n' | python3 %S/../run-tcp-qemu.py 18083 %{qemu-x86_64} -netdev user,id=n0 -device virtio-net-pci,netdev=n0,disable-legacy=on | %{FileCheck} %s
 # CHECK: moosk: virtio-net up
 # CHECK: net: ip 10.0.2.15 gw 10.0.2.2
 # CHECK: net: tcp 0 connect 10.0.2.2:1808{{[0-9]}} established

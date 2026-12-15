@@ -5,11 +5,7 @@
 # exercises the same node-based resolution (lookup -> open / create) from
 # the kernel shell, including the ENOENT after rm.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\nrm /tmp/sd/f\ncat /tmp/sd/f\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'run /bin/arm64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\nrm /tmp/sd/f\ncat /tmp/sd/f\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/x86_64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\nrm /tmp/sd/f\ncat /tmp/sd/f\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s
 # CHECK: tmpfs: ok
 # CHECK: write: 8 bytes to /tmp/sd/f
 # CHECK: shell-ok

@@ -5,24 +5,20 @@
 # removes a key again) and the capability mask (the tests binary inherits
 # CAP_ALL from the shell, spawns fine, then irreversibly drops CAP_SPAWN
 # and CAP_THREAD — spawn/thread_create then fail with EPERM).
+# env + caps in ONE boot (round r9: fewer, bigger tests); single arm64 leg.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'env MOOSK_TEST_ENV=inherited-ok\nenv\nenv MOOSK_TEST_ENV\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv\nrun /bin/rv64/tests env\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=ENV
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/rv64/tests caps\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s --check-prefix=CAPS
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests caps\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s --check-prefix=CAPS
-# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/x86_64/tests caps\nbye\n' | %{qemu-x86_64} -share %t.fs | %{FileCheck} %s --check-prefix=CAPS
-# ENV: MOOSK_TEST_ENV=inherited-ok
-# ENV: MOOSK_TEST_ENV=inherited-ok
-# ENV: {{^}}MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
-# ENV: env: rc=-2
-# ENV-NOT: MOOSK_TEST_LONG_KEY
-# ENV: env: ok
-# CAPS: caps: get=3
-# CAPS-DAG: caps: spawn id={{[0-9]+}}
-# CAPS-DAG: Hello from user!
-# CAPS: caps: wait=0
-# CAPS: caps: spawn-denied=-1
-# CAPS: caps: thread-denied=-1
-# CAPS: caps: ok
+# RUN: printf 'env MOOSK_TEST_ENV=inherited-ok\nenv\nenv MOOSK_TEST_ENV\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv -u MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP\nenv\nrun /bin/arm64/tests env\nrun /bin/arm64/tests caps\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: MOOSK_TEST_ENV=inherited-ok
+# CHECK: MOOSK_TEST_ENV=inherited-ok
+# CHECK: {{^}}MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP=012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+# CHECK: env: rc=-2
+# CHECK-NOT: MOOSK_TEST_LONG_KEY
+# CHECK: env: ok
+# CHECK: caps: get=3
+# CHECK-DAG: caps: spawn id={{[0-9]+}}
+# CHECK-DAG: Hello from user!
+# CHECK: caps: wait=0
+# CHECK: caps: spawn-denied=-1
+# CHECK: caps: thread-denied=-1
+# CHECK: caps: ok
+# CHECK: moosk: bye

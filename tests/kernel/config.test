@@ -3,7 +3,7 @@
 # the compile-time `limits` knobs from dhall (listed read-only, get works,
 # set fails with -EPERM).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'config\nconfig fs.pipe_size\nconfig fs.pipe_size 8192\nconfig sched.tick_ms\nconfig sched.tick_ms 5\nconfig sched.tick_ms\nconfig sched.tick_ms 999\nconfig nope.nada\nrun /bin/rv64/tests config\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'config\nconfig fs.pipe_size\nconfig fs.pipe_size 8192\nconfig sched.tick_ms\nconfig sched.tick_ms 5\nconfig sched.tick_ms\nconfig sched.tick_ms 999\nconfig nope.nada\nrun /bin/arm64/tests config\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: sched.tick_ms - scheduler tick interval (ms)
 # CHECK: fs.pipe_size = 4096 (compile-time)
 # CHECK: sched.futex_buckets = 64 (compile-time)

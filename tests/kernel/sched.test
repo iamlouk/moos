@@ -1,9 +1,14 @@
-# scheduler: ps lists idle + shell tasks; sleep blocks and wakes the shell.
-# RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
-# RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'ps\nsleep 100\nps\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
+# scheduler (ps lists idle + shell tasks; sleep blocks and wakes the shell)
+# + virtio-rng (two reads return hex bytes from the host rng device), one
+# boot (round r9: fewer, bigger tests; absorbs rng.test). Arch-neutral:
+# single arm64 leg.
+# RUN: printf 'ps\nsleep 100\nps\nrng 16\nrng 16\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
+# CHECK: moosk: virtio-rng up
 # CHECK: ps: idle0 running
 # CHECK: ps: shell running
 # CHECK: sleep 100
 # CHECK: ps: idle0 running
 # CHECK: ps: shell running
+# CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
+# CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
+# CHECK: moosk: bye

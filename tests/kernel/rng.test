@@ -1,7 +1,0 @@
-# virtio-rng: two reads return hex bytes from the host rng device.
-# RUN: printf 'rng 16\nrng 16\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} | %{FileCheck} %s
-# RUN: printf 'rng 16\nrng 16\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} %s
-# RUN: printf 'rng 16\nrng 16\nbye\n' | %{qemu-x86_64} | %{FileCheck} %s
-# CHECK: moosk: virtio-rng up
-# CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
-# CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
