@@ -19,53 +19,12 @@
 #include "smp.hh"
 #include "time.hh"
 #include "trap.hh"
-#if MOOSK_CFG_DRIVERS_P9
-#include "fs/9p/9p.hh"
-#endif
 #if MOOSK_CFG_DRIVERS_VSERIAL
 #include "drivers/virtio/vserial.hh"
 #endif
 #if MOOSK_CFG_DRIVERS_NET
 #include "drivers/virtio/vnet.hh"
 #include "net.hh"
-#endif
-#include "fs/tmpfs.hh"
-
-/* kernel task: mount the default 9p share, then run the boot shell */
-static void shell_task(struct moos::task *t) {
-  /* seed this task's env config from the dhall `extra` key/value list */
-  for (unsigned i = 0; i < MOOSK_CFG_EXTRA_N; i++)
-    moos::task_env_set(t, moosk_cfg_extra[i][0], moosk_cfg_extra[i][1]);
-#if MOOSK_CFG_DRIVERS_P9
-  if (moos::cfg::drivers_p9)
-    moos::fs9p_auto_mount(moos::dtb_root());
-#endif
-  moos::fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
-  /* /chosen/bootargs (QEMU -append): pushed into the boot console rx ring
-   * verbatim, the shell runs them as if typed (';' separates commands) */
-  moosk::strref bootargs = moos::dtb_bootargs();
-  if (!bootargs.empty()) {
-    moos::printk("moosk: bootargs: %v\n", bootargs.arg());
-    struct moos::console *con = moos::console_boot();
-    moos::hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs
-                                     off */
-    for (unsigned i = 0; i < bootargs.size(); i++)
-      moos::con_rx_push(con, bootargs[i]);
-    moos::con_rx_push(con, '\n');
-    moos::hal::hal_irq_enable();
-  }
-  moos::shell_run(moos::console_boot());
-}
-
-#if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
-/* kernel task: run a second shell on the virtconsole port. The port is
- * probed in kmain, so this task only exists when there is a device to
- * serve — spawning it unconditionally made it allocate a stack and die
- * immediately on every board without virtio-serial. */
-static void vserial_task(struct moos::task *t) {
-  (void)t;
-  moos::shell_run(moos::hal::virtio_serial::vserial_init());
-}
 #endif
 
 extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
@@ -137,16 +96,19 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
     moos::net::net_init();
   }
 #endif
-  moos::task_create("shell", shell_task);
+  /* the kernel-space shells are plain tasks, created through the same
+   * task machinery as everything else (their entry points live in
+   * shell.cc; the boot shell's setup incl. /chosen/bootargs auto-run
+   * happens inside the task) */
+  moos::task_create("shell", moos::shell_boot_task);
 
   /* second shell on the virtio-serial console: config-gated (kernel.shell2
-   * dhall flag, default off); dtb /chosen bootargs auto-run lives in
-   * shell_task above */
+   * dhall flag, default off) */
 #if MOOSK_CFG_KERNEL_SHELL2 && MOOSK_CFG_DRIVERS_VSERIAL
   /* probe before spawning: vserial_init is idempotent, and a task that
    * cannot serve anything must not be created at all */
   if (moos::hal::virtio_serial::vserial_init())
-    moos::task_create("shell2", vserial_task);
+    moos::task_create("shell2", moos::shell_vserial_task);
 #endif
 
   moos::smp_boot_secondaries(); /* rv64: SBI HSM hart_start for harts 1..n-1 */

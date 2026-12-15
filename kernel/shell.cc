@@ -1,15 +1,24 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#include "console.hh"
-#include "printk.hh"
 #include "config.hh"
+#include "console.hh"
+#include "dtb.hh"
+#include "hal.hh"
+#include "printk.hh"
 #include "moosk/moosk.hh"
 #include "sched.hh"
 #include "shell.hh"
 #include "syscall.hh"
 #include "time.hh"
 #include "util.hh"
+#if MOOSK_CFG_DRIVERS_P9
+#include "fs/9p/9p.hh"
+#endif
+#include "fs/tmpfs.hh"
+#if MOOSK_CFG_DRIVERS_VSERIAL
+#include "drivers/virtio/vserial.hh"
+#endif
 namespace moos {
 
 static void con_emit(void *oarg, char c) {
@@ -239,4 +248,41 @@ void shell_run(struct console *con) {
     }
   }
 }
+
+/* kernel task: the boot shell. Plain task created from kmain with
+ * task_create: seed this task's env config from the dhall `extra` list,
+ * mount the default shares, auto-run /chosen/bootargs (QEMU -append, ';'-
+ * separated, as if typed), then serve the console this task inherited at
+ * creation. */
+void shell_boot_task(struct task *t) {
+  for (unsigned i = 0; i < MOOSK_CFG_EXTRA_N; i++)
+    task_env_set(t, moosk_cfg_extra[i][0], moosk_cfg_extra[i][1]);
+#if MOOSK_CFG_DRIVERS_P9
+  if (cfg::drivers_p9)
+    fs9p_auto_mount(dtb_root());
+#endif
+  fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
+  moosk::strref bootargs = dtb_bootargs();
+  if (!bootargs.empty()) {
+    printk("moosk: bootargs: %v\n", bootargs.arg());
+    struct console *con = sched_con();
+    hal::hal_irq_disable(); /* con_rx_push -> sched_wake_all needs irqs off */
+    for (unsigned i = 0; i < bootargs.size(); i++)
+      con_rx_push(con, bootargs[i]);
+    con_rx_push(con, '\n');
+    hal::hal_irq_enable();
+  }
+  shell_run(sched_con());
+}
+
+#if MOOSK_CFG_DRIVERS_VSERIAL
+/* kernel task: a second shell on the virtio-serial console. The port is
+ * probed in kmain, so this task only exists when there is a device to
+ * serve — spawning it unconditionally made it allocate a stack and die
+ * immediately on every board without virtio-serial. */
+void shell_vserial_task(struct task *t) {
+  (void)t;
+  shell_run(hal::virtio_serial::vserial_init());
+}
+#endif
 } /* namespace moos */
