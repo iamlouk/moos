@@ -36,7 +36,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kHalfPi = 1.57079632679489661923;
 constexpr double kTwoOverPi = 6.36619772367581382433e-01;
 constexpr double kHalfPi1 = 1.57079632673412561417e+00; /* 0x3FF921FB54400000 */
-constexpr double kHalfPi1t = 6.07710050650619224932e-11; /* 0x3DD0B4611A626331 */
+constexpr double kHalfPi1t =
+    6.07710050650619224932e-11; /* 0x3DD0B4611A626331 */
 
 double d_fabs(double x) { return __builtin_fabs(x); }
 
@@ -197,9 +198,9 @@ double exp(double x) {
   double r = x - k * kLn2Hi - k * kLn2Lo; /* |r| <= ln2/2 */
   /* exp(r) = sum r^i/i!, Horner to i=13 (|r|^14/14! ~ 1e-16) */
   double p = 1.0 / 6227020800.0; /* 1/13! */
-  p = 1.0 / 479001600.0 + r * p;  /* 1/12! */
-  p = 1.0 / 39916800.0 + r * p;   /* 1/11! */
-  p = 1.0 / 3628800.0 + r * p;    /* 1/10! */
+  p = 1.0 / 479001600.0 + r * p; /* 1/12! */
+  p = 1.0 / 39916800.0 + r * p;  /* 1/11! */
+  p = 1.0 / 3628800.0 + r * p;   /* 1/10! */
   p = 1.0 / 362880.0 + r * p;    /* 1/9! */
   p = 1.0 / 40320.0 + r * p;     /* 1/8! */
   p = 1.0 / 5040.0 + r * p;
@@ -353,10 +354,22 @@ static void sincos(double x, double *so, double *co) {
   double s, c;
   sincos_small(r, &s, &c);
   switch (j & 3) {
-  case 0: *so = s; *co = c; break;
-  case 1: *so = c; *co = -s; break;
-  case 2: *so = -s; *co = -c; break;
-  default: *so = -c; *co = s; break;
+  case 0:
+    *so = s;
+    *co = c;
+    break;
+  case 1:
+    *so = c;
+    *co = -s;
+    break;
+  case 2:
+    *so = -s;
+    *co = -c;
+    break;
+  default:
+    *so = -c;
+    *co = s;
+    break;
   }
   if (x < 0)
     *so = -*so;

@@ -145,14 +145,14 @@ void js_task(struct task *) {
     /* JS_Eval's filename is a NUL-terminated C string (engine-internal
      * API, not a moosk API boundary) */
     char fname[256];
-    size_t plen = r->path.size() < sizeof(fname) - 1 ? r->path.size()
-                                                      : sizeof(fname) - 1;
+    size_t plen =
+        r->path.size() < sizeof(fname) - 1 ? r->path.size() : sizeof(fname) - 1;
     memcpy(fname, r->path.data(), plen);
     fname[plen] = '\0';
 
     g_js_con = r->con;
-    JSValue v = JS_Eval(ctx, (const char *)r->buf, r->len, fname,
-                        JS_EVAL_TYPE_GLOBAL);
+    JSValue v =
+        JS_Eval(ctx, (const char *)r->buf, r->len, fname, JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(v)) {
       report_exception(ctx, r->con, r->path);
     } else {
@@ -218,8 +218,7 @@ SHELL_CMD("run-js", "run a JS file in kernel space (QuickJS)",
               return 1;
             }
             f_open = 1;
-            if (vfs_fstat(&f, &st) || st.size == 0 ||
-                st.size > JS_MAX_FILE) {
+            if (vfs_fstat(&f, &st) || st.size == 0 || st.size > JS_MAX_FILE) {
               sh_printf(con, "run-js: bad file size\n");
               goto out;
             }
