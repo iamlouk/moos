@@ -5,7 +5,8 @@
  *   tests pwd             - moosk_getcwd
  *   tests stat <path>     - moosk_stat (size + dir bit)
  *   tests mm              - anonymous mmap + mmap-backed malloc
- *   tests poll            - moosk_poll readiness + timeout (no busy wait)
+ *   tests poll            - poll/ppoll: POLLNVAL, stdin timeout, POLLOUT,
+ *                           pipe read woken by a child writer, ppoll multi-fd
  *   tests printf          - %v length-prefixed string conversion
  *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
  *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
@@ -112,27 +113,145 @@ static int t_mm(void) {
   return 0;
 }
 
-static int t_poll(void) {
-  /* bad fd */
-  long rc = moosk_poll(3, 0);
-  if (rc != MOOSK_EBADF) {
-    moosk_printf("poll: bad fd: %ld (want %d)\n", rc, MOOSK_EBADF);
+static int t_poll(int argc, const moosk::strref *argv) {
+  (void)argc;
+  (void)argv;
+  /* bad fd: POLLNVAL in revents (linux-style), return counts it */
+  struct moosk_pollfd fds[3] = {};
+  fds[0].fd = 7;
+  fds[0].events = MOOSK_POLLIN;
+  long rc = moosk_poll(fds, 1, 0);
+  if (rc != 1 || fds[0].revents != MOOSK_POLLNVAL) {
+    moosk_printf("poll: nval: rc=%ld revents=%x\n", rc, fds[0].revents);
     return 1;
   }
+  moosk_puts("poll: nval ok\n");
   /* non-blocking check on a drained stdin */
-  rc = moosk_poll(0, 0);
-  if (rc != 0) {
-    moosk_printf("poll: no-input: %ld (want 0)\n", rc);
+  fds[0].fd = 0;
+  fds[0].events = MOOSK_POLLIN;
+  fds[0].revents = 0;
+  rc = moosk_poll(fds, 1, 0);
+  if (rc != 0 || fds[0].revents != 0) {
+    moosk_printf("poll: no-input: rc=%ld revents=%x\n", rc, fds[0].revents);
     return 1;
   }
   /* bounded timeout must actually sleep (not spin, not return early) */
   long t0 = moosk_now_ms();
-  rc = moosk_poll(0, 50);
+  rc = moosk_poll(fds, 1, 50);
   long dt = moosk_now_ms() - t0;
   if (rc != 0 || dt < 45 || dt > 5000) {
     moosk_printf("poll: timeout: rc=%ld dt=%ld\n", rc, dt);
     return 1;
   }
+  moosk_puts("poll: timeout ok\n");
+  /* POLLOUT on a fresh pipe's write end: always writable */
+  long p[2] = {-1, -1};
+  if (moosk_pipe(p)) {
+    moosk_puts("poll: pipe create failed\n");
+    return 1;
+  }
+  fds[0].fd = p[1];
+  fds[0].events = MOOSK_POLLOUT;
+  fds[0].revents = 0;
+  rc = moosk_poll(fds, 1, 0);
+  if (rc != 1 || !(fds[0].revents & MOOSK_POLLOUT)) {
+    moosk_printf("poll: pollout: rc=%ld revents=%x\n", rc, fds[0].revents);
+    return 1;
+  }
+  moosk_puts("poll: pollout ok\n");
+  moosk_close(p[0]);
+  moosk_close(p[1]); /* fd table has 5 slots: free them for the next pipes */
+  /* poll on a pipe with a writer task: spawn echoline, write a request,
+   * then block in poll on the response pipe until the child answers */
+  long req[2] = {-1, -1}, resp[2] = {-1, -1};
+  if (moosk_pipe(req) || moosk_pipe(resp)) {
+    moosk_puts("poll: pipe2 create failed\n");
+    return 1;
+  }
+  moosk::strref av[2] = {argv[0], moosk::strref("echoline")};
+  struct moosk_spawn2_args sa = {av, 2, req[0], resp[1]};
+  long id = moosk_spawn2(argv[0], &sa);
+  if (id < 0) {
+    moosk_printf("poll: spawn2 failed: %ld\n", id);
+    return 1;
+  }
+  moosk_close(resp[1]);
+  if (moosk_write(req[1], "ping\n", 5) != 5) {
+    moosk_puts("poll: write failed\n");
+    return 1;
+  }
+  moosk_close(req[1]);
+  fds[0].fd = resp[0];
+  fds[0].events = MOOSK_POLLIN;
+  fds[0].revents = 0;
+  t0 = moosk_now_ms();
+  rc = moosk_poll(fds, 1, 5000); /* woken by the child's write */
+  dt = moosk_now_ms() - t0;
+  if (rc != 1 || !(fds[0].revents & MOOSK_POLLIN) || dt > 5000) {
+    moosk_printf("poll: pipe-read: rc=%ld revents=%x dt=%ld\n", rc,
+                 fds[0].revents, dt);
+    return 1;
+  }
+  char buf[16] = {};
+  long n = moosk_read(resp[0], buf, sizeof(buf));
+  if (n != 5 || moosk::strref(buf, (unsigned)n) != "PING\n") {
+    moosk_printf("poll: read: n=%ld\n", n);
+    return 1;
+  }
+  moosk_puts("poll: pipe-read ok\n");
+  /* ppoll over multiple fds at once: response pipe (now EOF after the
+   * child exits), the request pipe read end (held open, no data) and
+   * stdout — expect POLLIN|POLLHUP + POLLOUT, count 2 */
+  if (moosk_wait(id) != 0) {
+    moosk_puts("poll: child wait failed\n");
+    return 1;
+  }
+  long q[2] = {-1, -1}; /* fresh pipe for the no-event fd below */
+  if (moosk_pipe(q)) {
+    moosk_puts("poll: pipe3 create failed\n");
+    return 1;
+  }
+  struct moosk_pollfd pf[3] = {};
+  pf[0].fd = resp[0]; /* all writers gone (child exited): POLLIN|POLLHUP */
+  pf[0].events = MOOSK_POLLIN;
+  pf[1].fd = q[0]; /* write end still open, no data: no event */
+  pf[1].events = MOOSK_POLLIN;
+  pf[2].fd = 1;
+  pf[2].events = MOOSK_POLLOUT;
+  struct moosk_timespec ts = {.tv_sec = 5, .tv_nsec = 0};
+  rc = moosk_ppoll(pf, 3, &ts, NULL);
+  if (rc != 2 || !(pf[0].revents & MOOSK_POLLIN) ||
+      !(pf[0].revents & MOOSK_POLLHUP) || pf[1].revents != 0 ||
+      !(pf[2].revents & MOOSK_POLLOUT)) {
+    moosk_printf("ppoll: multi: rc=%ld rev=%x,%x,%x\n", rc, pf[0].revents,
+                 pf[1].revents, pf[2].revents);
+    return 1;
+  }
+  moosk_puts("ppoll: multi ok\n");
+  /* ppoll timeout expiry on an fd with no event: empty pipe read end */
+  struct moosk_timespec ts50 = {.tv_sec = 0, .tv_nsec = 50 * 1000 * 1000};
+  pf[0].fd = q[0];
+  pf[0].events = MOOSK_POLLIN;
+  pf[0].revents = 0;
+  t0 = moosk_now_ms();
+  rc = moosk_ppoll(pf, 1, &ts50, NULL);
+  dt = moosk_now_ms() - t0;
+  if (rc != 0 || dt < 45 || dt > 5000) {
+    moosk_printf("ppoll: timeout: rc=%ld dt=%ld\n", rc, dt);
+    return 1;
+  }
+  moosk_puts("ppoll: timeout ok\n");
+  /* ppoll with a sigmask: no signal infra in moosk yet -> ENOSYS */
+  rc = moosk_ppoll(pf, 1, &ts50, (const void *)1);
+  if (rc != MOOSK_ENOSYS) {
+    moosk_printf("ppoll: sigmask: rc=%ld (want %d)\n", rc, MOOSK_ENOSYS);
+    return 1;
+  }
+  moosk_puts("ppoll: sigmask ENOSYS ok\n");
+  moosk_close(req[0]);
+  moosk_close(resp[0]);
+  moosk_close(q[0]);
+  moosk_close(q[1]);
   moosk_puts("poll: ok\n");
   return 0;
 }
@@ -510,7 +629,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argv[1] == "mm")
     return t_mm();
   if (argv[1] == "poll")
-    return t_poll();
+    return t_poll(argc, argv);
   if (argv[1] == "config")
     return t_config();
   if (argv[1] == "env")

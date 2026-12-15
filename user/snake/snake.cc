@@ -63,7 +63,8 @@ static void place_food(void) {
 
 /* read one char if one arrives within the budget ms (no busy wait) */
 static int key_read(long budget) {
-  if (moosk_poll(0, budget) != 1)
+  struct moosk_pollfd pfd = {.fd = 0, .events = MOOSK_POLLIN, .revents = 0};
+  if (moosk_poll(&pfd, 1, budget) != 1)
     return -1;
   char c = 0; /* init: the read below is a syscall (analyzer FP) */
   if (moosk_read(0, &c, 1) != 1)
@@ -170,8 +171,10 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   bool over = false;
   while (!over) {
     draw();
-    if (auto_mode)
-      moosk_poll(0, AUTO_TICK_MS); /* tick; input ignored */
+    if (auto_mode) {
+      struct moosk_pollfd pfd = {.fd = 0, .events = MOOSK_POLLIN, .revents = 0};
+      moosk_poll(&pfd, 1, AUTO_TICK_MS); /* tick; input ignored */
+    }
     else {
       int c = key_read(TICK_MS);
       while (c >= 0) { /* drain everything else without waiting */
