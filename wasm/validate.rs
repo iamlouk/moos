@@ -834,9 +834,9 @@ impl<'a> FuncValidator<'a> {
             TableFill(t) => {
                 self.table(*t)?;
                 let rt = self.table_types[*t as usize].valtype();
-                self.pop_expect(rt)?;
-                self.pop_expect(ValType::I32)?;
-                self.pop_expect(ValType::I32)?;
+                self.pop_expect(ValType::I32)?; // size
+                self.pop_expect(rt)?; // value
+                self.pop_expect(ValType::I32)?; // dest
             }
             TableInit { elemidx, tableidx } => {
                 if *elemidx as usize >= self.m.elems.len() {

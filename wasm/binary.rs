@@ -1445,35 +1445,25 @@ fn decode_fc(c: &mut Cursor) -> Result<Op, Error> {
         7 => I64TruncSatF64U,
         8 => {
             let dataidx = c.u32()?;
-            let zero = c.byte()?;
-            if zero != 0 {
-                return Err(c.err("memory.init reserved byte must be 0"));
+            if c.byte()? != 0 {
+                return Err(c.err("memory.init memidx must be 0"));
             }
             MemoryInit { dataidx }
         }
-        9 => {
-            let dataidx = c.u32()?;
-            let zero = c.byte()?;
-            if zero != 0 {
-                return Err(c.err("data.drop reserved byte must be 0"));
-            }
-            DataDrop(dataidx)
-        }
+        9 => DataDrop(c.u32()?),
         10 => {
-            // memory.copy: both reserved bytes must be 0 (no multi-memory)
+            // memory.copy: dst/src memidx must be 0 (no multi-memory)
             for _ in 0..2 {
                 if c.byte()? != 0 {
-                    return Err(c.err("memory.copy reserved byte must be 0"));
+                    return Err(c.err("memory.copy memidx must be 0"));
                 }
             }
             MemoryCopy
         }
         11 => {
-            // memory.fill: both reserved bytes must be 0 (no multi-memory)
-            for _ in 0..2 {
-                if c.byte()? != 0 {
-                    return Err(c.err("memory.fill reserved byte must be 0"));
-                }
+            // memory.fill: one memidx, must be 0 (no multi-memory)
+            if c.byte()? != 0 {
+                return Err(c.err("memory.fill memidx must be 0"));
             }
             MemoryFill
         }
