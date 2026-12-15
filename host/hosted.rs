@@ -1,8 +1,8 @@
 //! hosted.rs — Rust side of the hosted moosk core: the extern "C" bindings to
-//! the host/glue archive (hand-written FFI for the small host-core API; the
-//! surface is tiny and stable, so no bindgen run is needed), the special
-//! device-tree blob the runner builds for the hosted boot, and the guest
-//! run/exit machinery.
+//! the kernel/arch/host archive (hand-written FFI for the small host-core
+//! API; the surface is tiny and stable, so no bindgen run is needed), the
+//! special device-tree blob the runner builds for the hosted boot, and the
+//! guest run/exit machinery.
 
 use std::ffi::{c_char, c_long, c_void};
 

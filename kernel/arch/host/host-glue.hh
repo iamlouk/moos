@@ -1,6 +1,6 @@
-/* host/glue — the "host machine" the moosk kernel core runs on inside the
- * moos-host runner process. This header is shared by the glue TUs; the
- * extern "C" API the Rust runner binds to lives in host-core.hh. */
+/* kernel/arch/host — the "host machine" the moosk kernel core runs on inside
+ * the moos-host runner process. This header is shared by the host-arch TUs;
+ * the extern "C" API the Rust runner binds to lives in host-core.hh. */
 #ifndef HOST_GLUE_HH
 #define HOST_GLUE_HH
 

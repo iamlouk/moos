@@ -1,8 +1,9 @@
-//! build.rs — compile the hosted moosk core (host/glue + the host-compilable
-//! kernel/lib subset) with the host C++ compiler into a static archive the
-//! moos-host binary links. This is the "magic host target's machine wrappers":
-//! host/glue is on the include path, so kernel/config.hh picks up
-//! glue/config.def and kernel/hal.hh picks up glue/arch/hal_arch.hh.
+//! build.rs — compile the hosted moosk core (kernel/arch/host + the
+//! host-compilable kernel/lib subset) with the host C++ compiler into a
+//! static archive the moos-host binary links. This is the "magic host
+//! target's machine wrappers": kernel/arch/host is on the include path, so
+//! kernel/config.hh picks up its config.def and kernel/hal.hh picks up its
+//! hal_arch.hh.
 
 use std::env;
 use std::path::PathBuf;
@@ -14,16 +15,16 @@ fn main() {
     let cxx = env::var("MOOS_HOST_CXX").unwrap_or_else(|_| "clang++".into());
     let ar = env::var("MOOS_HOST_AR").unwrap_or_else(|_| "ar".into());
 
-    let glue = manifest.join("glue");
+    let host_arch = manifest.join("../kernel/arch/host");
     let kernel = manifest.join("../kernel");
     let libmoosk = manifest.join("../lib/moosk");
 
     let sources = [
-        // the host machine wrappers
-        "glue/host-machine.cc",
-        "glue/host-sched.cc",
-        "glue/host-console.cc",
-        "glue/host-core.cc",
+        // the host machine wrappers (kernel/arch/host)
+        "../kernel/arch/host/host-machine.cc",
+        "../kernel/arch/host/host-sched.cc",
+        "../kernel/arch/host/host-console.cc",
+        "../kernel/arch/host/host-core.cc",
         // lib/moosk hosted build
         "../lib/moosk/string.cc",
         "../lib/moosk/printf.cc",
@@ -56,16 +57,15 @@ fn main() {
         "-Wno-unused-parameter",
     ];
     let includes = [
-        glue.to_str().unwrap().to_string(),
-        glue.join("arch").to_str().unwrap().to_string(),
+        host_arch.to_str().unwrap().to_string(),
         kernel.to_str().unwrap().to_string(),
         libmoosk.to_str().unwrap().to_string(),
         manifest.join("../lib").to_str().unwrap().to_string(),
     ];
 
-    // header changes must recompile the glue too: watch the include dirs
-    // (cargo watches a directory recursively)
-    for dir in ["glue", "../kernel", "../lib/moosk", "../lib"] {
+    // header changes must recompile the hosted core too: watch the include
+    // dirs (cargo watches a directory recursively)
+    for dir in ["../kernel", "../lib/moosk", "../lib"] {
         println!("cargo:rerun-if-changed={}", manifest.join(dir).display());
     }
 
@@ -101,6 +101,6 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=moos_host_core");
-    // glue uses host libc/libc++ facilities (mmap, poll, dirent, ...)
+    // the host arch uses host libc/libc++ facilities (mmap, poll, dirent, ...)
     println!("cargo:rustc-link-lib=dylib=c++");
 }

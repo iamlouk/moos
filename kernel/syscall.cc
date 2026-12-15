@@ -31,7 +31,7 @@ namespace moos {
  * enforces W^X, so the window lives at 0x100000000000 (user/user.ld's
  * 0x50000000 base is not mappable on the host). Same layout as the real
  * window, just rebased: ELF at the base, stack 256 MiB up, mmap above that */
-#define USER_VA_BASE 0x100000000000UL /* host/glue guest.ld */
+#define USER_VA_BASE 0x100000000000UL /* kernel/arch/host guest.ld */
 #define USTACK_TOP (USER_VA_BASE + 0x10000000UL)
 #define USTACK_PAGES 4
 #define MMAP_BASE (USER_VA_BASE + 0x20000000UL)

@@ -16,9 +16,9 @@ in
                [ "host/*.rs"
                , "host/Cargo.toml"
                , "host/Cargo.lock"
-               , "host/glue/*.cc"
-               , "host/glue/*.hh"
-               , "host/glue/arch/*.hh"
+               , "kernel/arch/host/*.cc"
+               , "kernel/arch/host/*.hh"
+               , "kernel/arch/host/config.def"
                , "wasm/*.rs"
                , "wasm/arch/*.rs"
                , "wasm/Cargo.toml"
@@ -56,8 +56,8 @@ in
            C.cargoTarget host (duild.cargoArtifact host "moos-host") inputs
              (duild.cargoArtifact host "moos-host") "moos-host"
      let cli =
-           -- build.rs compiles the host/glue C++ core with the same host clang++
-           -- the header tests use
+           -- build.rs compiles the kernel/arch/host C++ core with the same
+           -- host clang++ the header tests use
            cliBase //
              { env =
                Map/insert Text Text (duild.cargoEnv host) "MOOS_HOST_CXX"
@@ -72,7 +72,7 @@ in
            -- window base. No MOOSK_HOSTED here: the guest is freestanding, so
            -- moosk.hh spells its own fixed-width types and needs no libc++.
            [ "user/tests/tests.cc"
-           , "host/glue/guest-rt.cc"
+           , "kernel/arch/host/guest-rt.cc"
            , "lib/moosk/userio.cc"
            , "lib/moosk/provider.cc"
            , "lib/moosk/alloc.cc"
@@ -82,9 +82,9 @@ in
            ]
      let guestInputs =
            append Text
-             [ "host/glue/guest.ld"
-             , "host/glue/guest-crt0.S"
-             , "host/glue/guest-rt.cc"
+             [ "kernel/arch/host/guest.ld"
+             , "kernel/arch/host/guest-crt0.S"
+             , "kernel/arch/host/guest-rt.cc"
              , "lib/moosk/moosk/moosk.hh"
              , "lib/moosk/moosk/string.hh"
              , "lib/moosk/moosk/syscall.hh"
@@ -109,9 +109,9 @@ in
                      C.src ctx "\$s" ++
                      " -o ../host/guest/obj/\$(basename \$s).o || exit 1; done; " ++
                      C.cxx ctx ++ " --target=\$t -c " ++
-                     C.src ctx "host/glue/guest-crt0.S" ++
+                     C.src ctx "kernel/arch/host/guest-crt0.S" ++
                      " -o ../host/guest/obj/crt0.o; " ++ C.ld ctx ++ " -m \$em -T " ++
-                     C.src ctx "host/glue/guest.ld" ++
+                     C.src ctx "kernel/arch/host/guest.ld" ++
                      " -o ../host/guest/tests.elf ../host/guest/obj/*.o")
                ]
              }

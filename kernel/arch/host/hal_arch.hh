@@ -1,5 +1,5 @@
 /* HAL — host arch primitives (included from kernel/hal.hh when building the
- * hosted core with -I host/glue/arch). The host runner is single-threaded
+ * hosted core with -I kernel/arch/host). The host runner is single-threaded
  * and cooperative: "irqs" are a plain depth counter, the "per-cpu register"
  * is a global, and there is no real MMU — user VAs are host VAs (the host
  * glue maps them directly), so aspace ops are host mmaps at the user VA. */
