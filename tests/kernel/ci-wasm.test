@@ -1,0 +1,15 @@
+# /chosen/moos,ci-wasm auto-run (the CI boot path): when the boot dtb carries
+# moosk,ci-wasm, the boot shell runs that wasm module and then powers off,
+# so QEMU exits on its own via the virt test device — no stdin is sent.
+# The dtb here is the arm64 variant's with the property injected into
+# /chosen (dtc round-trip); the 9p share is the usual fixture dir.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && wat2wasm %S/wasm/hello-kernel.wat -o %t.fs/hello.wasm
+# RUN: dtc -I dtb -O dts %{dtb-arm64} -o %t.dts
+# RUN: awk '/^[ \t]*chosen \{/ {print; print "\t\tmoosk,ci-wasm = \"/hello.wasm\";"; next} {print}' %t.dts > %t-ci.dts
+# RUN: dtc -I dts -O dtb -o %t.dtb %t-ci.dts
+# RUN: %S/../../utils/run-qemu.py arm64 -dtb %t.dtb -share %t.fs < /dev/null | %{FileCheck} %s
+# CHECK: moosk: ci-wasm: /hello.wasm
+# CHECK: moosk: shell
+# CHECK: Hello from wasm!
+# CHECK: run-wasm: _start returned
+# CHECK: moosk: powering off

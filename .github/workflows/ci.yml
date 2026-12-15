@@ -1,0 +1,57 @@
+# moos(k) CI — push to main only, one job: build the rv64 kernel in an
+# Alpine container and boot it in qemu-system-riscv64. The guest reads a
+# hand-written .wat hello world from the HOST DISK over 9p (the share is
+# <repo>/user, mount_tag=hostshare), the CI device tree's /chosen/moos,ci-wasm
+# makes the kernel auto-run it at boot and power off; pass = the serial
+# output contains the marker. No lit/FileCheck here — plain shell + grep.
+name: ci
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  rv64-wasm:
+    runs-on: ubuntu-latest
+    container: alpine:3.21
+    steps:
+      - name: checkout (submodules recursive)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: install toolchain
+        run: |
+          apk update
+          apk add --no-cache \
+            bash make python3 git ca-certificates curl build-base \
+            clang lld llvm dtc cbindgen binaryen qemu-system-riscv64
+          # rust with the bare-metal target the kernel's wasm crate needs
+          # (alpine's rust package does not ship riscv64gc-unknown-none-elf)
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain stable \
+                --target riscv64gc-unknown-none-elf
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc --version
+
+      - name: bootstrap duild + dhallx and build the CI variant
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          make dhallx duild
+          build/duild/release/duild --root "$PWD" build \
+            configs/ci/rv64-qemu-ci.dhall all
+
+      - name: assemble the hello .wat and boot rv64 in QEMU
+        run: |
+          wasm-as user/hello-wasm/hello.wat -o user/hello-wasm/hello.wasm
+          timeout 180 qemu-system-riscv64 \
+            -machine virt -cpu rv64,zba=true,zbb=true,zbc=true,zbs=true \
+            -nographic -global virtio-mmio.force-legacy=off \
+            -smp 1 -m 128M \
+            -kernel build/rv64-qemu-ci/moosk \
+            -dtb build/rv64-qemu-ci/moos.dtb \
+            -fsdev local,id=fsdev,path="$PWD/user",security_model=none,readonly=on \
+            -device virtio-9p-device,fsdev=fsdev,mount_tag=hostshare \
+            > serial.log 2>&1
+          cat serial.log
+          grep -q "moos-hello-wasm-ok" serial.log
