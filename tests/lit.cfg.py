@@ -26,7 +26,7 @@ config.test_exec_root = config.test_source_root
 config.maxIndividualTestTime = 300
 # 9p share fixtures + dhall import data dirs are not tests
 # lit matches excludes against basenames only
-config.excludes = ["fixture", "fixtures", "data", "Output", "cli.wat", "hello.wat"]
+config.excludes = ["fixture", "fixtures", "data", "Output", "cli.wat", "hello.wat", "args.wat"]
 
 
 
@@ -146,6 +146,7 @@ crate_bins = [
     ("dhall", "DHALL_BIN", os.path.join(moos_root, "build", "dhallx", "debug", "dhall")),
     ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "host", "fs", "debug", "moos-fs")),
     ("duild", "DUILD_BIN", os.path.join(moos_root, "build", "duild", "debug", "duild")),
+    ("moos-host", "MOOS_HOST_BIN", os.path.join(moos_root, "build", "host", "host", "debug", "moos-host")),
 ]
 for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)
