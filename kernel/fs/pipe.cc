@@ -131,23 +131,16 @@ static unsigned pipe_poll(struct vfs_file *f, unsigned events) {
   return revents;
 }
 
-/* register/remove a poller's waitq on the pipe; under sched_lock */
+/* register/remove a poller's waitq on the pipe (shared list ops in
+ * vfs.cc; they take sched_lock themselves) */
 static void pipe_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  moosk::guard<moosk::spinlock> g(&sched_lock);
-  l->next = e->p->pollers;
-  e->p->pollers = l;
+  vfs_poll_link_push(&e->p->pollers, l);
 }
 
 static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
-  moosk::guard<moosk::spinlock> g(&sched_lock);
-  struct vfs_poll_link **pp = &e->p->pollers;
-  while (*pp && *pp != l)
-    pp = &(*pp)->next;
-  if (*pp)
-    *pp = l->next;
-  l->next = NULL;
+  vfs_poll_link_remove(&e->p->pollers, l);
 }
 
 static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {

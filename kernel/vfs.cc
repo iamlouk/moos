@@ -6,6 +6,7 @@
 #include "moosk/moosk.hh"
 #include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
 #include "printk.hh"
+#include "sched.hh" /* sched_lock */
 #include "util.hh"
 #include "vfs.hh"
 namespace moos {
@@ -189,6 +190,25 @@ void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
 void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
   if (f->ops->poll_disarm)
     f->ops->poll_disarm(f, l);
+}
+
+/* shared poller-list ops for backends that keep a `vfs_poll_link *` head
+ * (pipe, console): both take sched_lock, matching the waitq discipline */
+void vfs_poll_link_push(struct vfs_poll_link **head, struct vfs_poll_link *l) {
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  l->next = *head;
+  *head = l;
+}
+
+void vfs_poll_link_remove(struct vfs_poll_link **head,
+                          struct vfs_poll_link *l) {
+  moosk::guard<moosk::spinlock> g(&sched_lock);
+  struct vfs_poll_link **pp = head;
+  while (*pp && *pp != l)
+    pp = &(*pp)->next;
+  if (*pp)
+    *pp = l->next;
+  l->next = NULL;
 }
 
 /* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'

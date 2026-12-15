@@ -154,6 +154,15 @@ void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l)
 void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l)
     MOOSK_NONNULL(1, 2);
 
+/* push/remove a poller link on a backend's poller list (vfs_file::priv
+ * backends and console channels both keep a `struct vfs_poll_link *`
+ * head). Each takes sched_lock itself, so backends' poll_arm/poll_disarm
+ * ops are one-liners. */
+void vfs_poll_link_push(struct vfs_poll_link **head, struct vfs_poll_link *l)
+    MOOSK_NONNULL(1, 2);
+void vfs_poll_link_remove(struct vfs_poll_link **head, struct vfs_poll_link *l)
+    MOOSK_NONNULL(1, 2);
+
 /* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'
  * resolved (a '..' at the root stays at the root), duplicate slashes
  * collapsed. out is replaced, not appended to. Returns the resulting
