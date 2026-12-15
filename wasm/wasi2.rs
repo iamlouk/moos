@@ -158,7 +158,11 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
     (module::FILESYSTEM, "fd-seek", WASI2Op::FdSeek),
     (module::FILESYSTEM, "path-open", WASI2Op::PathOpen),
     (module::FILESYSTEM, "fd-readdir", WASI2Op::FdReaddir),
-    (module::FILESYSTEM, "fd-filestat-get", WASI2Op::FdFilestatGet),
+    (
+        module::FILESYSTEM,
+        "fd-filestat-get",
+        WASI2Op::FdFilestatGet,
+    ),
     (
         module::FILESYSTEM,
         "path-filestat-get",
@@ -330,7 +334,11 @@ pub fn call(
                         // writes are in bounds: used + need <= buf_len was checked
                         let ok = wasi::wr_u64(inst, at, next)
                             && wasi::mem_write(inst, at.wrapping_add(DIRENT_TYPE_OFF), &[ftype])
-                            && wasi::wr_u64(inst, at.wrapping_add(DIRENT_NAMLEN_OFF), name.len() as u64)
+                            && wasi::wr_u64(
+                                inst,
+                                at.wrapping_add(DIRENT_NAMLEN_OFF),
+                                name.len() as u64,
+                            )
                             && wasi::mem_write(inst, at.wrapping_add(DIRENT_SIZE), &name);
                         if !ok {
                             push_i32(stack, errno::FAULT as i32);
@@ -876,7 +884,7 @@ mod tests {
         );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::rd_u32(&inst, 900), Some(56)); // 29 + 24 + 3
-        // entry 0 at 1024: d_next=1, d_type=7, d_namlen=5, "a.txt"
+                                                        // entry 0 at 1024: d_next=1, d_type=7, d_namlen=5, "a.txt"
         assert_eq!(wasi::mem_slice(&inst, 1024, 8).unwrap(), 1u64.to_le_bytes());
         assert_eq!(wasi::mem_slice(&inst, 1032, 1).unwrap(), vec![7]);
         assert_eq!(wasi::mem_slice(&inst, 1040, 8).unwrap(), 5u64.to_le_bytes());
@@ -918,15 +926,36 @@ mod tests {
         );
         assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
         // fd-filestat-get on the preopen (dir, size 2) and on file fd 4
-        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(3), i32v(700)], &mut be);
+        let (res, _) = run(
+            WASI2Op::FdFilestatGet,
+            &inst,
+            &[i32v(3), i32v(700)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::mem_slice(&inst, 700 + 16, 1).unwrap(), vec![3]);
-        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 2u64.to_le_bytes());
-        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(4), i32v(700)], &mut be);
+        assert_eq!(
+            wasi::mem_slice(&inst, 700 + 32, 8).unwrap(),
+            2u64.to_le_bytes()
+        );
+        let (res, _) = run(
+            WASI2Op::FdFilestatGet,
+            &inst,
+            &[i32v(4), i32v(700)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::mem_slice(&inst, 700 + 16, 1).unwrap(), vec![7]);
-        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 9u64.to_le_bytes());
-        let (res, _) = run(WASI2Op::FdFilestatGet, &inst, &[i32v(99), i32v(700)], &mut be);
+        assert_eq!(
+            wasi::mem_slice(&inst, 700 + 32, 8).unwrap(),
+            9u64.to_le_bytes()
+        );
+        let (res, _) = run(
+            WASI2Op::FdFilestatGet,
+            &inst,
+            &[i32v(99), i32v(700)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(errno::BADF as i32)]);
         // path-filestat-get: "missing" at 64 -> ENOENT, "x" -> size 9
         assert!(wasi::mem_write(&inst, 64, b"missing"));
@@ -945,7 +974,10 @@ mod tests {
             &mut be,
         );
         assert_eq!(res, vec![i32v(0)]);
-        assert_eq!(wasi::mem_slice(&inst, 700 + 32, 8).unwrap(), 9u64.to_le_bytes());
+        assert_eq!(
+            wasi::mem_slice(&inst, 700 + 32, 8).unwrap(),
+            9u64.to_le_bytes()
+        );
         // path-create-directory / unlink / remove-directory / rename
         assert!(wasi::mem_write(&inst, 64, b"newdir"));
         let (res, _) = run(

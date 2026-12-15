@@ -395,7 +395,11 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
             }
             let entry = entry.map_err(|e| io_errno(&e))?;
             let md = entry.metadata().map_err(|e| io_errno(&e))?;
-            let name = entry.file_name().into_string().unwrap_or_default().into_bytes();
+            let name = entry
+                .file_name()
+                .into_string()
+                .unwrap_or_default()
+                .into_bytes();
             return Ok(Some((cookie + 1, host_filetype(&md), name)));
         }
         Ok(None)
@@ -436,7 +440,10 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
 
     fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
         let full = self.resolve(dir_fd, path)?;
-        if std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false) {
+        if std::fs::metadata(&full)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
             return Err(moos_wasm::wasi::errno::ISDIR);
         }
         std::fs::remove_file(&full).map_err(|e| io_errno(&e))
@@ -444,7 +451,10 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
 
     fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
         let full = self.resolve(dir_fd, path)?;
-        if !std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false) {
+        if !std::fs::metadata(&full)
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
             return Err(moos_wasm::wasi::errno::NOTDIR);
         }
         std::fs::remove_dir(&full).map_err(|e| io_errno(&e))

@@ -975,10 +975,7 @@ mod tests {
             Err(44)
         );
         // the preview2 filesystem ops forward to the new table entries
-        assert_eq!(
-            be.readdir(3, 0),
-            Ok(Some((1, 7, b"entry".to_vec())))
-        );
+        assert_eq!(be.readdir(3, 0), Ok(Some((1, 7, b"entry".to_vec()))));
         assert_eq!(be.readdir(3, 1), Ok(None));
         assert_eq!(be.readdir(9, 0), Err(8));
         let st = be.fd_filestat_get(3).unwrap();

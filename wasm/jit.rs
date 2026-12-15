@@ -296,9 +296,28 @@ fn num_op_is_w(op: NumOp) -> bool {
     use NumOp::*;
     matches!(
         op,
-        I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
-            | I32GeU | I32Add | I32Sub | I32Mul | I32And | I32Or | I32Xor | I32Shl | I32ShrS
-            | I32ShrU | I32Rotl | I32Rotr
+        I32Eqz
+            | I32Eq
+            | I32Ne
+            | I32LtS
+            | I32LtU
+            | I32GtS
+            | I32GtU
+            | I32LeS
+            | I32LeU
+            | I32GeS
+            | I32GeU
+            | I32Add
+            | I32Sub
+            | I32Mul
+            | I32And
+            | I32Or
+            | I32Xor
+            | I32Shl
+            | I32ShrS
+            | I32ShrU
+            | I32Rotl
+            | I32Rotr
     )
 }
 
@@ -308,8 +327,18 @@ fn comm_imm_binop(op: NumOp) -> bool {
     use NumOp::*;
     matches!(
         op,
-        I32Eq | I32Ne | I64Eq | I64Ne | I32Add | I64Add | I32And | I64And | I32Or | I64Or
-            | I32Xor | I64Xor
+        I32Eq
+            | I32Ne
+            | I64Eq
+            | I64Ne
+            | I32Add
+            | I64Add
+            | I32And
+            | I64And
+            | I32Or
+            | I64Or
+            | I32Xor
+            | I64Xor
     )
 }
 
@@ -384,9 +413,7 @@ fn fold_const_binop(op: NumOp, a: u64, b: u64, w: bool) -> Option<(u64, bool)> {
 fn single_int_push<B: JITBackend>(cx: &Cx<'_, B>, instr: &Instr) -> bool {
     match instr {
         Instr::LocalGet(i) => Kind::of(cx.local_ty(*i)) == Kind::Int,
-        Instr::GlobalGet(i) => {
-            Kind::of(crate::bytecode::global_valtype(cx.m, *i)) == Kind::Int
-        }
+        Instr::GlobalGet(i) => Kind::of(crate::bytecode::global_valtype(cx.m, *i)) == Kind::Int,
         _ => false,
     }
 }

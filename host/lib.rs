@@ -169,13 +169,7 @@ pub fn boot_selfcheck() -> Result<(), Error> {
     unsafe { *(pcookie as *mut u64) = 0 };
     let mut found = false;
     loop {
-        let n = hosted::syscall(
-            hosted::SYS_READDIR,
-            dfd,
-            pcookie as i64,
-            pname as i64,
-            256,
-        );
+        let n = hosted::syscall(hosted::SYS_READDIR, dfd, pcookie as i64, pname as i64, 256);
         if n < 0 {
             return Err(Error::Host(format!("readdir /tmp failed: {}", n)));
         }
