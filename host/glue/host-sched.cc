@@ -13,6 +13,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -142,7 +143,7 @@ void sched_run(void) { __builtin_trap(); }
 long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
                       uint32_t timeout_ms) {
   (void)timeout_ms;
-  return *word == expected ? 0 : -MOOSK_EAGAIN;
+  return *word == expected ? 0 : MOOSK_EAGAIN;
 }
 long sched_futex_wake(void *aspace, uintptr_t addr, long n) {
   (void)aspace;
@@ -153,7 +154,7 @@ long sched_futex_wake(void *aspace, uintptr_t addr, long n) {
 /* ---- env-like per-task key/value namespace ---- */
 int task_env_set(struct task *t, moosk::strref key, moosk::strref val) {
   if (!t)
-    return -MOOSK_EINVAL;
+    return MOOSK_EINVAL;
   for (unsigned i = 0; i < t->env.size(); i++) {
     if (t->env[i].key.ref() == key) {
       if (val.empty()) { /* remove */
@@ -166,7 +167,7 @@ int task_env_set(struct task *t, moosk::strref key, moosk::strref val) {
     }
   }
   if (val.empty())
-    return -MOOSK_ENOENT;
+    return MOOSK_ENOENT;
   t->env.push(task_env{moosk::string(key), moosk::string(val)});
   return 0;
 }
@@ -213,11 +214,12 @@ long host_wait_task(uint64_t id) {
     if (p->id == id)
       t = p;
   if (!t)
-    return -MOOSK_ENOENT;
+    return MOOSK_ENOENT;
   if (!run_task_fn)
-    return -MOOSK_ENOSYS;
+    return MOOSK_ENOSYS;
   struct trapframe *tf = (struct trapframe *)t->userframe;
   struct task *prev = g_current;
+  bool prev_in_guest = in_guest;
   g_current = t;
   in_guest = true;
   if (exit_jmp_depth >= EXIT_JMP_MAX)
@@ -229,6 +231,7 @@ long host_wait_task(uint64_t id) {
   }
   exit_jmp_depth--;
   g_current = prev;
+  in_guest = prev_in_guest; /* a nested wait must not clear the parent's */
   t->exited = true;
   t->exit_code = exit_code;
   return exit_code;
@@ -237,7 +240,7 @@ long host_wait_task(uint64_t id) {
 long sched_wait_task_id(uint64_t id) { return host_wait_task(id); }
 int sched_wait_task(struct task *t) {
   if (!t)
-    return -MOOSK_EINVAL;
+    return MOOSK_EINVAL;
   return (int)host_wait_task(t->id);
 }
 bool sched_aspace_handoff(void *aspace) {
@@ -261,7 +264,7 @@ static struct task *task_alloc(moosk::strref name) {
 int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
   struct task *t = task_alloc(name);
   if (!t)
-    return -MOOSK_ENOMEM;
+    return MOOSK_ENOMEM;
   t->fn = fn;
   return (int)t->id;
 }

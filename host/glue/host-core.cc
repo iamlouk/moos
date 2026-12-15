@@ -59,7 +59,7 @@ long moos_host_run_elf(const char *path, size_t path_len, int argc,
   moosk::strref pathref(path, (unsigned)path_len);
   moosk::strref args[32];
   if (argc > 32)
-    return -MOOSK_E2BIG;
+    return MOOSK_E2BIG;
   for (int i = 0; i < argc; i++)
     args[i] = moosk::strref(argv[i], (unsigned)argv_lens[i]);
   moos::task *t = NULL;
@@ -77,6 +77,11 @@ int moos_host_mount_hostfs(const char *host_dir, size_t host_dir_len,
 
 int moos_host_mount_tmpfs(const char *mnt, size_t mnt_len) {
   return moos::fs_tmpfs_mount(moosk::strref(mnt, (unsigned)mnt_len));
+}
+
+uint64_t moos_host_load_delta(void) {
+  moos::task *t = moos::host_current();
+  return t ? t->uva_delta : 0;
 }
 
 } /* extern "C" */

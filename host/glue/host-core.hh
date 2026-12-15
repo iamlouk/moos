@@ -47,6 +47,12 @@ int moos_host_mount_hostfs(const char *host_dir, size_t host_dir_len,
 /* Mount the in-memory tmpfs at /tmp (done by boot; exposed for tests). */
 int moos_host_mount_tmpfs(const char *mnt, size_t mnt_len);
 
+/* The current task's ELF load base delta inside the hosted user window
+ * (0 for the init task): the guest syscall trampoline slot lives at
+ * guest_sym + delta, so the runner patches it per guest load — this is
+ * what makes nested/duplicate guest spawns work in-process. */
+uint64_t moos_host_load_delta(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -104,7 +104,14 @@ static struct task_fs *fs_init(void) {
   /* calloc zeroes the string, which is a valid empty SSO string; the
    * assignment below then just copies the inherited cwd in */
   fs->cwd = sched_init_cwd();
+#ifdef MOOSK_HOSTED
+  /* host runner: the task's anonymous mmaps live above its own load
+   * base delta, not at the window's link base */
+  fs->mmap_top = MMAP_BASE +
+                 (sched_current() ? sched_current()->uva_delta : 0);
+#else
   fs->mmap_top = MMAP_BASE;
+#endif
   /* SPAWN2 fd duplication: install the fds the spawner passed us */
   struct task *self = sched_current();
   for (int i = 0; self && i < 2; i++) {
@@ -305,7 +312,14 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   uintptr_t base = fs->mmap_top;
   if (!(len & (len - 1)))
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
-  if (base + npages * hal::page_size > MMAP_BASE + MMAP_MAX)
+#ifdef MOOSK_HOSTED
+  uintptr_t mmap_cap =
+      MMAP_BASE + MMAP_MAX +
+      (sched_current() ? sched_current()->uva_delta : 0);
+#else
+  uintptr_t mmap_cap = MMAP_BASE + MMAP_MAX;
+#endif
+  if (base + npages * hal::page_size > mmap_cap)
     return MOOSK_ENOMEM;
 
   int err = 0;

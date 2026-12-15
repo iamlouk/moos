@@ -20,3 +20,13 @@
 # RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf stat /share/note.txt > %t.stat.out 2>&1'
 # RUN: %FileCheck --check-prefix=STAT %s < %t.stat.out
 # STAT: stat: {{.*}} size 16
+#
+# Nested spawn: the guest spawns the SAME ELF again in-process. Each load
+# gets its own randomized base inside the hosted user window, so the child
+# maps fresh pages instead of remapping the parent's.
+# RUN: sh -c 'cd %t.dir && %moos-host run ./tests.elf spawn /share/tests.elf hello > %t.spawn.out 2>&1; test $? -eq 0'
+# RUN: %FileCheck --check-prefix=SPAWN %s < %t.spawn.out
+# SPAWN: spawn: id={{[1-9][0-9]*}}
+# SPAWN: Hello from user!
+# SPAWN: spawn: exit=0
+# SPAWN: spawn: ok

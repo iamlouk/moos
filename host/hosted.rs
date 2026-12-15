@@ -24,6 +24,7 @@ extern "C" {
         mnt: *const c_char,
         mnt_len: usize,
     ) -> i32;
+    fn moos_host_load_delta() -> u64;
 }
 
 /// Callback type matching `moos_host_run_task_fn` in host-core.hh.
@@ -348,7 +349,10 @@ fn elf64_sym(elf: &[u8], name: &str) -> Option<u64> {
 /// task-exit longjmp back into the core).
 extern "C" fn run_guest_task(entry: u64, argc: u64, argv: u64, _arg: *mut c_void) -> c_long {
     unsafe {
-        let slot = GUEST_FN_SLOT;
+        // the guest image is loaded at link-base + per-load delta, so its
+        // trampoline slot sits at sym + delta (nested/duplicate guest
+        // spawns each get their own delta)
+        let slot = GUEST_FN_SLOT + moos_host_load_delta();
         assert!(slot != 0, "guest fn slot not patched by run_elf");
         let host_fn = moos_host_syscall as *const () as usize as u64;
         *(slot as *mut u64) = host_fn;

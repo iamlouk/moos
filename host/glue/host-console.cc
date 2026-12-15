@@ -128,21 +128,21 @@ static const char *cpath(const moosk::string &s, char *buf, size_t cap) {
 static int host_errno(void) {
   switch (errno) {
   case ENOENT:
-    return -MOOSK_ENOENT;
+    return MOOSK_ENOENT;
   case EACCES:
-    return -MOOSK_EACCES;
+    return MOOSK_EACCES;
   case EISDIR:
-    return -MOOSK_EISDIR;
+    return MOOSK_EISDIR;
   case ENOTEMPTY:
-    return -MOOSK_ENOTEMPTY;
+    return MOOSK_ENOTEMPTY;
   case ENOSPC:
-    return -MOOSK_ENOSPC;
+    return MOOSK_ENOSPC;
   case ENOMEM:
-    return -MOOSK_ENOMEM;
+    return MOOSK_ENOMEM;
   case EINVAL:
-    return -MOOSK_EINVAL;
+    return MOOSK_EINVAL;
   default:
-    return -MOOSK_EIO;
+    return MOOSK_EIO;
   }
 }
 
@@ -194,7 +194,7 @@ static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
     return host_errno();
   struct host_node *n = (struct host_node *)calloc(1, sizeof(*n));
   if (!n)
-    return -MOOSK_ENOMEM;
+    return MOOSK_ENOMEM;
   n->path = strdup(buf);
   out->ops = &hostfs_ops;
   out->priv = n;
@@ -216,7 +216,7 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out)
   struct host_file *hf = (struct host_file *)calloc(1, sizeof(*hf));
   if (!hf) {
     close(fd);
-    return -MOOSK_ENOMEM;
+    return MOOSK_ENOMEM;
   }
   hf->fd = fd;
   hf->path = strdup(hn->path);
@@ -238,7 +238,7 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
   struct host_file *hf = (struct host_file *)calloc(1, sizeof(*hf));
   if (!hf) {
     close(fd);
-    return -MOOSK_ENOMEM;
+    return MOOSK_ENOMEM;
   }
   hf->fd = fd;
   hf->path = strdup(buf);
@@ -304,7 +304,7 @@ static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
       continue;
     size_t n = strlen(e->d_name);
     if (n > cap) {
-      ret = -MOOSK_ENAMETOOLONG;
+      ret = MOOSK_ENAMETOOLONG;
       break;
     }
     memcpy(name, e->d_name, n);
@@ -327,7 +327,7 @@ static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
 static int hostfs_close(struct vfs_file *f) {
   struct host_file *hf = (struct host_file *)f->priv;
   if (!hf)
-    return -MOOSK_EBADF;
+    return MOOSK_EBADF;
   close(hf->fd);
   free(hf->path);
   free(hf);
@@ -349,7 +349,7 @@ static int hostfs_dup(struct vfs_file *f, struct vfs_file *out) {
 
 int host_mount_hostfs(moosk::strref host_dir, moosk::strref mnt) {
   if (host_dir.size() >= sizeof(g_root))
-    return -MOOSK_ENAMETOOLONG;
+    return MOOSK_ENAMETOOLONG;
   memcpy(g_root, host_dir.data(), host_dir.size());
   g_root[host_dir.size()] = 0;
   g_root_len = host_dir.size();
