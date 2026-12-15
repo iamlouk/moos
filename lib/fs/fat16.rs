@@ -600,27 +600,27 @@ impl<B: BlockDevice> Fat16<B> {
         }
         let (parent, name) = Self::split_parent(path);
         let dir = self.parent_loc(&parent)?;
-        let (done, _, _) =
-            self.write_impl(dir, &name, e.first_cluster, e.size as u64, offset, data, true)?;
+        let e: crate::fs::DirEntry = e.into();
+        let (done, _, _) = self.write_impl(dir, &name, &e, offset, data, true)?;
         Ok(done)
     }
 
-    /// Write by entry identity (parent dir + short name + first cluster +
-    /// size); returns (bytes written, new first cluster, new size). With
-    /// `persist`, the dir entry is updated on disk; without it (handle
-    /// unlinked while open — the entry slot is already marked deleted),
-    /// only the handle's snapshot changes.
+    /// Write by entry identity (parent dir + short name + entry
+    /// snapshot); returns (bytes written, new first cluster, new size).
+    /// With `persist`, the dir entry is updated on disk; without it
+    /// (handle unlinked while open — the entry slot is already marked
+    /// deleted), only the handle's snapshot changes.
     fn write_impl(
         &mut self,
         dir: DirLoc,
         name: &[u8; 11],
-        first: u32,
-        size: u64,
+        entry: &crate::fs::DirEntry,
         offset: u64,
         data: &[u8],
         persist: bool,
     ) -> Result<(usize, u32, u64), Error> {
-        let mut first = first;
+        let size = entry.size;
+        let mut first = entry.first_cluster;
         if first < 2 {
             first = self.alloc_cluster()?;
             if persist {
@@ -772,12 +772,7 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat16<B> {
     fn flush(&mut self) -> Result<(), Error> {
         self.flush()
     }
-    fn open(
-        &mut self,
-        path: &str,
-        create: bool,
-        attr: u8,
-    ) -> Result<crate::fs::FileHandle, Error> {
+    fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<crate::fs::FileHandle, Error> {
         if create {
             self.create(path, attr)?;
         }
@@ -813,15 +808,8 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat16<B> {
         }
         let dir = self.parent_loc(&h.parent)?;
         let name = to_short_name(&h.name);
-        let (done, first, size) = self.write_impl(
-            dir,
-            &name,
-            h.entry.first_cluster,
-            h.entry.size,
-            offset,
-            data,
-            !h.deleted,
-        )?;
+        let (done, first, size) =
+            self.write_impl(dir, &name, &h.entry, offset, data, !h.deleted)?;
         h.entry.first_cluster = first;
         h.entry.size = size;
         Ok(done)
