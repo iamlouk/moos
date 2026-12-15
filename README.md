@@ -172,7 +172,10 @@ Features still to be planned out in more detail and implemented:
         covered only via the timeout/EAGAIN paths today.
   - [x] arm64 SMP (QEMU virt, GICv3: PSCI CPU_ON, per-cpu redistributor,
         SGI resched IPI, tpidr_el1 per-cpu register, BKL trap hooks).
-  - [ ] x86_64 SMP (stubs only; SIPI/LAPIC).
+  - [x] x86_64 SMP (QEMU pc: INIT-SIPI-SIPI to a trampoline at physical
+        0x8000, per-cpu GDT/TSS, LAPIC per AP, resched IPI via ICR fixed
+        vector 0x21; per-cpu pointer at %gs:0 via IA32_GS_BASE; works
+        at -smp 1/2/4, smp.test x86_64 leg green).
   - [x] Blocking: `sched_wait_until` = atomic check+enqueue (no lost
         wakeups vs cross-hart ISRs); all waitq users must use it, never
         check-then-`sched_wait` in separate sections.
