@@ -26,7 +26,9 @@ static inline unsigned long hal_irq_save(void) {
   host_irq_depth++;
   return d;
 }
-static inline void hal_irq_restore(unsigned long d) { host_irq_depth = (unsigned)d; }
+static inline void hal_irq_restore(unsigned long d) {
+  host_irq_depth = (unsigned)d;
+}
 static inline bool hal_irqs_enabled(void) { return host_irq_depth == 0; }
 
 /* panic path only (printk.cc): a kernel panic in the hosted core must be

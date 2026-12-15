@@ -184,8 +184,7 @@ static int phdr_pages(const struct elf64_phdr *ph, uintptr_t delta,
   if (ph->p_vaddr < task_uva_base() || ph->p_vaddr >= task_uva_top())
     return MOOSK_ENOEXEC;
   uintptr_t room = task_uva_top() - ph->p_vaddr; /* > 0, no wrap */
-  if (delta >= room || ph->p_memsz > room - delta ||
-      ph->p_filesz > ph->p_memsz)
+  if (delta >= room || ph->p_memsz > room - delta || ph->p_filesz > ph->p_memsz)
     return MOOSK_ENOEXEC;
   size_t inoff = ph->p_vaddr & hal::page_mask;
   *npages_out = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;

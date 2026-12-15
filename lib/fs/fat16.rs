@@ -451,10 +451,18 @@ impl<B: BlockDevice> Fat16<B> {
                     self.read_at(sector, &mut buf)?;
                     let chunk = &buf[off..off + DIR_ENTRY_SIZE];
                     if chunk[0] == DIR_END || chunk[0] == DIR_DELETED {
-                        return Ok(Slot { sector, off, exists: false });
+                        return Ok(Slot {
+                            sector,
+                            off,
+                            exists: false,
+                        });
                     }
                     if &chunk[0..11] == name {
-                        return Ok(Slot { sector, off, exists: true });
+                        return Ok(Slot {
+                            sector,
+                            off,
+                            exists: true,
+                        });
                     }
                 }
                 Err(Error::NoSpace) // root directory is full and cannot grow
@@ -469,14 +477,16 @@ impl<B: BlockDevice> Fat16<B> {
                     for (i, chunk) in buf.chunks(DIR_ENTRY_SIZE).enumerate() {
                         if chunk[0] == DIR_END || chunk[0] == DIR_DELETED {
                             return Ok(Slot {
-                                sector: self.bpb.cluster_to_sector(c) + (i * DIR_ENTRY_SIZE / ss) as u64,
+                                sector: self.bpb.cluster_to_sector(c)
+                                    + (i * DIR_ENTRY_SIZE / ss) as u64,
                                 off: (i * DIR_ENTRY_SIZE) % ss,
                                 exists: false,
                             });
                         }
                         if &chunk[0..11] == name {
                             return Ok(Slot {
-                                sector: self.bpb.cluster_to_sector(c) + (i * DIR_ENTRY_SIZE / ss) as u64,
+                                sector: self.bpb.cluster_to_sector(c)
+                                    + (i * DIR_ENTRY_SIZE / ss) as u64,
                                 off: (i * DIR_ENTRY_SIZE) % ss,
                                 exists: true,
                             });
@@ -496,7 +506,12 @@ impl<B: BlockDevice> Fat16<B> {
         }
     }
 
-    fn write_entry(&mut self, dir: DirLoc, name: &[u8; 11], entry: &[u8; DIR_ENTRY_SIZE]) -> Result<(), Error> {
+    fn write_entry(
+        &mut self,
+        dir: DirLoc,
+        name: &[u8; 11],
+        entry: &[u8; DIR_ENTRY_SIZE],
+    ) -> Result<(), Error> {
         let slot = self.dir_slot(dir, name)?;
         if slot.exists {
             return Err(Error::Io); // caller must check existence first
@@ -509,7 +524,13 @@ impl<B: BlockDevice> Fat16<B> {
     }
 
     /// Update cluster/size of an existing dir entry.
-    fn update_entry(&mut self, dir: DirLoc, name: &[u8; 11], cluster: u32, size: u32) -> Result<(), Error> {
+    fn update_entry(
+        &mut self,
+        dir: DirLoc,
+        name: &[u8; 11],
+        cluster: u32,
+        size: u32,
+    ) -> Result<(), Error> {
         let slot = self.dir_slot(dir, name)?;
         if !slot.exists {
             return Err(Error::NotFound);
@@ -642,7 +663,11 @@ impl<B: BlockDevice> Fat16<B> {
         let e = self.lookup(path)?;
         let (parent, name) = Self::split_parent(path);
         let dir = self.parent_loc(&parent)?;
-        if e.is_dir() && !self.read_dir_loc(DirLoc::Cluster(e.first_cluster))?.is_empty() {
+        if e.is_dir()
+            && !self
+                .read_dir_loc(DirLoc::Cluster(e.first_cluster))?
+                .is_empty()
+        {
             return Err(Error::Io); // dir not empty
         }
         if e.first_cluster >= 2 {
@@ -862,12 +887,11 @@ mod tests {
         assert_eq!(bpb.bytes_per_sector, 512);
         assert_eq!(bpb.root_entries, ROOT_ENTRIES);
         assert_eq!(bpb.root_dir_sectors(), 32);
-        assert!((FAT16_MIN_CLUSTERS..crate::fat32::FAT32_MIN_CLUSTERS).contains(&bpb.cluster_count()));
-        // data region starts right after the fixed root dir region
-        assert_eq!(
-            bpb.cluster_to_sector(2),
-            bpb.data_start_sector() as u64
+        assert!(
+            (FAT16_MIN_CLUSTERS..crate::fat32::FAT32_MIN_CLUSTERS).contains(&bpb.cluster_count())
         );
+        // data region starts right after the fixed root dir region
+        assert_eq!(bpb.cluster_to_sector(2), bpb.data_start_sector() as u64);
         // auto-detect classifies the image as FAT16
         let mut disk = MemDisk::new(MIB32 as u64, 512);
         mkfs(&mut disk, MIB32, b"NO NAME    ").unwrap();
@@ -969,7 +993,12 @@ mod tests {
 
     /// Hand-write a valid FAT16 boot sector (512 B sectors) with the given
     /// geometry fields, for malformed-image tests.
-    fn boot_sector_with(total_sectors: u32, spc: u8, fat_size: u16, root_entries: u16) -> [u8; 512] {
+    fn boot_sector_with(
+        total_sectors: u32,
+        spc: u8,
+        fat_size: u16,
+        root_entries: u16,
+    ) -> [u8; 512] {
         let mut b = [0u8; 512];
         b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
         le16(&mut b, 11, 512);
@@ -1050,10 +1079,7 @@ mod tests {
             let name = alloc::format!("/F{i:03}.TXT");
             fs.create(&name, 0x20).unwrap();
         }
-        assert_eq!(
-            fs.create("/ONE.TOO", 0x20).map(|_| ()),
-            Err(Error::NoSpace)
-        );
+        assert_eq!(fs.create("/ONE.TOO", 0x20).map(|_| ()), Err(Error::NoSpace));
         // a subdirectory chain still grows past its first cluster fine
         let mut fs = mounted();
         fs.mkdir("/D").unwrap();

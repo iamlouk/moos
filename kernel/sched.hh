@@ -110,9 +110,9 @@ struct task {
    * tasks hold MOOSK_CAP_ALL. Only ever shrinks (CAP_DROP is
    * irreversible), so a plain read needs no lock. */
   uint64_t caps = 0;
-  void *userframe = nullptr;     /* first-entry trapframe (user tasks) */
-  void *ctx = nullptr;           /* per-task private data (syscall fs ctx) */
-  uint8_t *stack = nullptr;      /* heap block of STACK_SIZE */
+  void *userframe = nullptr; /* first-entry trapframe (user tasks) */
+  void *ctx = nullptr;       /* per-task private data (syscall fs ctx) */
+  uint8_t *stack = nullptr;  /* heap block of STACK_SIZE */
   enum tstate state MOOSK_GUARDED_BY(sched_lock) = T_READY;
   struct waitq exit_wq = {}; /* parent blocked in sched_wait_task */
   int exit_code MOOSK_GUARDED_BY(sched_lock) = 0;

@@ -119,17 +119,17 @@ in
                let link =
                      let dest = C.src ctx ("tests/fixture/bin/" ++ app ++ ".wasm")
                      in
-                       C.defaults //
-                         { name = dest
-                         , deps = [C.dep wasm]
-                         , outputs = [dest]
-                         , cmd =
-                           [ C.step "mkdir"
-                               ["-p", C.src ctx "tests/fixture/bin"]
-                           , C.step "ln" ["-f", app ++ ".wasm", dest]
-                           ]
-                         }
-               in  { wasm = wasm, link = link }
+                        C.defaults //
+                          { name = dest
+                          , deps = [C.dep wasm]
+                          , outputs = [dest]
+                          , cmd =
+                            [ C.step "mkdir"
+                                ["-p", C.src ctx "tests/fixture/bin"]
+                            , C.step "ln" ["-f", app ++ ".wasm", dest]
+                            ]
+                          }
+               in { wasm = wasm, link = link }
        let snakeWasm = (wasmApp "snake-wasm").wasm
        let snakeWasmLink = (wasmApp "snake-wasm").link
        let golWasm = (wasmApp "gol-wasm").wasm
@@ -138,20 +138,12 @@ in
        let userPhony =
              C.phony "user"
                (append Dep (map Target Dep C.dep links)
-                 [ C.dep snakeWasmLink
-                 , C.dep golWasmLink
-                 , C.dep shared.rustUser
-                 ])
+                 [C.dep snakeWasmLink, C.dep golWasmLink, C.dep shared.rustUser])
        in
           { targets =
             append Target [crt0]
               (append Target (map Text Target appElf apps)
                 (append Target links
-                  [ snakeWasm
-                  , snakeWasmLink
-                  , golWasm
-                  , golWasmLink
-                  , userPhony
-                  ]))
+                  [snakeWasm, snakeWasmLink, golWasm, golWasmLink, userPhony]))
           , user = userPhony
           }

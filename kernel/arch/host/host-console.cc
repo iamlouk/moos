@@ -106,7 +106,8 @@ void host_console_pump(unsigned timeout_ms) {
  * (the one place a NUL is added — see cpath); moosk paths themselves are
  * unbounded, a longer one fails with ENAMETOOLONG */
 #define HOST_PATH_MAX 4096
-static char g_root[HOST_PATH_MAX]; /* the host dir this backend is mounted from */
+static char
+    g_root[HOST_PATH_MAX]; /* the host dir this backend is mounted from */
 static size_t g_root_len;
 
 static moosk::string host_path(moosk::strref rel) {
@@ -152,16 +153,21 @@ static int host_errno(void) {
 
 /* handler forward decls so the ops table can be defined before them */
 static int hostfs_lookup(moosk::strref path, struct vfs_node *out);
-static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
-static int hostfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out);
+static int hostfs_open(struct vfs_node *n, uint32_t flags,
+                       struct vfs_file *out);
+static int hostfs_create(moosk::strref path, uint32_t flags,
+                         struct vfs_file *out);
 static int hostfs_mkdir(moosk::strref path);
 static int hostfs_unlink(moosk::strref path);
 static int hostfs_rmdir(moosk::strref path);
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st);
 static int hostfs_release(struct vfs_node *n);
-static long hostfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
-static long hostfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off);
-static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
+static long hostfs_read(struct vfs_file *f, void *buf, size_t len,
+                        uint64_t off);
+static long hostfs_write(struct vfs_file *f, const void *buf, size_t len,
+                         uint64_t off);
+static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
+                           size_t cap);
 static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st);
 static int hostfs_close(struct vfs_file *f);
 static int hostfs_dup(struct vfs_file *f, struct vfs_file *out);
@@ -207,7 +213,8 @@ static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
   return 0;
 }
 
-static int hostfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out) {
+static int hostfs_open(struct vfs_node *n, uint32_t flags,
+                       struct vfs_file *out) {
   struct host_node *hn = (struct host_node *)n->priv;
   int oflags = O_RDONLY;
   if ((flags & VFS_O_RDWR) == VFS_O_RDWR)

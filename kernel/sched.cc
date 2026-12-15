@@ -411,7 +411,7 @@ static void task_start(struct task *t, moosk::fn<void(struct task *)> fn)
     MOOSK_REQUIRES(sched_lock) {
   t->fn = fn;
   t->state = T_READY;
-  t->bkl_held = true; /* kernel task: takes the BKL when switched in */
+  t->bkl_held = true;   /* kernel task: takes the BKL when switched in */
   t->con = sched_con(); /* inherit the spawner's console, like user tasks */
   t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
   ready_push_tail(t);
@@ -715,7 +715,7 @@ struct futex_ctx {
   volatile uint32_t *word;
   uint32_t expected;
   struct task *self;
-  uint64_t deadline_ms;  /* wall clock (time_uptime_ms); 0 = no timeout */
+  uint64_t deadline_ms;    /* wall clock (time_uptime_ms); 0 = no timeout */
   uint64_t deadline_ticks; /* tick wake for the above; may fire early
                             * under SMP (ticks++ runs per hart), the pred
                             * re-checks the wall clock and re-arms */
@@ -922,7 +922,7 @@ struct task *task_create_thread(moosk::strref name, void *aspace,
   if (!t)
     return NULL;
   struct user_spawn u = {
-      .aspace = aspace, /* shared with the creator */
+      .aspace = aspace,     /* shared with the creator */
       .owns_aspace = false, /* the creator's task owns the tables */
       .entry = entry,
       .usp = ustack_top & ~15UL,

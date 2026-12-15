@@ -40,8 +40,8 @@
 #include "shim/time.h"
 #include "shim/unistd.h"
 
-#include "net.hh"    /* NET_TCP_* state codes */
-#include "netrs.h"   /* moos_net_* (cbindgen header of lib/net, in the build dir) */
+#include "net.hh" /* NET_TCP_* state codes */
+#include "netrs.h" /* moos_net_* (cbindgen header of lib/net, in the build dir) */
 
 #include "drivers/virtio/vnet.hh"
 #include "drivers/virtio/vrng.hh"
@@ -86,11 +86,11 @@ struct pipe_ring {
 
 struct shim_fd {
   int type = FD_FREE;
-  int handle = -1;        /* FD_TCP: the moos_net tcp handle */
-  pipe_ring *ring = nullptr; /* FD_PIPE_* */
+  int handle = -1;                     /* FD_TCP: the moos_net tcp handle */
+  pipe_ring *ring = nullptr;           /* FD_PIPE_* */
   const unsigned char *data = nullptr; /* FD_MEM */
-  size_t len = 0, pos = 0;    /* FD_MEM */
-  uint8_t rxbuf[TCP_RX_BUF];  /* FD_TCP: bytes already recv'd (select() peeks) */
+  size_t len = 0, pos = 0;             /* FD_MEM */
+  uint8_t rxbuf[TCP_RX_BUF]; /* FD_TCP: bytes already recv'd (select() peeks) */
   unsigned rxlen = 0;
   bool closed = false;
 };
@@ -455,7 +455,8 @@ unsigned long strtoul(const char *s, char **endp, int base) {
 }
 long atol(const char *s) { return strtol(s, NULL, 10); }
 int atoi(const char *s) { return (int)strtol(s, NULL, 10); }
-#if !defined(__x86_64__) /* double return needs SSE, disabled on x86_64; unused by the server files */
+#if !defined(__x86_64__) /* double return needs SSE, disabled on x86_64;       \
+                            unused by the server files */
 SHIM_WEAK double strtod(const char *s, char **endp) {
   double v = 0;
   while (*s >= '0' && *s <= '9') {
@@ -579,17 +580,23 @@ char *strtok(char *s, const char *delim) {
 int isdigit(int c) { return c >= '0' && c <= '9'; }
 int isalpha(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 int isalnum(int c) { return isalpha(c) || isdigit(c); }
-int isspace(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+int isspace(int c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+         c == '\f';
+}
 int isupper(int c) { return c >= 'A' && c <= 'Z'; }
 int islower(int c) { return c >= 'a' && c <= 'z'; }
 int isprint(int c) { return c >= 32 && c < 127; }
-int isxdigit(int c) { return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+int isxdigit(int c) {
+  return isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
 int toupper(int c) { return islower(c) ? c - 'a' + 'A' : c; }
 int tolower(int c) { return isupper(c) ? c - 'A' + 'a' : c; }
 
 /* ---- stdio ---- */
 static FILE shim_stdin = {0, 0}, shim_stdout = {1, 0}, shim_stderr = {2, 0};
-SHIM_WEAK FILE *stdin = &shim_stdin, *stdout = &shim_stdout, *stderr = &shim_stderr;
+SHIM_WEAK FILE *stdin = &shim_stdin, *stdout = &shim_stdout,
+               *stderr = &shim_stderr;
 
 SHIM_WEAK int snprintf(char *str, size_t size, const char *fmt, ...) {
   va_list ap;
@@ -866,11 +873,10 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   c.r = readfds;
   c.w = writefds;
   c.nfds = nfds;
-  uint64_t deadline = timeout
-                          ? moos::time_uptime_ms() +
-                                (uint64_t)timeout->tv_sec * 1000 +
-                                (uint64_t)timeout->tv_usec / 1000
-                          : 0;
+  uint64_t deadline = timeout ? moos::time_uptime_ms() +
+                                    (uint64_t)timeout->tv_sec * 1000 +
+                                    (uint64_t)timeout->tv_usec / 1000
+                              : 0;
   for (;;) {
     /* check readiness without pumping first (fast path) */
     c.any = false;
@@ -1035,8 +1041,8 @@ uint32_t ntohl(uint32_t v) { return htonl(v); }
 const char *inet_ntoa(struct in_addr a) {
   static char buf[16];
   uint32_t h = ntohl(a.s_addr);
-  snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (h >> 24) & 0xff,
-           (h >> 16) & 0xff, (h >> 8) & 0xff, h & 0xff);
+  snprintf(buf, sizeof(buf), "%u.%u.%u.%u", (h >> 24) & 0xff, (h >> 16) & 0xff,
+           (h >> 8) & 0xff, h & 0xff);
   return buf;
 }
 int inet_pton(int af, const char *src, void *dst) {
@@ -1231,8 +1237,8 @@ static char pw_name[] = SHIM_USER;
 static char pw_passwd[] = SHIM_PASSWD_CRYPT;
 static char pw_dir[] = "/";
 static char pw_shell[] = "/bin/sh";
-static struct passwd the_pw = {pw_name, pw_passwd, 0, 0, pw_name, pw_dir,
-                               pw_shell};
+static struct passwd the_pw = {pw_name, pw_passwd, 0,       0,
+                               pw_name, pw_dir,    pw_shell};
 struct passwd *getpwnam(const char *name) {
   return !strcmp(name, SHIM_USER) ? &the_pw : NULL;
 }
@@ -1383,15 +1389,16 @@ clock_t clock(void) { return (clock_t)moos::time_uptime_ms(); }
 int nanosleep(const struct timespec *req, struct timespec *rem) {
   (void)rem;
   if (req)
-    moos::sched_sleep_ms((uint32_t)(req->tv_sec * 1000 + req->tv_nsec / 1000000));
+    moos::sched_sleep_ms(
+        (uint32_t)(req->tv_sec * 1000 + req->tv_nsec / 1000000));
   return 0;
 }
 size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
   /* minimal: dropbear only uses it for a log timestamp */
   (void)format;
   return (size_t)snprintf(s, max, "%04d-%02d-%02d %02d:%02d:%02d",
-                           tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
-                           tm->tm_hour, tm->tm_min, tm->tm_sec);
+                          tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+                          tm->tm_hour, tm->tm_min, tm->tm_sec);
 }
 
 /* ---- syslog -> kernel log ---- */

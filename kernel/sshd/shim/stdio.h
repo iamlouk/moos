@@ -10,7 +10,10 @@ extern "C" {
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
-typedef struct shim_FILE { int fd; int own; } FILE;
+typedef struct shim_FILE {
+  int fd;
+  int own;
+} FILE;
 extern FILE *stdin, *stdout, *stderr;
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int fd, const char *mode);

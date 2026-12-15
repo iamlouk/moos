@@ -71,8 +71,9 @@ long moos_host_run_elf(const char *path, size_t path_len, int argc,
 
 int moos_host_mount_hostfs(const char *host_dir, size_t host_dir_len,
                            const char *mnt, size_t mnt_len) {
-  return moos::host_mount_hostfs(moosk::strref(host_dir, (unsigned)host_dir_len),
-                                 moosk::strref(mnt, (unsigned)mnt_len));
+  return moos::host_mount_hostfs(
+      moosk::strref(host_dir, (unsigned)host_dir_len),
+      moosk::strref(mnt, (unsigned)mnt_len));
 }
 
 int moos_host_mount_tmpfs(const char *mnt, size_t mnt_len) {

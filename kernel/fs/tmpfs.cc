@@ -48,10 +48,11 @@ static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st);
 static int tmpfs_close(struct vfs_file *f);
 
 static const struct vfs_ops tmpfs_ops = {
-    "tmpfs",       tmpfs_lookup, tmpfs_open,    tmpfs_create, tmpfs_mkdir,
-    tmpfs_unlink,  tmpfs_rmdir,  tmpfs_stat,    tmpfs_release, tmpfs_read,
-    tmpfs_write,  tmpfs_readdir, tmpfs_fstat, tmpfs_close,  nullptr, /* dup:
-                   tmpfs files are not shareable across tasks */
+    "tmpfs",       tmpfs_lookup, tmpfs_open,  tmpfs_create,
+    tmpfs_mkdir,   tmpfs_unlink, tmpfs_rmdir, tmpfs_stat,
+    tmpfs_release, tmpfs_read,   tmpfs_write, tmpfs_readdir,
+    tmpfs_fstat,   tmpfs_close,  nullptr, /* dup:
+tmpfs files are not shareable across tasks */
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */

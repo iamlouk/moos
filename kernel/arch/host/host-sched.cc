@@ -88,7 +88,8 @@ void bkl_trap_end(bool from_user) { (void)from_user; }
 void bkl_guest_begin(void) {}
 void bkl_guest_end(void) {}
 
-/* ---- sleep_lock: single-threaded flag with the recursive-acquire tripwire ---- */
+/* ---- sleep_lock: single-threaded flag with the recursive-acquire tripwire
+ * ---- */
 void sleep_lock::lock(moosk::strref where) {
   if (busy)
     panic("host: sleep_lock '%v' recursive acquire at %v\n", name.arg(),
@@ -103,7 +104,8 @@ void sleep_lock::unlock(moosk::strref where) {
   owner = NULL;
 }
 
-/* ---- waitqs: nothing sleeps concurrently; pump host input and re-check ---- */
+/* ---- waitqs: nothing sleeps concurrently; pump host input and re-check ----
+ */
 void host_console_pump(unsigned timeout_ms); /* host-console.cc */
 
 void sched_wake_all(struct waitq *w) { (void)w; }
@@ -180,7 +182,8 @@ moosk::strref task_env_get(struct task *t, moosk::strref key) {
   return moosk::strref();
 }
 
-/* ---- task lifecycle: the runner drives guests via the run_task callback ---- */
+/* ---- task lifecycle: the runner drives guests via the run_task callback ----
+ */
 static uint64_t next_task_id = 1;
 static struct task *task_list; /* all live/held tasks, glue-owned list */
 

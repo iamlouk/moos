@@ -33,8 +33,8 @@ in
              , { on = d.kbd, src = "drivers/virtio/vkbd.cc" }
              , { on = d.net, src = "drivers/virtio/vnet.cc" }
              ]
-       -- kernel/net.cc is gated by the same flag via a #if in the file
        let srcExtra =
+             -- kernel/net.cc is gated by the same flag via a #if in the file
              List/fold { on : Bool, src : Text } driverSrcs (List Text)
                (λ(e : { on : Bool, src : Text }) ->
                  λ(r : List Text) ->
@@ -42,17 +42,18 @@ in
                ([] : List Text)
        let ccSrcs =
              append Text (C.glob "kernel/*.cc")
-               (append Text ["kernel/fs/fs.cc", "kernel/fs/tmpfs.cc", "kernel/fs/pipe.cc"]
+               (append Text
+                 ["kernel/fs/fs.cc", "kernel/fs/tmpfs.cc", "kernel/fs/pipe.cc"]
                  (append Text (C.glob ("kernel/arch/" ++ arch ++ "/*.cc"))
                    (map Text Text (\s : Text -> "kernel/" ++ s) srcExtra)))
        let asmSrcs = C.glob ("kernel/arch/" ++ arch ++ "/*.S")
        let sharedNames = ["alloc", "printf", "string", "new"]
-       -- QuickJS (deps/quickjs) glue: vendored core C files + our shim/glue.
-       -- x86_64 is excluded: the kernel builds -mno-sse -msoft-float there and
-       -- quickjs needs SSE regs for double returns (moos-quickjs.md).
-       -- In a git worktree the submodule content sits one level deeper
-       -- (deps/quickjs/quickjs), so probe which spelling exists.
        let qjsDir =
+             -- QuickJS (deps/quickjs) glue: vendored core C files + our shim/glue.
+             -- x86_64 is excluded: the kernel builds -mno-sse -msoft-float there and
+             -- quickjs needs SSE regs for double returns (moos-quickjs.md).
+             -- In a git worktree the submodule content sits one level deeper
+             -- (deps/quickjs/quickjs), so probe which spelling exists.
              if C.exists "deps/quickjs/quickjs.c"
              then "deps/quickjs"
              else "deps/quickjs/quickjs"
@@ -64,8 +65,10 @@ in
                , "-ffreestanding"
                , "-fno-builtin"
                , "-fno-stack-protector"
-               , "-fno-math-errno" -- sqrt/fabs/... must stay single FP insns
-               , "-w" -- vendored code is not held to -Werror
+               , -- sqrt/fabs/... must stay single FP insns
+                 "-fno-math-errno"
+               , -- vendored code is not held to -Werror
+                 "-w"
                , "-DQUICKJS_NG_BUILD"
                , "-DNO_TM_GMTOFF"
                , "-Dalloca(n)=__builtin_alloca(n)"
@@ -76,14 +79,11 @@ in
                ]
        let qjsObjs =
              if qjsOn
-             then
-               map Text Target
-                 (\f : Text ->
-                   C.obj ctx (C.cc ctx) qjsCFlags ([] : List Dep)
-                     (qjsDir ++ "/" ++ f ++ ".c")
-                     ("obj/qjs/" ++ f ++ ".o")
-                     (Some (C.src ctx (qjsDir ++ "/" ++ f ++ ".c"))))
-                 qjsCore
+             then map Text Target
+                    (λ(f : Text) ->
+                      C.obj ctx (C.cc ctx) qjsCFlags ([] : List Dep)
+                        (qjsDir ++ "/" ++ f ++ ".c") ("obj/qjs/" ++ f ++ ".o")
+                        (Some (C.src ctx (qjsDir ++ "/" ++ f ++ ".c")))) qjsCore
              else [] : List Target
        let qjsGlueFlags =
              append Text (C.kernelFlags ctx)
@@ -93,54 +93,97 @@ in
                ]
        let qjsGlueObjs =
              if qjsOn
-             then
-               map Text Target
-                 (\s : Text ->
-                   C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
-                     s
-                     ("obj/quickjs-glue/" ++
-                        Text/replace ".cc" ".o"
-                          (Text/replace "kernel/quickjs/" "" s))
-                     (Some (C.src ctx s)))
-                 (C.glob "kernel/quickjs/*.cc")
+             then map Text Target
+                    (λ(s : Text) ->
+                      C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
+                        s
+                        ("obj/quickjs-glue/" ++
+                          Text/replace ".cc" ".o"
+                            (Text/replace "kernel/quickjs/" "" s))
+                        (Some (C.src ctx s))) (C.glob "kernel/quickjs/*.cc")
              else [] : List Target
-       -- kernel/net.cc drives the Rust net stack (lib/net) through netrs.h, so
-       -- its object additionally depends on the cbindgen header target
        let netRs = ../lib/net/duild.dhall ctx
        let netObj =
+             -- kernel/net.cc drives the Rust net stack (lib/net) through netrs.h, so
+             -- its object additionally depends on the cbindgen header target
              C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
                [ C.dep shared.configDef
                , C.dep shared.wasmHeader
                , C.dep shared.fsHeader
                , C.dep netRs.header
-               ]
-               "kernel/net.cc" "obj/net.o" (Some (C.src ctx "kernel/net.cc"))
-       -- sshd: the dropbear port (kernel/sshd/*). The vendored tree
-       -- (deps/dropbear) is copied into the build dir, the moosk patch is
-       -- applied and default_options_guard.h is generated, then the server
-       -- file set + vendored crypto libs are compiled against the shim
-       -- headers in kernel/sshd/shim. In a git worktree the submodule
-       -- content may sit one level deeper — probe which spelling exists.
+               ] "kernel/net.cc" "obj/net.o" (Some (C.src ctx "kernel/net.cc"))
        let dbDir =
+             -- sshd: the dropbear port (kernel/sshd/*). The vendored tree
+             -- (deps/dropbear) is copied into the build dir, the moosk patch is
+             -- applied and default_options_guard.h is generated, then the server
+             -- file set + vendored crypto libs are compiled against the shim
+             -- headers in kernel/sshd/shim. In a git worktree the submodule
+             -- content may sit one level deeper — probe which spelling exists.
              if C.exists "deps/dropbear/src/svr-session.c"
              then "deps/dropbear"
              else "deps/dropbear/dropbear"
-       -- upstream Makefile.in object lists minus client/main/pam/agent/x11
        let dbSrcs =
-             [ "dbutil", "buffer", "dbhelpers", "dss", "bignum", "signkey", "rsa"
-             , "dbrandom", "queue", "atomicio", "compat", "fake-rfc2553"
-             , "ltc_prng", "ecc", "ecdsa", "sk-ecdsa", "crypto_desc", "curve25519"
-             , "ed25519", "sk-ed25519", "dbmalloc", "gensignkey", "gendss"
-             , "genrsa", "gened25519"
-             , "common-session", "packet", "common-algo", "common-kex"
-             , "common-channel", "common-chansession", "termcodes", "loginrec"
-             , "tcp-accept", "listener", "process-packet", "dh_groups"
-             , "common-runopts", "circbuffer", "list", "netio", "chachapoly"
-             , "gcm", "kex-x25519", "kex-dh", "kex-ecdh", "kex-pqhybrid"
-             , "sntrup761", "mlkem768"
-             , "svr-kex", "svr-auth", "sshpty", "svr-authpasswd"
-             , "svr-authpubkey", "svr-authpubkeyoptions", "svr-session"
-             , "svr-service", "svr-chansession", "svr-runopts", "svr-tcpfwd"
+             -- upstream Makefile.in object lists minus client/main/pam/agent/x11
+             [ "dbutil"
+             , "buffer"
+             , "dbhelpers"
+             , "dss"
+             , "bignum"
+             , "signkey"
+             , "rsa"
+             , "dbrandom"
+             , "queue"
+             , "atomicio"
+             , "compat"
+             , "fake-rfc2553"
+             , "ltc_prng"
+             , "ecc"
+             , "ecdsa"
+             , "sk-ecdsa"
+             , "crypto_desc"
+             , "curve25519"
+             , "ed25519"
+             , "sk-ed25519"
+             , "dbmalloc"
+             , "gensignkey"
+             , "gendss"
+             , "genrsa"
+             , "gened25519"
+             , "common-session"
+             , "packet"
+             , "common-algo"
+             , "common-kex"
+             , "common-channel"
+             , "common-chansession"
+             , "termcodes"
+             , "loginrec"
+             , "tcp-accept"
+             , "listener"
+             , "process-packet"
+             , "dh_groups"
+             , "common-runopts"
+             , "circbuffer"
+             , "list"
+             , "netio"
+             , "chachapoly"
+             , "gcm"
+             , "kex-x25519"
+             , "kex-dh"
+             , "kex-ecdh"
+             , "kex-pqhybrid"
+             , "sntrup761"
+             , "mlkem768"
+             , "svr-kex"
+             , "svr-auth"
+             , "sshpty"
+             , "svr-authpasswd"
+             , "svr-authpubkey"
+             , "svr-authpubkeyoptions"
+             , "svr-session"
+             , "svr-service"
+             , "svr-chansession"
+             , "svr-runopts"
+             , "svr-tcpfwd"
              ]
        let dbPrepInputs =
              C.append Text
@@ -151,8 +194,7 @@ in
                  , dbDir ++ "/libtomcrypt/src/headers/*.h"
                  , dbDir ++ "/libtommath/*.c"
                  , dbDir ++ "/libtommath/*.h"
-                 ])
-               ["kernel/sshd/dropbear-moosk.patch"]
+                 ]) ["kernel/sshd/dropbear-moosk.patch"]
        let dbPrep =
              C.defaults //
                { name = "dropbear-prep"
@@ -163,8 +205,7 @@ in
                      ("rm -rf dropbear && mkdir -p dropbear && cp -r " ++
                        C.src ctx (dbDir ++ "/src") ++ " " ++
                        C.src ctx (dbDir ++ "/libtomcrypt") ++ " " ++
-                       C.src ctx (dbDir ++ "/libtommath") ++
-                       " dropbear/ && sh " ++
+                       C.src ctx (dbDir ++ "/libtommath") ++ " dropbear/ && sh " ++
                        C.src ctx (dbDir ++ "/src/ifndef_wrapper.sh") ++
                        " < dropbear/src/default_options.h > dropbear/src/default_options_guard.h && patch -d dropbear -p1 < " ++
                        C.src ctx "kernel/sshd/dropbear-moosk.patch" ++
@@ -177,9 +218,11 @@ in
                , "-ffreestanding"
                , "-fno-builtin"
                , "-fno-stack-protector"
-               , "-w" -- vendored code is not held to -Werror
+               , -- vendored code is not held to -Werror
+                 "-w"
                , "-DLOCALOPTIONS_H_EXISTS"
-               , "-DBUNDLED_LIBTOM" -- use the vendored libtomcrypt/libtommath
+               , -- use the vendored libtomcrypt/libtommath
+                 "-DBUNDLED_LIBTOM"
                , "-I" ++ C.src ctx "kernel/sshd/shim"
                , "-I" ++ C.src ctx "kernel/sshd"
                , "-Idropbear/src"
@@ -188,18 +231,19 @@ in
                , "-MMD"
                , "-MP"
                ]
-       -- one object from the patched build-dir copy: rel is relative to
-       -- dropbear/ (build-dir), objRel the output
        let dbObj =
+             -- one object from the patched build-dir copy: rel is relative to
+             -- dropbear/ (build-dir), objRel the output
              λ(rel : Text) ->
                λ(objRel : Text) ->
                  C.defaults //
                    { name = objRel
-                   , deps = [C.dep dbPrep] -- order-only: the source is the
-                     -- patched build-dir copy, repo inputs live on dbPrep
+                   , deps = [C.dep dbPrep]
                    , inputs = [] : List Text
                    , outputs = [objRel]
                    , cmd =
+                     -- order-only: the source is the
+                     -- patched build-dir copy, repo inputs live on dbPrep
                      [ C.step (C.cc ctx)
                          (C.append Text dbCFlags
                            ["-c", "dropbear/" ++ rel, "-o", objRel])
@@ -207,32 +251,36 @@ in
                    , depfile = Some (Text/replace ".o" ".d" objRel)
                    , restat = True
                    }
-       -- repo-relative glob path -> patched-copy-relative path
        let dbRel = \p : Text -> "dropbear/" ++ Text/replace (dbDir ++ "/") "" p
        let dbSrcObjs =
+             -- repo-relative glob path -> patched-copy-relative path
              map Text Target
-               (\f : Text -> dbObj ("src/" ++ f ++ ".c") ("obj/sshd/db/" ++ f ++ ".o"))
+               (λ(f : Text) ->
+                 dbObj ("src/" ++ f ++ ".c") ("obj/sshd/db/" ++ f ++ ".o"))
                dbSrcs
        let ltcCFlags =
-             C.append Text dbCFlags
-               ["-DLTC_SOURCE", "-DUSE_LTM", "-DLTM_DESC"]
+             C.append Text dbCFlags ["-DLTC_SOURCE", "-DUSE_LTM", "-DLTM_DESC"]
        let ltcObj =
-             \p : Text ->
+             λ(p : Text) ->
                let rel = Text/replace (dbDir ++ "/") "" p
-               in  C.defaults //
-                     { name = "obj/sshd/ltc/" ++ rel ++ ".o"
-                     , deps = [C.dep dbPrep]
-                     , inputs = [] : List Text
-                     , outputs = ["obj/sshd/ltc/" ++ rel ++ ".o"]
-                     , cmd =
-                       [ C.step (C.cc ctx)
-                           (C.append Text ltcCFlags
-                             ["-c", "dropbear/" ++ rel, "-o",
-                              "obj/sshd/ltc/" ++ rel ++ ".o"])
-                       ]
-                     , depfile = Some ("obj/sshd/ltc/" ++ rel ++ ".d")
-                     , restat = True
-                     }
+               in
+                  C.defaults //
+                    { name = "obj/sshd/ltc/" ++ rel ++ ".o"
+                    , deps = [C.dep dbPrep]
+                    , inputs = [] : List Text
+                    , outputs = ["obj/sshd/ltc/" ++ rel ++ ".o"]
+                    , cmd =
+                      [ C.step (C.cc ctx)
+                          (C.append Text ltcCFlags
+                            [ "-c"
+                            , "dropbear/" ++ rel
+                            , "-o"
+                            , "obj/sshd/ltc/" ++ rel ++ ".o"
+                            ])
+                      ]
+                    , depfile = Some ("obj/sshd/ltc/" ++ rel ++ ".d")
+                    , restat = True
+                    }
        let ltcObjs =
              map Text Target ltcObj
                (C.filterOn
@@ -300,50 +348,50 @@ in
                    , dbDir ++ "/libtomcrypt/src/stream/chacha/*.c"
                    , dbDir ++ "/libtomcrypt/src/stream/rc4/*.c"
                    , dbDir ++ "/libtomcrypt/src/stream/sober128/*.c"
-                   ])
-                 (\p : Text ->
-                   -- sober128tab.c is an unguarded table for a disabled prng
-                   Text/replace "/sober128tab.c" "" p == p))
-
-       -- libtommath: same flags as the dropbear sources + its own dir
+                   ]) (\p : Text -> Text/replace "/sober128tab.c" "" p == p))
        let ltmCFlags = C.append Text dbCFlags ["-Idropbear/libtommath"]
        let ltmObj =
-             \p : Text ->
+             -- sober128tab.c is an unguarded table for a disabled prng
+             -- libtommath: same flags as the dropbear sources + its own dir
+             λ(p : Text) ->
                let f = Text/replace (dbDir ++ "/libtommath/") "" p
-               in  C.defaults //
-                     { name = "obj/sshd/ltm/" ++ f ++ ".o"
-                     , deps = [C.dep dbPrep]
-                     , inputs = [] : List Text
-                     , outputs = ["obj/sshd/ltm/" ++ f ++ ".o"]
-                     , cmd =
-                       [ C.step (C.cc ctx)
-                           (C.append Text ltmCFlags
-                             ["-c", "dropbear/libtommath/" ++ f, "-o",
-                              "obj/sshd/ltm/" ++ f ++ ".o"])
-                       ]
-                     , depfile = Some ("obj/sshd/ltm/" ++ f ++ ".d")
-                     , restat = True
-                     }
+               in
+                  C.defaults //
+                    { name = "obj/sshd/ltm/" ++ f ++ ".o"
+                    , deps = [C.dep dbPrep]
+                    , inputs = [] : List Text
+                    , outputs = ["obj/sshd/ltm/" ++ f ++ ".o"]
+                    , cmd =
+                      [ C.step (C.cc ctx)
+                          (C.append Text ltmCFlags
+                            [ "-c"
+                            , "dropbear/libtommath/" ++ f
+                            , "-o"
+                            , "obj/sshd/ltm/" ++ f ++ ".o"
+                            ])
+                      ]
+                    , depfile = Some ("obj/sshd/ltm/" ++ f ++ ".d")
+                    , restat = True
+                    }
        let ltmObjs = map Text Target ltmObj (C.glob (dbDir ++ "/libtommath/*.c"))
-       -- our glue: compiled with the kernel flags + the shim include dir
        let sshdGlueFlags =
+             -- our glue: compiled with the kernel flags + the shim include dir
              C.append Text (C.kernelFlags ctx)
                [ "-I" ++ C.src ctx "kernel/sshd"
                , "-I" ++ C.src ctx "kernel/sshd/shim"
                ]
        let shimObj =
              C.obj ctx (C.cxx ctx) sshdGlueFlags
-               [C.dep shared.configDef, C.dep netRs.header]
-               "kernel/sshd/shim.cc" "obj/sshd-shim.o"
-               (Some (C.src ctx "kernel/sshd/shim.cc"))
+               [C.dep shared.configDef, C.dep netRs.header] "kernel/sshd/shim.cc"
+               "obj/sshd-shim.o" (Some (C.src ctx "kernel/sshd/shim.cc"))
        let sshdObj =
              C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
                [ C.dep shared.configDef
                , C.dep shared.wasmHeader
                , C.dep shared.fsHeader
                , C.dep netRs.header
-               ]
-               "kernel/sshd/sshd.cc" "obj/sshd.o" (Some (C.src ctx "kernel/sshd/sshd.cc"))
+               ] "kernel/sshd/sshd.cc" "obj/sshd.o"
+               (Some (C.src ctx "kernel/sshd/sshd.cc"))
        let sshdObjs =
              if d.net
              then C.append Target [shimObj, sshdObj]
@@ -355,11 +403,11 @@ in
                (C.append Target [netObj] sshdObjs)
        let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
        let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
-       -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
-       -- panic_stack in .bss) only reaches +-1 MiB, so .text must stay small
-       -- AFTER the last asm object — the ~1 MiB of quickjs text and the Rust
-       -- staticlibs (wasm/fs/net) all go before
        let cObjs =
+             -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
+             -- panic_stack in .bss) only reaches +-1 MiB, so .text must stay small
+             -- AFTER the last asm object — the ~1 MiB of quickjs text and the Rust
+             -- staticlibs (wasm/fs/net) all go before
              append Target kObjs
                (append Target qjsObjs (append Target qjsGlueObjs sObjs))
        let objs = append Target cObjs aObjs
@@ -368,22 +416,24 @@ in
                (map Target Text (\t : Target -> t.name) aObjs)
        let netLibs =
              if d.net
-             then { deps = [C.dep netRs.staticlib], libs = ["net-kernel/libmoos_net.a"] }
+             then { deps = [C.dep netRs.staticlib]
+                  , libs = ["net-kernel/libmoos_net.a"]
+                  }
              else { deps = [] : List Dep, libs = [] : List Text }
-       -- link order: c objects, Rust staticlibs, asm objects last
        let linkRels =
+             -- link order: c objects, Rust staticlibs, asm objects last
              C.append Text (map Target Text (\t : Target -> t.name) cObjs)
                (C.append Text netLibs.libs
                  (C.append Text
-                   [ "wasm-kernel/libmoos_wasm.a", "fs-kernel/libmoos_fs.a" ]
+                   ["wasm-kernel/libmoos_wasm.a", "fs-kernel/libmoos_fs.a"]
                    (map Target Text (\t : Target -> t.name) aObjs)))
        let link =
              C.defaults //
                { name = "moosk"
                , deps =
                  append Dep (map Target Dep C.dep objs)
-                   (append Dep
-                     [C.dep shared.wasmLib, C.dep shared.fsLib] netLibs.deps)
+                   (append Dep [C.dep shared.wasmLib, C.dep shared.fsLib]
+                     netLibs.deps)
                , inputs = ["kernel/arch/" ++ arch ++ "/linker.ld"]
                , outputs = ["moosk"]
                , cmd =
@@ -394,8 +444,7 @@ in
                              C.src ctx ("kernel/arch/" ++ arch ++ "/linker.ld")
                          , "-o"
                          , "moosk"
-                         ]
-                         linkRels))
+                         ] linkRels))
                  ]
                }
        let flatImage : List Target =

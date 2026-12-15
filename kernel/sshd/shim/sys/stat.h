@@ -18,7 +18,12 @@ typedef long off_t;
 #define S_IWOTH 0002
 #define S_IRGRP 0040
 #define S_IROTH 0004
-struct stat { mode_t st_mode; off_t st_size; uid_t st_uid; gid_t st_gid; };
+struct stat {
+  mode_t st_mode;
+  off_t st_size;
+  uid_t st_uid;
+  gid_t st_gid;
+};
 int stat(const char *path, struct stat *st);
 int fstat(int fd, struct stat *st);
 #ifdef __cplusplus

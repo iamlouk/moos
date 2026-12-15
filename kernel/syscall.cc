@@ -107,8 +107,7 @@ static struct task_fs *fs_init(void) {
 #ifdef MOOSK_HOSTED
   /* host runner: the task's anonymous mmaps live above its own load
    * base delta, not at the window's link base */
-  fs->mmap_top = MMAP_BASE +
-                 (sched_current() ? sched_current()->uva_delta : 0);
+  fs->mmap_top = MMAP_BASE + (sched_current() ? sched_current()->uva_delta : 0);
 #else
   fs->mmap_top = MMAP_BASE;
 #endif
@@ -314,8 +313,7 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
 #ifdef MOOSK_HOSTED
   uintptr_t mmap_cap =
-      MMAP_BASE + MMAP_MAX +
-      (sched_current() ? sched_current()->uva_delta : 0);
+      MMAP_BASE + MMAP_MAX + (sched_current() ? sched_current()->uva_delta : 0);
 #else
   uintptr_t mmap_cap = MMAP_BASE + MMAP_MAX;
 #endif
@@ -647,9 +645,9 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
       return MOOSK_EINVAL; /* misaligned or outside the user window */
     if (!(sched_current()->caps & MOOSK_CAP_THREAD))
       return MOOSK_EPERM;
-    struct task *t = task_create_thread("thread", sched_current()->aspace,
-                                        (uintptr_t)a0, (uintptr_t)a1, top,
-                                        true);
+    struct task *t =
+        task_create_thread("thread", sched_current()->aspace, (uintptr_t)a0,
+                           (uintptr_t)a1, top, true);
     /* born held (wait=true), so the reaper cannot free it before a
      * joiner shows up and ->id is stable to read here */
     return t ? (long)t->id : MOOSK_ENOMEM;
@@ -666,8 +664,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     rc = uvirt_check((const void *)a2, sizeof(struct moosk_spawn2_args));
     if (rc)
       return rc;
-    const struct moosk_spawn2_args *sa =
-        (const struct moosk_spawn2_args *)a2;
+    const struct moosk_spawn2_args *sa = (const struct moosk_spawn2_args *)a2;
     if (sa->argc < 1 || sa->argc > SPAWN_ARGV_MAX)
       return MOOSK_E2BIG;
     rc = uvirt_check((const void *)sa->argv,

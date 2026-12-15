@@ -6,7 +6,7 @@ extern "C" {
 #endif
 #include <sys/types.h>
 typedef void (*sighandler_t)(int);
-#define SIG_ERR ((sighandler_t)-1)
+#define SIG_ERR ((sighandler_t) - 1)
 #define SIG_DFL ((sighandler_t)0)
 #define SIG_IGN ((sighandler_t)1)
 #define SIGHUP 1
@@ -28,9 +28,14 @@ typedef void (*sighandler_t)(int);
 #define SIGTTOU 22
 #define SA_NOCLDSTOP 1
 #define sigset_t unsigned long
-struct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; };
+struct sigaction {
+  sighandler_t sa_handler;
+  sigset_t sa_mask;
+  int sa_flags;
+};
 int sigemptyset(sigset_t *set);
-int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
+int sigaction(int signum, const struct sigaction *act,
+              struct sigaction *oldact);
 sighandler_t signal(int signum, sighandler_t handler);
 int kill(pid_t pid, int sig);
 #ifdef __cplusplus

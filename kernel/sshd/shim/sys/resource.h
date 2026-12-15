@@ -5,7 +5,9 @@
 extern "C" {
 #endif
 #define RLIMIT_CORE 4
-struct rlimit { unsigned long rlim_cur, rlim_max; };
+struct rlimit {
+  unsigned long rlim_cur, rlim_max;
+};
 int getrlimit(int resource, struct rlimit *rlim);
 int setrlimit(int resource, const struct rlimit *rlim);
 #ifdef __cplusplus

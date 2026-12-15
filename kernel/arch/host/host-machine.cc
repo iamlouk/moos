@@ -178,17 +178,22 @@ void mach_ipi_resched(unsigned cpu) { (void)cpu; }
 } /* namespace hal */
 
 /* ---- one cpu ---- */
-extern "C" struct per_cpu cpus[SMP_MAX_CPUS] = {}; /* C++ has no tentative defs */
+extern "C" struct per_cpu cpus[SMP_MAX_CPUS] =
+    {}; /* C++ has no tentative defs */
 extern "C" struct per_cpu *this_cpu(void) { return &cpus[0]; }
 
 void smp_init_count(unsigned boot_hart) {
   (void)boot_hart;
   cpus[0].id = 0;
   cpus[0].hartid = 0;
-  (void)cpus; /* the table is asm-visible on real arches; host keeps it C-side */
+  (void)
+      cpus; /* the table is asm-visible on real arches; host keeps it C-side */
 }
 void smp_boot_secondaries(void) {}
-extern "C" void smp_secondary_main(unsigned cpu) { (void)cpu; __builtin_trap(); }
+extern "C" void smp_secondary_main(unsigned cpu) {
+  (void)cpu;
+  __builtin_trap();
+}
 unsigned smp_ncpus(void) { return 1; }
 unsigned smp_cpu_hart(unsigned cpu) { return cpu; }
 bool smp_cpu_online(unsigned cpu) { return cpu == 0; }
@@ -236,7 +241,9 @@ void *mm_pages_alloc_contig(size_t n) {
 /* fake free-page count for the hosted mm layer (nothing consults it) */
 #define HOST_MM_FREE_PAGES (1u << 20)
 unsigned long mm_free_pages(void) { return HOST_MM_FREE_PAGES; }
-void *mm_alloc(size_t size, size_t align) { return moosk_alloc_aligned(size, align); }
+void *mm_alloc(size_t size, size_t align) {
+  return moosk_alloc_aligned(size, align);
+}
 void mm_free(void *p) { free(p); }
 
 } /* namespace moos */

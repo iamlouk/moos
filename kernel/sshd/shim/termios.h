@@ -40,7 +40,10 @@ typedef unsigned int tcflag_t;
 #define PARENB 0x1000
 #define PARODD 0x2000
 #define NCCS 32
-struct termios { tcflag_t c_iflag, c_oflag, c_cflag, c_lflag; char c_cc[NCCS]; };
+struct termios {
+  tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
+  char c_cc[NCCS];
+};
 #define TCSANOW 0
 int tcgetattr(int fd, struct termios *t);
 int tcsetattr(int fd, int action, const struct termios *t);

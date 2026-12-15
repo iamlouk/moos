@@ -73,8 +73,7 @@ extern "C" {
  * trampoline (the guest runtime's fn pointer is patched after load).
  * Checked BEFORE the arch branches: host guests are built for the host
  * arch, so __aarch64__/__x86_64__ are also defined. */
-extern "C" long moos_host_guest_syscall(long n, long a, long b, long c,
-                                        long d);
+extern "C" long moos_host_guest_syscall(long n, long a, long b, long c, long d);
 static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
   return moos_host_guest_syscall(n, a, b, c, d);
 }

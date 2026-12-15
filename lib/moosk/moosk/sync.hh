@@ -62,8 +62,8 @@ private:
  * changed seq (EAGAIN) — and a notify that lands between the unlock and
  * the futex wait also shows up as a changed seq: no lost wakeups. */
 struct Condvar {
-  uint32_t seq = 0;    /* bumped by every notify */
-  uint32_t nwait = 0;  /* waiters inside wait() (approximate) */
+  uint32_t seq = 0;   /* bumped by every notify */
+  uint32_t nwait = 0; /* waiters inside wait() (approximate) */
 
   void notify_one() {
     if (__atomic_load_n(&nwait, __ATOMIC_ACQUIRE) == 0)

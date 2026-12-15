@@ -228,9 +228,8 @@ static void thread_fn(uint64_t arg) {
 }
 
 static int t_threads(void) {
-  char *stk = (char *)moosk_mmap(NULL, 0x10000,
-                                 MOOSK_PROT_READ | MOOSK_PROT_WRITE,
-                                 MOOSK_MAP_ANON);
+  char *stk = (char *)moosk_mmap(
+      NULL, 0x10000, MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
   if ((long)stk <= 0) {
     moosk_puts("threads: mmap failed\n");
     return 1;
@@ -283,7 +282,8 @@ static int t_tmpfs(void) {
   }
   moosk_close(fd);
   struct moosk_stat st = {};
-  if (moosk_stat(moosk::strref("/tmp/d/f"), &st) || st.size != sizeof(msg) - 1) {
+  if (moosk_stat(moosk::strref("/tmp/d/f"), &st) ||
+      st.size != sizeof(msg) - 1) {
     moosk_printf("tmpfs: stat: rc-size %lu (want %lu)\n", st.size,
                  sizeof(msg) - 1);
     return 1;
@@ -337,7 +337,8 @@ static int t_caps(int argc, const moosk::strref *argv) {
   moosk_printf("caps: spawn id=%ld\n", id);
   moosk_printf("caps: wait=%ld\n", moosk_wait(id));
   /* irreversible drop: spawn must now fail with EPERM */
-  if (moosk_cap_drop(MOOSK_CAP_SPAWN) != (long)(MOOSK_CAP_ALL & ~MOOSK_CAP_SPAWN) ||
+  if (moosk_cap_drop(MOOSK_CAP_SPAWN) !=
+          (long)(MOOSK_CAP_ALL & ~MOOSK_CAP_SPAWN) ||
       moosk_spawn(argv[0], av, 2) != MOOSK_EPERM) {
     moosk_puts("caps: spawn not denied after drop\n");
     return 1;
@@ -465,7 +466,8 @@ static int t_badptr(void) {
       {"config-set", moosk_config_set(moosk::strref(low, 4), "1")},
       {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
       {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
-      {"thread-create", moosk_thread_create((void *)low, 0, (void *)0x60000000)},
+      {"thread-create",
+       moosk_thread_create((void *)low, 0, (void *)0x60000000)},
       {"pipe", moosk_pipe((long *)low)},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {

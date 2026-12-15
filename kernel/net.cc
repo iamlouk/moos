@@ -45,13 +45,14 @@ namespace net {
 #define IP_PROTO_TCP 6
 #define IP_PROTO_UDP 17
 
-#define NET_TX_PENDING 8 /* frames queued for the device, flushed after waits */
+/* frames queued for the device, flushed after waits */
+#define NET_TX_PENDING 8
 #define NET_LB_PENDING 4 /* frames looped back to our own mac */
 #define NET_ARP_TIMEOUT_MS 2000
 #define NET_PING_TIMEOUT_MS 2000
 #define NET_UDP_TIMEOUT_MS 1000
 #define NET_TCP_TIMEOUT_MS 5000
-#define NET_TASK_MAX_WAIT_MS 1000 /* cap for the engine timer wait */
+#define NET_TASK_MAX_WAIT_MS 1000   /* cap for the engine timer wait */
 #define NET_TASK_IDLE_WAIT_MS 60000 /* when the engine has no timers */
 #define NET_TCP_RECV_BUF 512
 
@@ -307,7 +308,7 @@ static void net_task(struct task *t) {
       uint32_t delay = moos_net_poll_delay_ms();
       if (delay != UINT32_MAX)
         timeout = delay > NET_TASK_MAX_WAIT_MS ? NET_TASK_MAX_WAIT_MS
-                                              : (delay ? delay : 1);
+                                               : (delay ? delay : 1);
     }
     hal::virtio_net::vnet_rx_wait(net_task_pred, nullptr, timeout);
     tx_flush();
@@ -475,7 +476,8 @@ SHELL_CMD(
         tx_flush();
         struct arp_wait_ctx c = {};
         c.ip = ip;
-        bool ok = hal::virtio_net::vnet_rx_wait(arp_pred, &c, NET_ARP_TIMEOUT_MS);
+        bool ok =
+            hal::virtio_net::vnet_rx_wait(arp_pred, &c, NET_ARP_TIMEOUT_MS);
         tx_flush();
         sh_printf(con, "net: arp ");
         print_ip(con, ip);
@@ -508,7 +510,7 @@ SHELL_CMD(
           }
           tx_flush();
           bool ok = hal::virtio_net::vnet_rx_wait(ping_pred, nullptr,
-                                                 NET_PING_TIMEOUT_MS);
+                                                  NET_PING_TIMEOUT_MS);
           tx_flush();
           sh_printf(con, "net: ping ");
           print_ip(con, ip);
@@ -558,7 +560,8 @@ SHELL_CMD(
         sh_printf(con, ":%u ", port);
         if (rc)
           sh_printf(con, "send failed\n");
-        else if (hal::virtio_net::vnet_rx_wait(udp_pred, &c, NET_UDP_TIMEOUT_MS)) {
+        else if (hal::virtio_net::vnet_rx_wait(udp_pred, &c,
+                                               NET_UDP_TIMEOUT_MS)) {
           tx_flush();
           sh_printf(con, "reply ok\n");
         } else {
@@ -610,7 +613,7 @@ SHELL_CMD(
           struct tcp_wait_ctx c = {};
           c.handle = h;
           bool done = hal::virtio_net::vnet_rx_wait(tcp_connect_pred, &c,
-                                                   NET_TCP_TIMEOUT_MS);
+                                                    NET_TCP_TIMEOUT_MS);
           tx_flush();
           int st;
           {
@@ -620,7 +623,8 @@ SHELL_CMD(
           sh_printf(con, "net: tcp %d connect ", h);
           print_ip(con, ip);
           sh_printf(con, ":%u %s\n", port,
-                    done && st == NET_TCP_ESTABLISHED ? "established" : "failed");
+                    done && st == NET_TCP_ESTABLISHED ? "established"
+                                                      : "failed");
           return 0;
         }
         if ((argv[2] == "listen" || argv[2] == "echo") && argc >= 4) {
@@ -673,13 +677,14 @@ SHELL_CMD(
           struct tcp_wait_ctx c = {};
           c.handle = h;
           bool done = hal::virtio_net::vnet_rx_wait(tcp_recv_pred, &c,
-                                                   NET_TCP_TIMEOUT_MS);
+                                                    NET_TCP_TIMEOUT_MS);
           tx_flush();
           if (c.n > 0)
             sh_printf(con, "net: tcp %d rx %d bytes: %v\n", h, c.n,
                       moosk::strarg{(const char *)c.buf, (unsigned)c.n});
           else
-            sh_printf(con, "net: tcp %d rx %s\n", h, done ? "closed" : "timeout");
+            sh_printf(con, "net: tcp %d rx %s\n", h,
+                      done ? "closed" : "timeout");
           return 0;
         }
         if (argv[2] == "close" && argc >= 4) {
@@ -697,7 +702,7 @@ SHELL_CMD(
           }
           tx_flush();
           sh_printf(con, "net: tcp %d %s\n", h,
-                     rc == 0 ? "closed" : "bad handle");
+                    rc == 0 ? "closed" : "bad handle");
           return 0;
         }
       }

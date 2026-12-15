@@ -19,7 +19,10 @@ typedef unsigned int u_int;
 typedef unsigned char u_char;
 typedef unsigned short u_short;
 typedef unsigned long u_long;
-struct timespec { time_t tv_sec; long tv_nsec; };
+struct timespec {
+  time_t tv_sec;
+  long tv_nsec;
+};
 typedef unsigned short sa_family_t;
 #ifdef __cplusplus
 }

@@ -83,8 +83,7 @@ struct x86_percpu_slot {
   struct per_cpu *pc;
   struct x86_tss *tss;
 };
-struct x86_percpu_slot x86_gs_slot[moos::SMP_MAX_CPUS]
-    __attribute__((used));
+struct x86_percpu_slot x86_gs_slot[moos::SMP_MAX_CPUS] __attribute__((used));
 }
 
 namespace moos {
@@ -114,9 +113,8 @@ static void gdt_load(void) {
   /* TSS descriptor: base = this cpu's TSS, 64-bit sys type */
   uintptr_t base = (uintptr_t)&x86_tss[id];
   uint32_t limit = sizeof(struct x86_tss) - 1;
-  g->tss_lo = (uint64_t)(limit & 0xFFFF) |
-              ((uint64_t)(base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
-              ((uint64_t)(base >> 24) << 56);
+  g->tss_lo = (uint64_t)(limit & 0xFFFF) | ((uint64_t)(base & 0xFFFFFF) << 16) |
+              (0x89ULL << 40) | ((uint64_t)(base >> 24) << 56);
   g->tss_hi = 0;
   gdtr[id].limit = sizeof(struct x86_gdt) - 1;
   gdtr[id].base = (uintptr_t)g;
@@ -466,9 +464,10 @@ extern "C" {
 extern char ap_trampoline[], ap_trampoline_end[]; /* percpu.S */
 }
 
-#define AP_TRAMPOLINE_PA 0x8000UL   /* SIPI vector 0x08; low RAM below 1 MiB,
-                                     * free (allocator starts above the kernel
-                                     * image) and 1:1 mapped in boot_pt */
+#define AP_TRAMPOLINE_PA                                                       \
+  0x8000UL /* SIPI vector 0x08; low RAM below 1 MiB,                           \
+            * free (allocator starts above the kernel                          \
+            * image) and 1:1 mapped in boot_pt */
 #define AP_TRAMPOLINE_VEC 0x08
 /* LAPIC ICR low (0x300) fields: delivery mode in bits 10:8 (QEMU
  * apic_internal.h: INIT=5, SIPI=6), level assert bit 14, edge trigger,

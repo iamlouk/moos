@@ -346,7 +346,7 @@ template <typename T1, typename T2, typename T3> struct tuple3 {
 struct MOOSK_LOCKABLE spinlock {
   volatile unsigned char held = 0;
   const void *owner = nullptr; /* holder token, valid while held */
-  unsigned long ie = 0;         /* irq state saved by lock(), restored by unlock */
+  unsigned long ie = 0; /* irq state saved by lock(), restored by unlock */
 
   void lock() noexcept MOOSK_ACQUIRE() {
     ie = moosk_irq_save();

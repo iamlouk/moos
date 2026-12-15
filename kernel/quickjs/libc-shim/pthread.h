@@ -12,7 +12,9 @@ int pthread_mutex_destroy(pthread_mutex_t *);
 int pthread_mutex_lock(pthread_mutex_t *);
 int pthread_mutex_unlock(pthread_mutex_t *);
 typedef int pthread_condattr_t;
-typedef struct { long tv_sec, tv_nsec; } js_timespec_t;
+typedef struct {
+  long tv_sec, tv_nsec;
+} js_timespec_t;
 #define CLOCK_MONOTONIC 1
 int pthread_cond_init(pthread_cond_t *, const void *);
 int pthread_cond_destroy(pthread_cond_t *);
@@ -28,9 +30,11 @@ int pthread_attr_init(pthread_attr_t *);
 int pthread_attr_destroy(pthread_attr_t *);
 int pthread_attr_setdetachstate(pthread_attr_t *, int);
 int pthread_attr_setstacksize(pthread_attr_t *, size_t);
-int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+int pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *),
+                   void *);
 int pthread_join(pthread_t, void **);
-int pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+int pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *,
+                           const struct timespec *);
 #ifdef __cplusplus
 }
 #endif

@@ -223,9 +223,7 @@ void aspace_switch(void *h) {
 
 /* value task_switch loads into satp: the FULL satp word (MODE|ASID|root),
  * not just the root pointer — switch.S does csrw satp, a2 */
-uintptr_t aspace_root(void *h) {
-  return satp_of((struct rv64_as *)h);
-}
+uintptr_t aspace_root(void *h) { return satp_of((struct rv64_as *)h); }
 
 /* free user data pages (U leaves), level-0 tables, then the space */
 void aspace_destroy(void *h) {

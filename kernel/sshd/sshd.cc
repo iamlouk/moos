@@ -30,9 +30,9 @@
 /* ---- dropbear entry points (deps/dropbear/src, C linkage) ---- */
 extern "C" {
 void svr_getopts(int argc, char **argv); /* defaults only, argc=1 */
-void crypto_init(void);                   /* ltc prng + ltc_mp = ltm_desc (svr-main does this) */
-void load_all_hostkeys(void);             /* reads ED25519_PRIV_FILENAME via shim */
-void seedrandom(void);                    /* getrandom() -> virtio-rng */
+void crypto_init(void); /* ltc prng + ltc_mp = ltm_desc (svr-main does this) */
+void load_all_hostkeys(void); /* reads ED25519_PRIV_FILENAME via shim */
+void seedrandom(void);        /* getrandom() -> virtio-rng */
 void svr_session(int sock, int childpipe); /* one full SSH session, blocks */
 
 /* shim.cc */
@@ -48,8 +48,13 @@ int close(int fd);
  * 32-byte seed, 32-byte pubkey) — converted from an openssh-format key with
  * ssh-keygen; test-only host key */
 extern "C" const unsigned char moos_sshd_hostkey_ed25519[] = {
-    0x00, 0x00, 0x00, 0x0b, 0x73, 0x73, 0x68, 0x2d, 0x65, 0x64, 0x32, 0x35, 0x35, 0x31, 0x39, 0x00, 0x00, 0x00, 0x40, 0x39, 0x6a, 0x7e, 0xeb, 0x67, 0x48, 0x64, 0xf9, 0x89, 0x24, 0xdf, 0x90, 0xbf, 0xd6, 0xc2, 0x86, 0x20, 0x36, 0x7c, 0xac, 0x23, 0xf3, 0x5a, 0x34, 0x84, 0x0d, 0x20, 0xfa, 0x46, 0x1d, 0xd9, 0x56, 0x5d, 0x97, 0x93, 0x1a, 0xeb, 0x78, 0x44, 0x79, 0xd0, 0x14, 0x5b, 0x9a, 0x7a, 0xee, 0xe5, 0xdc, 0xe8, 0x48, 0xd4, 0x1d, 0x7f, 0x8f, 0x69, 0x67, 0x66, 0x0d, 0x45, 0x4b, 0x6f, 0xfd, 0x19, 0x7b
-};
+    0x00, 0x00, 0x00, 0x0b, 0x73, 0x73, 0x68, 0x2d, 0x65, 0x64, 0x32, 0x35,
+    0x35, 0x31, 0x39, 0x00, 0x00, 0x00, 0x40, 0x39, 0x6a, 0x7e, 0xeb, 0x67,
+    0x48, 0x64, 0xf9, 0x89, 0x24, 0xdf, 0x90, 0xbf, 0xd6, 0xc2, 0x86, 0x20,
+    0x36, 0x7c, 0xac, 0x23, 0xf3, 0x5a, 0x34, 0x84, 0x0d, 0x20, 0xfa, 0x46,
+    0x1d, 0xd9, 0x56, 0x5d, 0x97, 0x93, 0x1a, 0xeb, 0x78, 0x44, 0x79, 0xd0,
+    0x14, 0x5b, 0x9a, 0x7a, 0xee, 0xe5, 0xdc, 0xe8, 0x48, 0xd4, 0x1d, 0x7f,
+    0x8f, 0x69, 0x67, 0x66, 0x0d, 0x45, 0x4b, 0x6f, 0xfd, 0x19, 0x7b};
 extern "C" const unsigned moos_sshd_hostkey_ed25519_len =
     sizeof(moos_sshd_hostkey_ed25519);
 
@@ -60,7 +65,7 @@ namespace sshd {
 #define SSHD_ACCEPT_TIMEOUT_MS 120000
 
 static bool initialised;
-static int session_fd;  /* shim fd of the accepted socket */
+static int session_fd;     /* shim fd of the accepted socket */
 static int session_handle; /* moos_net tcp handle */
 
 static void sshd_init_once(void) {
@@ -68,7 +73,8 @@ static void sshd_init_once(void) {
     return;
   char arg0[] = "dropbear";
   char *argv[] = {arg0, nullptr};
-  svr_getopts(1, argv); /* default svr_opts (ports unused: we listen ourselves) */
+  svr_getopts(1,
+              argv); /* default svr_opts (ports unused: we listen ourselves) */
   crypto_init();
   seedrandom();
   load_all_hostkeys(); /* shim open() serves the embedded key */
@@ -110,73 +116,73 @@ static void session_task(struct task *t) {
   sh_printf(sched_con(), "sshd: session returned\n");
 }
 
-SHELL_CMD(
-    "sshd",
-    "sshd [port] — listen on a TCP port (moos net stack) and serve one "
-    "dropbear SSH session: password auth user 'moos' / password 'moos', "
-    "exec channels run a fixed command",
-    [](struct console *con, int argc, const moosk::strref *argv) {
-      if (!net::net_up()) {
-        sh_printf(con, "moosk: sshd: no virtio-net device\n");
-        return 0;
-      }
-      uint32_t port = SSHD_DEF_PORT;
-      if (argc >= 2 && (u32_parse(argv[1], &port) || !port || port > 0xffff)) {
-        sh_printf(con, "moosk: sshd: bad port\n");
-        return 0;
-      }
-      sshd_init_once();
-      int h;
-      {
-        net_guard ng;
-        h = moos_net_tcp_listen((uint16_t)port, false);
-        moos_net_poll();
-      }
-      if (h < 0) {
-        sh_printf(con, "moosk: sshd: listen failed (no socket)\n");
-        return 0;
-      }
-      sh_printf(con, "sshd: listening on port %u\n", port);
-      struct accept_ctx c = {};
-      c.handle = h;
-      bool got = hal::virtio_net::vnet_rx_wait(accept_pred, &c,
-                                               SSHD_ACCEPT_TIMEOUT_MS);
-      int st;
-      {
-        net_guard ng;
-        st = moos_net_tcp_state(h);
-      }
-      if (!got || st != NET_TCP_ESTABLISHED) {
-        sh_printf(con, "sshd: no connection (state %d)\n", st);
-        net_guard ng;
-        moos_net_tcp_close(h);
-        return 0;
-      }
-      sh_printf(con, "sshd: connection accepted (tcp handle %d)\n", h);
-      session_handle = h;
-      session_fd = moos_sshd_shim_attach_tcp(h);
-      if (session_fd < 0) {
-        sh_printf(con, "moosk: sshd: no shim fd\n");
-        net_guard ng;
-        moos_net_tcp_close(h);
-        return 0;
-      }
-      struct task *t = task_create_held("ssh-sess", session_task);
-      if (!t) {
-        sh_printf(con, "moosk: sshd: task create failed\n");
-        net_guard ng;
-        moos_net_tcp_close(h);
-        return 0;
-      }
-      long code = sched_wait_task(t);
-      {
-        net_guard ng;
-        moos_net_tcp_close(h);
-        moos_net_poll();
-      }
-      sh_printf(con, "sshd: session closed (exit %ld)\n", code);
-      return 0;
-    });
+SHELL_CMD("sshd",
+          "sshd [port] — listen on a TCP port (moos net stack) and serve one "
+          "dropbear SSH session: password auth user 'moos' / password 'moos', "
+          "exec channels run a fixed command",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            if (!net::net_up()) {
+              sh_printf(con, "moosk: sshd: no virtio-net device\n");
+              return 0;
+            }
+            uint32_t port = SSHD_DEF_PORT;
+            if (argc >= 2 &&
+                (u32_parse(argv[1], &port) || !port || port > 0xffff)) {
+              sh_printf(con, "moosk: sshd: bad port\n");
+              return 0;
+            }
+            sshd_init_once();
+            int h;
+            {
+              net_guard ng;
+              h = moos_net_tcp_listen((uint16_t)port, false);
+              moos_net_poll();
+            }
+            if (h < 0) {
+              sh_printf(con, "moosk: sshd: listen failed (no socket)\n");
+              return 0;
+            }
+            sh_printf(con, "sshd: listening on port %u\n", port);
+            struct accept_ctx c = {};
+            c.handle = h;
+            bool got = hal::virtio_net::vnet_rx_wait(accept_pred, &c,
+                                                     SSHD_ACCEPT_TIMEOUT_MS);
+            int st;
+            {
+              net_guard ng;
+              st = moos_net_tcp_state(h);
+            }
+            if (!got || st != NET_TCP_ESTABLISHED) {
+              sh_printf(con, "sshd: no connection (state %d)\n", st);
+              net_guard ng;
+              moos_net_tcp_close(h);
+              return 0;
+            }
+            sh_printf(con, "sshd: connection accepted (tcp handle %d)\n", h);
+            session_handle = h;
+            session_fd = moos_sshd_shim_attach_tcp(h);
+            if (session_fd < 0) {
+              sh_printf(con, "moosk: sshd: no shim fd\n");
+              net_guard ng;
+              moos_net_tcp_close(h);
+              return 0;
+            }
+            struct task *t = task_create_held("ssh-sess", session_task);
+            if (!t) {
+              sh_printf(con, "moosk: sshd: task create failed\n");
+              net_guard ng;
+              moos_net_tcp_close(h);
+              return 0;
+            }
+            long code = sched_wait_task(t);
+            {
+              net_guard ng;
+              moos_net_tcp_close(h);
+              moos_net_poll();
+            }
+            sh_printf(con, "sshd: session closed (exit %ld)\n", code);
+            return 0;
+          });
 
 } /* namespace sshd */
 } /* namespace moos */
@@ -215,7 +221,7 @@ extern "C" int moosk_spawn_command(int *ret_writefd, int *ret_readfd,
   *ret_readfd = out[0];
   *ret_errfd = -1;
   *ret_pid = 4242; /* fake child pid (addchildpid records it) */
-  return 0;       /* DROPBEAR_SUCCESS */
+  return 0;        /* DROPBEAR_SUCCESS */
 }
 
 #endif /* MOOSK_CFG_DRIVERS_NET */

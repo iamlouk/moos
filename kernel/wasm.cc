@@ -206,7 +206,7 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
   struct console *c = sched_con();
   if (!c || fd > 2)
     return WASI_EBADF;
-  {           /* whole buffer: a print region, see console.hh */
+  { /* whole buffer: a print region, see console.hh */
     moosk::guard<sleep_lock> g(&c->tx);
     for (size_t i = 0; i < len; i++)
       con_putc(c, (char)buf[i]);
@@ -321,7 +321,8 @@ static uint32_t dir_fd_parts(uint32_t fd, struct vfs_file **f_out,
 
 /* resolve a guest path against a dirfd to an absolute VFS path */
 static uint32_t wasi_resolve(uint32_t dir_fd, moosk::strref rel,
-                             moosk::string &out) MOOSK_REQUIRES(&g_wasm_args_lock) {
+                             moosk::string &out)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
   struct vfs_file *f;
   moosk::strref base;
   uint32_t e = dir_fd_parts(dir_fd, &f, &base);
@@ -421,8 +422,9 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
 
 /* preview2 fd-readdir: one entry at `cookie`; *out_len == 0 = end of dir */
 uint32_t k_wasi_dir_read(uint32_t fd, uint64_t cookie, uint8_t *name,
-                         size_t name_cap, uint64_t *out_next, uint8_t *out_ftype,
-                         size_t *out_len) MOOSK_REQUIRES(&g_wasm_args_lock) {
+                         size_t name_cap, uint64_t *out_next,
+                         uint8_t *out_ftype, size_t *out_len)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
   struct vfs_file *f;
   moosk::strref base;
   uint32_t e = dir_fd_parts(fd, &f, &base);
@@ -440,7 +442,8 @@ uint32_t k_wasi_dir_read(uint32_t fd, uint64_t cookie, uint8_t *name,
   /* the filetype needs a stat of the child (readdir returns only the name) */
   moosk::string child;
   uint8_t ft = 0; /* UNKNOWN */
-  if (vfs_path_join(child, base, moosk::strref{(const char *)name, (unsigned)n}) >= 0) {
+  if (vfs_path_join(child, base,
+                    moosk::strref{(const char *)name, (unsigned)n}) >= 0) {
     struct vfs_stat st;
     if (vfs_stat(child.ref(), &st) == 0)
       ft = vfs_mode_filetype(st.mode);
@@ -488,7 +491,8 @@ uint32_t k_wasi_path_filestat_get(uint32_t dir_fd, uint32_t flags,
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   (void)flags; /* no symlinks: SYMLINK_FOLLOW changes nothing */
   moosk::string abs;
-  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  uint32_t e = wasi_resolve(
+      dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
   if (e)
     return e;
   struct vfs_stat st;
@@ -503,7 +507,8 @@ uint32_t k_wasi_path_create_directory(uint32_t dir_fd, const uint8_t *path,
                                       size_t path_len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   moosk::string abs;
-  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  uint32_t e = wasi_resolve(
+      dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
   if (e)
     return e;
   return wasi_err_from_vfs(vfs_mkdir(abs.ref()));
@@ -511,10 +516,12 @@ uint32_t k_wasi_path_create_directory(uint32_t dir_fd, const uint8_t *path,
 
 /* shared body of path-unlink-file / path-remove-directory: the leaf type
  * decides which of the two it is allowed to remove */
-static uint32_t path_remove(uint32_t dir_fd, const uint8_t *path, size_t path_len,
-                            bool want_dir) MOOSK_REQUIRES(&g_wasm_args_lock) {
+static uint32_t path_remove(uint32_t dir_fd, const uint8_t *path,
+                            size_t path_len, bool want_dir)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
   moosk::string abs;
-  uint32_t e = wasi_resolve(dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
+  uint32_t e = wasi_resolve(
+      dir_fd, moosk::strref{(const char *)path, (unsigned)path_len}, abs);
   if (e)
     return e;
   struct vfs_stat st;
@@ -606,9 +613,9 @@ uint32_t k_wasi_path_rename(uint32_t old_dir_fd, const uint8_t *old_path,
                             const uint8_t *new_path, size_t new_len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   moosk::string old_abs, new_abs;
-  uint32_t e = wasi_resolve(old_dir_fd,
-                            moosk::strref{(const char *)old_path, (unsigned)old_len},
-                            old_abs);
+  uint32_t e = wasi_resolve(
+      old_dir_fd, moosk::strref{(const char *)old_path, (unsigned)old_len},
+      old_abs);
   if (e)
     return e;
   e = wasi_resolve(new_dir_fd,
@@ -916,8 +923,8 @@ SHELL_CMD("run-wasm", "run a wasm module as its own kernel task",
             }
             /* the guest runs in its own plain task; the shell waits for it
              * (foreground), so output ordering is unchanged */
-            struct task *t =
-                task_create_held("wasm", [wr](struct task *) { wasm_run_task(wr); });
+            struct task *t = task_create_held(
+                "wasm", [wr](struct task *) { wasm_run_task(wr); });
             if (!t) {
               sh_printf(con, "run-wasm: out of memory\n");
               delete wr;

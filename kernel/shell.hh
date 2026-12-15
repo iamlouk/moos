@@ -30,7 +30,7 @@ struct shell_cmd {
 #endif
 #define SHELL_CMD(_name, _help, _fn)                                           \
   static const struct shell_cmd MOOSK_SHELL_CAT(__shell_cmd_, __COUNTER__)     \
-      __attribute__((used, MOOSK_SHELL_SECTION)) = {                          \
+      __attribute__((used, MOOSK_SHELL_SECTION)) = {                           \
           .name = _name,                                                       \
           .help = _help,                                                       \
           .fn = _fn,                                                           \
