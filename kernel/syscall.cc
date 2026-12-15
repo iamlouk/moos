@@ -90,6 +90,12 @@ struct ufd {
 struct task_fs {
   struct ufd fd[VFS_NOFILE];
   moosk::string cwd; /* owning, no length cap */
+  /* the cwd as a resolved node: task_chdir only installs it after the
+   * target resolved to a directory (cd /nonexistent fails), and holding
+   * the node keeps the directory alive while it is the cwd. Zero ops =
+   * not resolved yet (no fs mounted at fs_init time); the string above
+   * still drives path resolution. */
+  struct vfs_node cwd_node;
   uintptr_t mmap_top;
 };
 
@@ -104,6 +110,11 @@ static struct task_fs *fs_init(void) {
   /* calloc zeroes the string, which is a valid empty SSO string; the
    * assignment below then just copies the inherited cwd in */
   fs->cwd = sched_init_cwd();
+  /* resolve the inherited cwd into a node; before the first mount this
+   * fails and the node stays zero (the string still drives resolution,
+   * the next successful chdir installs the node) */
+  if (vfs_lookup(fs->cwd.ref(), &fs->cwd_node))
+    fs->cwd_node = {};
 #ifdef MOOSK_HOSTED
   /* host runner: the task's anonymous mmaps live above its own load
    * base delta, not at the window's link base */
@@ -375,6 +386,24 @@ int task_chdir(moosk::strref path) {
   long n = vfs_path_join(abs, task_cwd(), path);
   if (n < 0)
     return (int)n;
+  /* resolve the target and require a directory: the cwd becomes the
+   * resolved NODE, so cd /nonexistent fails instead of storing a string
+   * that never existed */
+  struct vfs_node node;
+  int rc = vfs_lookup(abs.ref(), &node);
+  if (rc)
+    return rc;
+  struct vfs_stat st;
+  rc = vfs_node_stat(&node, &st);
+  if (!rc && (st.mode & VFS_S_IFMT) != VFS_S_IFDIR)
+    rc = MOOSK_EINVAL; /* no ENOTDIR in the moosk errno set */
+  if (rc) {
+    vfs_node_release(&node);
+    return rc;
+  }
+  if (fs->cwd_node.ops)
+    vfs_node_release(&fs->cwd_node);
+  fs->cwd_node = node;
   fs->cwd = moosk::move(abs);
   return 0;
 }
@@ -923,6 +952,8 @@ void sys_task_ctx_destroy(void *ctx) {
       vfs_close(&fs->fd[i].f);
       fs->fd[i].inuse = false;
     }
+  if (fs->cwd_node.ops) /* may sleep (9p clunk) */
+    vfs_node_release(&fs->cwd_node);
   free(fs);
 }
 

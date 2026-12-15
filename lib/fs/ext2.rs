@@ -879,6 +879,14 @@ impl<B: BlockDevice> Ext2<B> {
     /// Write `data` at `offset` in the file at `path`, allocating blocks.
     pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<usize, Error> {
         let ino = self.lookup_ino(path)?;
+        let (done, _) = self.write_ino(ino, offset, data)?;
+        Ok(done)
+    }
+
+    /// Write by inode number (handle-based writes: no path re-resolution;
+    /// works after the path was unlinked while the inode is kept alive).
+    /// Returns (bytes written, new size).
+    pub fn write_ino(&mut self, ino: u32, offset: u64, data: &[u8]) -> Result<(usize, u64), Error> {
         let mut inode = self.read_inode(ino)?;
         if inode.is_dir() {
             return Err(Error::IsADirectory);
@@ -909,7 +917,7 @@ impl<B: BlockDevice> Ext2<B> {
         }
         inode.blocks = self.count_blocks(&inode)?;
         self.write_inode(ino, &inode)?;
-        Ok(done)
+        Ok((done, inode.size))
     }
 
     /// Create a directory with "." and ".." entries.
@@ -951,6 +959,16 @@ impl<B: BlockDevice> Ext2<B> {
     /// Delete a file (or empty dir): remove the entry, free blocks + inode.
     pub fn unlink(&mut self, path: &str) -> Result<(), Error> {
         let ino = self.lookup_ino(path)?;
+        let (_, name) = split_parent(path);
+        let entry = self.entry_of(ino, &name)?;
+        self.mark_deleted(path)?;
+        self.free_entry(&entry)
+    }
+
+    /// Remove the dir entry of `path` WITHOUT freeing the inode/blocks
+    /// (unlink-while-open: freed by `free_entry` on the last close).
+    pub fn mark_deleted(&mut self, path: &str) -> Result<(), Error> {
+        let ino = self.lookup_ino(path)?;
         if ino == ROOT_INO {
             return Err(Error::Io);
         }
@@ -962,14 +980,20 @@ impl<B: BlockDevice> Ext2<B> {
             return Err(Error::Io); // directory not empty
         }
         self.dir_remove(pino, &name)?;
-        self.free_inode_blocks(&inode)?;
-        self.free_inode(ino, is_dir)?;
         if is_dir {
             let mut pinode = self.read_inode(pino)?;
             pinode.links = pinode.links.saturating_sub(1);
             self.write_inode(pino, &pinode)?;
         }
         Ok(())
+    }
+
+    /// Free the blocks + inode of an entry whose dir entry is already gone.
+    pub fn free_entry(&mut self, entry: &crate::fs::DirEntry) -> Result<(), Error> {
+        let ino = entry.first_cluster; // ext2: inode number
+        let inode = self.read_inode(ino)?;
+        self.free_inode_blocks(&inode)?;
+        self.free_inode(ino, entry.is_dir())
     }
 
     /// Write the superblock free counts back and flush the device.
@@ -1046,6 +1070,63 @@ impl<B: BlockDevice> crate::fs::FileSystem for Ext2<B> {
     }
     fn flush(&mut self) -> Result<(), Error> {
         self.flush()
+    }
+    fn open(
+        &mut self,
+        path: &str,
+        create: bool,
+        attr: u8,
+    ) -> Result<crate::fs::FileHandle, Error> {
+        let ino = if create {
+            self.create(path, attr)?
+        } else {
+            self.lookup_ino(path)?
+        };
+        let (_, name) = split_parent(path);
+        let entry = self.entry_of(ino, &name)?;
+        let (parent, _) = split_parent(path);
+        Ok(crate::fs::FileHandle {
+            entry,
+            parent,
+            name,
+            path: path.to_string(),
+            deleted: false,
+        })
+    }
+    fn read_handle(
+        &mut self,
+        h: &crate::fs::FileHandle,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
+        self.read_inode_data(h.entry.first_cluster, offset, buf) // first_cluster = ino
+    }
+    fn write_handle(
+        &mut self,
+        h: &mut crate::fs::FileHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        let (done, size) = self.write_ino(h.entry.first_cluster, offset, data)?;
+        h.entry.size = size;
+        Ok(done)
+    }
+    fn stat_handle(&mut self, h: &crate::fs::FileHandle) -> Result<crate::fs::DirEntry, Error> {
+        // the inode is kept alive while the handle is open (deferred
+        // delete), so stat through the handle never re-resolves the path
+        self.entry_of(h.entry.first_cluster, &h.name)
+    }
+    fn close_handle(&mut self, h: crate::fs::FileHandle) -> Result<(), Error> {
+        if h.deleted {
+            self.free_entry(&h.entry)?; // deferred delete
+        }
+        Ok(())
+    }
+    fn mark_deleted(&mut self, path: &str) -> Result<(), Error> {
+        self.mark_deleted(path)
+    }
+    fn free_entry(&mut self, entry: &crate::fs::DirEntry) -> Result<(), Error> {
+        self.free_entry(entry)
     }
 }
 

@@ -220,13 +220,14 @@ static void fid_free(uint32_t fid) {
 /* walk root -> newfid along path ("" or "/" = root itself) */
 static int p9_clunk(uint32_t fid);
 
-/* walk root -> newfid along path ("" or "/" = root itself). A single
- * Twalk carries at most 16 names, so a deeper path is walked in chunks:
+/* walk start -> newfid along path ("" = start itself). A single Twalk
+ * carries at most 16 names, so a deeper path is walked in chunks:
  * each intermediate fid is clunked once the next chunk has been walked.
  * There is no component-count limit. */
-static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
+static int p9_walk_from(uint32_t start, moosk::strref path,
+                        uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
   moosk::strref comps[16];
-  uint32_t cur = P9_ROOT_FID;
+  uint32_t cur = start;
   uint32_t tmp = 0; /* intermediate fid still to be clunked */
   int rc = 0;
 
@@ -279,6 +280,12 @@ static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
     fid_free_locked(tmp);
   }
   return rc;
+}
+
+/* walk from the root (the old p9_walk) */
+static int p9_walk(moosk::strref path, uint32_t newfid)
+    MOOSK_REQUIRES(p9_lk) {
+  return p9_walk_from(P9_ROOT_FID, path, newfid);
 }
 
 static int p9_lopen(uint32_t fid, uint32_t flags) {
@@ -367,32 +374,15 @@ static int split_parent(moosk::strref path, moosk::strref *parent,
   return 0;
 }
 
-static int p9_mkdir(moosk::strref path) MOOSK_REQUIRES(p9_lk) {
-  /* split into parent dir + name; walk parent, Tmkdir */
-  moosk::strref parent, name;
-  int rc = split_parent(path, &parent, &name);
-  if (rc)
-    return rc;
-  uint32_t dfid = fid_alloc_locked(); /* p9_vfs_mkdir holds p9_lk */
-  if (!dfid)
-    return MOOSK_EMFILE;
-  rc = p9_walk(parent, dfid);
-  if (rc)
-    goto out;
-
+/* Tmkdir on an already-walked dir fid (the VFS resolved the parent to a
+ * node); the dir node's fid is reused, not clunked */
+static int p9_mkdir_on(uint32_t dfid, moosk::strref name) MOOSK_REQUIRES(p9_lk) {
   toff = 7;
   w32(dfid);
   wstr(name);
   w32(0755u); /* mode */
   w32(0);     /* gid */
-  rc = p9_rpc(P9_TMKDIR, 7);
-out:
-  /* dfid was attached by the walk: clunk it server-side too, a mere
-   * fid_free leaks the server-side fid and the next Twalk that
-   * reuses the number fails with EINVAL */
-  p9_clunk(dfid);
-  fid_free_locked(dfid);
-  return rc;
+  return p9_rpc(P9_TMKDIR, 7);
 }
 
 /* stat via Tgetattr: size at rbuf+56, mode at rbuf+28 */
@@ -436,12 +426,13 @@ static int p9_clunk(uint32_t fid) {
   return p9_rpc(P9_TCLUNK, 7);
 }
 
-/* Tremove: walk to the fid, then remove it server-side */
-static int p9_remove(moosk::strref path) MOOSK_REQUIRES(p9_lk) {
-  uint32_t fid = fid_alloc_locked(); /* p9_vfs_unlink holds p9_lk */
+/* Tremove: walk leaf from the dir fid, then remove it server-side */
+static int p9_remove_from(uint32_t dfid, moosk::strref leaf)
+    MOOSK_REQUIRES(p9_lk) {
+  uint32_t fid = fid_alloc_locked(); /* the caller holds p9_lk */
   if (!fid)
     return MOOSK_EMFILE;
-  int rc = p9_walk(path, fid);
+  int rc = p9_walk_from(dfid, leaf, fid);
   if (!rc) {
     toff = 7;
     w32(fid);
@@ -475,17 +466,47 @@ static struct p9file *p9file_new(uint32_t fid) {
   return f;
 }
 
-static int p9_lookup(moosk::strref path, struct vfs_node *out) {
+/* the mount point itself as a node: the root fid, walked into a fresh
+ * (clunkable) fid */
+static int p9_root(struct vfs_node *out) {
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
   int rc;
   {
     moosk::guard<sleep_lock> g(&p9_lk);
-    rc = p9_walk(path, fid);
+    rc = p9_walk_from(P9_ROOT_FID, moosk::strref(), fid);
     if (rc) {
-      /* the walk may have attached fid server-side: clunk so the
-       * server-side fid is not leaked */
+      p9_clunk(fid);
+      fid_free_locked(fid);
+    }
+  }
+  if (rc)
+    return rc;
+  struct p9node *n = new p9node{fid};
+  if (!n) {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    p9_clunk(fid);
+    fid_free_locked(fid);
+    return MOOSK_ENOMEM;
+  }
+  out->ops = &p9_ops;
+  out->priv = n;
+  return 0;
+}
+
+/* resolve rel against the base node: walk from the base's fid */
+static int p9_lookup_at(struct vfs_node *base, moosk::strref rel,
+                        struct vfs_node *out) {
+  struct p9node *b = (struct p9node *)base->priv;
+  uint32_t fid = fid_alloc();
+  if (!fid)
+    return MOOSK_EMFILE;
+  int rc;
+  {
+    moosk::guard<sleep_lock> g(&p9_lk);
+    rc = p9_walk_from(b->fid, rel, fid);
+    if (rc) {
       p9_clunk(fid);
       fid_free_locked(fid);
     }
@@ -670,18 +691,21 @@ static int p9_vfs_close(struct vfs_file *vf) {
   return rc;
 }
 
-static int p9_vfs_mkdir(moosk::strref path) {
+static int p9_vfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  struct p9node *d = (struct p9node *)dir->priv;
   moosk::guard<sleep_lock> g(&p9_lk);
-  return p9_mkdir(path);
+  return p9_mkdir_on(d->fid, leaf);
 }
 
-static int p9_vfs_rmdir(moosk::strref path) {
+/* Tremove removes files and empty dirs alike (rmdir = unlink here) */
+static int p9_vfs_unlink_at(struct vfs_node *dir, moosk::strref leaf) {
+  struct p9node *d = (struct p9node *)dir->priv;
   moosk::guard<sleep_lock> g(&p9_lk);
-  return p9_remove(path);
+  return p9_remove_from(d->fid, leaf);
 }
-static int p9_vfs_unlink(moosk::strref path) {
-  moosk::guard<sleep_lock> g(&p9_lk);
-  return p9_remove(path);
+
+static int p9_vfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  return p9_vfs_unlink_at(dir, leaf);
 }
 
 static int p9_stat_node(struct vfs_node *node, struct vfs_stat *st) {
@@ -788,12 +812,14 @@ void fs9p_auto_mount(const struct dtb_node *root) {
 
 const struct vfs_ops p9_ops = {
     .name = "9p",
-    .lookup = p9_lookup,
+    .root = p9_root,
+    .lookup_at = p9_lookup_at,
     .open = p9_open_node,
     .create = p9_create,
-    .mkdir = p9_vfs_mkdir,
-    .unlink = p9_vfs_unlink,
-    .rmdir = p9_vfs_rmdir,
+    .mkdir_at = p9_vfs_mkdir_at,
+    .unlink_at = p9_vfs_unlink_at,
+    .rmdir_at = p9_vfs_rmdir_at,
+    .rename_at = nullptr, /* 9P2000.L has no rename: vfs_rename falls back */
     .stat = p9_stat_node,
     .release = p9_release,
     .read = p9_vfs_read,

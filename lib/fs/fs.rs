@@ -38,6 +38,24 @@ impl DirEntry {
     }
 }
 
+/// An open file handle: the entry identity captured at open time, NOT
+/// the path — so reads/writes/stat through the handle keep working after
+/// the path was unlinked (unlink-while-open; the resources are freed on
+/// the last close, see `close_handle`).
+#[derive(Debug, Clone)]
+pub struct FileHandle {
+    /// entry snapshot at open: attr, first_cluster (FAT) / inode no.
+    /// (ext2, carried in the same field), size
+    pub entry: DirEntry,
+    /// parent dir path + entry name within it (dir-entry updates)
+    pub parent: String,
+    pub name: String,
+    /// full path at open (used to match open handles on unlink)
+    pub path: String,
+    /// set by unlink-while-open: resources freed on close
+    pub deleted: bool,
+}
+
 pub trait FileSystem {
     fn lookup(&mut self, path: &str) -> Result<DirEntry, Error>;
     fn read_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, Error>;
@@ -47,6 +65,31 @@ pub trait FileSystem {
     fn mkdir(&mut self, path: &str) -> Result<(), Error>;
     fn unlink(&mut self, path: &str) -> Result<(), Error>;
     fn flush(&mut self) -> Result<(), Error>;
+
+    /// Open `path` (creating it with `attr` when `create`), returning a
+    /// handle whose identity survives a later unlink of the path.
+    fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<FileHandle, Error>;
+    /// Read through a handle (no path re-resolution).
+    fn read_handle(&mut self, h: &FileHandle, offset: u64, buf: &mut [u8])
+        -> Result<usize, Error>;
+    /// Write through a handle, updating the handle's entry snapshot.
+    fn write_handle(
+        &mut self,
+        h: &mut FileHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<usize, Error>;
+    /// Stat through a handle (no path re-resolution).
+    fn stat_handle(&mut self, h: &FileHandle) -> Result<DirEntry, Error>;
+    /// Close a handle; when it was unlinked while open, its resources
+    /// are freed now (deferred delete).
+    fn close_handle(&mut self, h: FileHandle) -> Result<(), Error>;
+    /// Remove the dir entry of `path` WITHOUT freeing its resources
+    /// (used for unlink-while-open; freed by `free_entry` on last close).
+    fn mark_deleted(&mut self, path: &str) -> Result<(), Error>;
+    /// Free the resources (cluster chain / blocks + inode) of an entry
+    /// whose dir entry is already gone.
+    fn free_entry(&mut self, entry: &DirEntry) -> Result<(), Error>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

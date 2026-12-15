@@ -547,65 +547,12 @@ uint32_t k_wasi_path_remove_directory(uint32_t dir_fd, const uint8_t *path,
   return path_remove(dir_fd, path, path_len, true);
 }
 
-/* rename of two absolute VFS paths, generically over the public vfs_* API:
- * regular files only (dirs -> ENOSYS), overwrite semantics, streamed copy
- * in heap chunks (nothing > 2 KiB on a kernel stack). Not atomic — the VFS
- * has no rename op, this is the pragmatic fallback. */
+/* rename of two absolute VFS paths over the public vfs_rename: backends
+ * with a rename op (tmpfs) do it atomically with replace/TRUNC semantics;
+ * the rest get the VFS's streamed copy+unlink fallback (regular files
+ * only, dirs -> ENOSYS). */
 static int wasi_rename_abs(moosk::strref oldp, moosk::strref newp) {
-  if (oldp == newp)
-    return 0; /* rename(x, x) is a no-op */
-  struct vfs_stat st;
-  int rc = vfs_stat(oldp, &st);
-  if (rc)
-    return rc;
-  if ((st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
-    return MOOSK_ENOSYS;
-  struct vfs_stat st2;
-  if (vfs_stat(newp, &st2) == 0) {
-    if ((st2.mode & VFS_S_IFMT) == VFS_S_IFDIR)
-      return MOOSK_EISDIR;
-    rc = vfs_unlink(newp);
-    if (rc)
-      return rc;
-  }
-  struct vfs_file in, out;
-  rc = vfs_open(oldp, VFS_O_RDONLY, &in);
-  if (rc)
-    return rc;
-  rc = vfs_open(newp, VFS_O_WRONLY | VFS_O_CREAT, &out);
-  if (rc) {
-    vfs_close(&in);
-    return rc;
-  }
-#define WASI_RENAME_CHUNK 4096u
-  uint8_t *buf = (uint8_t *)malloc(WASI_RENAME_CHUNK);
-  if (!buf) {
-    vfs_close(&in);
-    vfs_close(&out);
-    return MOOSK_ENOMEM;
-  }
-  uint64_t off = 0;
-  long r;
-  while ((r = vfs_read(&in, buf, WASI_RENAME_CHUNK, off)) > 0) {
-    long w = vfs_write(&out, buf, (size_t)r, off);
-    if (w != r) {
-      rc = w < 0 ? (int)w : MOOSK_EIO;
-      goto out;
-    }
-    off += (uint64_t)r;
-  }
-  if (r < 0)
-    rc = (int)r;
-out:
-  free(buf);
-  vfs_close(&in);
-  int rc2 = vfs_close(&out);
-  if (!rc)
-    rc = rc2;
-  if (!rc)
-    rc = vfs_unlink(oldp);
-  return rc;
-#undef WASI_RENAME_CHUNK
+  return vfs_rename(oldp, newp);
 }
 
 uint32_t k_wasi_path_rename(uint32_t old_dir_fd, const uint8_t *old_path,

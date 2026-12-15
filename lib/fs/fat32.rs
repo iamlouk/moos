@@ -646,7 +646,18 @@ impl<B: BlockDevice> Fat32<B> {
         if entry.is_dir() {
             return Err(Error::IsADirectory);
         }
-        let size = entry.size as u64;
+        self.read_entry(entry.first_cluster, entry.size as u64, offset, buf)
+    }
+
+    /// Read by entry identity (first cluster + size), not by path — the
+    /// core of handle-based reads (works after the path was unlinked).
+    pub fn read_entry(
+        &mut self,
+        first_cluster: u32,
+        size: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
         if offset >= size {
             return Ok(0);
         }
@@ -655,8 +666,8 @@ impl<B: BlockDevice> Fat32<B> {
         let spc = self.bpb.sectors_per_cluster as usize;
         let cluster_bytes = ss * spc;
         let mut done = 0usize;
-        if entry.first_cluster >= 2 {
-            for c in self.chain(entry.first_cluster)? {
+        if first_cluster >= 2 {
+            for c in self.chain(first_cluster)? {
                 let rel = offset + done as u64;
                 let in_cluster = rel as usize % cluster_bytes;
                 let n = (cluster_bytes - in_cluster).min(want - done);
@@ -879,10 +890,33 @@ impl<B: BlockDevice> Fat32<B> {
         }
         let (parent, name) = Self::split_parent(path);
         let dir = self.parent_cluster(&parent)?;
-        let mut first = e.first_cluster;
+        let e: crate::fs::DirEntry = e.into();
+        let (done, _, _) = self.write_impl(dir, &name, &e, offset, data, true)?;
+        Ok(done)
+    }
+
+    /// Write by entry identity (parent dir cluster + short name + entry
+    /// snapshot); returns (bytes written, new first cluster, new size).
+    /// With `persist`, the dir entry is updated on disk; without it
+    /// (handle unlinked while open — the entry slot is already marked
+    /// deleted), only the handle's snapshot changes. The core of
+    /// handle-based writes.
+    fn write_impl(
+        &mut self,
+        dir: u32,
+        name: &[u8; 11],
+        entry: &crate::fs::DirEntry,
+        offset: u64,
+        data: &[u8],
+        persist: bool,
+    ) -> Result<(usize, u32, u64), Error> {
+        let size = entry.size;
+        let mut first = entry.first_cluster;
         if first < 2 {
             first = self.alloc_cluster()?;
-            self.update_entry(dir, &name, first, 0)?;
+            if persist {
+                self.update_entry(dir, name, first, 0)?;
+            }
         }
         // FAT32 file sizes are u32; refuse offsets/writes past that (and the
         // u64 overflow case) instead of truncating the size field.
@@ -907,10 +941,11 @@ impl<B: BlockDevice> Fat32<B> {
             self.write_sector_at(self.bpb.cluster_to_sector(c), &buf)?;
             done += n;
         }
-        if needed > e.size as u64 {
-            self.update_entry(dir, &name, first, needed as u32)?;
+        let new_size = if needed > size { needed } else { size };
+        if needed > size && persist {
+            self.update_entry(dir, name, first, needed as u32)?;
         }
-        Ok(done)
+        Ok((done, first, new_size))
     }
 
     /// Create a directory (with "." and ".." entries).
@@ -942,16 +977,23 @@ impl<B: BlockDevice> Fat32<B> {
         self.write_sector_at(self.bpb.cluster_to_sector(c), &buf)
     }
 
-    /// Delete a file (or empty dir): free its chain, mark the entry deleted.
+    /// Delete a file (or empty dir): mark the entry deleted, free its chain.
     pub fn unlink(&mut self, path: &str) -> Result<(), Error> {
+        let e = self.lookup(path)?;
+        self.mark_deleted(path)?;
+        let e: crate::fs::DirEntry = e.into();
+        self.free_entry(&e)
+    }
+
+    /// Mark the dir entry of `path` deleted WITHOUT freeing its cluster
+    /// chain (unlink-while-open: the chain is freed by `free_entry` on
+    /// the last close of an open handle). Still refuses non-empty dirs.
+    pub fn mark_deleted(&mut self, path: &str) -> Result<(), Error> {
         let e = self.lookup(path)?;
         let (parent, name) = Self::split_parent(path);
         let dir = self.parent_cluster(&parent)?;
         if e.is_dir() && !self.read_dir(e.first_cluster)?.is_empty() {
             return Err(Error::Io); // dir not empty
-        }
-        if e.first_cluster >= 2 {
-            self.free_chain(e.first_cluster)?;
         }
         let (c, off, exists) = self.dir_slot(dir, &name)?;
         if !exists {
@@ -963,6 +1005,14 @@ impl<B: BlockDevice> Fat32<B> {
         self.read_at(sector, &mut buf)?;
         buf[off] = DIR_DELETED;
         self.write_sector_at(sector, &buf)
+    }
+
+    /// Free the cluster chain of an entry whose dir entry is already gone.
+    pub fn free_entry(&mut self, entry: &crate::fs::DirEntry) -> Result<(), Error> {
+        if entry.first_cluster >= 2 {
+            self.free_chain(entry.first_cluster)?;
+        }
+        Ok(())
     }
 
     /// Rewrite the FSInfo free-cluster count and flush the device.
@@ -1031,6 +1081,64 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat32<B> {
     }
     fn flush(&mut self) -> Result<(), Error> {
         self.flush()
+    }
+    fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<crate::fs::FileHandle, Error> {
+        if create {
+            self.create(path, attr)?;
+        }
+        let e: crate::fs::DirEntry = self.lookup(path)?.into();
+        let (parent, _) = Self::split_parent(path);
+        Ok(crate::fs::FileHandle {
+            name: e.name.clone(), // display name; to_short_name() re-derives 8.3
+            entry: e,
+            parent,
+            path: path.to_string(),
+            deleted: false,
+        })
+    }
+    fn read_handle(
+        &mut self,
+        h: &crate::fs::FileHandle,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
+        if h.entry.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        self.read_entry(h.entry.first_cluster, h.entry.size, offset, buf)
+    }
+    fn write_handle(
+        &mut self,
+        h: &mut crate::fs::FileHandle,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<usize, Error> {
+        if h.entry.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        let dir = self.parent_cluster(&h.parent)?;
+        let name = to_short_name(&h.name);
+        // a handle unlinked while open has no live dir entry to update
+        let (done, first, size) =
+            self.write_impl(dir, &name, &h.entry, offset, data, !h.deleted)?;
+        h.entry.first_cluster = first;
+        h.entry.size = size;
+        Ok(done)
+    }
+    fn stat_handle(&mut self, h: &crate::fs::FileHandle) -> Result<crate::fs::DirEntry, Error> {
+        Ok(h.entry.clone())
+    }
+    fn close_handle(&mut self, h: crate::fs::FileHandle) -> Result<(), Error> {
+        if h.deleted {
+            self.free_entry(&h.entry)?; // deferred delete: free the chain now
+        }
+        Ok(())
+    }
+    fn mark_deleted(&mut self, path: &str) -> Result<(), Error> {
+        self.mark_deleted(path)
+    }
+    fn free_entry(&mut self, entry: &crate::fs::DirEntry) -> Result<(), Error> {
+        self.free_entry(entry)
     }
 }
 

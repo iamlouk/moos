@@ -153,6 +153,27 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
             return 0;
           });
 
+SHELL_CMD("mv", "rename a file: mv <old> <new>",
+          [](struct console *, int argc, const moosk::strref *argv) {
+            if (argc < 3) {
+              pr_err("mv: need old and new path\n");
+              return -1;
+            }
+            moosk::string oldp;
+            moosk::string newp;
+            long n = abs_path(oldp, argv[1]);
+            if (n < 0)
+              return (int)n;
+            n = abs_path(newp, argv[2]);
+            if (n < 0)
+              return (int)n;
+            int rc = vfs_rename(oldp.ref(), newp.ref());
+            if (rc)
+              pr_err("mv: '%v' -> '%v': %d\n", oldp.ref().arg(),
+                     newp.ref().arg(), rc);
+            return rc;
+          });
+
 SHELL_CMD("rm", "remove a file or empty directory",
           [](struct console *, int argc, const moosk::strref *argv) {
             if (argc < 2) {
