@@ -1,5 +1,9 @@
-/* Minimal VFS: mount table with longest-prefix resolution, file handles
- * with per-open offset state owned by the caller (task fd table).
+/* Minimal VFS: mount table with longest-prefix resolution over vfs_nodes.
+ * A path never travels as a bare string into a backend and back out again:
+ * resolution walks nodes — the mount table picks the fs (longest prefix,
+ * unchanged), the backend's lookup resolves the rest of the path to a
+ * vfs_node, and open handles hold the node they were opened from (as their
+ * priv), so handle ops never re-resolve a path string.
  *
  * Every path is a moosk::strref (ptr + len): nothing in the VFS scans for a
  * NUL, so a path may be a slice of a longer buffer and need not be
@@ -33,7 +37,15 @@ struct vfs_stat {
 
 struct vfs_ops;
 
-/* open handle: ops dispatch + backend priv; callers may embed */
+/* a resolved node: what a path names inside a mounted fs. The backend's
+ * lookup produces it; open consumes it into the handle. */
+struct vfs_node {
+  const struct vfs_ops *ops;
+  void *priv; /* backend node: tmpfs tnode*, 9p fid, rust-fs path, ... */
+};
+
+/* open handle: ops dispatch + backend priv (the node it was opened
+ * from, plus any per-open state); callers may embed */
 struct vfs_file {
   const struct vfs_ops *ops;
   void *priv;
@@ -41,11 +53,22 @@ struct vfs_file {
 
 struct vfs_ops {
   moosk::strref name;
-  /* path is relative to the mount point, no leading '/' */
-  int (*open)(moosk::strref path, uint32_t flags, struct vfs_file *out);
+  /* resolve a mount-relative path (no leading '/') to a node, no open.
+   * 0 on success; the caller owns the node and must release it with
+   * vfs_node_release (or hand it to open, which consumes it). */
+  int (*lookup)(moosk::strref path, struct vfs_node *out);
+  /* open a resolved node. On success CONSUMES the node (its priv moves
+   * into the handle); on failure the caller still owns and releases it. */
+  int (*open)(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
+  /* create + open a new file at path (VFS_O_CREAT): creation is not a
+   * pure node op (the backend splits parent/leaf itself). */
+  int (*create)(moosk::strref path, uint32_t flags, struct vfs_file *out);
   int (*mkdir)(moosk::strref path);
   int (*unlink)(moosk::strref path);
-  int (*stat)(moosk::strref path, struct vfs_stat *st);
+  /* stat a resolved node */
+  int (*stat)(struct vfs_node *n, struct vfs_stat *st);
+  /* release a node that was looked up but not opened */
+  int (*release)(struct vfs_node *n);
   /* len < 0 on error; read/write at absolute offset off */
   long (*read)(struct vfs_file *f, void *buf, size_t len, uint64_t off);
   long (*write)(struct vfs_file *f, const void *buf, size_t len, uint64_t off);
@@ -65,7 +88,7 @@ struct vfs_ops {
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops)
     MOOSK_NONNULL(2) MOOSK_NO_BLOCK;
 
-/* absolute paths only; open resolves the mount, rest goes to ops.
+/* absolute paths only; resolution walks mount table + backend lookup.
  * out is caller-allocated (task fd table, loader, ...); 0 on success.
  * All ops-dispatching calls MAY block: backends sleep (9p waits on its
  * virtqueue via vq_xfer). */
@@ -75,6 +98,12 @@ int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_stat(moosk::strref path, struct vfs_stat *st)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
+
+/* resolve an absolute path to a node without opening it. The caller owns
+ * *out and must vfs_node_release it. */
+int vfs_lookup(moosk::strref path, struct vfs_node *out)
+    MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
+int vfs_node_release(struct vfs_node *n) MOOSK_MAY_BLOCK;
 
 /* handle wrappers (dispatch through the file's ops) */
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
