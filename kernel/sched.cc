@@ -1745,14 +1745,23 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
  * (the alloc guard was dead exactly that way until 2026-12-15). */
 
 /* alloc guard: panics instead of silently deadlocking — allocation/free
- * inside an irq handler, or while a sched_lock section is open anywhere,
- * wedges SMP (see sched_lock_depths). panic() itself must not allocate:
- * it emits via con_emit only. */
+ * while a sched_lock section is open on this cpu wedges SMP (lock-order
+ * inversion, see sched_lock_depths). panic() itself must not allocate:
+ * it emits via con_emit only.
+ *
+ * NOTE: there is deliberately NO "in irq handler" panic here anymore.
+ * That check guarded the pre-3fef1fe wedge, where buddy_lock was held
+ * with irqs ENABLED: a tick nested on the buddy holder could preempt and
+ * migrate it, and an ISR freeing on the same hart then spun on buddy_lock
+ * forever. Since spinlock::lock/unlock mask/restore irqs (moosk_irq_save/
+ * moosk_irq_restore hooks), the buddy holder always runs with irqs off, so
+ * it can never be preempted mid-hold and an ISR can never find its own
+ * hart inside a buddy section — irq-context alloc/free (e.g. sched_tick's
+ * free_tasks reaping dead tasks) can only spin cross-hart on a holder
+ * that is guaranteed to release. Safe by construction now. */
 void moosk_alloc_may_alloc_check(void) {
   if (moos::sched_lock_depths[moos::this_cpu()->id])
     moos::panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");
-  if (moos::trap_in_irq())
-    moos::panic("alloc: malloc/free inside an irq handler\n");
 }
 
 /* spinlock tripwire hooks (moosk.hh): owner = this cpu (spinlocks are
