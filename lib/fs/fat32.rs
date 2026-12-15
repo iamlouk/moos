@@ -1,6 +1,7 @@
 //! FAT32 driver (8.3 names, read+write) — one FS in the generic moos-fs crate.
 //! BPB parse, FAT/cluster ops, dir entries, and the mkfs formatter in one file.
 
+use crate::fs::{le_u16, le_u32};
 use crate::Error;
 
 pub const BOOT_SIGNATURE: u16 = 0xAA55;
@@ -21,13 +22,6 @@ pub struct Bpb {
     pub root_cluster: u32,
     pub fs_info_sector: u16,
     pub backup_boot_sector: u16,
-}
-
-fn le_u16(b: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([b[off], b[off + 1]])
-}
-fn le_u32(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
 impl Bpb {

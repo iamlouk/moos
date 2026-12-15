@@ -13,7 +13,7 @@ namespace net {
 
 struct iface_stats {
   uint32_t rx_pkts, tx_pkts, rx_bytes, tx_bytes;
-  uint32_t arp_rx, arp_tx, ip_rx, icmp_rx, icmp_tx, udp_rx, udp_tx;
+  uint32_t arp_rx, arp_tx, ip_rx, ip_tx, icmp_rx, icmp_tx, udp_rx, udp_tx;
   uint32_t tcp_rx, tcp_tx;
   uint32_t drops; /* rx frames dropped (ring full) */
 };

@@ -119,18 +119,20 @@ static bool rx_ready(void *ctx) {
   return con_rx_pending(c);
 }
 
-/* blocking read: sleeps the task until the channel has a byte */
+/* blocking read: sleeps the task until the channel has a byte. Irq state is
+ * saved/restored, not disabled/enabled: the wait needs irqs off, but a
+ * caller that already had them off must not get them re-enabled */
 int con_getc(struct console *c) {
   if (!c->ops)
     return -1;
   if (!sched_started())
     return con_getc_nb(c); /* boot context: poll */
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   for (;;) {
     sched_wait_until(&c->rx_wq, rx_ready, c);
     int ch = con_getc_nb(c);
     if (ch >= 0) {
-      hal::hal_irq_enable();
+      hal::hal_irq_restore(ie);
       return ch;
     }
   }

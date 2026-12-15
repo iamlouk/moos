@@ -110,51 +110,36 @@ static bool mac_eq(const uint8_t *a, const uint8_t *b) {
   return true;
 }
 
-static void count_rx(const uint8_t *frame, uint32_t len) {
-  stats.rx_pkts++;
-  stats.rx_bytes += len;
+/* per-protocol classification of one frame, for rx and tx alike (the
+ * per-direction counters are picked by direction, so the logic exists
+ * once). Packet/byte totals are NOT counted here: rx counts them at pop
+ * (ops_rx_pop), tx at actual send (tx_flush*), and ops_tx_emit may queue
+ * frames that are dropped before sending */
+static void count_frame(const uint8_t *frame, uint32_t len, bool tx) {
   if (len < ETH_HDR_LEN)
     return;
+  uint32_t *arp = tx ? &stats.arp_tx : &stats.arp_rx;
+  uint32_t *ip = tx ? &stats.ip_tx : &stats.ip_rx;
+  uint32_t *icmp = tx ? &stats.icmp_tx : &stats.icmp_rx;
+  uint32_t *udp = tx ? &stats.udp_tx : &stats.udp_rx;
+  uint32_t *tcp = tx ? &stats.tcp_tx : &stats.tcp_rx;
   uint16_t type = get_be16(frame + ETH_TYPE_OFF);
   if (type == ETH_TYPE_ARP) {
-    stats.arp_rx++;
+    (*arp)++;
     return;
   }
   if (type != ETH_TYPE_IPV4 || len < ETH_HDR_LEN + IP_HDR_MIN)
     return;
-  stats.ip_rx++;
+  (*ip)++;
   switch (frame[ETH_HDR_LEN + IP_PROTO_OFF]) {
   case IP_PROTO_ICMP:
-    stats.icmp_rx++;
+    (*icmp)++;
     break;
   case IP_PROTO_UDP:
-    stats.udp_rx++;
+    (*udp)++;
     break;
   case IP_PROTO_TCP:
-    stats.tcp_rx++;
-    break;
-  }
-}
-
-static void count_tx_proto(const uint8_t *frame, uint32_t len) {
-  if (len < ETH_HDR_LEN)
-    return;
-  uint16_t type = get_be16(frame + ETH_TYPE_OFF);
-  if (type == ETH_TYPE_ARP) {
-    stats.arp_tx++;
-    return;
-  }
-  if (type != ETH_TYPE_IPV4 || len < ETH_HDR_LEN + IP_HDR_MIN)
-    return;
-  switch (frame[ETH_HDR_LEN + IP_PROTO_OFF]) {
-  case IP_PROTO_ICMP:
-    stats.icmp_tx++;
-    break;
-  case IP_PROTO_UDP:
-    stats.udp_tx++;
-    break;
-  case IP_PROTO_TCP:
-    stats.tcp_tx++;
+    (*tcp)++;
     break;
   }
 }
@@ -176,13 +161,16 @@ static uint32_t ops_rx_pop(uint8_t *buf, uint32_t cap) {
   }
   if (!n)
     n = hal::virtio_net::vnet_rx_pop(buf, cap);
-  if (n)
-    count_rx(buf, n);
+  if (n) {
+    stats.rx_pkts++;
+    stats.rx_bytes += n;
+    count_frame(buf, n, false);
+  }
   return n;
 }
 
 static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
-  count_tx_proto(frame, len);
+  count_frame(frame, len, true);
   if (len > hal::virtio_net::VNET_FRAME_MAX) {
     stats.drops++;
     return;
@@ -377,6 +365,11 @@ static bool parse_ipv4(moosk::strref s, uint32_t *out) {
     uint32_t v = 0;
     unsigned i = 0;
     while (i < s.size() && s.data()[i] >= '0' && s.data()[i] <= '9') {
+      /* 4+ digits can never be <= 255; the cap also keeps v from wrapping
+       * uint32 on absurd input (a wrapped value could pass the v > 255 check)
+       */
+      if (i >= 3)
+        return false;
       v = v * 10 + (uint32_t)(s.data()[i] - '0');
       i++;
     }
