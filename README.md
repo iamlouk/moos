@@ -276,7 +276,10 @@ Features still to be planned out in more detail and implemented:
       + kernel/wasm.cc); user/snake-wasm = C snake on the fb (clang wasm32 backend).
       tests/kernel/gpu.test (headless monitor screendump + pixel FileCheck).
   - [ ] Game of life or so as another userspace/wasm app on the framebuffer
-- [ ] QuickJS based JS tasks
+- [x] QuickJS based JS tasks
+      (kernel-space `run-js <file.js>` via the vendored quickjs-ng core in
+      `kernel/quickjs/` + libc-shim/libm shims; rv64/arm64 only, x86_64 is
+      -mno-sse/-msoft-float; `tests/kernel/quickjs.test`.)
 
 ## Coding Style / Conventions
 

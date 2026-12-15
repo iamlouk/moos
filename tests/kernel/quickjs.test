@@ -1,0 +1,24 @@
+# QuickJS-based JS tasks in kernel space: the `run-js` shell command loads a
+# .js file from the VFS and runs it in the shell's kernel task through the
+# vendored QuickJS core (deps/quickjs + kernel/quickjs glue). rv64 + arm64
+# only — the x86_64 kernel is -mno-sse/-msoft-float and quickjs needs SSE
+# regs for double returns (moos-quickjs.md).
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && cp %S/quickjs/hello.js %S/quickjs/throw.js %S/quickjs/recursion.js %t.fs/
+# RUN: printf 'run-js /hello.js\nrun-js /throw.js\nrun-js /recursion.js\nrun-js /nonexistent.js\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && cp %S/quickjs/hello.js %S/quickjs/throw.js %S/quickjs/recursion.js %t.fs/
+# RUN: printf 'run-js /hello.js\nrun-js /throw.js\nrun-js /recursion.js\nrun-js /nonexistent.js\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: hello from quickjs
+# CHECK: fib(5)=5
+# CHECK: square(7)=49
+# CHECK: sqrt(2)=1.4142135623730951
+# CHECK: pow(2,10)=1024
+# CHECK: json={"name":"moosk","ok":true,"n":[1,2,3]}
+# CHECK: exp(1) close=true
+# CHECK: sin(1) close=true
+# CHECK: fmod(10,3)=1 log2(8)=3
+# CHECK: run-js: /hello.js ok
+# CHECK: before throw
+# CHECK: run-js: /throw.js: exception: Error: boom
+# CHECK: run-js: /recursion.js: exception: RangeError: Maximum call stack size exceeded
+# CHECK: run-js: cannot open '/nonexistent.js'
+# CHECK: moosk: bye

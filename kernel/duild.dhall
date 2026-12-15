@@ -47,10 +47,73 @@ in
                    (map Text Text (\s : Text -> "kernel/" ++ s) srcExtra)))
        let asmSrcs = C.glob ("kernel/arch/" ++ arch ++ "/*.S")
        let sharedNames = ["alloc", "printf", "string", "new"]
+       -- QuickJS (deps/quickjs) glue: vendored core C files + our shim/glue.
+       -- x86_64 is excluded: the kernel builds -mno-sse -msoft-float there and
+       -- quickjs needs SSE regs for double returns (moos-quickjs.md).
+       -- In a git worktree the submodule content sits one level deeper
+       -- (deps/quickjs/quickjs), so probe which spelling exists.
+       let qjsDir =
+             if C.exists "deps/quickjs/quickjs.c"
+             then "deps/quickjs"
+             else "deps/quickjs/quickjs"
+       let qjsOn = arch != "x86_64"
+       let qjsCore = ["quickjs", "libregexp", "libunicode", "dtoa"]
+       let qjsCFlags =
+             append Text ctx.cfg.archflags
+               [ "-Os"
+               , "-ffreestanding"
+               , "-fno-builtin"
+               , "-fno-stack-protector"
+               , "-fno-math-errno" -- sqrt/fabs/... must stay single FP insns
+               , "-w" -- vendored code is not held to -Werror
+               , "-DQUICKJS_NG_BUILD"
+               , "-DNO_TM_GMTOFF"
+               , "-Dalloca(n)=__builtin_alloca(n)"
+               , "-I" ++ C.src ctx "kernel/quickjs/libc-shim"
+               , "-I" ++ C.src ctx qjsDir
+               , "-MMD"
+               , "-MP"
+               ]
+       let qjsObjs =
+             if qjsOn
+             then
+               map Text Target
+                 (\f : Text ->
+                   C.obj ctx (C.cc ctx) qjsCFlags ([] : List Dep)
+                     (qjsDir ++ "/" ++ f ++ ".c")
+                     ("obj/qjs/" ++ f ++ ".o")
+                     (Some (C.src ctx (qjsDir ++ "/" ++ f ++ ".c"))))
+                 qjsCore
+             else [] : List Target
+       let qjsGlueFlags =
+             append Text (C.kernelFlags ctx)
+               [ "-fno-math-errno"
+               , "-I" ++ C.src ctx qjsDir
+               , "-I" ++ C.src ctx "kernel/quickjs/libc-shim"
+               ]
+       let qjsGlueObjs =
+             if qjsOn
+             then
+               map Text Target
+                 (\s : Text ->
+                   C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
+                     s
+                     ("obj/quickjs-glue/" ++
+                        Text/replace ".cc" ".o"
+                          (Text/replace "kernel/quickjs/" "" s))
+                     (Some (C.src ctx s)))
+                 (C.glob "kernel/quickjs/*.cc")
+             else [] : List Target
        let kObjs = map Text Target (C.ccObj ctx shared) ccSrcs
        let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
        let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
-       let objs = append Target kObjs (append Target aObjs sObjs)
+       -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
+       -- panic_stack in .bss) only reaches +-1 MiB, so .text must stay small
+       -- AFTER the last asm object — the ~1 MiB of quickjs text goes before
+       let objs =
+             append Target kObjs
+               (append Target qjsObjs
+                 (append Target qjsGlueObjs (append Target aObjs sObjs)))
        let objRels = map Target Text (\t : Target -> t.name) objs
        let link =
              C.defaults //
