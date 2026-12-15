@@ -295,6 +295,7 @@ in
                      , "tests/dhallx"
                      , "tests/wasm"
                      , "tests/fat32"
+                     , "tests/fat16"
                      , "tests/ext2"
                      , "tests/moosk"
                      , "tests/host"
@@ -334,6 +335,7 @@ in
               , testCargo
               , test
               , fat32Fixture
+              , fat16Fixture
               , ext2Fixture
               , fsFixtures
               , checkDhall
