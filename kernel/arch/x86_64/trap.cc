@@ -1,6 +1,7 @@
-/* x86_64 trap dispatch: LAPIC timer tick, IOAPIC/MSI vectors, int $0x80
- * syscalls (rax = nr, rdi/rsi/rdx/r10 = args), and exceptions (user
- * faults kill the task, kernel faults are kernel bugs). */
+/* x86_64 trap dispatch: LAPIC timer tick, LAPIC reschedule IPI (SMP),
+ * IOAPIC/MSI vectors, int $0x80 syscalls (rax = nr, rdi/rsi/rdx/r10 =
+ * args), and exceptions (user faults kill the task, kernel faults are
+ * kernel bugs). */
 #include <stdint.h>
 
 #include "hal_arch.hh"
@@ -8,11 +9,28 @@
 #include "moosk/moosk.hh"
 #include "printk.hh"
 #include "sched.hh"
+#include "smp.hh"
 #include "syscall.hh"
 #include "trap.hh"
 #include "trapframe.hh"
 
 extern char trap_all[], trap_all_end[], panic_stack_top[];
+
+/* asm tripwire targets (trap_entry.S / switch.S): the per-cpu base
+ * (%gs:0) is corrupt. NO this_cpu() here — it reads the very thing that
+ * is poisoned; read the boot cpu's state via the cpus[] symbol (safe). */
+extern "C" void x86_trap_bad_percpu(void) {
+  moos::panic("trap: entry with corrupt per-cpu base, cpu0 current %p\n",
+              (void *)moos::cpus[0].current);
+}
+extern "C" void x86_trap_bad_percpu_exit(void) {
+  moos::panic("trap: exit with corrupt per-cpu base, cpu0 current %p\n",
+              (void *)moos::cpus[0].current);
+}
+extern "C" void x86_trap_bad_percpu_switch(void) {
+  moos::panic("task_switch: per_cpu arg outside cpus[], cpu0 current %p\n",
+              (void *)moos::cpus[0].current);
+}
 
 static const char *regname(unsigned i) {
   static const char *const names[] = {"rax", "rbx", "rcx", "rdx", "rdi",
@@ -22,13 +40,20 @@ static const char *regname(unsigned i) {
 }
 
 extern "C" void trap_dispatch(struct trapframe *tf) {
+  moos::trap_entry_check();
   moos::sched_trap_begin();
+  /* big kernel lock (SMP stopgap): traps from user (cs&3 == 3) take it,
+   * kernel-origin traps already hold it (or are BKL-free sched/irq
+   * code) — same convention as arm64/rv64 */
+  bool from_user = (tf->cs & 3) == 3;
+  moos::bkl_trap_begin(from_user);
   unsigned long v = tf->vector;
 
   if (v == moos::hal::vec_syscall) {
     tf->gprs[0] = (unsigned long)moos::sys_call(
         (long)tf->gprs[0], (long)tf->gprs[4], (long)tf->gprs[5],
         (long)tf->gprs[3], (long)tf->gprs[9]);
+    moos::bkl_trap_end(from_user);
     moos::sched_trap_end();
     return;
   }
@@ -36,15 +61,28 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
   if (v == moos::hal::vec_timer) {
     moos::hal::irq_complete(0); /* EOI before the handler: it may switch */
     moos::sched_tick();
+    moos::bkl_trap_end(from_user);
     moos::sched_trap_end();
     return;
   }
 
-  /* external vectors: IOAPIC gsis and virtio-pci MSI-X */
+  if (v == moos::hal::vec_ipi) {
+    /* reschedule IPI from another cpu (LAPIC fixed IPI): EOI, then
+     * re-check the shared ready queue */
+    moos::hal::irq_complete(0);
+    moos::sched_ipi();
+    moos::bkl_trap_end(from_user);
+    moos::sched_trap_end();
+    return;
+  }
+
+  /* external vectors: IOAPIC gsis and virtio-pci MSI-X (all routed
+   * to the boot cpu: IOAPIC dest APIC id 0, MSI-X dest 0) */
   if ((v >= moos::hal::vec_ext && v < moos::hal::vec_ext + 24) ||
       v >= moos::hal::vec_msi) {
     moos::hal::irq_complete(0);
     moos::trap_irq_run(v);
+    moos::bkl_trap_end(from_user);
     moos::sched_trap_end();
     return;
   }

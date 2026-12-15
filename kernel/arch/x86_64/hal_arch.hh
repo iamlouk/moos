@@ -9,6 +9,7 @@ namespace hal {
 
 /* interrupt vectors (the handler table is keyed by these) */
 inline constexpr unsigned vec_timer = 0x20; /* LAPIC timer (TSC-deadline) */
+inline constexpr unsigned vec_ipi = 0x21;   /* LAPIC reschedule IPI (SMP) */
 inline constexpr unsigned vec_ext = 0x30;   /* + gsi: IOAPIC lines 0..23 */
 inline constexpr unsigned vec_syscall =
     0x80;                                 /* int $0x80 from user (IDT dpl 3) */

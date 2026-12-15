@@ -93,6 +93,20 @@ gdt32_desc:
     mov   %ax, %fs
     mov   %ax, %gs
 
+    /* per-cpu base for the boot cpu (SMP): x86_gs_slot[0] =
+     * { &cpus[0], &x86_tss[0] } and IA32_GS_BASE = &x86_gs_slot[0], so
+     * this_cpu() (percpu.S) reads %gs:0 and switch.S finds the TSS at
+     * %gs:8. APs do the same for their own slot in ap_entry64. */
+    lea   cpus(%rip), %rax
+    lea   x86_tss(%rip), %rcx
+    lea   x86_gs_slot(%rip), %rdx
+    mov   %rax, (%rdx)
+    mov   %rcx, 8(%rdx)
+    mov   $0xC0000101, %ecx    /* IA32_GS_BASE */
+    mov   %rdx, %rax
+    xor   %edx, %edx
+    wrmsr
+
     call  x86_boot_dtb         /* fw_cfg dtb -> rax */
     mov   %rax, %rsi
     xor   %edi, %edi           /* cpu 0 */

@@ -98,6 +98,22 @@ trap_all:
     lea   200(%rsp), %rax
     mov   %rax, 144(%rsp)
 3:
+    /* TRIPWIRE (permanent, SMP): %gs:0 must be &cpus[i] — a corrupt
+     * per-cpu base (gs slot not set / clobbered) makes every per-cpu
+     * access in the handler read and write ANOTHER cpu's struct (the
+     * silent SMP wedges). rax/r11 are free (the true rax is in the
+     * frame). Panic BEFORE any further frame use. */
+    mov   %gs:0, %rax
+    lea   cpus(%rip), %r11
+    cmp   %r11, %rax
+    jb    8f
+    lea   128(%r11), %r11   /* SMP_MAX_CPUS * sizeof(struct per_cpu) */
+    cmp   %r11, %rax
+    jae   8f
+    jmp   9f
+8:  lea   panic_stack_top(%rip), %rsp
+    call  x86_trap_bad_percpu  /* noreturn, C link */
+9:
     /* XMM/SSE state: the C struct is { xmm[512]; gprs[15]; ... } = 688B,
      * so the frame grows by exactly 512 below the gprs (rsp+512 = gprs).
      * fxsave needs a 16-aligned address; align via rax (the slack lands
@@ -108,6 +124,21 @@ trap_all:
     fxsave (%rax)
     mov   %rsp, %rdi
     call  trap_dispatch
+    /* TRIPWIRE (exit, permanent, SMP): %gs:0 must still be &cpus[i] —
+     * the C handler (or anything it called) corrupting the per-cpu base
+     * is the root poisoning. r11 is free (its live value is in the
+     * frame, restored by the pops below). */
+    mov   %gs:0, %rax
+    lea   cpus(%rip), %r11
+    cmp   %r11, %rax
+    jb    8f
+    lea   128(%r11), %r11
+    cmp   %r11, %rax
+    jae   8f
+    jmp   9f
+8:  lea   panic_stack_top(%rip), %rsp
+    call  x86_trap_bad_percpu_exit /* noreturn, C link */
+9:
     /* epilogue: mirror of the pushes; rax (syscall return value)
      * comes back from the gprs slot, untouched */
     mov   %rsp, %rax

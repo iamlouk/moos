@@ -32,7 +32,7 @@ let cfg : Schema =
             , qemu =
               { binary = "qemu-system-x86_64"
               , mem = "128M"
-              , smp = 1
+              , smp = 4
               , flags =
                 [ "-machine"
                 , "pc"
@@ -79,7 +79,24 @@ let cfg : Schema =
                 ArchDts.X86_64
                   { cpu_address_cells = 2
                   , cpus =
+                    -- one cpu node per -smp count; smp_init_count reads
+                    -- reg cell 0 as the hart id (QEMU pc: APIC id = cpu idx)
                     [ { reg = [0, 0]
+                      , compatible = "x86"
+                      , isa = None Text
+                      , mmu_type = None Text
+                      }
+                    , { reg = [1, 0]
+                      , compatible = "x86"
+                      , isa = None Text
+                      , mmu_type = None Text
+                      }
+                    , { reg = [2, 0]
+                      , compatible = "x86"
+                      , isa = None Text
+                      , mmu_type = None Text
+                      }
+                    , { reg = [3, 0]
                       , compatible = "x86"
                       , isa = None Text
                       , mmu_type = None Text
