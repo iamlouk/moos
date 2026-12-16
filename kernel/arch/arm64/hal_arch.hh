@@ -12,7 +12,6 @@ extern uintptr_t kva_hi;
 namespace moos {
 namespace hal {
 
-/* ---- system registers ---- */
 #define hal_sysreg_read(name)                                                  \
   ({                                                                           \
     uint64_t hal_v_;                                                           \

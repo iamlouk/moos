@@ -345,21 +345,21 @@ impl WASIBackend for KernelWASI {
     #[cfg(feature = "kernel")]
     fn fb_dims(&self) -> u64 {
         match current_ops() {
-            Some(o) => unsafe { (o.moos.fb_dims)() },
+            Some(o) => (o.moos.fb_dims)(),
             None => 0,
         }
     }
     #[cfg(feature = "kernel")]
     fn fb_size(&self) -> u32 {
         match current_ops() {
-            Some(o) => unsafe { (o.moos.fb_size)() },
+            Some(o) => (o.moos.fb_size)(),
             None => 0,
         }
     }
     #[cfg(feature = "kernel")]
     fn fb_flush(&mut self, src: &[u8]) -> u32 {
         match current_ops() {
-            Some(o) => unsafe { (o.moos.fb_flush)(src.as_ptr(), src.len() as u32) },
+            Some(o) => (o.moos.fb_flush)(src.as_ptr(), src.len() as u32),
             None => crate::wasi::errno::NOSYS,
         }
     }

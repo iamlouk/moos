@@ -139,8 +139,6 @@ struct net_lock {
   net_lock() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
 };
 
-/* ---- byte order / classification (the engine does the real parsing) ---- */
-
 static uint16_t get_be16(const void *p) {
   const uint8_t *b = (const uint8_t *)p;
   return (uint16_t)((b[0] << 8) | b[1]);
@@ -187,8 +185,6 @@ static void count_frame(const uint8_t *frame, uint32_t len, bool tx) {
   }
 }
 
-/* ---- embedder ops for the Rust engine (called under sched_lock) ---- */
-
 static uint32_t ops_rx_pop(uint8_t *buf, uint32_t cap) {
   uint32_t n = 0;
   {
@@ -220,8 +216,6 @@ static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
 }
 
 static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
-
-/* ---- tx flush ---- */
 
 /* task ctx: may block in vnet_send until a tx buffer frees up. Runs with
  * irqs ENABLED (called outside net_lock), so the ring pop must be irq-safe:
@@ -278,7 +272,7 @@ static void tx_flush_nb(void) {
   }
 }
 
-/* ---- wait preds: pump the engine, then check the op's condition ----
+/*
  * Preds run under sched_lock (irqs off, non-blocking). net_pump_locked is the
  * one sanctioned pump+flush for that context — never sched_wake_* from a
  * pred (sched_lock is not recursive: that self-deadlocks the hart). */
@@ -288,7 +282,7 @@ void net_pump_locked(void) {
   tx_flush_nb();
 }
 
-/* ---- net task: background pump (rx while nobody waits + engine timers) ----
+/*
  * The shell ops pump the engine inside their own wait preds; the net task
  * covers the idle periods so timers (e.g. TCP retransmit) still fire. */
 
@@ -368,8 +362,6 @@ static bool tcp_recv_pred(void *ctx) {
   c->n = moos_net_tcp_recv(c->handle, c->buf, sizeof(c->buf));
   return c->n != 0;
 }
-
-/* ---- shell helpers ---- */
 
 static bool parse_ipv4(moosk::strref s, uint32_t *out) {
   uint32_t ip = 0;
@@ -714,8 +706,6 @@ SHELL_CMD(
       sh_printf(con, "moosk: net: unknown subcommand\n");
       return 0;
     });
-
-/* ---- init / accessors ---- */
 
 int net_init(void) {
   if (!hal::virtio_net::vnet_up())

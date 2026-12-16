@@ -43,8 +43,6 @@ static moosk::strref wasm_err(MoosWASMCtx *ctx) {
   return moosk::strref{(const char *)p, (unsigned)len};
 }
 
-/* ---- engine ops table (MoosWASMOps) ---- */
-
 void *k_alloc(size_t size, size_t align) {
   return moosk_alloc_aligned(size, align);
 }
@@ -187,8 +185,6 @@ static uint32_t wasi_err_from_vfs(int e) {
   }
 }
 
-/* ---- WASI preview1 + preview2 ops (one shared backend) ---- */
-
 uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd >= WASM_FIRST_FILE_FD) {
@@ -292,9 +288,8 @@ uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
   return 0;
 }
 
-/* ---- dirfd handling (the preopen fd 3 plus every directory fd the guest
- * opened via path-open) ---- */
-
+/* dirfd handling (the preopen fd 3 plus every directory fd the guest
+ * opened via path-open)*/
 /* a dirfd's handle + absolute base path; EBADF for a bad fd, ENOTDIR for an
  * open non-directory fd */
 static uint32_t dir_fd_parts(uint32_t fd, struct vfs_file **f_out,
@@ -688,7 +683,7 @@ const MoosWASMOps k_wasm_ops = {
         },
 };
 
-/* ---- the command ----
+/*
  * run-wasm spawns a PLAIN kernel task (same task machinery as everything
  * else) that loads and runs the guest; the invoking shell waits for it,
  * foreground, exactly like the `run` command waits for a user ELF. The

@@ -12,7 +12,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::block::BlockDevice;
-use crate::fs::{FileHandle, FileSystem, ATTR_ARCHIVE};
+use crate::fs::{FileHandle, FileSystem};
 use crate::Error;
 
 /// Engine version string (NUL-terminated).
@@ -200,11 +200,9 @@ impl MoosFSMount {
     }
 
     fn mark_handle_deleted(&self, path: &str) {
-        for slot in self.handles.borrow_mut().iter_mut() {
-            if let Some(h) = slot {
-                if h.path == path {
-                    h.deleted = true;
-                }
+        for h in self.handles.borrow_mut().iter_mut().flatten() {
+            if h.path == path {
+                h.deleted = true;
             }
         }
     }
@@ -810,6 +808,7 @@ mod tests {
     use super::*;
     use crate::block::MemDisk;
     use crate::fat32::mkfs;
+    use crate::fs::ATTR_ARCHIVE;
     use alloc::rc::Rc;
     use alloc::string::String;
 

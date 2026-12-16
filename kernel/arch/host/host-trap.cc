@@ -116,7 +116,6 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
   abort();
 }
 
-/* ---- exception entry / IRQ injection ---- */
 void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
                             uint32_t vec_off, uint64_t elr, uint64_t spsr,
                             uint64_t esr) {
@@ -182,7 +181,6 @@ void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc) {
     pthread_kill(h->thread, SIGUSR1); /* wake: wfi loop or running guest */
 }
 
-/* ---- PSCI ---- */
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   (void)h;
   switch ((uint64_t)fn) {
@@ -205,9 +203,9 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   }
 }
 
-/* ---- sysreg emulation ---- */
-#define K(e) ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt   \
-                                              */
+#define K(e)                                                                   \
+  ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt              \
+                                   */
 
 static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
                           uint32_t insn) {
@@ -350,7 +348,6 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
   }
 }
 
-/* ---- wfi: block until an interrupt is deliverable (no busy-wait) ---- */
 static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
   if (!hostbm_guest_idled) {
     hostbm_guest_idled = 1;
@@ -375,7 +372,6 @@ static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
   h->in_wfi = false;
 }
 
-/* ---- signal handlers ---- */
 static __thread int t_in_trap;
 static void sigill_impl(int sig, siginfo_t *si, void *vuc);
 static void sigill_handler(int sig, siginfo_t *si, void *vuc) {

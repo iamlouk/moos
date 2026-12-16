@@ -53,8 +53,16 @@ let mkBuild : Args -> duild.Build =
                 , deps = [C.dep dts]
                 , outputs = ["moos.dtb"]
                 , cmd =
+                  -- x86 has no DT interrupt controller (the APIC is
+                  -- programmed directly), so its uart's `interrupts` property
+                  -- has no interrupt-parent to resolve to — silence just
+                  -- that check for x86_64.
                   [ C.step (C.dtc ctx)
-                      ["-I", "dts", "-O", "dtb", "-o", "moos.dtb", "moos.dts"]
+                      (append Text
+                        (if C.arch ctx == "x86_64"
+                          then ["-Wno-interrupts_property"]
+                          else [] : List Text)
+                        ["-I", "dts", "-O", "dtb", "-o", "moos.dtb", "moos.dts"])
                   ]
                 }
         let dtb = C.phony "dtb" [C.dep dtbFile]

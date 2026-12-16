@@ -34,8 +34,6 @@ void moos_fs_kpanic(const uint8_t *msg, size_t len) {
 namespace moos {
 namespace {
 
-/* ---- block-device ops table (MoosFSBlockOps) over a block_dev ---- */
-
 hal::block_dev *g_dev;
 MoosFSMount *g_mount;
 
@@ -105,7 +103,7 @@ inline const uint8_t *bytes(moosk::strref s) {
 
 extern const struct vfs_ops rfs_ops; /* defined below, used by rfs_open */
 
-/* ---- vfs nodes + per-open state ----
+/*
  * A rust-fs node carries the resolved mount-relative path plus the
  * entry attr; open turns it into a handle id from the crate's handle
  * API (moos_fs_open), so handle I/O never re-resolves a path string
@@ -121,7 +119,7 @@ struct rfs_node {
 };
 
 struct rustfs_file {
-  uint32_t handle; /* crate handle id: the open file's real identity */
+  uint32_t handle;    /* crate handle id: the open file's real identity */
   moosk::string path; /* owning: for readdir (dirs stay path-addressed) */
   uint64_t cookie;    /* readdir position */
 };
@@ -204,8 +202,7 @@ int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   if (!g_mount)
     return MOOSK_ENOENT;
   /* create + open in one handle-API call */
-  int32_t h =
-      moos_fs_open(g_mount, bytes(path), path.size(), 1, ATTR_ARCHIVE);
+  int32_t h = moos_fs_open(g_mount, bytes(path), path.size(), 1, ATTR_ARCHIVE);
   if (h < 0)
     return fs_err(h);
   MoosFSEntryInfo info;
@@ -283,8 +280,8 @@ long rfs_read(struct vfs_file *vf, void *buf, size_t len, uint64_t off) {
 
 long rfs_write(struct vfs_file *vf, const void *buf, size_t len, uint64_t off) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
-  long n = moos_fs_write_handle(g_mount, f->handle, off, (const uint8_t *)buf,
-                                len);
+  long n =
+      moos_fs_write_handle(g_mount, f->handle, off, (const uint8_t *)buf, len);
   if (n >= 0)
     moos_fs_flush(g_mount); /* persist to the block device */
   return n < 0 ? fs_err((int32_t)n) : n;
@@ -343,8 +340,6 @@ const struct vfs_ops rfs_ops = {
     .poll_arm = nullptr,
     .poll_disarm = nullptr,
 };
-
-/* ---- mount shell cmd ---- */
 
 SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
           [](struct console *con, int argc, const moosk::strref *argv) {

@@ -2615,16 +2615,16 @@ pub unsafe fn seal_exec(base: *mut u8, size: usize) -> Result<(), Error> {
 
 /// Compile all defined functions of a module with the JIT (called from
 /// Store::instantiate when the JIT backend is selected).
-pub fn compile_module(_store: &Store, inst: &mut Instance) -> Result<(), Error> {
+pub fn compile_module(_store: &Store, _inst: &mut Instance) -> Result<(), Error> {
     #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
     return Err(Error::Host("no JIT backend for this arch".into()));
     #[cfg(target_arch = "aarch64")]
     {
-        compile_module_with(crate::arch::arm64::Arm64JIT::new()?, inst)
+        compile_module_with(crate::arch::arm64::Arm64JIT::new()?, _inst)
     }
     #[cfg(target_arch = "riscv64")]
     {
-        compile_module_with(crate::arch::rv64::Rv64JIT::new()?, inst)
+        compile_module_with(crate::arch::rv64::Rv64JIT::new()?, _inst)
     }
 }
 

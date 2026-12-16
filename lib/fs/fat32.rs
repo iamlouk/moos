@@ -1,10 +1,9 @@
 //! FAT32 driver (8.3 names, read+write) — one FS in the generic moos-fs crate.
 //! BPB parse, FAT/cluster ops, dir entries, and the mkfs formatter in one file.
 
-use crate::fs::{le_u16, le_u32, ATTR_DIRECTORY, ATTR_VOLUME_ID};
+use crate::fs::{le_u16, le_u32, ATTR_DIRECTORY, ATTR_LFN, ATTR_VOLUME_ID, BOOT_SIGNATURE};
 use crate::Error;
 
-const BOOT_SIGNATURE: u16 = 0xAA55;
 pub const FS_TYPE_FAT32: &[u8; 8] = b"FAT32   ";
 /// Minimum cluster count for a volume to be FAT32 (per the MS spec).
 pub const FAT32_MIN_CLUSTERS: u32 = 65525;
@@ -450,8 +449,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-pub const ATTR_LFN: u8 = 0x0F;
-
 const DIR_ENTRY_SIZE: usize = 32;
 const DIR_END: u8 = 0x00;
 const DIR_DELETED: u8 = 0xE5;
@@ -680,8 +677,6 @@ impl<B: BlockDevice> Fat32<B> {
         }
         Ok(done)
     }
-
-    // ---- write path ----
 
     pub fn into_inner(self) -> B {
         self.dev

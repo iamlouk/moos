@@ -3,7 +3,9 @@
 //! [`EngineStorage`], which the caller provides as a `&'static mut` (a static
 //! in the kernel, a leaked box in host unit tests) — no heap anywhere.
 
-use smoltcp::iface::{Config, Interface, PollResult, Route, SocketHandle, SocketSet, SocketStorage};
+use smoltcp::iface::{
+    Config, Interface, PollResult, Route, SocketHandle, SocketSet, SocketStorage,
+};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, PacketMeta, RxToken, TxToken};
 use smoltcp::socket::{icmp, tcp, udp};
 use smoltcp::storage::{PacketBuffer, RingBuffer};
@@ -76,6 +78,12 @@ pub struct EngineStorage {
     pub icmp_rx_payload: [u8; ICMP_PACKETS * ICMP_PAYLOAD_SIZE],
     pub icmp_tx_meta: [icmp::PacketMetadata; ICMP_PACKETS],
     pub icmp_tx_payload: [u8; ICMP_PACKETS * ICMP_PAYLOAD_SIZE],
+}
+
+impl Default for EngineStorage {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EngineStorage {
@@ -253,8 +261,14 @@ impl<O: NetOps> OpsDevice<O> {
 }
 
 impl<O: NetOps> Device for OpsDevice<O> {
-    type RxToken<'a> = OpsRxToken<'a> where Self: 'a;
-    type TxToken<'a> = OpsTxToken<'a> where Self: 'a;
+    type RxToken<'a>
+        = OpsRxToken<'a>
+    where
+        Self: 'a;
+    type TxToken<'a>
+        = OpsTxToken<'a>
+    where
+        Self: 'a;
 
     fn receive(&mut self, _timestamp: Instant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
         // one frame per receive(): locally-injected frames first, then the
@@ -431,7 +445,8 @@ impl<O: NetOps> NetStack<O> {
             // 0.14 PollResult has no PacketSent variant: SocketStateChanged
             // also covers "a packet was sent", so loop until None.
             if matches!(
-                self.iface.poll_egress(now, &mut self.device, &mut self.sockets),
+                self.iface
+                    .poll_egress(now, &mut self.device, &mut self.sockets),
                 PollResult::SocketStateChanged
             ) {
                 state_changed = true;
@@ -553,14 +568,12 @@ impl<O: NetOps> NetStack<O> {
         }
         let st = &mut *self.storage;
         // SAFETY: storage is 'static and each slice is used by at most one socket
-        let rx_meta: &'static mut [icmp::PacketMetadata] = unsafe {
-            &mut *(&mut st.icmp_rx_meta[..] as *mut [icmp::PacketMetadata])
-        };
+        let rx_meta: &'static mut [icmp::PacketMetadata] =
+            unsafe { &mut *(&mut st.icmp_rx_meta[..] as *mut [icmp::PacketMetadata]) };
         let rx_payload: &'static mut [u8] =
             unsafe { &mut *(&mut st.icmp_rx_payload[..] as *mut [u8]) };
-        let tx_meta: &'static mut [icmp::PacketMetadata] = unsafe {
-            &mut *(&mut st.icmp_tx_meta[..] as *mut [icmp::PacketMetadata])
-        };
+        let tx_meta: &'static mut [icmp::PacketMetadata] =
+            unsafe { &mut *(&mut st.icmp_tx_meta[..] as *mut [icmp::PacketMetadata]) };
         let tx_payload: &'static mut [u8] =
             unsafe { &mut *(&mut st.icmp_tx_payload[..] as *mut [u8]) };
         let mut sock = icmp::Socket::new(
@@ -624,10 +637,8 @@ impl<O: NetOps> NetStack<O> {
         let i = self.free_tcp_slot()?;
         let st = &mut *self.storage;
         // SAFETY: storage is 'static; slot i's buffers are used by one socket only
-        let rx: &'static mut [u8] =
-            unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
-        let tx: &'static mut [u8] =
-            unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
+        let rx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
+        let tx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
         let mut sock = tcp::Socket::new(RingBuffer::new(rx), RingBuffer::new(tx));
         let local = IpListenEndpoint {
             addr: None,
@@ -652,10 +663,8 @@ impl<O: NetOps> NetStack<O> {
     pub fn tcp_listen(&mut self, port: u16, echo: bool) -> Result<usize, Error> {
         let i = self.free_tcp_slot()?;
         let st = &mut *self.storage;
-        let rx: &'static mut [u8] =
-            unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
-        let tx: &'static mut [u8] =
-            unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
+        let rx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
+        let tx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
         let mut sock = tcp::Socket::new(RingBuffer::new(rx), RingBuffer::new(tx));
         sock.listen(port).map_err(|_| Error::InvalidState)?;
         let h = self.sockets.add(sock);
@@ -760,11 +769,8 @@ impl<O: NetOps> NetStack<O> {
             PacketBuffer::new(rx_meta, rx_payload),
             PacketBuffer::new(tx_meta, tx_payload),
         );
-        sock.bind(IpListenEndpoint {
-            addr: None,
-            port,
-        })
-        .map_err(|_| Error::InvalidState)?;
+        sock.bind(IpListenEndpoint { addr: None, port })
+            .map_err(|_| Error::InvalidState)?;
         let h = self.sockets.add(sock);
         self.udp_slots[i] = UdpSlot {
             handle: Some(h),
@@ -795,6 +801,8 @@ impl<O: NetOps> NetStack<O> {
     pub fn udp_recv(&mut self, buf: &mut [u8]) -> Option<(usize, IpEndpoint)> {
         let h = self.udp_client?;
         let sock = self.sockets.get_mut::<udp::Socket>(h);
-        sock.recv_slice(buf).ok().map(|(n, meta)| (n, meta.endpoint))
+        sock.recv_slice(buf)
+            .ok()
+            .map(|(n, meta)| (n, meta.endpoint))
     }
 }

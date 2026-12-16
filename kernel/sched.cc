@@ -1,13 +1,8 @@
-/* Round-robin scheduler, SMP with one big lock: a single shared ready
- * queue guarded by sched_lock, one idle task PER CPU (idles are never
- * on the ready list; a cpu with an empty queue runs its own idle).
- * All list manipulation happens with irqs disabled under sched_lock;
- * the lock is NOT held across task_switch — every context releases it
- * before switching and re-acquires as needed, so a resumed context
- * never inherits a held lock.
- * All context switches happen with irqs disabled; every task-context
- * resume site re-enables them, trap-context resumes let sret/eret do it.
- */
+/* Round-robin scheduler, SMP with one big lock: one shared ready queue
+ * guarded by sched_lock, one idle task PER CPU (never on the ready list).
+ * The lock is NOT held across task_switch and all switches run with irqs
+ * disabled, so a resumed context never inherits a held lock; task-context
+ * resumes re-enable irqs themselves (trap resumes let sret/eret do it). */
 #include <stdint.h>
 
 #include "config.hh"
@@ -53,37 +48,23 @@ static struct task *sleepers MOOSK_GUARDED_BY(sched_lock);
 /* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
  * per-cpu current/idle pick. Taken only with irqs disabled. */
 moosk::spinlock sched_lock;
-/* PER-CPU depth of open sched_lock sections (only the holder's own hart
- * must see it: another hart legitimately allocates while we hold the
- * lock) — the alloc guard panics if the buddy allocator is entered from
- * inside a section (lock-order inversion: task contexts take the buddy
- * lock with irqs ENABLED, so a tick irq nested on the buddy holder
- * spins on sched_lock forever while the sched_lock holder spins on the
- * buddy lock — the -smp 2/4 wedge). Enforced by
- * moosk_alloc_may_alloc_check below; alloc/free happen BEFORE taking
+/* PER-CPU depth of open sched_lock sections. The alloc guard panics if
+ * the buddy allocator is entered from inside a section: task contexts take
+ * the buddy lock with irqs ENABLED, so a tick nested on the buddy holder
+ * would spin on sched_lock forever while the sched_lock holder spins on
+ * the buddy lock (the -smp wedge). alloc/free happen BEFORE taking
  * sched_lock, never inside. */
 static unsigned sched_lock_depths[SMP_MAX_CPUS];
-/* RAII around sched_lock that keeps the depth honest: use this instead
- * of a bare guard<spinlock> everywhere. ASSERTS (permanent, they catch
- * real SMP bugs):
- *  - per-cpu pointer sanity: this_cpu() must resolve through a healthy
- *    tp/sscratch (a U-trap entry with a poisoned sscratch lands here
- *    with tp pointing into the user address space — was the -smp wedge)
- *  - irqs disabled: every sched_lock section is a critical section
- *  - NOT recursive: the lock is not reentrant; nesting a section inside
- *    another one on the same hart deadlocks silently without this */
+/* RAII around sched_lock; use this instead of a bare guard<spinlock>.
+ * Permanent tripwires (they CAN fire from inside the lock, so they must
+ * not deadlock — see the panic() note in printk.cc): per-cpu sanity
+ * (a poisoned sscratch/tp lands here with tp in user space — was the
+ * -smp wedge), irqs disabled, and depth 0 (the lock is NOT reentrant). */
 struct MOOSK_SCOPED_LOCKABLE sched_guard {
   moosk::guard<moosk::spinlock> g;
   unsigned slot;
   sched_guard() MOOSK_ACQUIRE(&sched_lock)
       : g(&sched_lock), slot(this_cpu()->id) {
-    /* tripwires (permanent; see the panic() note in printk.cc — these
-     * CAN fire from inside the lock, so they must not deadlock):
-     *  - per-cpu sanity: a corrupt this_cpu() means a trap ran with a
-     *    poisoned sscratch/tp (user pointer) — the silent-wedge source
-     *  - irqs disabled: every sched_lock section is a critical section
-     *  - depth 0: the lock is NOT reentrant; a nested section on the
-     *    same hart deadlocks silently (e.g. a waitq pred that blocks) */
     if (slot >= SMP_MAX_CPUS || cpus[slot].id != slot)
       panic("sched: corrupt per-cpu (slot %u, poisoned sscratch/tp?)\n", slot);
     if (hal::hal_irqs_enabled())
@@ -95,14 +76,11 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
   }
   ~sched_guard() MOOSK_RELEASE() { sched_lock_depths[slot]--; }
 };
-/* BIG KERNEL LOCK (SMP stopgap): while more than one cpu is online,
- * only ONE hart executes kernel code at a time; the others must be in
- * user mode or idling. Idle tasks NEVER hold it (they drop it before
- * wfi by construction), user tasks hold it only inside traps, kernel
- * tasks hold it for their whole (running) life. It is dropped and
- * re-taken across every task switch, so blocking while holding it is
- * fine, and it is always the OUTERMOST lock (sched_lock/mm/p9 are only
- * ever taken inside it; ISRs never take it). No-op on single-cpu. */
+/* BIG KERNEL LOCK (SMP stopgap): with >1 cpu online only ONE hart runs
+ * kernel code at a time. It is dropped/re-taken across every task switch
+ * (blocking while holding it is fine) and is always the OUTERMOST lock
+ * (sched_lock/mm/p9 only ever nest inside it; ISRs never take it).
+ * No-op on single-cpu. */
 static moosk::spinlock bkl;
 /* Per-cpu BKL wait heuristics (per_cpu is asm-visible at a fixed 32-byte
  * layout, so these live in a side table indexed by cpu id). Active
@@ -161,20 +139,12 @@ static uint64_t ticks;
 static bool started;
 static void *boot_sp[SMP_MAX_CPUS];
 
-/* Last context switch per cpu. A "stale current" tripwire report is only
- * actionable if it says WHICH switch published the task that is now
- * wrong, so every switch records (prev, next, where) here. A few stores
- * per switch, and it is what turns a silent SMP wedge into a one-line
- * diagnosis. Indexed by this_cpu()->id, so a corrupt per-cpu pointer
- * shows up as a log that does not match the reported cpu.
- *
- * The names are WEAK refs: a task that dies while it is still in this log
- * must not keep its name alive, or the heap accounting sees a task name
- * outlive its task by one switch. A weakref keeps only the refcnt
- * allocation, so the name string itself is released the moment the task
- * dies; the entry prints as "-" once the name is gone (weakref::get() is
- * check-then-use, and a debug log does not need a lock to close that
- * window). */
+/* Last context switch per cpu: (prev, next, where), indexed by
+ * this_cpu()->id — what turns a silent SMP wedge into a one-line
+ * diagnosis naming the switch that published the now-wrong current.
+ * The names are WEAK refs: a dead task's name allocation must not be kept
+ * alive by this log (weakref::get() is check-then-use, so an expired
+ * entry just prints as "-"). */
 struct sw_rec {
   moosk::weakref<moosk::string> prev, next; /* never dangling */
   moosk::strref where;
@@ -215,30 +185,18 @@ static void sw_log_forget_locked(struct task *t,
   }
 }
 
-/* THE one place a context switch happens. Validates the incoming snapshot,
- * records it, publishes the incoming task as this cpu's current, then
- * switches. saved == NULL for the boot/secondary context, which has no
- * task to mark.
- *
- * pc->current is published HERE, at the switch point — not in
- * pick_next_locked: publishing at pick left a window where pc->current
- * named the incoming task while the outgoing stack was still executing
- * (the "stale current" class the sched_check_current tripwire catches).
- * Between the publish below and the stack change inside task_switch only
- * asm runs with irqs off, so no tripwire or per-task decision can observe
- * the intermediate state; once task_switch loads the incoming context,
- * pc->current already names it. The tripwire therefore stays strict and
- * sound: at every C-observable point, pc->current is the live stack's
- * owner.
- *
+/* THE one place a context switch happens: validate the incoming snapshot,
+ * record it, publish the incoming task as this cpu's current, then switch.
+ * pc->current is published HERE at the switch point, never in
+ * pick_next_locked — publishing at pick left a window where pc->current
+ * named the incoming task while the outgoing stack was still executing.
+ * Only asm runs between the publish and the stack change (irqs off), so
+ * at every C-observable point pc->current is the live stack's owner.
  * TRIPWIRE (permanent): next->sp must be a saved frame inside next's OWN
- * stack. A stale ->sp (a task picked while its context is still live on
- * another cpu, or a task whose stack was freed) resumes the WRONG
- * context: the scheduler then believes the cpu runs `next` while it
- * actually executes `prev`'s stack, and every per-task decision after
- * that — irq depth, idle checks, console tx ownership — acts on the wrong
- * task. That is the "stale current" corruption, and this is the earliest
- * point it can be caught. */
+ * stack — a stale ->sp resumes the WRONG context and every per-task
+ * decision (irq depth, idle checks, console tx ownership) then acts on
+ * the wrong task. This is the earliest point that corruption can be
+ * caught. */
 static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
                       struct task *next, bool *saved) {
   uintptr_t sp = (uintptr_t)next->sp;
@@ -266,8 +224,6 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
  * THEN loads the incoming context — the incoming stack may be a user
  * stack mapped only in the incoming aspace. */
 
-/* ---- ready list (call with sched_lock held) ---- */
-
 /* saved is NOT touched here: it marks whether ->sp holds a complete,
  * resumable snapshot (set by task_switch and for fresh tasks; cleared
  * when a context becomes live at pick or at block-commit). A task on
@@ -282,20 +238,11 @@ static void ready_push_tail(struct task *t) MOOSK_REQUIRES(sched_lock) {
 }
 
 /* TRIPWIRE (permanent): pc->current must be the task whose stack we are
- * actually running on. Once it goes stale the scheduler stops switching
- * (reschedule sees prev == next and returns), so every per-task decision
- * — irq depth, idle checks, console tx ownership — silently acts on the
- * wrong task. pc->current is published at the switch point (switch_to),
- * never early, so this check is sound at every call site.
- *
- * The check itself must run with irqs off: this_cpu() and the current load
- * are separate instructions, and a tick between them can preempt AND
- * MIGRATE this task to another hart — the cached per-cpu pointer then
- * names the OLD cpu, whose current is now some other task (the false
- * "stale current idleN, real shell" panic under -smp 4 + load). With irqs
- * off, no switch can happen between the reads, and since the publish in
- * switch_to also happens with irqs off, current == live-stack owner is
- * guaranteed at the check. */
+ * actually running on; once stale, every per-task decision silently acts
+ * on the wrong task. Sound at every call site because the publish in
+ * switch_to happens with irqs off, and this check runs with irqs off too —
+ * a tick between the this_cpu() and current loads could otherwise migrate
+ * us and read the OLD cpu's current (false panic under -smp 4 + load). */
 void sched_check_current(moosk::strref where) MOOSK_NO_TSA;
 void sched_check_current(moosk::strref where) {
   uint64_t ie = hal::hal_irq_save();
@@ -369,8 +316,6 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
    * C-observable point (the stale-current window is gone) */
   return t;
 }
-
-/* ---- task lifecycle ---- */
 
 /* heap-allocate a task with its own stack block; NULL if OOM.
  * NO locks here, and it must stay that way: the buddy allocator lock is
@@ -693,16 +638,11 @@ long sched_wait_task_id(uint64_t id) {
   return sched_wait_task(t); /* manages its own irq state */
 }
 
-/* ---- userspace futexes ----
- * Wait/wake on a 32-bit word in a user address space, keyed by
- * (aspace, addr) so two tasks never share a futex even at the same VA.
- * Hash buckets each hold one waitq. The value check and the enqueue
- * happen in ONE sched_lock section (sched_wait_until) and a waker only
- * touches tasks already on the bucket list, so a wake cannot slip
- * between check and enqueue — no lost wakeups. The kernel never writes
- * the word; userspace changes it before FUTEX_WAKE, so a woken waiter
- * that re-checks a changed value reports EAGAIN and its retry loop
- * (mutex/condvar) simply runs again. */
+/* Userspace futexes: wait/wake on a 32-bit word keyed by (aspace, addr).
+ * The value check and the enqueue happen in ONE sched_lock section and a
+ * waker only touches tasks already on the bucket list, so no wake can slip
+ * between them — no lost wakeups. The kernel never writes the word; a woken
+ * waiter that re-checks a changed value reports EAGAIN and retries. */
 /* futex waitq hash buckets: the dhall limits.sched.futex_buckets knob */
 static struct waitq futex_buckets[cfg::sched_futex_buckets];
 static struct waitq *futex_bucket(const void *aspace, uintptr_t addr) {
@@ -960,7 +900,7 @@ bool sched_aspace_handoff(void *aspace) {
   return handed;
 }
 
-/* ---- introspection snapshot ----
+/*
  * The task lists are mutated only under sched_lock, but a tick on
  * ANOTHER hart reaps and FREES dead tasks concurrently (ISRs run
  * BKL-free), so walking tasks_all while printing is a use-after-free.
@@ -1012,19 +952,12 @@ static void sched_snapshot(struct sched_snap *s) {
 }
 
 #if MOOSK_DEBUG
-/* Stall watchdog. A cpu whose current task stays the SAME non-idle
- * RUNNING task for STALL_TICKS in a row is not making progress: it is
- * spinning in a leaf (spinlock::lock, buddy_lock, sched_lock, ...) with
- * no stack frames to unwind. That is the failure mode a stack scan
- * cannot see, so dump the whole scheduler state when it happens.
- *
- * The dump is DEFERRED to an idle task, never printed from the tick:
- * pr_err takes the console tx lock, which an ISR must not do (it can
- * sleep). Printing it from the tick bypassed the lock and interleaved
- * with a task's line on another hart — that was the snake-arm64 flake.
- * A stalled cpu leaves the OTHER cpus idle, so their idle tasks print
- * it. (The previous version was not a watchdog at all: it fired every
- * 2s of wall clock whether or not anything was stuck.) */
+/* Stall watchdog: a cpu whose current task stays the SAME non-idle RUNNING
+ * task for STALL_TICKS in a row is spinning in a leaf with no stack frames
+ * to unwind — the failure mode a stack scan cannot see. The dump is DEFERRED
+ * to an idle task: pr_err takes the console tx lock, which an ISR must not
+ * take (it can sleep), and printing from the tick interleaved lines across
+ * harts (the snake-arm64 flake). */
 #define STALL_TICKS 500   /* 5s at sched_tick_ms */
 static bool dump_pending; /* dump ready to print */
 #endif
@@ -1131,8 +1064,6 @@ void sched_run(void) {
   __builtin_unreachable();
 }
 
-/* ---- blocking ---- */
-
 /* False for contexts that must never block on a waitq: the per-cpu
  * boot/secondary context before the first pick (current == NULL) and
  * the idle task. An idle that blocked would be woken onto the SHARED
@@ -1184,8 +1115,6 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   }
 }
 
-/* ---- timed wait (sched_wait_until_timeout) ---- */
-
 struct timed_wait_ctx {
   bool (*pred)(void *ctx);
   void *ctx;
@@ -1229,8 +1158,6 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
   hal::hal_irq_restore(ie);
   return !tc.timed_out;
 }
-
-/* ---- sleep_lock ---- */
 
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
  * under sched_lock with irqs off, so the claim and the sleep are one
@@ -1435,8 +1362,6 @@ void sched_ipi(void) {
   reschedule();
 }
 
-/* ---- tick ---- */
-
 void sched_tick(void) {
   hal::timer_arm(tick_delta()); /* one-shot re-arm first, per hart */
   if (!started)
@@ -1519,8 +1444,6 @@ void sched_tick(void) {
   sched_check_current("tick");
 }
 
-/* ---- big kernel lock: trap entry/exit hooks (see sched.hh) ---- */
-
 void bkl_trap_begin(bool from_user) {
   if (!from_user)
     return; /* S-origin: already held, or BKL-free sched/irq code */
@@ -1561,8 +1484,6 @@ void bkl_guest_end(void) {
   }
 }
 
-/* ---- introspection ---- */
-
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
  * and leave the trap unwound on its stack; other tasks must not see
  * that depth. Boot context has no task, so there is nothing to record. */
@@ -1580,17 +1501,11 @@ void sched_trap_end(void) {
 
 bool sched_started(void) { return started; }
 
-/* which task's stack contains p? used by the stale-current tripwires
- * (con_putc calls this per emitted byte, sched_check_current on trap
- * entry). The walk MUST run under sched_lock: another hart's tick
- * unlinks dead tasks from tasks_all AND FREES them (reap_dead_locked +
- * free_tasks, round-1 finding F3), so a lockless walk is a
- * use-after-free. Unlinking needs sched_lock, so holding it for the
- * whole walk makes the list stable. If this hart already holds the
- * lock (sched_lock_depths > 0 — e.g. the sched_check_current panic path
- * reached from pick_next_locked) walk directly: re-taking would trip
- * the recursion tripwire, and the list cannot change under us anyway
- * because the unlink needs the lock we hold. */
+/* Which task's stack contains p? (stale-current tripwires; con_putc calls
+ * this per emitted byte). The walk MUST run under sched_lock: another
+ * hart's tick unlinks AND FREES dead tasks, so a lockless walk is a
+ * use-after-free. If this hart already holds the lock (depth > 0), walk
+ * directly — re-taking would trip the recursion tripwire. */
 struct task *sched_stack_task(const void *p) MOOSK_NO_TSA;
 /* the walk itself; sched_lock held (directly or via the caller's section) */
 static struct task *stack_task_locked(uintptr_t a) MOOSK_REQUIRES(sched_lock);
@@ -1754,27 +1669,19 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
           });
 } /* namespace moos */
 
-/* ---- global-scope context hooks (weak defaults in lib/moosk/alloc.cc) ----
+/*
  * alloc.hh/moosk.hh declare these at global scope and alloc.cc calls them
  * unqualified from global scope: a definition inside namespace moos would
  * mangle to a DIFFERENT symbol and silently never override the weak no-op
  * (the alloc guard was dead exactly that way until 2026-12-15). */
 
-/* alloc guard: panics instead of silently deadlocking — allocation/free
+/* Alloc guard: panics instead of silently deadlocking — allocation/free
  * while a sched_lock section is open on this cpu wedges SMP (lock-order
- * inversion, see sched_lock_depths). panic() itself must not allocate:
- * it emits via con_emit only.
- *
- * NOTE: there is deliberately NO "in irq handler" panic here anymore.
- * That check guarded the pre-3fef1fe wedge, where buddy_lock was held
- * with irqs ENABLED: a tick nested on the buddy holder could preempt and
- * migrate it, and an ISR freeing on the same hart then spun on buddy_lock
- * forever. Since spinlock::lock/unlock mask/restore irqs (moosk_irq_save/
- * moosk_irq_restore hooks), the buddy holder always runs with irqs off, so
- * it can never be preempted mid-hold and an ISR can never find its own
- * hart inside a buddy section — irq-context alloc/free (e.g. sched_tick's
- * free_tasks reaping dead tasks) can only spin cross-hart on a holder
- * that is guaranteed to release. Safe by construction now. */
+ * inversion, see sched_lock_depths). panic() itself must not allocate
+ * (it emits via con_emit only). No "in irq handler" panic: since
+ * spinlock::lock/unlock mask/restore irqs, a buddy holder always runs with
+ * irqs off and can never be preempted mid-hold, so irq-context alloc/free
+ * can only spin cross-hart on a holder guaranteed to release. */
 void moosk_alloc_may_alloc_check(void) {
   if (moos::sched_lock_depths[moos::this_cpu()->id])
     moos::panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");

@@ -14,7 +14,6 @@ inline constexpr unsigned vec_ext = 0x30;   /* + gsi: IOAPIC lines 0..23 */
 inline constexpr unsigned vec_syscall =
     0x80;                                 /* int $0x80 from user (IDT dpl 3) */
 inline constexpr unsigned vec_msi = 0x81; /* MSI-X vectors for virtio-pci */
-/* ---- port I/O ---- */
 static inline uint8_t hal_in8(uint16_t port) {
   uint8_t v;
   __asm__ volatile("inb %w1, %b0" : "=a"(v) : "Nd"(port));
@@ -40,7 +39,6 @@ static inline void hal_out32(uint16_t port, uint32_t v) {
   __asm__ volatile("outl %0, %w1" : : "a"(v), "Nd"(port));
 }
 
-/* ---- CPU registers / instructions ---- */
 static inline uint64_t hal_rdtsc(void) {
   uint32_t lo, hi;
   __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));

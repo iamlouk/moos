@@ -730,8 +730,6 @@ impl<B: BlockDevice> Ext2<B> {
         })
     }
 
-    // ---- write path ----
-
     /// Insert `name` -> `ino` into directory `pino` (splitting a free entry or
     /// growing the directory by one block).
     fn dir_add(&mut self, pino: u32, ino: u32, name: &str, ftype: u8) -> Result<(), Error> {

@@ -55,6 +55,7 @@ pub const CLOCK_MONOTONIC: u32 = 1;
 /// wasip2 `oflags` for path-open.
 pub mod oflags {
     pub const CREAT: u32 = 1;
+    /// cbindgen:ignore
     pub const DIRECTORY: u32 = 2;
     pub const EXCL: u32 = 4;
     pub const TRUNC: u32 = 8;

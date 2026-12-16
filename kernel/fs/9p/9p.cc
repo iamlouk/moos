@@ -80,11 +80,10 @@ static uint32_t p9_msize = P9_MSIZE;
 /* forward declaration for p9_ops */
 extern const struct vfs_ops p9_ops;
 
-/* ---- client lock: one rpc in flight at a time (shared sleep_lock);
- * call sites take it as moosk::guard<sleep_lock>(&p9_lk) ---- */
+/* client lock: one rpc in flight at a time (shared sleep_lock);
+ * call sites take it as moosk::guard<sleep_lock>(&p9_lk)*/
 static struct sleep_lock p9_lk("9p");
 
-/* ---- little-endian encode (into tbuf) / decode (from rbuf) ---- */
 static size_t toff;
 
 /* volatile byte stores: the compiler must not merge these into
@@ -140,7 +139,7 @@ static uint64_t r64(size_t off) {
   return v;
 }
 
-/* ---- rpc: send tbuf, expect reply type == req + 1.
+/* rpc: send tbuf, expect reply type == req + 1.
  * min_rsize: every field this call site reads must be inside the reply —
  * a short reply would otherwise read stale bytes from a previous response.
  * Returns 0, or a negative linux errno (server Rlerror / transport). */
@@ -184,7 +183,7 @@ static int p9_rpc(uint8_t type, uint32_t min_rsize) {
   return 0;
 }
 
-/* ---- fid table ----
+/*
  * The table itself is guarded by p9_lk like everything else here: with
  * shell2 on SMP two tasks can drive fs commands concurrently, and an
  * unguarded alloc could hand the same fid to both (round-2 finding).
@@ -224,8 +223,8 @@ static int p9_clunk(uint32_t fid);
  * carries at most 16 names, so a deeper path is walked in chunks:
  * each intermediate fid is clunked once the next chunk has been walked.
  * There is no component-count limit. */
-static int p9_walk_from(uint32_t start, moosk::strref path,
-                        uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
+static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
+    MOOSK_REQUIRES(p9_lk) {
   moosk::strref comps[16];
   uint32_t cur = start;
   uint32_t tmp = 0; /* intermediate fid still to be clunked */
@@ -283,8 +282,7 @@ static int p9_walk_from(uint32_t start, moosk::strref path,
 }
 
 /* walk from the root (the old p9_walk) */
-static int p9_walk(moosk::strref path, uint32_t newfid)
-    MOOSK_REQUIRES(p9_lk) {
+static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
   return p9_walk_from(P9_ROOT_FID, path, newfid);
 }
 
@@ -376,7 +374,8 @@ static int split_parent(moosk::strref path, moosk::strref *parent,
 
 /* Tmkdir on an already-walked dir fid (the VFS resolved the parent to a
  * node); the dir node's fid is reused, not clunked */
-static int p9_mkdir_on(uint32_t dfid, moosk::strref name) MOOSK_REQUIRES(p9_lk) {
+static int p9_mkdir_on(uint32_t dfid, moosk::strref name)
+    MOOSK_REQUIRES(p9_lk) {
   toff = 7;
   w32(dfid);
   wstr(name);
@@ -443,7 +442,6 @@ static int p9_remove_from(uint32_t dfid, moosk::strref leaf)
   return rc;
 }
 
-/* ---- per-open 9p file state (vfs priv) ---- */
 struct p9file {
   uint32_t fid;
   uint64_t cookie; /* readdir position */
@@ -725,7 +723,6 @@ static int p9_release(struct vfs_node *node) {
   return 0;
 }
 
-/* ---- mount ---- */
 static struct hal::virtio::virtio_loc loc;
 
 static int p9_mount(void) {

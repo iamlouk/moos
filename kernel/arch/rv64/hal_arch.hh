@@ -6,7 +6,6 @@
 namespace moos {
 namespace hal {
 
-/* ---- CSR access ---- */
 #define hal_csr_read(csr)                                                      \
   ({                                                                           \
     unsigned long __v;                                                         \

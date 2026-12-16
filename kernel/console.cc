@@ -167,7 +167,6 @@ void con_poll_disarm(struct console *c, struct vfs_poll_link *l) {
   vfs_poll_link_remove(&c->pollers, l);
 }
 
-/* ---- channel-0 shorthands (printk & friends) ---- */
 void console_putc(char c) { con_putc(console_boot(), c); }
 void console_puts(moosk::strref s) { con_puts(console_boot(), s); }
 int console_getc(void) { return con_getc(console_boot()); }

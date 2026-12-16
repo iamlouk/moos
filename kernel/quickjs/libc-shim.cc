@@ -90,10 +90,9 @@ void *realloc(void *p, size_t n) {
   return q;
 }
 
-/* ---- the printf subset quickjs uses (%s %.*s %c %d %i %u %x %X %p, with
+/* the printf subset quickjs uses (%s %.*s %c %d %i %u %x %X %p, with
  * 0-pad/width/.* precision and l/ll/z/h length) — moosk's own printf lacks
- * precision, so format here ---- */
-
+ * precision, so format here*/
 static void emit_n(char **out, size_t cap, size_t *len, char c) {
   if (*len + 1 < cap)
     (*out)[*len] = c;
@@ -277,9 +276,8 @@ FILE *stdin = (FILE *)g_stdin_storage;
 FILE *stdout = (FILE *)g_stdout_storage;
 FILE *stderr = (FILE *)g_stderr_storage;
 
-/* ---- time: moosk has only the uptime counter; treat boot as the epoch
- * (UTC only, localtime == gmtime) ---- */
-
+/* time: moosk has only the uptime counter; treat boot as the epoch
+ * (UTC only, localtime == gmtime)*/
 #define SECS_PER_DAY 86400
 
 struct tm *gmtime_r(const time_t *t, struct tm *tm) {
@@ -357,10 +355,9 @@ int gettimeofday(struct timeval *tv, void *tz) {
   return 0;
 }
 
-/* ---- pthread: no-op stubs. A JS task runs under the BKL, so there is
+/* pthread: no-op stubs. A JS task runs under the BKL, so there is
  * nothing to actually lock; Atomics.wait degenerates to an immediate
- * "ok" return (documented in moos-quickjs.md) ---- */
-
+ * "ok" return (documented in moos-quickjs.md)*/
 int pthread_once(pthread_once_t *once, void (*init)(void)) {
   if (!*once) {
     *once = 1;
@@ -428,9 +425,8 @@ int pthread_condattr_setclock(pthread_condattr_t *a, int clk) {
   return 0;
 }
 
-/* ---- strtod: decimal + hex float + inf/nan; exact pow10 table for
- * |e| <= 22, pow10-by-squaring beyond ---- */
-
+/* strtod: decimal + hex float + inf/nan; exact pow10 table for
+ * |e| <= 22, pow10-by-squaring beyond*/
 static double pow10i(int e) {
   static const double p10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
                                1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,

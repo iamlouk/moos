@@ -21,7 +21,6 @@ namespace moos {
 namespace hal {
 namespace virtio {
 
-/* ---- PCI config cycles (0xCF8/0xCFC) ---- */
 #define PCI_ADDR 0xCF8
 #define PCI_DATA 0xCFC
 
@@ -197,7 +196,6 @@ static int pci_probe(struct pci_state *st, uint16_t bdf) {
   return msix_setup(st, bdf);
 }
 
-/* ---- scan ---- */
 static uint8_t next_vec = hal::vec_msi;
 
 int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
@@ -225,7 +223,6 @@ int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
   return MOOSK_ENODEV;
 }
 
-/* ---- transport ops ---- */
 static volatile struct vpc_common *cmm(const struct virtio_dev *d) {
   return (volatile struct vpc_common *)((struct pci_state *)d->priv)->common;
 }
@@ -307,7 +304,6 @@ const struct virtio_trans virtio_pci_trans = {
     .config_read = pci_config_read,
 };
 
-/* ---- dump + count ---- */
 static bool is_virtio(uint16_t bdf) {
   uint16_t dev = pci_read16(bdf, PCI_DEVICE);
   return pci_read16(bdf, PCI_VENDOR) == PCI_VENDOR_VIRTIO &&

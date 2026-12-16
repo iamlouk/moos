@@ -87,7 +87,6 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
     return;
   }
 
-  /* ---- synchronous exceptions ---- */
   uint64_t cr2 = 0;
   if (v == 0x0E)
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));

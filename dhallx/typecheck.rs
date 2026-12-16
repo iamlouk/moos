@@ -229,7 +229,6 @@ impl<'a> TypeChecker<'a> {
     pub fn infer(&self, node: &Expr) -> Result<Rc<Expr>, Error> {
         let sloc = node.sloc().clone();
         match &node {
-            // --- Literals ---
             Expr::Natural { .. } => Ok(Rc::new(ty_nat())),
             Expr::Integer { .. } => Ok(Rc::new(ty_int())),
             Expr::Double { .. } => Ok(Rc::new(ty_double())),
@@ -260,7 +259,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(ty_record(fields)))
             }
 
-            // --- Universes ---
             Expr::NaturalType { .. }
             | Expr::IntegerType { .. }
             | Expr::DoubleType { .. }
@@ -276,13 +274,10 @@ impl<'a> TypeChecker<'a> {
                 Err(Error::TypeError(sloc, "Sort is not typeable".to_string()))
             }
 
-            // --- Variables ---
             Expr::Var { var: v, .. } => self.infer_var(v, &sloc),
 
-            // --- Builtins ---
             Expr::Builtin { name, .. } => self.builtin_type(name, &sloc),
 
-            // --- Lambda ---
             Expr::Lambda { binder, body, .. } => {
                 let annot = binder
                     .declared_type
@@ -305,7 +300,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(ty_forall(binder2, body_ty)))
             }
 
-            // --- Application ---
             // Walk the application spine iteratively (like eval's normalize):
             // recursing per App node makes stack depth proportional to spine
             // length, which overflows on long builtin chains in debug builds
@@ -370,7 +364,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- Let ---
             Expr::Let {
                 binder,
                 value,
@@ -402,7 +395,6 @@ impl<'a> TypeChecker<'a> {
                 body_ty
             }
 
-            // --- If ---
             Expr::If {
                 condition,
                 then_branch,
@@ -431,7 +423,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(then_ty)
             }
 
-            // --- Annotation ---
             Expr::Annot {
                 expr,
                 type_annotation,
@@ -462,7 +453,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(self.resolve(type_annotation))
             }
 
-            // --- Forall ---
             Expr::Forall { binder, body, .. } => {
                 let annot = binder
                     .declared_type
@@ -490,7 +480,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(kind))
             }
 
-            // --- Records ---
             Expr::Record { fields, .. } => {
                 let mut out: Vec<(Rc<str>, Rc<Expr>)> = Vec::with_capacity(fields.len());
                 // field name -> index in `out`, so a duplicate is O(1) to find
@@ -540,15 +529,14 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(kind))
             }
 
-            // --- Lists / Optionals (the normalizer's normal form for
+            // Lists / Optionals (the normalizer's normal form for
             // `List T` / `Optional T`; the source form is an application of
-            // the `List`/`Optional` builtin and is handled by the App arm) ---
+            // the `List`/`Optional` builtin and is handled by the App arm)
             Expr::ListType { elem_type: ty, .. } | Expr::OptionalType { elem_type: ty, .. } => {
                 let kind = self.universe_of(ty)?;
                 Ok(Rc::new(kind))
             }
 
-            // --- Unions ---
             Expr::UnionType { alts: variants, .. } => {
                 // "If two alternatives share the same name then that is a type error."
                 if let Some(dup) = first_duplicate(variants.iter().map(|(k, _)| k)) {
@@ -622,7 +610,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- Field access ---
             Expr::FieldAccess { record, field, .. } => {
                 let record_ty = self.infer(record)?;
                 // resolve let-aliases so `clang.cc` works when `clang`'s type
@@ -685,7 +672,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- Projections ---
             Expr::ProjectByLabels { record, fields, .. } => {
                 // `e.{ x, xs… }` requires `x ∉ { xs… }`
                 if let Some(dup) = first_duplicate(fields.iter()) {
@@ -770,7 +756,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(s)
             }
 
-            // --- with ---
             Expr::FieldModification {
                 record,
                 path,
@@ -783,7 +768,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(new_ty))
             }
 
-            // --- Lists ---
             Expr::ListLiteral {
                 elems: elements, ..
             } => {
@@ -816,7 +800,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- Optionals ---
             Expr::OptionalSome { value, .. } => {
                 let ty = self.infer(value)?;
                 // `Γ ⊢ a : A   Γ ⊢ A : Type` — `Some ({=} with x = Bool)` has
@@ -834,7 +817,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(optional_of(&self.resolve(ty)))
             }
 
-            // --- Operators ---
             Expr::Add {
                 left: a, right: b, ..
             }
@@ -919,7 +901,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- Record operators ---
             Expr::Combine { left, right, .. } | Expr::CombineTypes { left, right, .. } => {
                 // Type-level: both operands normalize to record types themselves
                 let l = normalize(self.ctx, left);
@@ -962,7 +943,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(ty_record(merged)))
             }
 
-            // --- merge ---
             Expr::Merge {
                 handlers,
                 union,
@@ -1084,7 +1064,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
-            // --- toMap ---
             Expr::ToMap { record, annot, .. } => {
                 let record_ty = self.resolve(&self.infer(record)?);
                 let fields = match &*record_ty {
@@ -1142,7 +1121,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(result)
             }
 
-            // --- Assert ---
             Expr::Assert {
                 expr,
                 type_annotation,
@@ -1189,7 +1167,6 @@ impl<'a> TypeChecker<'a> {
                 Ok(Rc::new(ty_text()))
             }
 
-            // --- Unresolved imports (resolve_imports must run first) ---
             Expr::Import { .. } | Expr::ImportAlt { .. } => Err(Error::TypeError(
                 sloc,
                 "unresolved import — run Context::resolve_imports first".to_string(),
