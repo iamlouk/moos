@@ -413,6 +413,12 @@ char *fgets(char *s, int size, FILE *f) {
 }
 
 int open(const char *path, int flags, ...) {
+  /* every file this shim serves is read-only: a write open is EACCES, not
+   * a handle whose writes go nowhere */
+  if (flags & (O_WRONLY | O_RDWR)) {
+    errno = EACCES;
+    return -1;
+  }
   const char *hk = "dropbear_ed25519_host_key";
   size_t plen = strlen(path), hkl = strlen(hk);
   if (plen >= hkl && !strcmp(path + plen - hkl, hk)) {
@@ -447,7 +453,7 @@ int open(const char *path, int flags, ...) {
       errno = ENOMEM;
       return -1;
     }
-    fds[fd - FD_BASE].type = (flags & O_WRONLY) ? FD_URANDOM : FD_URANDOM;
+    fds[fd - FD_BASE].type = FD_URANDOM;
     return fd;
   }
   errno = ENOENT;
@@ -538,10 +544,39 @@ int fcntl(int fd, int cmd, ...) {
   return 0;
 }
 off_t lseek(int fd, off_t offset, int whence) {
-  (void)fd;
-  (void)offset;
-  (void)whence;
-  return 0;
+  shim_fd *f = fd_of(fd);
+  if (!f) {
+    errno = EBADF;
+    return -1;
+  }
+  /* only the in-memory files have a byte offset; pipes, sockets and the
+   * rng are streams (POSIX ESPIPE) */
+  if (f->type != FD_MEM) {
+    errno = ESPIPE;
+    return -1;
+  }
+  off_t base;
+  switch (whence) {
+  case SEEK_SET:
+    base = 0;
+    break;
+  case SEEK_CUR:
+    base = (off_t)f->pos;
+    break;
+  case SEEK_END:
+    base = (off_t)f->len;
+    break;
+  default:
+    errno = EINVAL;
+    return -1;
+  }
+  off_t newoff = base + offset;
+  if (newoff < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  f->pos = (size_t)newoff;
+  return newoff;
 }
 int dup2(int oldfd, int newfd) {
   (void)oldfd;

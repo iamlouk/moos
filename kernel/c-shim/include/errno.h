@@ -20,6 +20,7 @@ extern int errno;
 #define ENOTDIR 20
 #define EINVAL 22
 #define ENOSPC 28
+#define ESPIPE 29
 #define EROFS 30
 #define EPIPE 32
 #define EDOM 33

@@ -425,6 +425,8 @@ int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
 int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
   if (!f || !f->ops)
     return MOOSK_EBADF;
+  if (f->ops->stream)
+    return MOOSK_EINVAL; /* POSIX: ftruncate is for regular files */
   if (!f->ops->truncate)
     return MOOSK_ENOSYS;
   /* one type check for every backend: a directory is EISDIR everywhere,
@@ -435,6 +437,39 @@ int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
   if (!acc_writable(f))
     return MOOSK_EINVAL; /* POSIX ftruncate: "not open for writing" */
   return f->ops->truncate(f, size);
+}
+
+long vfs_seek(struct vfs_file *f, uint64_t *pos, int64_t off, int whence) {
+  const struct vfs_ops *o = file_ops(f, "seek");
+  if (o->stream)
+    return MOOSK_ESPIPE;
+  uint64_t base;
+  switch (whence) {
+  case MOOSK_SEEK_SET:
+    base = 0;
+    break;
+  case MOOSK_SEEK_CUR:
+    base = *pos;
+    break;
+  case MOOSK_SEEK_END: {
+    struct vfs_stat st;
+    long rc = vfs_fstat(f, &st);
+    if (rc < 0)
+      return rc;
+    base = st.size;
+    break;
+  }
+  default:
+    return MOOSK_EINVAL;
+  }
+  /* overflow-safe: -(off+1)+1 never overflows, not even for INT64_MIN */
+  if (off < 0 && base < (uint64_t)(-(off + 1)) + 1)
+    return MOOSK_EINVAL; /* would land before the start of the file */
+  uint64_t npos = base + (uint64_t)off;
+  if (npos > (uint64_t)INT64_MAX)
+    return MOOSK_ERANGE; /* the return type cannot name this offset */
+  *pos = npos;
+  return (long)npos;
 }
 
 int vfs_truncate_from(const struct vfs_base *base, moosk::strref path,

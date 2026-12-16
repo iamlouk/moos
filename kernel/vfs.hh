@@ -113,6 +113,9 @@ struct vfs_ops {
   /* set an open file's size: shrink drops the tail, grow zero-fills.
    * NULL = not supported (ENOSYS). */
   int (*truncate)(struct vfs_file *f, uint64_t size);
+  /* a stream (pipe, socket, console) has no byte offset: seek reports
+   * ESPIPE and ftruncate EINVAL, both checked once in vfs.cc */
+  bool stream = false;
   int (*close)(struct vfs_file *f);
   /* optional: duplicate this open file into *out for a spawned child
    * (SPAWN2): the backend fills *out with a FRESH handle (own priv) and
@@ -207,9 +210,16 @@ int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 /* set a file's size. Both forms leave the caller's offset untouched and
  * report EISDIR on a directory (checked here, once), EINVAL when the handle
- * is not open for writing, ENOSYS when the backend has no truncate op. */
+ * is not open for writing or is a stream, ENOSYS when the backend has no
+ * truncate op. */
 int vfs_ftruncate(struct vfs_file *f, uint64_t size)
     MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+/* lseek(2)-ish on an open handle: *pos is the caller's own offset (the fd
+ * table's, or a wasm guest's). Returns the new offset or a negative
+ * MOOSK_E*; ESPIPE on a stream, EINVAL for a bad whence or a negative
+ * result, ERANGE when the result does not fit in a long. */
+long vfs_seek(struct vfs_file *f, uint64_t *pos, int64_t off, int whence)
+    MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
 /* poll(2) readiness of an open handle: the ready subset of events

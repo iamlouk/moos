@@ -253,31 +253,7 @@ static long sys_seek(long fd, long off, long whence) {
   struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
     return err;
-  uint64_t base;
-  switch (whence) {
-  case MOOSK_SEEK_SET:
-    base = 0;
-    break;
-  case MOOSK_SEEK_CUR:
-    base = ufd->pos;
-    break;
-  case MOOSK_SEEK_END: {
-    struct vfs_stat st;
-    long rc = vfs_fstat(&ufd->f, &st);
-    if (rc)
-      return rc; /* pipes etc. have no size: not seekable */
-    base = st.size;
-    break;
-  }
-  default:
-    return MOOSK_EINVAL;
-  }
-  /* overflow-safe negative check: -(off+1)+1 never overflows, not even
-   * for LONG_MIN */
-  if (off < 0 && base < (uint64_t)(-(off + 1)) + 1)
-    return MOOSK_EINVAL; /* would land before the start of the file */
-  ufd->pos = base + (uint64_t)off;
-  return (long)ufd->pos;
+  return vfs_seek(&ufd->f, &ufd->pos, off, (int)whence);
 }
 
 /* ftruncate(2)-ish: set the size of an open fd; a negative size is EINVAL
