@@ -89,6 +89,13 @@ pub fn boot(
     use_9p: bool,
     bootargs: Option<&str>,
 ) -> Result<(), Error> {
+    // Both backends serve `share` by path, so a bad one would only surface as
+    // an unexplained failure of every guest file operation: refuse it here.
+    let md =
+        std::fs::metadata(share).map_err(|e| Error::Host(format!("{}: {}", share.display(), e)))?;
+    if !md.is_dir() {
+        return Err(Error::Host(format!("{}: not a directory", share.display())));
+    }
     let m = dtb::machine();
     let ram_base = unsafe { moos_host_bm_map_ram() };
     if ram_base == 0 {
