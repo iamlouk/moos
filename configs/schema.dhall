@@ -90,7 +90,11 @@ in
        , max_mounts : Natural
        , max_fds : Natural
        }
-     , sched : { futex_buckets : Natural, task_stack_kib : Natural }
+     , sched :
+       { futex_buckets : Natural
+       , task_stack_kib : Natural
+       , js_task_stack_kib : Natural
+       }
      , wasm : { max_args : Natural, max_arg_len : Natural, max_file_fds : Natural }
      , shell : { line_max : Natural, max_args : Natural }
      , net : { rx_bufs : Natural, tx_bufs : Natural, arp_cache : Natural }
@@ -104,6 +108,8 @@ in
      -- per-task fd table size (VFS_NOFILE)
      -- futex waitq hash buckets
      -- kernel task stack size in KiB
+     -- run-js (QuickJS) task stack size in KiB: bigger than the default so
+     -- deep JS recursion fits (per-task stack size, see task_create_sized)
      -- wasm argv entries (WASM_MAX_ARGS)
      -- max length of one wasm arg
      -- open fds a wasm task may hold
