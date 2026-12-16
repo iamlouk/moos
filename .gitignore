@@ -7,6 +7,7 @@ tests/fixture/tmpdir*/
 tests/fat32/fixtures/
 tests/fat16/fixtures/
 tests/ext2/fixtures/
+tests/iso9660/fixtures/
 
 # lit artifacts (exec dirs + timing files, anywhere in the tree)
 Output/

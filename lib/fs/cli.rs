@@ -22,6 +22,7 @@ use moos_fs::ext2;
 use moos_fs::fat16;
 use moos_fs::fat32::{mkfs, sectors_for_mib};
 use moos_fs::fs::{self, FileSystem};
+use moos_fs::iso9660;
 use moos_fs::Error;
 
 /// moos(k) generic FS host tool — FUSE-mount a .img file (FS auto-detected)
@@ -62,6 +63,15 @@ enum Cmd {
     },
     #[command(hide = true)]
     MkfsExt2 { img: PathBuf },
+    /// Pack a host directory tree into a read-only ISO9660 image
+    #[command(hide = true)]
+    MkfsIso9660 {
+        img: PathBuf,
+        src: PathBuf,
+        /// size in MiB
+        #[arg(default_value_t = 4)]
+        size_mib: u32,
+    },
     #[command(hide = true)]
     Ls {
         img: PathBuf,
@@ -542,15 +552,60 @@ fn run(cli: &Cli) -> Result<(), String> {
             };
             ext2::mkfs(&mut dev).map_err(|e| format!("{e}"))
         }
+        Cmd::MkfsIso9660 { img, src, size_mib } => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(img)
+                .map_err(|e| e.to_string())?;
+            file.set_len(*size_mib as u64 * 1024 * 1024)
+                .map_err(|e| e.to_string())?;
+            let mut dev = ImgFile {
+                file,
+                sectors: *size_mib as u64 * 2048,
+            };
+            let mut files = Vec::new();
+            collect_files(src, src, &mut files).map_err(|e| e.to_string())?;
+            let entries: Vec<iso9660::MkEntry> = files
+                .iter()
+                .map(|(p, d)| iso9660::MkEntry { path: p, data: d })
+                .collect();
+            iso9660::mkfs(&mut dev, "MOOSK ISO9660", &entries).map_err(|e| format!("{e}"))
+        }
     }
+}
+
+/// Recursively collect `dir` under `base` as ('/'-separated rel path, bytes).
+fn collect_files(
+    dir: &Path,
+    base: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), std::io::Error> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let rel = p
+            .strip_prefix(base)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let rel = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+        if p.is_dir() {
+            collect_files(&p, base, out)?;
+        } else {
+            out.push((rel, std::fs::read(&p)?));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod lit {
     //! Drive the lit/FileCheck suites under tests/fat32 + tests/fat16 +
-    //! tests/ext2 from `cargo test` (all lit tests of the repo live in the
-    //! root tests/ dir; each Rust crate has this one #[test] driver pointing
-    //! at its areas).
+    //! tests/ext2 + tests/iso9660 from `cargo test` (all lit tests of the
+    //! repo live in the root tests/ dir; each Rust crate has this one
+    //! #[test] driver pointing at its areas).
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -562,6 +617,7 @@ mod lit {
             tests_dir.join("fat32"),
             tests_dir.join("fat16"),
             tests_dir.join("ext2"),
+            tests_dir.join("iso9660"),
         ];
 
         let llvm_dir = std::env::var("MOOS_LLVM_DIR")

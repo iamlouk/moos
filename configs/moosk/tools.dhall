@@ -262,6 +262,7 @@ in
        let fat32Img = "../../tests/fat32/fixtures/basic.img"
        let fat16Img = "../../tests/fat16/fixtures/basic.img"
        let ext2Img = "../../tests/ext2/fixtures/basic.img"
+       let iso9660Img = "../../tests/iso9660/fixtures/basic.img"
        let fat32Fixture =
              C.defaults //
                { name = "fs-fixture-fat32"
@@ -303,9 +304,28 @@ in
                  , C.step fsBin ["write", ext2Img, "/docs/a.txt", "aaaa"]
                  ]
                }
+       let iso9660Fixture =
+             C.defaults //
+               { name = "fs-fixture-iso9660"
+               , deps = [boots.fsCli]
+               , outputs = [iso9660Img]
+               , cmd =
+                 [ C.step "mkdir" ["-p", "../../tests/iso9660/fixtures"]
+                 , C.step fsBin
+                     [ "mkfs-iso9660"
+                     , iso9660Img
+                     , "../../tests/iso9660/fixture"
+                     , "1"
+                     ]
+                 ]
+               }
        let fsFixtures =
              C.phony "fs-fixtures"
-               [C.dep fat32Fixture, C.dep fat16Fixture, C.dep ext2Fixture]
+               [ C.dep fat32Fixture
+               , C.dep fat16Fixture
+               , C.dep ext2Fixture
+               , C.dep iso9660Fixture
+               ]
        let checkDhall =
              runIn "../.." "check-dhall" ([] : List Dep) "/bin/sh"
                [ "-c"
@@ -328,6 +348,7 @@ in
                      , "tests/fat32"
                      , "tests/fat16"
                      , "tests/ext2"
+                     , "tests/iso9660"
                      , "tests/moosk"
                      , "tests/host"
                      ]
@@ -368,6 +389,7 @@ in
               , fat32Fixture
               , fat16Fixture
               , ext2Fixture
+              , iso9660Fixture
               , fsFixtures
               , checkDhall
               , checkLit
