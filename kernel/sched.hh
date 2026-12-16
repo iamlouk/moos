@@ -252,7 +252,10 @@ bool sched_may_block(void);
  * came from S-mode (that context already holds it, or is idle/sched
  * code which is BKL-free). bkl_trap_end(from_user): before sret back
  * to user, release. The lock is dropped and re-taken across every
- * task switch, so blocking while holding it is fine. */
+ * task switch, so blocking while holding it is fine. It is held with irqs
+ * ENABLED (unlike a spinlock), so every ownership change — including the
+ * task's bkl_held flag — happens in an irqs-off section: the scheduler reads
+ * that pair from interrupt context (tick, resched IPI). */
 void bkl_trap_begin(bool from_user);
 void bkl_trap_end(bool from_user);
 /* GUEST EXECUTION (in-kernel WASM via run-wasm): the BKL is RELEASED while
