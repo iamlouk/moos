@@ -205,7 +205,7 @@ static void run_cmd(struct console *con, moosk::strref line) {
   moosk::strref argv[MAX_ARGS];
   int argc = 0;
   moosk::strref p = line;
-  while (!p.empty() && argc < MAX_ARGS) {
+  while (!p.empty() && argc < (int)MAX_ARGS) {
     while (!p.empty() && p[0] == ' ')
       p = p.slice(1);
     if (p.empty())
