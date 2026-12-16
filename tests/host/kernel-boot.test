@@ -2,8 +2,12 @@
 # (moos-host) and check the boot banner through the shell prompt: ELF load at
 # the high RAM base, synthesized DTB, host-console on stdout, direct hostfs
 # mount. Single hart + --no-threads for determinism. `bye` on stdin ends the
-# run right after boot (the shell prints the banner before reading input, so
-# the bytes just wait in the rx ring); `timeout` only backstops a wedged boot.
+# run right after boot; bootargs always run before typed input (the shell runs
+# them ahead of the console channel), so the piped `bye` cannot overtake the
+# bootargs. A boot takes ~0.1 s, so `timeout` is not a budget: it only turns a
+# wedged guest into a prompt FileCheck failure — lit here has no per-test
+# timeout (psutil is missing), so without it a hang would hold a worker
+# forever. Pass/fail is the FileCheck below, never the timeout's status.
 # RUN: printf 'bye\\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.out 2>%t.err; true
 # RUN: %{FileCheck} %s < %t.out
 # CHECK: Hello from MOOS!
