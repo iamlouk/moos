@@ -81,174 +81,20 @@ pub fn free_in(node: &Expr, name: &str) -> bool {
     go(node, name, 0)
 }
 
-/// Visit each direct child of `expr` until `f` returns true; returns whether
-/// the walk stopped early. This is THE enumeration of child fields: every
-/// visiting tree pass goes through here, and `map_children`'s debug
-/// cross-check counts its own match against this one, so a variant added to
-/// `Expr` must be added here exactly once. Allocation-free: building a `Vec`
-/// per node dominated the profiles.
-fn try_for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>) -> bool) -> bool {
-    match expr {
-        Expr::Natural { .. }
-        | Expr::Integer { .. }
-        | Expr::Double { .. }
-        | Expr::Bool { .. }
-        | Expr::Text { .. }
-        | Expr::Bytes { .. }
-        | Expr::TimeLit { .. }
-        | Expr::DateLit { .. }
-        | Expr::TimeZoneLit { .. }
-        | Expr::DateTimeLit { .. }
-        | Expr::BytesType { .. }
-        | Expr::TimeType { .. }
-        | Expr::DateType { .. }
-        | Expr::TimeZoneType { .. }
-        | Expr::Var { .. }
-        | Expr::Builtin { .. }
-        | Expr::NaturalType { .. }
-        | Expr::IntegerType { .. }
-        | Expr::DoubleType { .. }
-        | Expr::BoolType { .. }
-        | Expr::TextType { .. }
-        | Expr::TypeType { .. }
-        | Expr::KindType { .. }
-        | Expr::SortType { .. }
-        | Expr::EmptyRecord { .. }
-        | Expr::Import { .. } => false,
-        // Map values are terms too: tree passes must see inside the leaf
-        Expr::Map { map: m, .. } => m.iter_refs().into_iter().any(|(_, v)| f(v)),
-        Expr::Lambda { binder, body, .. } => {
-            if let Some(t) = &binder.declared_type {
-                if f(t) {
-                    return true;
-                }
-            }
-            f(body)
-        }
-        Expr::Forall { binder, body, .. } => {
-            if let Some(t) = &binder.declared_type {
-                if f(t) {
-                    return true;
-                }
-            }
-            f(body)
-        }
-        Expr::Let {
-            binder,
-            value,
-            body,
-            ..
-        } => {
-            if let Some(t) = &binder.declared_type {
-                if f(t) {
-                    return true;
-                }
-            }
-            f(value) || f(body)
-        }
-        Expr::App { func, arg, .. } => f(func) || f(arg),
-        Expr::If {
-            condition,
-            then_branch,
-            else_branch,
-            ..
-        } => f(condition) || f(then_branch) || f(else_branch),
-        Expr::Annot {
-            expr,
-            type_annotation,
-            ..
-        }
-        | Expr::Assert {
-            expr,
-            type_annotation,
-            ..
-        } => f(expr) || f(type_annotation),
-        Expr::AssertEquiv { left, right, .. }
-        | Expr::Combine { left, right, .. }
-        | Expr::CombineTypes { left, right, .. }
-        | Expr::TypeEquiv { left, right, .. }
-        | Expr::Prefer { left, right, .. }
-        | Expr::ListAppend {
-            list: left,
-            element: right,
-            ..
-        }
-        | Expr::TypeApp {
-            tycon: left,
-            arg: right,
-            ..
-        }
-        | Expr::And { left, right, .. }
-        | Expr::Or { left, right, .. }
-        | Expr::Equal { left, right, .. }
-        | Expr::NotEqual { left, right, .. }
-        | Expr::Less { left, right, .. }
-        | Expr::LessOrEqual { left, right, .. }
-        | Expr::Greater { left, right, .. }
-        | Expr::GreaterOrEqual { left, right, .. }
-        | Expr::Add { left, right, .. }
-        | Expr::Subtract { left, right, .. }
-        | Expr::Multiply { left, right, .. }
-        | Expr::Divide { left, right, .. }
-        | Expr::Modulo { left, right, .. }
-        | Expr::TextConcat { left, right, .. }
-        | Expr::ImportAlt { left, right, .. } => f(left) || f(right),
-        Expr::Not { operand: e, .. }
-        | Expr::OptionalSome { value: e, .. }
-        | Expr::OptionalNone { elem_type: e, .. }
-        | Expr::EmptyList { annot: e, .. } => f(e),
-        Expr::Merge {
-            handlers,
-            union,
-            annot,
-            ..
-        } => f(handlers) || f(union) || annot.as_ref().is_some_and(f),
-        Expr::ToMap { record, annot, .. } => f(record) || annot.as_ref().is_some_and(f),
-        Expr::Record { fields, .. } | Expr::RecordType { fields, .. } => {
-            fields.iter().any(|(_, v)| f(v))
-        }
-        Expr::UnionType { alts: fields, .. } => {
-            fields.iter().any(|(_, v)| v.as_ref().is_some_and(&mut *f))
-        }
-        Expr::FieldAccess { record, .. } | Expr::ProjectByLabels { record, .. } => f(record),
-        Expr::ProjectByType {
-            record, selector, ..
-        } => f(record) || f(selector),
-        Expr::FieldModification { record, value, .. } => f(record) || f(value),
-        Expr::ListLiteral {
-            elems: elements, ..
-        } => elements.iter().any(f),
-        Expr::ListType { elem_type: e, .. } | Expr::OptionalType { elem_type: e, .. } => f(e),
-        Expr::UnionLiteral {
-            value, union_type, ..
-        } => f(union_type) || value.as_ref().is_some_and(f),
-        Expr::InterpolatedText { parts, .. } => {
-            for p in parts {
-                if let InterpolationPart::Expr(e) = p {
-                    if f(e) {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-    }
-}
-
-/// Visit every direct child of `expr` (non-short-circuiting). Only used by
-/// the debug cross-check in `map_children`, so gated to keep release builds
-/// warning-free.
-#[cfg(debug_assertions)]
-fn for_each_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Rc<Expr>)) {
-    try_for_each_child(expr, &mut |c| {
-        f(c);
-        false
-    });
-}
-
-/// `&Expr`-yielding shorthand for the visiting passes.
+/// Does any direct child of `expr` satisfy `f`? `map_children` is THE
+/// enumeration of child fields (a variant added to `Expr` fails to compile
+/// there, so the passes cannot drift apart); this read-only pass runs over
+/// it with an identity mapping, so it allocates nothing, and once `f` says
+/// yes the remaining children are handed back without calling `f` again.
 fn any_child<'a>(expr: &'a Expr, f: &mut impl FnMut(&'a Expr) -> bool) -> bool {
-    try_for_each_child(expr, &mut |c| f(c))
+    let mut found = false;
+    let _ = map_children(expr, &mut |c: &'a Rc<Expr>| {
+        if !found && f(c) {
+            found = true;
+        }
+        Rc::clone(c)
+    });
+    found
 }
 
 // Shifting
@@ -747,7 +593,27 @@ pub(crate) fn relink_owned(node: Expr) -> Rc<Expr> {
 }
 
 pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
-    fn go(node: &Rc<Expr>, binders: &mut Vec<Rc<VarDef>>) -> Rc<Expr> {
+    /// Binders in scope, by name, outermost first: a var's def is the
+    /// `index`-th same-name binder from the top, so a name->stack map makes
+    /// the lookup O(1) instead of scanning the whole stack per var (which is
+    /// O(depth^2) on deep binder chains).
+    type BinderStack = HashMap<Rc<str>, Vec<Rc<VarDef>>>;
+    fn push_binder(stack: &mut BinderStack, b: &Rc<VarDef>) {
+        stack.entry(b.name.clone()).or_default().push(Rc::clone(b));
+    }
+    fn pop_binder(stack: &mut BinderStack, name: &Rc<str>) {
+        let empty = match stack.get_mut(name) {
+            Some(v) => {
+                v.pop();
+                v.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            stack.remove(name);
+        }
+    }
+    fn go(node: &Rc<Expr>, binders: &mut BinderStack) -> Rc<Expr> {
         let sloc = node.sloc().clone();
         match &**node {
             Expr::Var { var: v, .. } => {
@@ -758,22 +624,24 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 if v.def.is_none() {
                     return Rc::clone(node);
                 }
-                let mut same = 0;
-                for b in binders.iter().rev() {
-                    if b.name == v.name {
-                        if same == v.index {
-                            return Rc::new(
-                                Var {
-                                    name: v.name.clone(),
-                                    index: v.index,
-                                    def: Some(Rc::clone(b)),
-                                }
-                                .into_expr()
-                                .with_sloc(sloc),
-                            );
-                        }
-                        same += 1;
+                if let Some(b) = binders.get(&v.name).and_then(|stack| {
+                    stack
+                        .len()
+                        .checked_sub(v.index + 1)
+                        .and_then(|i| stack.get(i))
+                }) {
+                    if v.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, b)) {
+                        return Rc::clone(node);
                     }
+                    return Rc::new(
+                        Var {
+                            name: v.name.clone(),
+                            index: v.index,
+                            def: Some(Rc::clone(b)),
+                        }
+                        .into_expr()
+                        .with_sloc(sloc),
+                    );
                 }
                 Rc::clone(node)
             }
@@ -781,9 +649,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 // the binder's annotation is in scope of the OUTER binders
                 let b = map_binder(binder, binder.value.clone(), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -796,9 +664,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
             Expr::Forall { binder, body, .. } => {
                 let b = map_binder(binder, binder.value.clone(), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -819,9 +687,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 let nv = go(value, binders);
                 let b = map_binder(binder, Some(Rc::clone(&nv)), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nv, value) && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -838,7 +706,7 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
             },
         }
     }
-    go(node, &mut Vec::new())
+    go(node, &mut HashMap::new())
 }
 
 // Alpha normalization / equivalence
@@ -3161,6 +3029,9 @@ fn datetime_record(raw: &str, sloc: &SLoc) -> Option<Vec<(Rc<str>, Rc<Expr>)>> {
 /// Record literal fields, as stored in `Expr::Record`.
 pub(crate) type RecordFields = Vec<(Rc<str>, Rc<Expr>)>;
 
+/// Union type alternatives, as stored in `Expr::UnionType`.
+pub(crate) type UnionAlts = Vec<(Rc<str>, Option<Rc<Expr>>)>;
+
 /// Merges the two values of a field present on both sides of a `⫽`;
 /// `None` leaves the merge stuck. Shared by record and record-type
 /// combine/prefer.
@@ -3174,6 +3045,36 @@ pub(crate) fn merge_fields(
     right: &[(Rc<str>, Rc<Expr>)],
     overlap: &mut OverlapFn,
 ) -> Option<RecordFields> {
+    // Normal-form field lists are sorted, so the common case is a linear
+    // merge join: O(n + m) instead of a `find` per right field (O(n * m)),
+    // one output allocation, every kept value an `Rc` shared with an input,
+    // and the result already in normal (sorted) order.
+    if strictly_sorted(left) && strictly_sorted(right) {
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        let (mut i, mut j) = (0, 0);
+        while i < left.len() && j < right.len() {
+            let (lk, lv) = &left[i];
+            let (rk, rv) = &right[j];
+            match lk.cmp(rk) {
+                core::cmp::Ordering::Less => {
+                    out.push((lk.clone(), Rc::clone(lv)));
+                    i += 1;
+                }
+                core::cmp::Ordering::Greater => {
+                    out.push((rk.clone(), Rc::clone(rv)));
+                    j += 1;
+                }
+                core::cmp::Ordering::Equal => {
+                    out.push((lk.clone(), overlap(lv, rv)?));
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out.extend(left[i..].iter().map(|(k, v)| (k.clone(), Rc::clone(v))));
+        out.extend(right[j..].iter().map(|(k, v)| (k.clone(), Rc::clone(v))));
+        return Some(out);
+    }
     let mut out = left.to_vec();
     for (name, r_value) in right {
         if let Some(entry) = out.iter_mut().find(|(k, _)| k == name) {
@@ -3444,8 +3345,8 @@ impl Var {
 
 /// Rebuild a binder with a mapped declared type and a new bound value,
 /// sharing the binder itself when both come back unchanged.
-fn map_binder<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
-    binder: &Rc<VarDef>,
+fn map_binder<'e, F: FnMut(&'e Rc<Expr>) -> Rc<Expr>>(
+    binder: &'e Rc<VarDef>,
     value: Option<Rc<Expr>>,
     f: F,
 ) -> Rc<VarDef> {
@@ -3516,24 +3417,23 @@ fn remap_binder<F: Fn(&Rc<Expr>) -> Rc<Expr>>(
     })
 }
 
-/// Map every direct child of an expression with `f`.
+/// Map every direct child of an expression with `f`. THE enumeration of
+/// child fields: the read-only passes (`any_child`) run over this with an
+/// identity mapping, so a variant added to `Expr` is added here exactly
+/// once (the match is exhaustive) and the passes cannot drift apart.
 ///
 /// Returns `None` when every mapped child came back as the same allocation, so
 /// the caller can hand back the node it already has instead of rebuilding it.
 /// That is what makes normalizing an already-normal tree allocation-free.
-///
-// TODO: the sharing invariant does not hold yet for `App`, the binary
-// operators, field access, `Merge` and `ToMap`: those arms rebuild
-// unconditionally, so `Some` comes back even when nothing changed.
-pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
-    expr: &Expr,
+/// Collection arms clone their list only once a child actually moved, so a
+/// pure visiting pass allocates nothing too.
+pub(crate) fn map_children<'e, F: FnMut(&'e Rc<Expr>) -> Rc<Expr>>(
+    expr: &'e Expr,
     f: &mut F,
 ) -> Option<Expr> {
     let mut changed = false;
-    let mut mapped = 0usize;
     let out = {
-        let mut n = |c: &Rc<Expr>| {
-            mapped += 1;
+        let mut n = |c: &'e Rc<Expr>| {
             let out = f(c);
             changed |= !Rc::ptr_eq(&out, c);
             out
@@ -3576,31 +3476,22 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             | Expr::SortType { .. }
             | Expr::EmptyRecord { .. }
             | Expr::Import { .. } => None,
-            // Map values are terms too: map them first, and only rebuild the
-            // tree (n node allocations) when one of them actually moved
+            // Map values are terms too: insert only the values that actually
+            // moved into a clone of the existing tree (path copying shares the
+            // untouched subtrees), so an unchanged map costs no allocations
             Expr::Map { map: m, .. } => {
-                let mut map_changed = false;
-                let mapped_entries: Vec<(crate::map::MapKey, Rc<Expr>)> = m
-                    .iter_refs()
-                    .into_iter()
-                    .map(|(k, v)| {
-                        let nv = n(v);
-                        map_changed |= !Rc::ptr_eq(&nv, v);
-                        (k, nv)
-                    })
-                    .collect();
-                if !map_changed {
-                    None
-                } else {
-                    let mut out = crate::map::PMap::new();
-                    for (k, v) in mapped_entries {
-                        out = out.insert(k, v);
+                let mut out: Option<crate::map::PMap> = None;
+                for (k, v) in m.iter_refs() {
+                    let nv = n(v);
+                    if !Rc::ptr_eq(&nv, v) {
+                        let base = out.get_or_insert_with(|| (**m).clone());
+                        *base = base.insert(k, nv);
                     }
-                    Some(Expr::Map {
-                        map: Rc::new(out),
-                        sloc: SLoc::unknown(),
-                    })
                 }
+                out.map(|map| Expr::Map {
+                    map: Rc::new(map),
+                    sloc: SLoc::unknown(),
+                })
             }
             Expr::App { func, arg, .. } => {
                 let (nf, na) = (n(func), n(arg));
@@ -3673,18 +3564,28 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 })
             }
             Expr::Record { fields, .. } => {
-                let nf: Vec<(Rc<str>, Rc<Expr>)> =
-                    fields.iter().map(|(k, v)| (k.clone(), n(v))).collect();
-                rebuilt!(Expr::Record {
-                    fields: nf,
+                let mut out: Option<RecordFields> = None;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    let nv = n(v);
+                    if !Rc::ptr_eq(&nv, v) {
+                        out.get_or_insert_with(|| fields.to_vec())[i] = (k.clone(), nv);
+                    }
+                }
+                out.map(|fields| Expr::Record {
+                    fields,
                     sloc: SLoc::unknown(),
                 })
             }
             Expr::RecordType { fields, .. } => {
-                let nf: Vec<(Rc<str>, Rc<Expr>)> =
-                    fields.iter().map(|(k, v)| (k.clone(), n(v))).collect();
-                rebuilt!(Expr::RecordType {
-                    fields: nf,
+                let mut out: Option<RecordFields> = None;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    let nv = n(v);
+                    if !Rc::ptr_eq(&nv, v) {
+                        out.get_or_insert_with(|| fields.to_vec())[i] = (k.clone(), nv);
+                    }
+                }
+                out.map(|fields| Expr::RecordType {
+                    fields,
                     sloc: SLoc::unknown(),
                 })
             }
@@ -3731,9 +3632,15 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
             Expr::ListLiteral {
                 elems: elements, ..
             } => {
-                let ne: Vec<Rc<Expr>> = elements.iter().map(&mut n).collect();
-                rebuilt!(Expr::ListLiteral {
-                    elems: ne,
+                let mut out: Option<Vec<Rc<Expr>>> = None;
+                for (i, e) in elements.iter().enumerate() {
+                    let ne = n(e);
+                    if !Rc::ptr_eq(&ne, e) {
+                        out.get_or_insert_with(|| elements.to_vec())[i] = ne;
+                    }
+                }
+                out.map(|elems| Expr::ListLiteral {
+                    elems,
                     sloc: SLoc::unknown(),
                 })
             }
@@ -3796,12 +3703,19 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 })
             }
             Expr::UnionType { alts: variants, .. } => {
-                let na: Vec<(Rc<str>, Option<Rc<Expr>>)> = variants
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.as_ref().map(&mut n)))
-                    .collect();
-                rebuilt!(Expr::UnionType {
-                    alts: na,
+                let mut out: Option<UnionAlts> = None;
+                for (i, (k, v)) in variants.iter().enumerate() {
+                    let nv = v.as_ref().map(&mut n);
+                    let moved = match (v.as_ref(), nv.as_ref()) {
+                        (Some(old), Some(new)) => !Rc::ptr_eq(old, new),
+                        _ => false,
+                    };
+                    if moved {
+                        out.get_or_insert_with(|| variants.clone())[i] = (k.clone(), nv);
+                    }
+                }
+                out.map(|alts| Expr::UnionType {
+                    alts,
                     sloc: SLoc::unknown(),
                 })
             }
@@ -3814,15 +3728,24 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                 })
             }
             Expr::InterpolatedText { parts, .. } => {
-                let np: Vec<InterpolationPart> = parts
-                    .iter()
-                    .map(|p| match p {
+                let mut out: Option<Vec<InterpolationPart>> = None;
+                for (i, p) in parts.iter().enumerate() {
+                    let np = match p {
                         InterpolationPart::Text(t) => InterpolationPart::Text(t.clone()),
                         InterpolationPart::Expr(e) => InterpolationPart::Expr(n(e)),
-                    })
-                    .collect();
-                rebuilt!(Expr::InterpolatedText {
-                    parts: np,
+                    };
+                    let moved = match (p, &np) {
+                        (InterpolationPart::Expr(old), InterpolationPart::Expr(new)) => {
+                            !Rc::ptr_eq(old, new)
+                        }
+                        _ => false,
+                    };
+                    if moved {
+                        out.get_or_insert_with(|| parts.clone())[i] = np;
+                    }
+                }
+                out.map(|parts| Expr::InterpolatedText {
+                    parts,
                     sloc: SLoc::unknown(),
                 })
             }
@@ -3960,26 +3883,43 @@ pub(crate) fn map_children<F: FnMut(&Rc<Expr>) -> Rc<Expr>>(
                     sloc: SLoc::unknown(),
                 })
             }
-            // Binders are handled by callers that rebuild binders
-            Expr::Lambda { .. } | Expr::Forall { .. } | Expr::Let { .. } => {
-                unreachable!("binder expressions must be rebuilt by their callers")
+            // Binders: map the annotation (and the let value), then the body
+            Expr::Lambda { binder, body, .. } => {
+                let nb = map_binder(binder, binder.value.clone(), &mut n);
+                let nbody = n(body);
+                rebuilt!(Expr::Lambda {
+                    binder: nb,
+                    body: nbody,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::Forall { binder, body, .. } => {
+                let nb = map_binder(binder, binder.value.clone(), &mut n);
+                let nbody = n(body);
+                rebuilt!(Expr::Forall {
+                    binder: nb,
+                    body: nbody,
+                    sloc: SLoc::unknown(),
+                })
+            }
+            Expr::Let {
+                binder,
+                value,
+                body,
+                ..
+            } => {
+                let nv = n(value);
+                let nb = map_binder(binder, Some(Rc::clone(&nv)), &mut n);
+                let nbody = n(body);
+                rebuilt!(Expr::Let {
+                    binder: nb,
+                    value: nv,
+                    body: nbody,
+                    sloc: SLoc::unknown(),
+                })
             }
         }
     };
-    // This match and `try_for_each_child` are two parallel enumerations of the
-    // same children. A disagreement drops a subtree from every tree pass that
-    // goes through here, which corrupts terms instead of failing loudly, so
-    // check that they visit the same number of children.
-    #[cfg(debug_assertions)]
-    {
-        let mut visited = 0usize;
-        for_each_child(expr, &mut |_| visited += 1);
-        debug_assert_eq!(
-            mapped, visited,
-            "map_children mapped {} children but try_for_each_child visits {}",
-            mapped, visited
-        );
-    }
     out
 }
 
@@ -4573,6 +4513,30 @@ mod tests {
             panic!("expected a var")
         };
         assert!(v.def.is_none());
+
+        // Deep same-name binder chain: `x@(N-1)` must link to the OUTERMOST
+        // binder, and relink must not scan the whole stack per var (O(depth^2))
+        let depth = 100;
+        let src = format!("{}x@{}", "\\(x : Natural) -> ".repeat(depth), depth - 1);
+        let node = relink(&parse(&src));
+        let mut cur = &node;
+        for _ in 0..depth {
+            let Expr::Lambda { body, .. } = cur else {
+                panic!("expected a lambda")
+            };
+            cur = body;
+        }
+        let Expr::Var { var: v, .. } = cur else {
+            panic!("expected a var")
+        };
+        let def = v.def.as_ref().expect("a bound var must be linked");
+        let Expr::Lambda {
+            binder: outermost, ..
+        } = &node
+        else {
+            panic!("expected a lambda")
+        };
+        assert!(Rc::ptr_eq(def, outermost));
     }
 
     #[test]
@@ -4766,6 +4730,28 @@ mod tests {
         let left = vec![(Rc::from("a"), nat(1))];
         let right = vec![(Rc::from("a"), nat(2))];
         assert!(merge_fields(&left, &right, &mut |_, _| None).is_none());
+        // Sorted inputs merge-join in sorted order, interleaved keys included
+        let left = vec![(Rc::from("a"), nat(1)), (Rc::from("c"), nat(3))];
+        let right = vec![(Rc::from("b"), nat(2)), (Rc::from("d"), nat(4))];
+        let out = merge_fields(&left, &right, &mut |_, r| Some(Rc::clone(r)))
+            .expect("no overlap failure");
+        let printed: Vec<String> = out.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(
+            printed,
+            vec![
+                String::from("a=1"),
+                String::from("b=2"),
+                String::from("c=3"),
+                String::from("d=4")
+            ]
+        );
+        // Unsorted input falls back to the find-per-field path
+        let left = vec![(Rc::from("b"), nat(2)), (Rc::from("a"), nat(1))];
+        let right = vec![(Rc::from("a"), nat(10))];
+        let out = merge_fields(&left, &right, &mut |_, r| Some(Rc::clone(r)))
+            .expect("no overlap failure");
+        let printed: Vec<String> = out.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(printed, vec![String::from("b=2"), String::from("a=10")]);
     }
 
     #[test]
