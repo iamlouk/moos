@@ -53,6 +53,7 @@ in
                       , C.step (C.ld ctx)
                           (C.append Text ctx.cfg.ldarchflags
                             [ "-T" ++ C.src ctx "user/user.ld"
+                            , "--pie"
                             , "-o"
                             , outRel
                             , "user/" ++ app ++ ".o"
@@ -159,9 +160,19 @@ in
                        , rustflags =
                          C.append Text (C.rustflags ctx)
                            [ "-C"
-                           , "relocation-model=static"
+                           , "relocation-model=pic"
                            , "-C"
                            , "link-arg=-T../../user/user.ld"
+                           , "-C"
+                           , "link-arg=-pie"
+                           -- the prebuilt rust-std rlibs are not PIC, so
+                           -- their ABS64 data relocations land in .rodata;
+                           -- the loader applies the relocations before it
+                           -- sets the final permissions, so a textrel is safe
+                           , "-C"
+                           , "link-arg=-z"
+                           , "-C"
+                           , "link-arg=notext"
                            ]
                        }
                let inputs =
