@@ -5,8 +5,7 @@
 -- per-task env-like config namespace).
 let KeyValue = { key : Text, value : Text }
 let ArchDts = (./dts-types.dhall).ArchDts
-in
-   { toolchain :
+in { toolchain :
      { linux : Text
      , clang_format : Text
      , clang_format_version : Text
@@ -18,27 +17,27 @@ in
    , arch : Text
    , archflags : List Text
    , ldarchflags : List Text
+   -- exact version string of the pinned clang-format (see base.dhall).
+   -- `make fmt-check`/`make fmt` run only when the clang_format binary
+   -- reports exactly this version; otherwise they print a clear message
+   -- and skip, so a Homebrew bump cannot silently change the canonical
+   -- formatting of the tree.
+   -- short commit of the dhallx source whose `--format` output is
+   -- canonical for the committed dhall files (fmt-check-dhall skips with
+   -- a message when the in-tree dhallx has moved past it)
+   -- pinned rustfmt version (same verify-and-skip rule as
+   -- clang_format_version): fmt-check-rust runs only when
+   -- `cargo fmt --version` reports exactly this version
+   -- clang-format is NOT part of the LLVM build tree we use for the
+   -- compiler (it is a separate Homebrew formula), so it gets its own
+   -- path instead of being derived from LLVM_BINDIR.
+   -- Host C++ driver for the tests/moosk header tests. Must be the
+   -- clang++ spelling: the driver picks C++ mode (and links libc++)
+   -- from argv[0], so plain `clang` leaves operator new undefined.
+   -- Rust toolchain for the wasm/ crate: cargo/rustc binaries plus the
+   -- nostd target triple used when building the rlib for the kernel
+   -- ("" = host default, used for the host CLI tool)
    , qemu :
-     -- exact version string of the pinned clang-format (see base.dhall).
-     -- `make fmt-check`/`make fmt` run only when the clang_format binary
-     -- reports exactly this version; otherwise they print a clear message
-     -- and skip, so a Homebrew bump cannot silently change the canonical
-     -- formatting of the tree.
-     -- short commit of the dhallx source whose `--format` output is
-     -- canonical for the committed dhall files (fmt-check-dhall skips with
-     -- a message when the in-tree dhallx has moved past it)
-     -- pinned rustfmt version (same verify-and-skip rule as
-     -- clang_format_version): fmt-check-rust runs only when
-     -- `cargo fmt --version` reports exactly this version
-     -- clang-format is NOT part of the LLVM build tree we use for the
-     -- compiler (it is a separate Homebrew formula), so it gets its own
-     -- path instead of being derived from LLVM_BINDIR.
-     -- Host C++ driver for the tests/moosk header tests. Must be the
-     -- clang++ spelling: the driver picks C++ mode (and links libc++)
-     -- from argv[0], so plain `clang` leaves operator new undefined.
-     -- Rust toolchain for the wasm/ crate: cargo/rustc binaries plus the
-     -- nostd target triple used when building the rlib for the kernel
-     -- ("" = host default, used for the host CLI tool)
      { binary : Text
      , mem : Text
      , smp : Natural
@@ -46,15 +45,15 @@ in
      , kernelArgs : List Text
      , vserialflags : List Text
      }
+   -- machine/device flags, one argv element each; -smp and -m are
+   -- rendered from the fields above, and the image arguments live in
+   -- kernelArgs so the interactive targets can vary them
+   -- the arguments that point QEMU at the built image; `$(BUILD)` is
+   -- substituted with the variant's build dir by duild and left alone
+   -- by make (which expands it itself)
+   -- the interactive second shell (virtconsole on a host socket)
+   -- fine-grained, per-driver link switches (each maps to specific sources)
    , drivers :
-     -- machine/device flags, one argv element each; -smp and -m are
-     -- rendered from the fields above, and the image arguments live in
-     -- kernelArgs so the interactive targets can vary them
-     -- the arguments that point QEMU at the built image; `$(BUILD)` is
-     -- substituted with the variant's build dir by duild and left alone
-     -- by make (which expands it itself)
-     -- the interactive second shell (virtconsole on a host socket)
-     -- fine-grained, per-driver link switches (each maps to specific sources)
      { uart_ns16550a : Bool
      , uart_ns16550a_pio : Bool
      , uart_pl011 : Bool

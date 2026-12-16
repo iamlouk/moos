@@ -27,8 +27,7 @@ let ArchDtsRiscv =
       }
 let ArchDts =
       <X86_64 : ArchDtsX86_64 | AArch64 : ArchDtsAArch64 | Riscv : ArchDtsRiscv>
-in
-   { Cpu = Cpu
+in { Cpu = Cpu
    , ArchDts = ArchDts
    , ArchDtsX86_64 = ArchDtsX86_64
    , ArchDtsAArch64 = ArchDtsAArch64

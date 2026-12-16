@@ -72,10 +72,9 @@ let fmtCrates =
         , "utils/duild"
         , "host"
         ]
-        (List/map Text Text (\p : Text -> Text/replace "/Cargo.toml" "" p)
+        (List/map Text Text (λ(p : Text) -> Text/replace "/Cargo.toml" "" p)
           (duild.glob "user/*/Cargo.toml"))
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->
        let kernel = boots.kernel
        let size = run "size" [kernel] (C.llvmPrefixTool ctx "llvm-size") ["moosk"]
@@ -137,11 +136,11 @@ in
                runIn "../.." (if check then "fmt-check-cxx" else "fmt-cxx")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , -- pin (user decision 2026-12-15): run only when the resolved
-                   -- binary is exactly the pinned clang-format version, else
-                   -- print a clear message and skip, so a Homebrew bump cannot
-                   -- silently change what "formatted" means
-                   "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version " ++
+                 -- pin (user decision 2026-12-15): run only when the resolved
+                 -- binary is exactly the pinned clang-format version, else
+                 -- print a clear message and skip, so a Homebrew bump cannot
+                 -- silently change what "formatted" means
+                 , "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version " ++
                      fmtVer ++ "\"" ++ " || { echo \"fmt: " ++ fmtBin ++
                      " is not the pinned clang-format " ++ fmtVer ++
                      " (configs/base.dhall), skipping\"; exit 0; };" ++ "find " ++
@@ -155,9 +154,9 @@ in
                runIn "../.." (if check then "fmt-check-rust" else "fmt-rust")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , -- same pin rule as fmtCxx: run only when the active rustfmt
-                   -- is exactly the pinned version, else skip with a message
-                   C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt " ++
+                 -- same pin rule as fmtCxx: run only when the active rustfmt
+                 -- is exactly the pinned version, else skip with a message
+                 , C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt " ++
                      ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
                      " || { echo \"fmt: cargo fmt is not the pinned rustfmt " ++
                      ctx.cfg.toolchain.rust.fmt_version ++
@@ -170,9 +169,9 @@ in
                runIn "../.." (if check then "fmt-check-dhall" else "fmt-dhall")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 , -- same pin rule: run only while the in-tree dhallx is the
-                   -- pinned commit whose --format output is canonical
-                   "git log -1 --format=%h -- dhallx | grep -qx \"" ++
+                 -- same pin rule: run only while the in-tree dhallx is the
+                 -- pinned commit whose --format output is canonical
+                 , "git log -1 --format=%h -- dhallx | grep -qx \"" ++
                      ctx.cfg.toolchain.dhallx_format ++ "\"" ++
                      " || { echo \"fmt: dhallx moved past pinned " ++
                      ctx.cfg.toolchain.dhallx_format ++
@@ -224,13 +223,13 @@ in
                  ]
                , interactive = True
                , env = litEnv
+               -- moderate default parallelism: lit defaults to one worker
+               -- per host core, and that many parallel QEMU boots starve
+               -- each other on a loaded host (input loss, slow boots =
+               -- flakes). 8 is a deliberate cap below the 10-core host;
+               -- run llvm-lit directly with a higher -j for a faster but
+               -- load-sensitive pass.
                , cmd =
-                 -- moderate default parallelism: lit defaults to one worker
-                 -- per host core, and that many parallel QEMU boots starve
-                 -- each other on a loaded host (input loss, slow boots =
-                 -- flakes). 8 is a deliberate cap below the 10-core host;
-                 -- run llvm-lit directly with a higher -j for a faster but
-                 -- load-sensitive pass.
                  [ C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
                      ["-v", "-j", "8", "tests/"]
                  ]
@@ -377,8 +376,7 @@ in
                , C.dep checkDhall
                , C.dep checkLit
                ]
-       in
-          { targets =
+       in { targets =
             append Target
               [ size
               , disasm

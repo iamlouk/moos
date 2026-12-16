@@ -13,8 +13,7 @@ let Schema = ../schema.dhall
 let ArchDts = (../dts-types.dhall).ArchDts
 let cfg : Schema =
       let base : ../schema.dhall = ../base.dhall
-      in
-         (base //
+      in (base //
             { arch = "x86_64"
             , toolchain =
               base.toolchain //
@@ -40,8 +39,8 @@ let cfg : Schema =
                 , "-device"
                 , "virtio-rng-pci,disable-legacy=on"
                 ]
+              -- -kernel takes the FLAT image (moosk.bin); the dtb is passed via fw_cfg.
               , kernelArgs =
-                -- -kernel takes the FLAT image (moosk.bin); the dtb is passed via fw_cfg.
                 [ "-kernel"
                 , "\$(BUILD)/moosk.bin"
                 , "-fw_cfg"
@@ -78,49 +77,49 @@ let cfg : Schema =
             , kernel = { shell2 = True }
             , dev =
               base.dev //
-              { archdts =
-                ArchDts.X86_64
-                  { cpu_address_cells = 2
-                  , cpus =
+                { archdts =
+                  ArchDts.X86_64
+                    { cpu_address_cells = 2
                     -- one cpu node per -smp count; smp_init_count reads
                     -- reg cell 0 as the hart id (QEMU pc: APIC id = cpu idx)
-                    [ { reg = [0, 0]
-                      , compatible = "x86"
-                      , isa = None Text
-                      , mmu_type = None Text
-                      }
-                    , { reg = [1, 0]
-                      , compatible = "x86"
-                      , isa = None Text
-                      , mmu_type = None Text
-                      }
-                    , { reg = [2, 0]
-                      , compatible = "x86"
-                      , isa = None Text
-                      , mmu_type = None Text
-                      }
-                    , { reg = [3, 0]
-                      , compatible = "x86"
-                      , isa = None Text
-                      , mmu_type = None Text
-                      }
-                    ]
+                    , cpus =
+                      [ { reg = [0, 0]
+                        , compatible = "x86"
+                        , isa = None Text
+                        , mmu_type = None Text
+                        }
+                      , { reg = [1, 0]
+                        , compatible = "x86"
+                        , isa = None Text
+                        , mmu_type = None Text
+                        }
+                      , { reg = [2, 0]
+                        , compatible = "x86"
+                        , isa = None Text
+                        , mmu_type = None Text
+                        }
+                      , { reg = [3, 0]
+                        , compatible = "x86"
+                        , isa = None Text
+                        , mmu_type = None Text
+                        }
+                      ]
+                    }
+                , model = "moos,pc"
+                , memory_base = 0
+                , memory_size = 134217728
+                , uart =
+                  { compatible = "ns16550a-pio"
+                  , base = 1016
+                  , size = 8
+                  , irq = [4]
+                  , clock = 1843200
                   }
-              , model = "moos,pc"
-              , memory_base = 0
-              , memory_size = 134217728
-              , uart =
-                { compatible = "ns16550a-pio"
-                , base = 1016
-                , size = 8
-                , irq = [4]
-                , clock = 1843200
+                , virtio =
+                  [] : List { base : Natural, size : Natural, irq : List Natural }
+                , earlycon = None Text
+                , stdout = "/uart@3f8"
                 }
-              , virtio =
-                [] : List { base : Natural, size : Natural, irq : List Natural }
-              , earlycon = None Text
-              , stdout = "/uart@3f8"
-              }
             } : ../schema.dhall)
 let llvmPrefix = "/opt/homebrew/opt/llvm"
 let llvmBuild = env:HOME as Text ++ "/dev/llvm-project/build/rel+deb"
@@ -144,9 +143,14 @@ let toolchains : duild.Toolchains =
       , llvm = Some { prefix = llvmPrefix, build = llvmBuild }
       , dtc = None Text
       }
-in
-   ({ id = "x86_64-qemu"
+in ({ id = "x86_64-qemu"
     , config = cfg
     , toolchains = toolchains
-    , build = moosk.mkBuild { id = "x86_64-qemu", cfg = cfg, tc = toolchains, variant = "configs/variants/x86_64-qemu.dhall" }
+    , build =
+      moosk.mkBuild
+        { id = "x86_64-qemu"
+        , cfg = cfg
+        , tc = toolchains
+        , variant = "configs/variants/x86_64-qemu.dhall"
+        }
     } : moosk.MooskVariant)

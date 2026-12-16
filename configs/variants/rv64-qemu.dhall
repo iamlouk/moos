@@ -11,8 +11,7 @@ let Schema = ../schema.dhall
 let ArchDts = (../dts-types.dhall).ArchDts
 let cfg : Schema =
       let base : ../schema.dhall = ../base.dhall
-      in
-         (base //
+      in (base //
             { arch = "rv64"
             , toolchain =
               base.toolchain //
@@ -31,8 +30,8 @@ let cfg : Schema =
               { binary = "qemu-system-riscv64"
               , mem = "128M"
               , smp = 4
+              -- modern virtio-mmio (v2) transports: the drivers negotiate VERSION_1
               , flags =
-                -- modern virtio-mmio (v2) transports: the drivers negotiate VERSION_1
                 [ "-machine"
                 , "virt"
                 , "-cpu"
@@ -48,8 +47,8 @@ let cfg : Schema =
                 , "virtio-keyboard-device"
                 ]
               , kernelArgs = ["-kernel", "\$(BUILD)/moosk"]
+              -- interactive second shell: virtconsole on a host TCP socket (telnet it)
               , vserialflags =
-                -- interactive second shell: virtconsole on a host TCP socket (telnet it)
                 [ "-chardev"
                 , "socket,id=vs0,host=127.0.0.1,port=4545,server=on,wait=off"
                 , "-device"
@@ -80,58 +79,58 @@ let cfg : Schema =
             , kernel = { shell2 = True }
             , dev =
               base.dev //
-              { archdts =
-                ArchDts.Riscv
-                  { cpu_address_cells = 1
-                  , timebase = 10000000
-                  , cpus =
-                    [ { reg = [0]
-                      , compatible = "riscv"
-                      , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
-                      , mmu_type = Some "riscv,sv48"
-                      }
-                    , { reg = [1]
-                      , compatible = "riscv"
-                      , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
-                      , mmu_type = Some "riscv,sv48"
-                      }
-                    , { reg = [2]
-                      , compatible = "riscv"
-                      , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
-                      , mmu_type = Some "riscv,sv48"
-                      }
-                    , { reg = [3]
-                      , compatible = "riscv"
-                      , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
-                      , mmu_type = Some "riscv,sv48"
-                      }
-                    ]
-                  , clint = { base = 33554432, size = 65536 }
-                  , plic = { base = 201326592, size = 6291456, ndev = 95 }
+                { archdts =
+                  ArchDts.Riscv
+                    { cpu_address_cells = 1
+                    , timebase = 10000000
+                    , cpus =
+                      [ { reg = [0]
+                        , compatible = "riscv"
+                        , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
+                        , mmu_type = Some "riscv,sv48"
+                        }
+                      , { reg = [1]
+                        , compatible = "riscv"
+                        , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
+                        , mmu_type = Some "riscv,sv48"
+                        }
+                      , { reg = [2]
+                        , compatible = "riscv"
+                        , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
+                        , mmu_type = Some "riscv,sv48"
+                        }
+                      , { reg = [3]
+                        , compatible = "riscv"
+                        , isa = Some "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs"
+                        , mmu_type = Some "riscv,sv48"
+                        }
+                      ]
+                    , clint = { base = 33554432, size = 65536 }
+                    , plic = { base = 201326592, size = 6291456, ndev = 95 }
+                    }
+                , model = "moos,virt"
+                , memory_base = 2147483648
+                , memory_size = 134217728
+                , uart =
+                  { compatible = "ns16550a"
+                  , base = 268435456
+                  , size = 256
+                  , irq = [10]
+                  , clock = 3686400
                   }
-              , model = "moos,virt"
-              , memory_base = 2147483648
-              , memory_size = 134217728
-              , uart =
-                { compatible = "ns16550a"
-                , base = 268435456
-                , size = 256
-                , irq = [10]
-                , clock = 3686400
+                , virtio =
+                  [ { base = 268439552, size = 4096, irq = [1] }
+                  , { base = 268443648, size = 4096, irq = [2] }
+                  , { base = 268447744, size = 4096, irq = [3] }
+                  , { base = 268451840, size = 4096, irq = [4] }
+                  , { base = 268455936, size = 4096, irq = [5] }
+                  , { base = 268460032, size = 4096, irq = [6] }
+                  , { base = 268464128, size = 4096, irq = [7] }
+                  , { base = 268468224, size = 4096, irq = [8] }
+                  ]
+                , earlycon = Some "sbi"
+                , stdout = "/uart@10000000"
                 }
-              , virtio =
-                [ { base = 268439552, size = 4096, irq = [1] }
-                , { base = 268443648, size = 4096, irq = [2] }
-                , { base = 268447744, size = 4096, irq = [3] }
-                , { base = 268451840, size = 4096, irq = [4] }
-                , { base = 268455936, size = 4096, irq = [5] }
-                , { base = 268460032, size = 4096, irq = [6] }
-                , { base = 268464128, size = 4096, irq = [7] }
-                , { base = 268468224, size = 4096, irq = [8] }
-                ]
-              , earlycon = Some "sbi"
-              , stdout = "/uart@10000000"
-              }
             } : ../schema.dhall)
 let llvmPrefix = "/opt/homebrew/opt/llvm"
 let llvmBuild = env:HOME as Text ++ "/dev/llvm-project/build/rel+deb"
@@ -155,9 +154,14 @@ let toolchains : duild.Toolchains =
       , llvm = Some { prefix = llvmPrefix, build = llvmBuild }
       , dtc = None Text
       }
-in
-   ({ id = "rv64-qemu"
+in ({ id = "rv64-qemu"
     , config = cfg
     , toolchains = toolchains
-    , build = moosk.mkBuild { id = "rv64-qemu", cfg = cfg, tc = toolchains, variant = "configs/variants/rv64-qemu.dhall" }
+    , build =
+      moosk.mkBuild
+        { id = "rv64-qemu"
+        , cfg = cfg
+        , tc = toolchains
+        , variant = "configs/variants/rv64-qemu.dhall"
+        }
     } : moosk.MooskVariant)

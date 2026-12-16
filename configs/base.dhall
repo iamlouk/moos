@@ -9,14 +9,14 @@ let base : Schema =
         , clang_format_version = "21.1.0"
         , dhallx_format = "e0d3755"
         , host_cxx = "/opt/homebrew/opt/llvm/bin/clang++"
+        -- pinned reference version (2026-12-15, determinism round): fmt-check
+        -- compares `clang-format --version` against it and skips with a clear
+        -- message on mismatch, e.g. when Homebrew bumps llvm. Install it e.g.
+        -- via `pip install clang-format==21.1.0` to actually run the check.
+        -- dhallx @ e0d3755 (2026-11-30) last formatted the committed dhall
+        -- files; when the in-tree dhallx moves past it, fmt-check-dhall skips
+        -- with a message instead of failing on formatter drift
         , rust =
-          -- pinned reference version (2026-12-15, determinism round): fmt-check
-          -- compares `clang-format --version` against it and skips with a clear
-          -- message on mismatch, e.g. when Homebrew bumps llvm. Install it e.g.
-          -- via `pip install clang-format==21.1.0` to actually run the check.
-          -- dhallx @ e0d3755 (2026-11-30) last formatted the committed dhall
-          -- files; when the in-tree dhallx moves past it, fmt-check-dhall skips
-          -- with a message instead of failing on formatter drift
           { cargo = "cargo"
           , rustc = "rustc"
           , target = ""
@@ -27,9 +27,9 @@ let base : Schema =
       , arch = "unset"
       , archflags = [] : List Text
       , ldarchflags = [] : List Text
+      -- pinned reference rustfmt version (2026-12-15, determinism round);
+      -- install a matching toolchain (rustup) to actually run the check
       , qemu =
-        -- pinned reference rustfmt version (2026-12-15, determinism round);
-        -- install a matching toolchain (rustup) to actually run the check
         { binary = "qemu"
         , mem = "128M"
         , smp = 1

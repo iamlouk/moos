@@ -33,24 +33,24 @@ let toolchains : duild.Toolchains =
       }
 let cfg =
       rv64.config //
-      { dev =
-        rv64.config.dev //
-        { chosen_props =
-          -- guest VFS path: the 9p share (mount_tag=hostshare) is mounted at
-          -- /, and CI shares <repo>/user, so the module sits at
-          -- /hello-wasm/hello.wasm inside the guest
-          [ { key = "moosk,ci-wasm", value = "/hello-wasm/hello.wasm" } ]
+        { dev =
+          rv64.config.dev //
+            {
+            -- guest VFS path: the 9p share (mount_tag=hostshare) is mounted at
+            -- /, and CI shares <repo>/user, so the module sits at
+            -- /hello-wasm/hello.wasm inside the guest
+            chosen_props =
+              [{ key = "moosk,ci-wasm", value = "/hello-wasm/hello.wasm" }]
+            }
         }
-      }
-in
-   ({ id = "rv64-qemu-ci"
+in ({ id = "rv64-qemu-ci"
     , config = cfg
     , toolchains = toolchains
     , build =
-        moosk.mkBuild
-          { id = "rv64-qemu-ci"
-          , cfg = cfg
-          , tc = toolchains
-          , variant = variantFile
-          }
+      moosk.mkBuild
+        { id = "rv64-qemu-ci"
+        , cfg = cfg
+        , tc = toolchains
+        , variant = variantFile
+        }
     } : moosk.MooskVariant)

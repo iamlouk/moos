@@ -12,8 +12,7 @@ let Target = C.Target
 let Dep = C.Dep
 let append = C.append
 let Boots = { kernel : Target, dtb : Target, user : Target }
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->
        let q = ctx.cfg.qemu
        let runTarget =
@@ -67,8 +66,7 @@ in
                                [ "-monitor"
                                , "unix:" ++ name ++ "-mon.sock,server=on,wait=off"
                                ]))
-                 in
-                    [ runTarget name deps
+                 in [ runTarget name deps
                         (argv ["-display", "cocoa", "-serial", "stdio"])
                     , runTarget (name ++ "-vnc") deps
                         (argv

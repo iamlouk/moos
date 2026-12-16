@@ -28,7 +28,7 @@ let Ctx =
       -- but e.g. the CI variant lives outside that dir)
       , variantFile : Text
       }
-let src = \ctx : Ctx -> \p : Text -> ctx.root ++ "/" ++ p
+let src = λ(ctx : Ctx) -> λ(p : Text) -> ctx.root ++ "/" ++ p
 let Shared =
       { configDef : Target
       , wasmHeader : Target
@@ -44,9 +44,10 @@ let sh =
 let shIn =
       λ(dir : Text) ->
         λ(s : Text) -> ({ exe = "/bin/sh", args = ["-c", s], dir = Some dir } : Step)
-let append = \a : Type -> List/append a
+let append = λ(a : Type) -> List/append a
 let map =
-      λ(a : Type) -> \b : Type -> \f : (a -> b) -> \xs : List a -> List/map a b f xs
+      λ(a : Type) ->
+        λ(b : Type) -> λ(f : a -> b) -> λ(xs : List a) -> List/map a b f xs
 let join = duild.joinText
 let filterOn =
       λ(xs : List Text) ->
@@ -55,37 +56,38 @@ let filterOn =
             (λ(x : Text) ->
               λ(r : List Text) -> append Text (if f x then [x] else [] : List Text) r)
             ([] : List Text)
-let depOf = \objRel : Text -> Text/replace ".o" ".d" objRel
+let depOf = λ(objRel : Text) -> Text/replace ".o" ".d" objRel
 let ClangTC = duild.Clang
 let clangOf =
       λ(tc : duild.Toolchains) ->
-        Optional/fold ClangTC tc.clang ClangTC (\c : ClangTC -> c)
+        Optional/fold ClangTC tc.clang ClangTC (λ(c : ClangTC) -> c)
           { cc = "clang"
           , cxx = "clang"
           , ld = "ld.lld"
           , ar = "ar"
           , flags = [] : List Text
           }
-let cc = \ctx : Ctx -> (clangOf ctx.tc).cc
-let cxx = \ctx : Ctx -> (clangOf ctx.tc).cxx
-let ld = \ctx : Ctx -> (clangOf ctx.tc).ld
-let ar = \ctx : Ctx -> (clangOf ctx.tc).ar
-let llvmPrefix = \ctx : Ctx -> Text/replace "/bin" "" (tcLib.llvmPrefixBin ctx.tc)
+let cc = λ(ctx : Ctx) -> (clangOf ctx.tc).cc
+let cxx = λ(ctx : Ctx) -> (clangOf ctx.tc).cxx
+let ld = λ(ctx : Ctx) -> (clangOf ctx.tc).ld
+let ar = λ(ctx : Ctx) -> (clangOf ctx.tc).ar
+let llvmPrefix =
+      λ(ctx : Ctx) -> Text/replace "/bin" "" (tcLib.llvmPrefixBin ctx.tc)
 let llvmPrefixTool =
-      \ctx : Ctx -> \name : Text -> tcLib.llvmPrefixBin ctx.tc ++ "/" ++ name
-let llvmTool = \ctx : Ctx -> \name : Text -> tcLib.llvmTool ctx.tc name
-let llvmBuildBin = \ctx : Ctx -> tcLib.llvmBin ctx.tc
-let objcopy = \ctx : Ctx -> llvmPrefixTool ctx "llvm-objcopy"
-let hostCxx = \ctx : Ctx -> llvmPrefixTool ctx "clang++"
+      λ(ctx : Ctx) -> λ(name : Text) -> tcLib.llvmPrefixBin ctx.tc ++ "/" ++ name
+let llvmTool = λ(ctx : Ctx) -> λ(name : Text) -> tcLib.llvmTool ctx.tc name
+let llvmBuildBin = λ(ctx : Ctx) -> tcLib.llvmBin ctx.tc
+let objcopy = λ(ctx : Ctx) -> llvmPrefixTool ctx "llvm-objcopy"
+let hostCxx = λ(ctx : Ctx) -> llvmPrefixTool ctx "clang++"
 let dtc =
-      \ctx : Ctx ->
-        Optional/fold Text ctx.tc.dtc Text (\d : Text -> d)
+      λ(ctx : Ctx) ->
+        Optional/fold Text ctx.tc.dtc Text (λ(d : Text) -> d)
           (env:HOME as Text ++ "/dev/linux/scripts/dtc/dtc")
 let duildBin = "build/duild/release/duild"
-let duildCmd = \ctx : Ctx -> src ctx duildBin
-let arch = \ctx : Ctx -> ctx.cfg.arch
-let qemuBinary = \ctx : Ctx -> ctx.cfg.qemu.binary
-let substBuild = \ctx : Ctx -> \s : Text -> Text/replace "\$(BUILD)" "." s
+let duildCmd = λ(ctx : Ctx) -> src ctx duildBin
+let arch = λ(ctx : Ctx) -> ctx.cfg.arch
+let qemuBinary = λ(ctx : Ctx) -> ctx.cfg.qemu.binary
+let substBuild = λ(ctx : Ctx) -> λ(s : Text) -> Text/replace "\$(BUILD)" "." s
 let qemuFlags =
       λ(ctx : Ctx) ->
         λ(smp : Natural) ->
@@ -101,7 +103,8 @@ let shareFlags =
         , "-device"
         , "virtio-9p-device,fsdev=fsdev0,mount_tag=share"
         ]
-let dropFlag = \f : Text -> \xs : List Text -> filterOn xs (\x : Text -> x != f)
+let dropFlag =
+      λ(f : Text) -> λ(xs : List Text) -> filterOn xs (\x : Text -> x != f)
 let warnflags =
       [ "-Wall"
       , "-Wextra"
@@ -110,8 +113,8 @@ let warnflags =
       , "-Wno-c99-designator"
       , "-Wno-gnu"
       ]
-let opt = \ctx : Ctx -> if ctx.cfg.build.debug then "Og" else ctx.cfg.build.opt
-let dbg = \ctx : Ctx -> if ctx.cfg.build.debug then "1" else "0"
+let opt = λ(ctx : Ctx) -> if ctx.cfg.build.debug then "Og" else ctx.cfg.build.opt
+let dbg = λ(ctx : Ctx) -> if ctx.cfg.build.debug then "1" else "0"
 let baseflags =
       λ(ctx : Ctx) ->
         append Text warnflags
@@ -165,19 +168,18 @@ let rustflags =
              , "target-feature=+sse,+sse2,-soft-float"
              ]
         else if arch ctx == "arm64"
-        then
-          -- rustc's aarch64-unknown-none does NOT reserve x18 by default
-          -- (only Darwin targets do); reserve it like clang's -ffixed-x18
-          -- so no rust code keeps live state in x18
-          [ "-C", "panic=abort", "-C", "target-feature=+reserve-x18" ]
-        else ["-C", "panic=abort"]
+             -- rustc's aarch64-unknown-none does NOT reserve x18 by default
+             -- (only Darwin targets do); reserve it like clang's -ffixed-x18
+             -- so no rust code keeps live state in x18
+             then ["-C", "panic=abort", "-C", "target-feature=+reserve-x18"]
+             else ["-C", "panic=abort"]
 let RustTC = { cargo : Text, rustc : Text, target : Text }
 let rustOf =
       λ(ctx : Ctx) ->
-        Optional/fold RustTC ctx.tc.Rust RustTC (\r : RustTC -> r)
+        Optional/fold RustTC ctx.tc.Rust RustTC (λ(r : RustTC) -> r)
           { cargo = "cargo", rustc = "rustc", target = "" }
-let rustTarget = \ctx : Ctx -> (rustOf ctx).target
-let cargo = \ctx : Ctx -> (rustOf ctx).cargo
+let rustTarget = λ(ctx : Ctx) -> (rustOf ctx).target
+let cargo = λ(ctx : Ctx) -> (rustOf ctx).cargo
 let obj =
       -- One object-file target: compile `srcRepo` (repo-relative) with `compiler`
       -- and `flags` into `objRel` (build-dir-relative), with a header depfile.
@@ -226,8 +228,7 @@ let asmObj =
           λ(srcRepo : Text) ->
             let rel = Text/replace "kernel/" "" srcRepo
             let objRel = "obj/" ++ Text/replace ".S" ".o" rel
-            in
-               obj ctx (cc ctx) (append Text ctx.cfg.archflags ["-MMD", "-MP"])
+            in obj ctx (cc ctx) (append Text ctx.cfg.archflags ["-MMD", "-MP"])
                  [dep shared.configDef] srcRepo objRel (None Text)
 let sharedObj =
       λ(ctx : Ctx) ->
@@ -240,15 +241,14 @@ let generated =
         λ(generator : Text) ->
           λ(out : Text) ->
             let variantFile = ctx.variantFile
-            in
-               duild.targetDefaults //
+            in duild.targetDefaults //
                  { name = out
                  , inputs = [duildBin]
                  , outputs = [out]
                  , depfile = Some (out ++ ".d")
+                 -- the generator's and the variant's transitive imports come from
+                 -- the depfile `duild text` writes, not from a hand-kept list
                  , cmd =
-                   -- the generator's and the variant's transitive imports come from
-                   -- the depfile `duild text` writes, not from a hand-kept list
                    [ sh
                        (duildCmd ctx ++ " --root " ++ ctx.root ++ " text " ++
                          generator ++ " '(./" ++ variantFile ++
@@ -287,8 +287,7 @@ let cargoTarget =
             λ(out : Text) ->
               λ(rel : Text) ->
                 let artifact = duild.cargoArtifact c rel
-                in
-                   duild.targetDefaults //
+                in duild.targetDefaults //
                      { name = name
                      , inputs = inputs
                      , outputs = [out]
@@ -315,33 +314,31 @@ let kernelCargo =
             -- precompiled aarch64-unknown-none rlibs keep live state in
             -- x18, which the Darwin kernel zeroes on signal resume — fatal
             -- under the host runner, where trap signals hit any hart.
-            let arm64 =
-                  arch ctx == "arm64"
-            in
-              duild.cargoDefaults //
-                { exe = cargo ctx
-                , dir = src ctx dir
-                , targetDir = targetDir
-                , profile = <Debug | Release>.Release
-                , features = ["kernel"]
-                , noDefaultFeatures = True
-                , triple = Some (rustTarget ctx)
-                , rustflags = rustflags ctx
-                , zflags =
-                    if arm64
-                    then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
-                         , "-Zbuild-std-features=compiler-builtins-mem"
-                         ]
-                    else [] : List Text
-                , extraEnv =
-                    append
-                      { mapKey : Text, mapValue : Text }
-                      (limitsEnv ctx)
-                      ( if arm64
-                        then [ { mapKey = "RUSTUP_TOOLCHAIN", mapValue = "nightly" } ]
-                        else [] : List { mapKey : Text, mapValue : Text }
-                      )
-                }
+            let arm64 = arch ctx == "arm64"
+            in duild.cargoDefaults //
+                 { exe = cargo ctx
+                 , dir = src ctx dir
+                 , targetDir = targetDir
+                 , profile = <Debug | Release>.Release
+                 , features = ["kernel"]
+                 , noDefaultFeatures = True
+                 , triple = Some (rustTarget ctx)
+                 , rustflags = rustflags ctx
+                 , zflags =
+                   if arm64
+                   then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
+                        , "-Zbuild-std-features=compiler-builtins-mem"
+                        ]
+                   else [] : List Text
+                 , extraEnv =
+                   append { mapKey : Text, mapValue : Text } (limitsEnv ctx)
+                     (if arm64
+                     then [ { mapKey = "RUSTUP_TOOLCHAIN"
+                            , mapValue = "nightly"
+                            }
+                          ]
+                     else [] : List { mapKey : Text, mapValue : Text })
+                 }
 let hostCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
@@ -351,16 +348,15 @@ let hostCargo =
 let globAll =
       λ(globs : List Text) ->
         List/fold Text globs (List Text)
-          (\g : Text -> \r : List Text -> append Text (duild.glob g) r)
+          (λ(g : Text) -> λ(r : List Text) -> append Text (duild.glob g) r)
           ([] : List Text)
 let defaults = duild.targetDefaults
 let glob = duild.glob
 let exists = duild/fs/exists
 let phony =
       λ(name : Text) ->
-        \deps : List Dep -> duild.targetDefaults // { name = name, deps = deps }
-in
-   { Ctx = Ctx
+        λ(deps : List Dep) -> duild.targetDefaults // { name = name, deps = deps }
+in { Ctx = Ctx
    , up = up
    , src = src
    , Shared = Shared
