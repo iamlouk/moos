@@ -1,0 +1,18 @@
+[package]
+name = "alloc-rs"
+version = "0.1.0"
+edition = "2021"
+description = "moos(k) Rust user ELF exercising the free-list allocator (alloc/free cycles over mmap/munmap)"
+license = "BSD-3-Clause"
+
+[dependencies]
+moos-rs = { path = "../../lib/moos-rs", default-features = false, features = ["user"] }
+
+[[bin]]
+name = "alloc-rs"
+path = "alloc-rs.rs"
+
+# Debug/dev builds are optimized: -O0 makes test suites several times
+# slower, and the extra debug info is still there.
+[profile.dev]
+opt-level = 1

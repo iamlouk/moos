@@ -1,0 +1,18 @@
+[package]
+name = "hello-rs"
+version = "0.1.0"
+edition = "2021"
+description = "moos(k) example Rust user ELF: greeting, then SPAWN + WAIT of a child"
+license = "BSD-3-Clause"
+
+[dependencies]
+moos-rs = { path = "../../lib/moos-rs", default-features = false, features = ["user"] }
+
+[[bin]]
+name = "hello-rs"
+path = "hello-rs.rs"
+
+# Debug/dev builds are optimized: -O0 makes test suites several times
+# slower, and the extra debug info is still there.
+[profile.dev]
+opt-level = 1
