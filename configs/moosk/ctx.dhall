@@ -298,6 +298,14 @@ let cargoTarget =
                        then [duild.cargoStep c]
                        else [duild.cargoStep c, duild.step "cp" [artifact, out]]
                      }
+let limitsEnv =
+      -- `limits` knobs the Rust crates read, exported as MOOSK_CFG_<GROUP>_<NAME>
+      -- env vars and parsed at compile time by lib/net/cfg.rs
+      λ(ctx : Ctx) ->
+        [ { mapKey = "MOOSK_CFG_NET_ARP_CACHE"
+          , mapValue = Natural/show ctx.cfg.limits.net.arp_cache
+          }
+        ]
 let kernelCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
@@ -307,29 +315,33 @@ let kernelCargo =
             -- precompiled aarch64-unknown-none rlibs keep live state in
             -- x18, which the Darwin kernel zeroes on signal resume — fatal
             -- under the host runner, where trap signals hit any hart.
-            let arm64BuildStd =
-                  { zflags =
-                      [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
-                      , "-Zbuild-std-features=compiler-builtins-mem"
-                      ]
-                  , extraEnv =
-                      [ { mapKey = "RUSTUP_TOOLCHAIN", mapValue = "nightly" } ]
-                  }
+            let arm64 =
+                  arch ctx == "arm64"
             in
               duild.cargoDefaults //
-                ({ exe = cargo ctx
-                 , dir = src ctx dir
-                 , targetDir = targetDir
-                 , profile = <Debug | Release>.Release
-                 , features = ["kernel"]
-                 , noDefaultFeatures = True
-                 , triple = Some (rustTarget ctx)
-                 , rustflags = rustflags ctx
-                 } // (if arch ctx == "arm64"
-                     then arm64BuildStd
-                     else { zflags = [] : List Text
-                          , extraEnv = [] : List { mapKey : Text, mapValue : Text }
-                          }))
+                { exe = cargo ctx
+                , dir = src ctx dir
+                , targetDir = targetDir
+                , profile = <Debug | Release>.Release
+                , features = ["kernel"]
+                , noDefaultFeatures = True
+                , triple = Some (rustTarget ctx)
+                , rustflags = rustflags ctx
+                , zflags =
+                    if arm64
+                    then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
+                         , "-Zbuild-std-features=compiler-builtins-mem"
+                         ]
+                    else [] : List Text
+                , extraEnv =
+                    append
+                      { mapKey : Text, mapValue : Text }
+                      (limitsEnv ctx)
+                      ( if arm64
+                        then [ { mapKey = "RUSTUP_TOOLCHAIN", mapValue = "nightly" } ]
+                        else [] : List { mapKey : Text, mapValue : Text }
+                      )
+                }
 let hostCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
