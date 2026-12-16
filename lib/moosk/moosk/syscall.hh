@@ -43,6 +43,13 @@
 #define MOOSK_SYS_READDIR 29
 #define MOOSK_SYS_PPOLL 30
 #define MOOSK_SYS_MUNMAP 31
+#define MOOSK_SYS_SOCKET 32
+#define MOOSK_SYS_BIND 33
+#define MOOSK_SYS_LISTEN 34
+#define MOOSK_SYS_ACCEPT 35
+#define MOOSK_SYS_CONNECT 36
+#define MOOSK_SYS_SEND 37
+#define MOOSK_SYS_RECV 38
 
 /* poll(2)-ish event bits (linux values) */
 #define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
@@ -87,6 +94,21 @@ struct moosk_stat {
   uint32_t mode; /* unix-ish bits; 0x4000 = directory */
 };
 #define MOOSK_S_IFDIR 0040000
+
+/* sockets (IP/TCP only): MOOSK_SYS_SOCKET..RECV over lib/net smoltcp.
+ * A socket is an ordinary fd in the task table, so moosk_close (and
+ * moosk_read/moosk_write/moosk_poll) work on it too; SEND/RECV are the
+ * flag-carrying variants. */
+#define MOOSK_AF_INET 2
+#define MOOSK_SOCK_STREAM 1
+#define MOOSK_IPPROTO_TCP 6
+
+/* IPv4 socket address; both fields host byte order, no NULs anywhere */
+struct moosk_sockaddr_in {
+  uint16_t sin_family; /* MOOSK_AF_INET */
+  uint16_t sin_port;   /* host byte order */
+  uint32_t sin_addr;   /* host byte order IPv4; 0 = INADDR_ANY */
+};
 
 extern "C" {
 
@@ -355,6 +377,53 @@ static inline long moosk_readdir(long fd, uint64_t *cookie, char *name,
                                  size_t cap) {
   return moosk_syscall4(MOOSK_SYS_READDIR, fd, (long)(uintptr_t)cookie,
                         (long)(uintptr_t)name, (long)cap);
+}
+
+/* socket(2)-ish: domain MOOSK_AF_INET, type MOOSK_SOCK_STREAM, proto 0 or
+ * MOOSK_IPPROTO_TCP. Returns a new fd (a socket with no connection yet)
+ * or a negative MOOSK_E* (MOOSK_ENODEV without a virtio-net device). */
+static inline long moosk_socket(long domain, long type, long proto) {
+  return moosk_syscall4(MOOSK_SYS_SOCKET, domain, type, proto, 0);
+}
+
+/* bind(2)-ish: assign the socket a local addr/port (addr 0 = INADDR_ANY,
+ * must be 0 or our own IPv4 addr). Returns 0 or a negative MOOSK_E*. */
+static inline long moosk_bind(long fd, const struct moosk_sockaddr_in *addr) {
+  return moosk_syscall4(MOOSK_SYS_BIND, fd, (long)(uintptr_t)addr, 0, 0);
+}
+
+/* listen(2)-ish: mark a bound socket listening. backlog is accepted but
+ * ignored: the smoltcp listener takes exactly one connection. */
+static inline long moosk_listen(long fd, long backlog) {
+  return moosk_syscall4(MOOSK_SYS_LISTEN, fd, backlog, 0, 0);
+}
+
+/* accept(2)-ish: block until a connection arrives on the listening fd,
+ * then return a NEW fd for it (peer_addr, when non-NULL, receives the
+ * peer's address). The listening fd is consumed by the accept (the
+ * engine's listener socket becomes the connection). */
+static inline long moosk_accept(long fd, struct moosk_sockaddr_in *peer_addr) {
+  return moosk_syscall4(MOOSK_SYS_ACCEPT, fd, (long)(uintptr_t)peer_addr, 0, 0);
+}
+
+/* connect(2)-ish: block until the socket is connected to addr (kernel-
+ * side timeout) or fail. Returns 0 or a negative MOOSK_E*. */
+static inline long moosk_connect(long fd,
+                                 const struct moosk_sockaddr_in *addr) {
+  return moosk_syscall4(MOOSK_SYS_CONNECT, fd, (long)(uintptr_t)addr, 0, 0);
+}
+
+/* send(2)/recv(2)-ish on a socket fd: flags must be 0. send returns the
+ * byte count, recv the byte count (0 = the peer closed). */
+static inline long moosk_send(long fd, const void *buf, size_t len,
+                              long flags) {
+  return moosk_syscall4(MOOSK_SYS_SEND, fd, (long)(uintptr_t)buf, (long)len,
+                        flags);
+}
+
+static inline long moosk_recv(long fd, void *buf, size_t len, long flags) {
+  return moosk_syscall4(MOOSK_SYS_RECV, fd, (long)(uintptr_t)buf, (long)len,
+                        flags);
 }
 
 static inline void moosk_exit(long code) {
