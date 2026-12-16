@@ -53,6 +53,7 @@ impl From<std::io::Error> for Error {
 
 extern "C" {
     fn moos_host_bm_map_ram() -> u64;
+    fn moos_host_bm_user_pages() -> *const c_void;
     fn moos_host_bm_boot(
         entry: u64,
         dtb: *const c_void,
@@ -82,7 +83,15 @@ pub fn boot(
         return Err(Error::Host("mapping emulated RAM failed".into()));
     }
     let image = elf::load(kernel, &m).map_err(Error::Host)?;
-    let blob = dtb::DtbBuilder::new().build(&m, cpus, use_9p, bootargs);
+    let user = dtb::user_window().map_err(Error::Host)?;
+    // The guest kernel has no MMU to switch, so user pages are mapped by
+    // this process: hand the loaded image the runner's backend before boot.
+    let slot = elf::symbol_addr(kernel, &m, "user_pages")
+        .ok_or_else(|| Error::Host("kernel image has no user_pages symbol".into()))?;
+    unsafe {
+        *(slot as *mut *const c_void) = moos_host_bm_user_pages();
+    }
+    let blob = dtb::DtbBuilder::new().build(&m, cpus, use_9p, bootargs, user);
     // start.S takes the DTB in x0 at the RAM base, i.e. below the kernel image
     if blob.len() as u64 > image.image_start - ram_base {
         return Err(Error::Host(

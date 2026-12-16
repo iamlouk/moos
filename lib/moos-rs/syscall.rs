@@ -183,8 +183,10 @@ pub unsafe fn syscall4(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
 pub unsafe fn syscall4(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
     let ret: i64;
     unsafe {
+        // brk, not svc: the host runner is a user process of the host OS,
+        // whose kernel owns svc (see lib/moosk/moosk/syscall.hh).
         asm!(
-            "svc #0",
+            "brk #0",
             inout("x0") a => ret,
             in("x1") b,
             in("x2") c,

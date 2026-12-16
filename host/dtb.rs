@@ -26,10 +26,22 @@ pub struct Machine {
 
 extern "C" {
     fn moos_host_bm_machine() -> Machine;
+    fn moos_host_bm_user_window(base: *mut u64, size: *mut u64) -> i32;
 }
 
 pub fn machine() -> Machine {
     unsafe { moos_host_bm_machine() }
+}
+
+/// The user VA window the runner reserved for guest user pages (probed above
+/// macOS's 4 GiB __PAGEZERO by host-user.cc). Fails when no candidate range
+/// was mappable, which is a hard error: user ELFs could not run at all.
+pub fn user_window() -> Result<(u64, u64), String> {
+    let (mut base, mut size) = (0u64, 0u64);
+    if unsafe { moos_host_bm_user_window(&mut base, &mut size) } == 0 {
+        return Err("no mapable user VA window".into());
+    }
+    Ok((base, size))
 }
 
 const FDT_MAGIC: u32 = 0xd00dfeed;
@@ -156,13 +168,15 @@ impl DtbBuilder {
 
     /// Finish into a complete FDT blob for the emulated machine.
     /// `cpus` = emulated hart count, `use_9p` selects the virtio-9p transport
-    /// instead of the direct hostfs device, `bootargs` optional.
+    /// instead of the direct hostfs device, `bootargs` optional, `user` the
+    /// user VA window (base, size) the runner can actually map.
     pub fn build(
         mut self,
         m: &Machine,
         cpus: u32,
         use_9p: bool,
         bootargs: Option<&str>,
+        user: (u64, u64),
     ) -> Vec<u8> {
         let hex = |v: u64| format!("{:x}", v);
         self.begin_node("");
@@ -172,6 +186,10 @@ impl DtbBuilder {
         self.prop_u32("#size-cells", 2);
         self.begin_node("chosen");
         self.prop_str("moos,earlycon", "host-console");
+        // the guest kernel places user images and the user stack/mmap area
+        // inside this window instead of its 0x50000000 default
+        self.prop_reg("moos,user-base", &[user.0]);
+        self.prop_reg("moos,user-size", &[user.1]);
         if use_9p {
             // the kernel auto-mounts the 9p share named by this property;
             // the direct hostfs device is found through its own node

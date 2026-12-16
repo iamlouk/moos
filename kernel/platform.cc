@@ -43,6 +43,14 @@ const struct uart_ops *platform_uart_ops = &hal::pl011::pl011_uart_ops;
 #define QEMU_VIRT_RAM_BASE 0x80000000
 #define QEMU_VIRT_RAM_DEFAULT_MIB 128
 
+/* The bare-metal user window (user/user.ld's old fixed base, kept): code
+ * from the base up, stack top at +0x10000000, anonymous mmap from
+ * +0x20000000 (kernel/syscall.cc). */
+#define USER_VA_BASE_DEFAULT 0x50000000UL
+#define USER_VA_SIZE_DEFAULT 0x30000000UL
+
+uintptr_t platform_user_base = USER_VA_BASE_DEFAULT;
+size_t platform_user_size = USER_VA_SIZE_DEFAULT;
 uintptr_t platform_uart_base = QEMU_VIRT_UART_BASE;
 uint32_t platform_uart_irq = QEMU_VIRT_UART_IRQ;
 uint32_t platform_uart_clock = QEMU_VIRT_UART_CLOCK_HZ;
@@ -98,6 +106,27 @@ static void probe_uart(const struct dtb_node *root) {
   moos::platform_uart_ops = ops;
 }
 
+/* `chosen`/moos,user-base + moos,user-size: the user window this platform
+ * can actually map (the host runner needs it above macOS's 4 GiB
+ * __PAGEZERO). Absent = the bare-metal default above. */
+static void probe_user_window(const struct dtb_node *root) {
+  const struct dtb_node *chosen = moos::dtb_get_child(root, "chosen");
+  if (!chosen)
+    return;
+  const struct dtb_prop *base = moos::dtb_get_prop(chosen, "moos,user-base");
+  const struct dtb_prop *size = moos::dtb_get_prop(chosen, "moos,user-size");
+  if (!base || !size)
+    return;
+  uintptr_t b = (uintptr_t)moos::dtb_prop_u64(base, 0);
+  size_t n = (size_t)moos::dtb_prop_u64(size, 0);
+  /* never trust a malformed window: a zero/short/un-aligned one would turn
+   * uvirt_check into a no-op or let a mapping escape it */
+  if (!n || n < USER_VA_SIZE_DEFAULT || (b & 0xfff) || (n & 0xfff))
+    panic("platform: bad dtb user window [%p,+%zx)\n", (void *)b, n);
+  moos::platform_user_base = b;
+  moos::platform_user_size = n;
+}
+
 static void probe_mem(const struct dtb_node *root) {
   for (const struct dtb_node *c = root->child; c; c = c->sibling) {
     const struct dtb_prop *dt = moos::dtb_get_prop(c, "device_type");
@@ -122,6 +151,7 @@ void platform_init(const struct dtb_node *root) {
     moos::platform_model = moos::dtb_prop_str(model);
 
   probe_mem(root);
+  probe_user_window(root);
 
   const struct dtb_node *cpus = moos::dtb_get_child(root, "cpus");
   if (cpus) {

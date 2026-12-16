@@ -15,6 +15,7 @@
 #include "moosk/alloc.hh"
 #include "net.hh"
 #include "moosk/string.hh"
+#include "platform.hh"
 #include "moosk/syscall.hh"
 #include "printk.hh"
 #include "sched.hh"
@@ -24,19 +25,14 @@
 #include "vfs.hh"
 namespace moos {
 
-/* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
- * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */
-#define USTACK_TOP 0x60000000UL
+/* User VA layout, as offsets from the image's placement base (which is the
+ * platform's window base unless the platform places each load itself):
+ * code from the base up, the stack top at USTACK_OFF (grown down),
+ * anonymous mmap from MMAP_OFF (grown up). */
+#define USTACK_OFF 0x10000000UL
 #define USTACK_PAGES cfg::syscall_ustack_pages
-#define MMAP_BASE 0x70000000UL
+#define MMAP_OFF 0x20000000UL
 #define MMAP_MAX 0x10000000UL
-
-/* the user window: [USER_VA_BASE, USER_VA_TOP). The kernel's own 1:1
- * map is OUTSIDE it on every arch (rv64 kernel at 0x80200000+, arm64 at
- * 0x40200000 < USER_VA_BASE), so a pointer inside the window can never
- * alias kernel memory even though that map is shared into task spaces */
-#define USER_VA_BASE 0x50000000UL /* user/user.ld */
-#define USER_VA_TOP (MMAP_BASE + MMAP_MAX)
 
 /* SPAWN argv cap: the kernel copies the user argv array into a stack
  * array of strref pairs (16 B each) before handing it to the loader */
@@ -44,12 +40,23 @@ namespace moos {
 
 /* TRUST BOUNDARY: validate [p, p+len) against the user window before
  * the kernel dereferences a user pointer. Overflow-safe (len is checked
- * against the remaining window, not added to p). */
+ * against the remaining window, not added to p). The window is the whole
+ * area the platform reserved for user VAs, so a kernel address can never
+ * pass; on the host runner (which has no MMU and places each load in its
+ * own slot) the window spans all slots. */
 static long uvirt_check(const void *p, size_t len) {
   uintptr_t a = (uintptr_t)p;
-  if (a < USER_VA_BASE || a >= USER_VA_TOP || len > (size_t)(USER_VA_TOP - a))
+  uintptr_t top = task_uva_top();
+  if (a < task_uva_base() || a >= top || len > (size_t)(top - a))
     return MOOSK_EFAULT;
   return 0;
+}
+
+/* the base the CURRENT task's user VA layout is measured from (set by the
+ * loader; a kernel task or a task without an image has none) */
+static uintptr_t current_window_base(void) {
+  struct task *t = sched_current();
+  return t && t->uva_base ? t->uva_base : task_uva_base();
 }
 
 /* a user (ptr, len) string argument: the whole range must be inside the
@@ -75,6 +82,7 @@ struct task_fs {
    * not resolved yet (no fs mounted at fs_init time); the string above
    * still drives path resolution. */
   struct vfs_node cwd_node;
+  uintptr_t mmap_base; /* this task's anonymous mmap window */
   uintptr_t mmap_top;
 };
 
@@ -94,7 +102,8 @@ static struct task_fs *fs_init(void) {
    * the next successful chdir installs the node) */
   if (vfs_lookup(fs->cwd.ref(), &fs->cwd_node))
     fs->cwd_node = {};
-  fs->mmap_top = MMAP_BASE;
+  fs->mmap_base = current_window_base() + MMAP_OFF;
+  fs->mmap_top = fs->mmap_base;
   /* SPAWN2 fd duplication: install the fds the spawner passed us */
   struct task *self = sched_current();
   for (int i = 0; self && i < 2; i++) {
@@ -321,23 +330,18 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   uintptr_t base = fs->mmap_top;
   if (!(len & (len - 1)))
     base = (base + (uintptr_t)len - 1) & ~((uintptr_t)len - 1);
-  uintptr_t mmap_cap = MMAP_BASE + MMAP_MAX;
+  uintptr_t mmap_cap = fs->mmap_base + MMAP_MAX;
   if (base + npages * hal::page_size > mmap_cap)
     return MOOSK_ENOMEM;
 
   int err = 0;
   size_t mapped = 0;
   for (size_t i = 0; i < npages; i++) {
-    void *page = mm_page_alloc();
-    if (!page) {
-      err = MOOSK_ENOMEM;
-      break;
-    }
-    memset(page, 0, hal::page_size);
-    int rc = hal::aspace_map(aspace, base + i * hal::page_size, (uintptr_t)page,
-                             MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER);
+    void *kpage;
+    int rc =
+        hal::user_pages->map(aspace, base + i * hal::page_size,
+                             MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &kpage);
     if (rc) {
-      mm_page_free(page);
       err = rc;
       break;
     }
@@ -345,12 +349,9 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   }
   if (err) {
     /* roll back what THIS call mapped: a partial failure must not leak
-     * physical pages or leave a half-mapped region behind */
-    for (size_t j = 0; j < mapped; j++) {
-      uintptr_t pa;
-      if (!hal::aspace_unmap(aspace, base + j * hal::page_size, &pa))
-        mm_page_free((void *)pa);
-    }
+     * pages or leave a half-mapped region behind */
+    for (size_t j = 0; j < mapped; j++)
+      hal::user_pages->unmap(aspace, base + j * hal::page_size);
     return err;
   }
   fs->mmap_top = base + npages * hal::page_size;
@@ -366,18 +367,15 @@ static long sys_munmap(long addr, long len) {
   uintptr_t base = (uintptr_t)addr;
   if ((base & hal::page_mask) || ((unsigned long)len & hal::page_mask))
     return MOOSK_EINVAL;
-  if (base < MMAP_BASE || base + (uintptr_t)len > MMAP_BASE + MMAP_MAX)
-    return MOOSK_EINVAL;
   void *aspace = sched_aspace();
   struct task_fs *fs = fs_init();
   if (!aspace || !fs)
     return MOOSK_EBADF; /* no user address space (kernel task) */
+  if (base < fs->mmap_base || base + (uintptr_t)len > fs->mmap_base + MMAP_MAX)
+    return MOOSK_EINVAL;
   size_t npages = (size_t)len >> hal::page_shift;
-  for (size_t i = 0; i < npages; i++) {
-    uintptr_t pa;
-    if (!hal::aspace_unmap(aspace, base + i * hal::page_size, &pa))
-      mm_page_free((void *)pa);
-  }
+  for (size_t i = 0; i < npages; i++)
+    hal::user_pages->unmap(aspace, base + i * hal::page_size);
   /* LIFO reuse: freeing the topmost region hands its VAs back to the mmap
    * bump pointer (a freed middle region keeps its VAs until task exit) */
   if (base + (size_t)len == fs->mmap_top)
@@ -1148,14 +1146,17 @@ void task_do_exit(int code) {
    * and the last sharer destroys them on its own exit. */
   if (aspace && sched_current()->owns_aspace && !sched_aspace_handoff(aspace)) {
     hal::aspace_switch(NULL);
+    hal::user_pages->release(aspace);
     hal::aspace_destroy(aspace);
   }
   sched_task_exit(code);
 }
 
 /* loader constants (kernel/elf.cc) */
-uintptr_t task_ustack_top(void) { return USTACK_TOP; }
+uintptr_t task_uva_base(void) { return platform_user_base; }
+uintptr_t task_uva_top(void) { return platform_user_base + platform_user_size; }
+uintptr_t task_ustack_offset(void) { return USTACK_OFF; }
 size_t task_ustack_pages(void) { return USTACK_PAGES; }
-uintptr_t task_uva_base(void) { return USER_VA_BASE; }
-uintptr_t task_uva_top(void) { return USER_VA_TOP; }
+uintptr_t task_mmap_offset(void) { return MMAP_OFF; }
+size_t task_mmap_max(void) { return MMAP_MAX; }
 } /* namespace moos */

@@ -63,13 +63,17 @@ long task_path(moosk::string &out, moosk::strref name);
 int task_chdir(moosk::strref path);
 moosk::strref task_cwd(void);
 
-/* user VA layout constants for the loader */
-uintptr_t task_ustack_top(void);
-size_t task_ustack_pages(void);
-/* the user VA window [task_uva_base, task_uva_top): everything a user
- * pointer or an ELF segment may reference (kernel map is outside it) */
+/* the platform's user VA window [task_uva_base, task_uva_top): everything a
+ * user pointer or an ELF segment may reference (the kernel map is outside
+ * it, which is what makes uvirt_check a security boundary) */
 uintptr_t task_uva_base(void);
 uintptr_t task_uva_top(void);
+/* user VA layout, as offsets from an image's placement base: the stack top
+ * (grown down) and the anonymous mmap area (grown up) */
+uintptr_t task_ustack_offset(void);
+size_t task_ustack_pages(void);
+uintptr_t task_mmap_offset(void);
+size_t task_mmap_max(void);
 
 } /* namespace moos */
 

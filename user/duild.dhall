@@ -21,8 +21,15 @@ in
                , cmd =
                  [ C.step (C.cc ctx)
                      (C.append Text ctx.cfg.archflags
-                       ["-c", C.src ctx "user/crt0.S", "-o", "user/crt0.o"])
+                       [ "-MMD"
+                       , "-MP"
+                       , "-c"
+                       , C.src ctx "user/crt0.S"
+                       , "-o"
+                       , "user/crt0.o"
+                       ])
                  ]
+               , depfile = Some "user/crt0.d"
                }
        let appDirs =
              C.filterOn (C.glob "user/*")
@@ -45,7 +52,9 @@ in
                     , cmd =
                       [ C.step (C.cxx ctx)
                           (C.append Text (C.userFlags ctx)
-                            [ "-c"
+                            [ "-MMD"
+                            , "-MP"
+                            , "-c"
                             , C.src ctx ("user/" ++ src)
                             , "-o"
                             , "user/" ++ app ++ ".o"
@@ -53,6 +62,7 @@ in
                       , C.step (C.ld ctx)
                           (C.append Text ctx.cfg.ldarchflags
                             [ "-T" ++ C.src ctx "user/user.ld"
+                            , "--pie"
                             , "-o"
                             , outRel
                             , "user/" ++ app ++ ".o"
@@ -60,6 +70,7 @@ in
                             , "lib/libmoosk.a"
                             ])
                       ]
+                    , depfile = Some ("user/" ++ app ++ ".d")
                     , compileFile = Some (C.src ctx ("user/" ++ src))
                     }
        let appElves =
@@ -159,9 +170,19 @@ in
                        , rustflags =
                          C.append Text (C.rustflags ctx)
                            [ "-C"
-                           , "relocation-model=static"
+                           , "relocation-model=pic"
                            , "-C"
                            , "link-arg=-T../../user/user.ld"
+                           , "-C"
+                           , "link-arg=-pie"
+                           -- the prebuilt rust-std rlibs are not PIC, so
+                           -- their ABS64 data relocations land in .rodata;
+                           -- the loader applies the relocations before it
+                           -- sets the final permissions, so a textrel is safe
+                           , "-C"
+                           , "link-arg=-z"
+                           , "-C"
+                           , "link-arg=notext"
                            ]
                        }
                let inputs =

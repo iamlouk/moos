@@ -9,23 +9,16 @@ let map = C.map
 in
    λ(ctx : C.Ctx) ->
      let names = ["string", "userio", "alloc", "provider", "printf", "new"]
+     -- -MMD/-MP through C.obj: the archive must rebuild when a header the
+     -- sources include changes, or a stale .a silently keeps the old stubs.
      let obj =
            λ(n : Text) ->
-             C.defaults //
-               { name = "lib/" ++ n ++ ".o"
-               , inputs = ["lib/moosk/" ++ n ++ ".cc"]
-               , outputs = ["lib/" ++ n ++ ".o"]
-               , cmd =
-                 [ C.step (C.cxx ctx)
-                     (C.append Text (C.libFlags ctx)
-                       [ "-c"
-                       , C.src ctx ("lib/moosk/" ++ n ++ ".cc")
-                       , "-o"
-                       , "lib/" ++ n ++ ".o"
-                       ])
-                 ]
-               , compileFile = Some (C.src ctx ("lib/moosk/" ++ n ++ ".cc"))
-               }
+             let srcRepo = "lib/moosk/" ++ n ++ ".cc"
+             in
+                C.obj ctx (C.cxx ctx)
+                  (C.append Text (C.libFlags ctx) ["-MMD", "-MP"])
+                  ([] : List Dep) srcRepo
+                  ("lib/" ++ n ++ ".o") (Some (C.src ctx srcRepo))
      let objs = map Text Target obj names
      let archive =
            C.defaults //

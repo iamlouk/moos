@@ -129,13 +129,17 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
   return a0;
 }
 #elif defined(__aarch64__)
+/* brk #0, not svc: on the host runner the runner IS a user process of the
+ * host OS, whose kernel owns every svc (it would run the guest's syscall
+ * number as a host syscall). brk traps to EL1 on real hardware and raises
+ * SIGTRAP in a host process, so both platforms reach the kernel. */
 static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
   register long x0 __asm__("x0") = a;
   register long x1 __asm__("x1") = b;
   register long x2 __asm__("x2") = c;
   register long x3 __asm__("x3") = d;
   register long x8 __asm__("x8") = n;
-  __asm__ volatile("svc #0"
+  __asm__ volatile("brk #0"
                    : "+r"(x0)
                    : "r"(x1), "r"(x2), "r"(x3), "r"(x8)
                    : "memory", "cc");

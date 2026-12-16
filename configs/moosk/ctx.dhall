@@ -147,18 +147,22 @@ let kernelFlags =
           , "-I."
           , "-I" ++ src ctx "lib/moosk"
           ]
+-- User-space code is position independent: the loader places the image at
+-- the platform's user base (user/user.ld links it at 0).
+let picFlags = ["-fPIE"]
 let libFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
-          [ "-Og"
-          , "-Wthread-safety"
-          , "-I" ++ src ctx "lib"
-          , "-I" ++ src ctx "lib/moosk"
-          ]
+          (append Text picFlags
+             [ "-Og"
+             , "-Wthread-safety"
+             , "-I" ++ src ctx "lib"
+             , "-I" ++ src ctx "lib/moosk"
+             ])
 let userFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
-          ["-Wthread-safety", "-I" ++ src ctx "lib/moosk"]
+          (append Text picFlags ["-Wthread-safety", "-I" ++ src ctx "lib/moosk"])
 let rustflags =
       λ(ctx : Ctx) ->
         if arch ctx == "x86_64"
