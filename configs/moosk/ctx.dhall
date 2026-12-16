@@ -302,16 +302,34 @@ let kernelCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(targetDir : Text) ->
-            duild.cargoDefaults //
-              { exe = cargo ctx
-              , dir = src ctx dir
-              , targetDir = targetDir
-              , profile = <Debug | Release>.Release
-              , features = ["kernel"]
-              , noDefaultFeatures = True
-              , triple = Some (rustTarget ctx)
-              , rustflags = rustflags ctx
-              }
+            -- arm64 kernel legs build std from source (nightly -Zbuild-std)
+            -- so core/alloc/compiler_builtins also get +reserve-x18: the
+            -- precompiled aarch64-unknown-none rlibs keep live state in
+            -- x18, which the Darwin kernel zeroes on signal resume — fatal
+            -- under the host runner, where trap signals hit any hart.
+            let arm64BuildStd =
+                  { zflags =
+                      [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
+                      , "-Zbuild-std-features=compiler-builtins-mem"
+                      ]
+                  , extraEnv =
+                      [ { mapKey = "RUSTUP_TOOLCHAIN", mapValue = "nightly" } ]
+                  }
+            in
+              duild.cargoDefaults //
+                ({ exe = cargo ctx
+                 , dir = src ctx dir
+                 , targetDir = targetDir
+                 , profile = <Debug | Release>.Release
+                 , features = ["kernel"]
+                 , noDefaultFeatures = True
+                 , triple = Some (rustTarget ctx)
+                 , rustflags = rustflags ctx
+                 } // (if arch ctx == "arm64"
+                     then arm64BuildStd
+                     else { zflags = [] : List Text
+                          , extraEnv = [] : List { mapKey : Text, mapValue : Text }
+                          }))
 let hostCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->

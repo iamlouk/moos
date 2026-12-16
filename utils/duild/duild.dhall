@@ -81,6 +81,7 @@ let Cargo =
       , noDefaultFeatures : Bool
       , triple : Optional Text
       , rustflags : List Text
+      , zflags : List Text
       , extraEnv : List { mapKey : Text, mapValue : Text }
       }
 let cargoDefaults : Cargo =
@@ -92,6 +93,7 @@ let cargoDefaults : Cargo =
       , noDefaultFeatures = False
       , triple = None Text
       , rustflags = [] : List Text
+      , zflags = [] : List Text
       , extraEnv = [] : List { mapKey : Text, mapValue : Text }
       }
 let profileDir =
@@ -123,7 +125,8 @@ let cargoStep =
                       (List/append Text
                         (Optional/fold Text c.triple (List Text)
                           (\t : Text -> ["--target", t]) ([] : List Text))
-                        ["--manifest-path", c.dir ++ "/Cargo.toml"]))))
+                        (List/append Text c.zflags
+                          ["--manifest-path", c.dir ++ "/Cargo.toml"])))))
             , dir = None Text
             } : Step)
 let cargoEnv =

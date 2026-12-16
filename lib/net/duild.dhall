@@ -11,7 +11,8 @@ in
              ["lib/net/Cargo.toml", "lib/net/Cargo.lock"]
      let weaken =
            [ C.step (C.objcopy ctx)
-               [ "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc17rust_begin_unwind"
+               [ "--wildcard"
+               , "--weaken-symbol=_RNv*___rustc*"
                , "net-kernel/libmoos_net.a"
                ]
            ]
