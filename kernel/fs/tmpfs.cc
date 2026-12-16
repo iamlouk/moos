@@ -1,8 +1,7 @@
 /* tmpfs: in-memory VFS backend. A tree of nodes under one global root;
  * file payload is a growable moosk::buf<char>. All ops take tmpfs_lock
- * (a sleep_lock): VFS calls can interleave on different harts when a
- * 9p op sleeps and drops the BKL, so the tree needs a real lock, not
- * just the BKL. One instance, shared by every tmpfs mount point. */
+ * (a sleep_lock): 9p ops can sleep and drop the BKL, so the tree needs
+ * a real lock. One instance, shared by every tmpfs mount point. */
 #include <stdint.h>
 
 #include "fs/tmpfs.hh"
@@ -76,11 +75,9 @@ static struct tnode *find_kid(struct tnode *dir, moosk::strref name,
   return NULL;
 }
 
-/* resolve a path relative to `start` ("a/b/c", "" = start itself) to a
- * node, or NULL. A segment below a non-directory resolves to NULL —
- * "file/x" must not resolve to "file" (the walk only descends through
- * dirs). "." is skipped, ".." goes to the parent (stays at a rootless
- * node, e.g. an unlinked-while-open dir). */
+/* resolve `path` relative to `start` ("" = start itself); "." is
+ * skipped, ".." goes to the parent, and a segment below a non-directory
+ * resolves to NULL ("file/x" must not resolve to "file"). */
 static struct tnode *resolve_from(struct tnode *start, moosk::strref path) {
   struct tnode *cur = start;
   unsigned off = 0;

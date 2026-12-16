@@ -29,10 +29,10 @@ static unsigned nmounts;
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
+  /* validate BEFORE claiming the slot: a failed mount must not leave an
+   * empty entry that find_mount matches against every path */
   if (path.empty() || path[0] != '/')
-    return MOOSK_EINVAL; /* validate BEFORE claiming the slot: a failed
-                          * mount must not leave an empty entry that
-                          * find_mount matches against every path */
+    return MOOSK_EINVAL;
   struct mount *m = &mounts[nmounts++];
   m->path = path;
   m->ops = ops;
@@ -66,11 +66,9 @@ static struct mount *find_mount(moosk::strref path, moosk::strref *rest) {
   return best;
 }
 
-/* resolve the mount + backend node for an absolute path: the mount by
- * longest prefix (unchanged semantics) gives the mount POINT, whose
- * root node the walk starts from; lookup_at walks the rest from it. A
- * path that lands exactly on the mount point resolves to the root node
- * itself. */
+/* resolve the mount + backend node for an absolute path: longest-prefix
+ * mount, then lookup_at from its root; a path landing exactly on the
+ * mount point resolves to the root node itself. */
 static int lookup_node(moosk::strref path, struct mount **m_out,
                        struct vfs_node *n) {
   moosk::strref rest;
@@ -352,9 +350,7 @@ void vfs_poll_link_remove(struct vfs_poll_link **head,
   l->next = NULL;
 }
 
-/* join base + name, normalized: '/'-rooted, '.'/'..' resolved (a '..'
- * at the root stays at the root), duplicate slashes collapsed. out is
- * rebuilt from scratch and grows as needed, so there is no length cap. */
+/* impl of the vfs.hh contract: out is rebuilt from scratch, no cap */
 long vfs_path_join(moosk::string &out, moosk::strref base, moosk::strref name) {
   if (name.empty())
     return MOOSK_EINVAL;

@@ -25,14 +25,11 @@ void trap_irq_register(uint32_t irq, trap_irq_fn fn) {
 
 void trap_irqs_enable(void) { hal::irqs_enable(); }
 
-/* irq-context depth, for the alloc guard (moosk_alloc_may_alloc_check)
- * and for printk's "may I sleep?" decision. PER-TASK, not per-cpu: the
- * timer tick preempts a task and switches to another one, leaving the
- * tick handler on the INTERRUPTED task's stack. A per-cpu counter then
- * stays non-zero while the new task runs, so that task believed it was
- * in an ISR and printk skipped the console tx lock — two harts then
- * interleaved their lines (the snake-arm64 flake). Same reasoning as
- * sched_trap_begin/end. Boot context (no current task) has its own. */
+/* irq-context depth, for the alloc guard and printk's "may I sleep?"
+ * decision. PER-TASK, not per-cpu: a tick can switch tasks mid-handler,
+ * leaving the handler on the INTERRUPTED task's stack, so a per-cpu
+ * counter would wrongly mark the new task as in-ISR (the snake-arm64
+ * interleaved-printk flake). Boot context (no current task) has its own. */
 static unsigned boot_irq_depth;
 
 bool trap_in_irq(void) {
