@@ -40,7 +40,7 @@ pub mod filetype {
     pub const UNKNOWN: u8 = 0;
     pub const BLOCK_DEVICE: u8 = 1;
     pub const CHARACTER_DEVICE: u8 = 2;
-    /// cbindgen:ignore (name clashes with wasi2::oflags::DIRECTORY)
+    /// cbindgen:ignore
     pub const DIRECTORY: u8 = 3;
     pub const FIFO: u8 = 4;
     pub const SOCKET: u8 = 5;
