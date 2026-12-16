@@ -12,6 +12,7 @@ typedef int i32;
 typedef long long i64;
 typedef unsigned int u32;
 typedef unsigned long long u64;
+typedef unsigned short u16;
 typedef unsigned char u8;
 
 __attribute__((import_module("moos"), import_name("fb_map"))) extern i32
@@ -39,6 +40,62 @@ wasi_args_get(i32 argv_ptr, i32 argv_buf);
 __attribute__((import_module("wasi_snapshot_preview1"),
                import_name("proc_exit"))) extern void
 wasi_proc_exit(i32 code) __attribute__((noreturn));
+__attribute__((import_module("wasi:io/poll@0.2.0"),
+               import_name("poll-oneoff"))) extern i32
+wasi2_poll_oneoff(i32 in, i32 out, i32 nsubs, i32 nevents);
+
+/* wasip2 poll subscription/event wire layout (48/32 bytes, little-endian) */
+struct poll_sub {
+  u64 userdata;
+  u8 kind; /* 0 = clock, 1 = fd_read, 2 = fd_write */
+  u8 pad0[7];
+  union {
+    u32 clock_id;
+    u32 fd;
+  } u;
+  u64 timeout; /* clock, ns */
+  u64 precision;
+  u16 flags; /* clock: bit0 = abstime */
+  u8 pad1[6];
+};
+struct poll_event {
+  u64 userdata;
+  u16 error;
+  u8 kind;
+  u8 pad0[5];
+  u64 nbytes;
+  u16 flags; /* fd event: bit0 = hangup */
+  u8 pad1[6];
+};
+static_assert(sizeof(struct poll_sub) == 48, "wasip2 subscription size");
+static_assert(sizeof(struct poll_event) == 32, "wasip2 event size");
+#define POLL_KIND_CLOCK 0
+#define POLL_KIND_FD_READ 1
+#define POLL_CLOCK_MONOTONIC 1
+#define POLL_SUB_FD 1   /* userdata tag of the stdin subscription */
+#define POLL_SUB_CLOCK 2 /* userdata tag of the clock subscription */
+
+static struct poll_sub g_subs[2];
+static struct poll_event g_events[2];
+
+/* block in wasi:io/poll poll-oneoff until stdin is readable or timeout_ms
+ * elapses; returns the event count (>= 1) with g_events[] filled, or -1 on
+ * a host-call error */
+static i32 poll_wait(i64 timeout_ms) {
+  g_subs[0].userdata = POLL_SUB_FD;
+  g_subs[0].kind = POLL_KIND_FD_READ;
+  g_subs[0].u.fd = 0;
+  g_subs[1].userdata = POLL_SUB_CLOCK;
+  g_subs[1].kind = POLL_KIND_CLOCK;
+  g_subs[1].u.clock_id = POLL_CLOCK_MONOTONIC;
+  g_subs[1].timeout = (u64)timeout_ms * 1000000ull;
+  i32 nev = 0;
+  if (wasi2_poll_oneoff((i32)(unsigned long)&g_subs,
+                        (i32)(unsigned long)&g_events, 2,
+                        (i32)(unsigned long)&nev) != 0)
+    return -1;
+  return nev;
+}
 
 /* clang may emit calls to these even with -nostdlib (zero-init etc.) */
 void *memset(void *dst, int c, unsigned long n) {
@@ -193,15 +250,18 @@ static int key_read(void) {
 static i64 now_ms(void);
 
 /* key_read that briefly waits: ESC [ X arrives as one burst but the byte
- * ring can hand the bytes out one at a time (SMP) — don't lose the sequence */
+ * ring can hand the bytes out one at a time (SMP) — don't lose the
+ * sequence. Waits in poll-oneoff, not a spin. */
 static int key_wait(void) {
   i64 deadline = now_ms() + 20;
   for (;;) {
     int c = key_read();
     if (c >= 0)
       return c;
-    if (now_ms() >= deadline)
+    i64 now = now_ms();
+    if (now >= deadline)
       return -1;
+    poll_wait(deadline - now);
   }
 }
 
@@ -348,24 +408,30 @@ extern "C" int _start(void) {
   draw(); /* first frame before the loop so the display is not black */
   print("snake-wasm: playing (arrow key to start, q quits)\n");
   bool started = false;
-  i64 last = now_ms();
-  for (;;) {
-    int c = key_read();
-    while (c >= 0) {
-      if (handle_key(c))
-        started = true; /* any key starts the movement */
-      c = key_read();
+  bool over = false;
+  /* pace by poll-oneoff: block until a key arrives (fd event) or the tick
+   * clock fires (clock event) — no clock spin */
+  while (!over) {
+    i32 nev = poll_wait(TICK_MS);
+    if (nev <= 0) { /* host-call error: bail out */
+      over = true;
+      break;
     }
-    if (!started)
-      continue;
-    i64 now = now_ms();
-    if (now - last >= TICK_MS) {
-      last = now;
-      if (step())
-        break;
-      draw();
+    for (i32 i = 0; i < nev && !over; i++) {
+      if (g_events[i].userdata == POLL_SUB_FD) {
+        int c = key_read();
+        while (c >= 0) {
+          if (handle_key(c))
+            started = true; /* any key starts the movement */
+          c = key_read();
+        }
+      } else if (g_events[i].userdata == POLL_SUB_CLOCK && started) {
+        if (step())
+          over = true;
+        else
+          draw();
+      }
     }
-    /* HACK: no WASI poll_oneoff in the engine yet, pace by clock spin */
   }
   draw();
   print("snake-wasm: game over, score ");
