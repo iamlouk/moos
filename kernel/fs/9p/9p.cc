@@ -268,6 +268,11 @@ static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
     for (unsigned i = 0; i < n; i++)
       wstr(comps[i]);
     rc = p9_rpc(P9_TWALK, 9);
+    /* 9P reports "the path stopped resolving here" as a SHORT walk, not an
+     * error: a reply with fewer qids than names did not reach the target, and
+     * using its fid would silently resolve to some ancestor */
+    if (!rc && (unsigned)(rb(7) | ((unsigned)rb(8) << 8)) != n)
+      rc = MOOSK_ENOENT;
 
     if (tmp) { /* the fid we just walked from is no longer needed */
       p9_clunk(tmp);
