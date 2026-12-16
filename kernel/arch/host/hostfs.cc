@@ -274,6 +274,7 @@ static int hostfs_dup(struct vfs_file *f, struct vfs_file *out) {
   nf->fd = (long)(int64_t)req.ret0;
   out->ops = &hostfs_ops;
   out->priv = nf;
+  out->access = f->access;
   return 0;
 }
 
