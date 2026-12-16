@@ -1,11 +1,7 @@
-/* hostfs — kernel-side vfs_ops over the host runner's paravirt hostfs
- * device (see hostfs.hh). Every backend op posts one hostfs_req and the
- * runner executes it synchronously on the doorbell write. Only ever active
- * in host userspace (dtb node "moos,hostfs" + drivers.hostfs).
- *
- * Node model (like tmpfs): a node carries the mount-relative path it names;
- * lookup_at joins the base node's path with the rest and stats it on the
- * host, open consumes the node into an fd handle. */
+/* hostfs — kernel-side vfs_ops over the host runner's paravirt hostfs device
+ * (see hostfs.hh); the runner executes every posted request synchronously on
+ * the doorbell write. Node model (like tmpfs): a node carries the
+ * mount-relative path it names, open consumes the node into an fd handle. */
 #include <stdint.h>
 
 #include "dtb.hh"

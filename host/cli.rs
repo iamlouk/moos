@@ -1,6 +1,6 @@
 #![allow(clippy::upper_case_acronyms)]
 //! `moos-host` CLI: boot-load the arm64 bare-metal moosk kernel in-process on
-//! an arm64 host. This is the only mode of the runner.
+//! an arm64 host — the only mode of the runner.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

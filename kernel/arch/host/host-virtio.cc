@@ -1,11 +1,10 @@
-/* host-virtio.cc — the emulated virtio-mmio 9p device (host runner's --9p
- * option). Register file at HOSTBM_VIRTIO_BASE, modern v2, device id 9. The
- * 9P2000.L protocol itself is served by the CLI process (host/p9srv.rs) via
- * the moos_host_p9_rpc FFI: on a QNOTIFY write this model walks the avail
- * ring, hands the request descriptor to the server, writes the reply into the
- * writeable descriptor, updates the used ring and raises the device IRQ.
- * Guest physical == host address, so the rings are accessed directly, and the
- * kernel's EXISTING virtio-mmio + 9p client driver drives it. */
+/* host-virtio.cc — the emulated virtio-mmio 9p device (--9p). Register file at
+ * HOSTBM_VIRTIO_BASE, modern v2, device id 9. The 9P2000.L protocol itself is
+ * served by the CLI (host/p9srv.rs) via the moos_host_p9_rpc FFI: a QNOTIFY
+ * write walks the avail ring, hands the request to the server, writes the
+ * reply into the writeable descriptor, updates the used ring and raises the
+ * IRQ. Guest physical == host address, so the rings are accessed directly by
+ * the kernel's EXISTING virtio-mmio + 9p client driver. */
 #include <stdint.h>
 #include <string.h>
 

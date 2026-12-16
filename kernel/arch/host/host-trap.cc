@@ -1,11 +1,9 @@
-/* host-trap.cc — the host runner's trap emulation: EL1 system registers and
- * privileged instructions of the guest kernel trap to the host (SIGILL on
- * macOS arm64 EL0) and are emulated here; device MMIO faults (SIGSEGV on the
- * unmapped low device window) dispatch to the device models; SIGPROF is the
- * per-hart timer IRQ (timeslice) and SIGUSR1 carries cross-hart IPIs / device
- * IRQs. The guest's own trap frame is the register context: the ucontext of
- * the interrupting signal is the preemption point, and exception entry only
- * redirects pc into the guest's vector table. */
+/* host-trap.cc — the host runner's trap emulation. EL1 sysregs and privileged
+ * instructions trap via SIGILL, device MMIO (unmapped low window) via SIGSEGV
+ * into the models, SIGPROF is the per-hart timer IRQ and SIGUSR1 carries
+ * cross-hart IPIs / device IRQs. The guest's own trap frame is the register
+ * context: the interrupting ucontext is the preemption point and exception
+ * entry only redirects pc into the guest's vector table. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define _XOPEN_SOURCE 700
 #endif

@@ -1,14 +1,9 @@
-/* host-devices.cc — the host runner's device models + emulated RAM:
- *   - RAM: one host mmap at HOSTBM_RAM_BASE, identity-mapped so
- *     guest physical == host address
- *   - host-console (PL011-like regs at HOSTBM_CONSOLE_BASE): tx -> stdout,
- *     rx fifo fed by the stdin thread (host-harts.cc)
- *   - hostfs (HOSTBM_HOSTFS_BASE): executes the posted hostfs_req with POSIX
- *     calls on the share dir
- *   - GIC-lite: GICD/GICR enable tracking only; the CPU interface is the
- *     emulated ICC_* sysregs (host-trap.cc)
- *   - PCIe ECAM: reads 0, writes dropped (no devices behind it here)
- * Device pages stay unmapped on the host, so guest accesses fault into
+/* host-devices.cc — the host runner's device models + emulated RAM: one
+ * identity-mapped RAM mmap at HOSTBM_RAM_BASE, host-console (PL011-like regs,
+ * rx fifo fed by the stdin thread), hostfs (runs the posted hostfs_req with
+ * POSIX calls on the share dir), GIC-lite enable tracking (the CPU interface
+ * is the emulated ICC_* sysregs in host-trap.cc) and PCIe ECAM (reads 0, writes
+ * dropped). Device pages stay unmapped, so guest accesses fault into
  * hostbm_mmio (host-trap.cc). */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define _DARWIN_C_SOURCE 1 /* MAP_ANONYMOUS et al. under a POSIX default */

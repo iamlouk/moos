@@ -1,11 +1,8 @@
-//! dtb.rs — the synthesized FDT blob for the emulated machine. This is the
-//! ONLY thing that differs from a QEMU boot of the same kernel binary:
-//! QEMU supplies its virt DTB (pl011 uart, virtio-mmio transports); the
-//! host runner supplies this one (host-console on stdin/stdout + hostfs,
-//! or a virtio-mmio 9p transport with --9p). RAM sits at the host-mappable
-//! base (macOS arm64: MAP_FIXED only >= 1 TiB); device MMIO stays at the low
-//! QEMU-virt addresses, unmapped on the host, so guest accesses fault into
-//! the emulated devices.
+//! dtb.rs — the synthesized FDT for the emulated machine, the ONLY difference
+//! from a QEMU boot of the same kernel binary (host-console on stdin/stdout +
+//! hostfs, or a virtio-mmio 9p transport with --9p). RAM sits at the
+//! host-mappable base; device MMIO stays at the low QEMU-virt addresses,
+//! unmapped, so guest accesses fault into the emulated devices.
 
 /// The machine geometry, mirroring host-bm.hh (queried via FFI so the two
 /// sides cannot drift).

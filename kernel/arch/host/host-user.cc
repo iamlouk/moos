@@ -1,13 +1,10 @@
-/* host-user.cc — the host runner's user-page backend. The guest kernel runs
- * natively in this process and has no MMU to switch, so a guest user VA *is*
- * an address in this process and the runner maps it here.
- *
- * The window is one PROT_NONE reservation above macOS's 4 GiB __PAGEZERO,
- * split into per-load slots (one address space cannot hold two images at the
- * same VAs). macOS maps 16 KiB host pages while the guest uses 4 KiB pages,
- * so a host page is the unit for mapping, protecting and dropping, and its
- * final permissions cover every guest page in it — which is why user.ld puts
- * every segment on a 16 KiB boundary. */
+/* host-user.cc — the host runner's user-page backend: the guest kernel has no
+ * MMU to switch, so a guest user VA is mapped in this very process. The window
+ * is one PROT_NONE reservation above macOS's 4 GiB __PAGEZERO, split into
+ * per-load slots (one address space cannot hold two images at the same VAs).
+ * macOS maps 16 KiB host pages against the guest's 4 KiB, so a host page is
+ * the unit for mapping/protecting/dropping and its final permissions must
+ * cover every guest page in it — hence user.ld's 16 KiB segment alignment. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define _DARWIN_C_SOURCE 1 /* MAP_ANONYMOUS et al. under a POSIX default */
 #endif

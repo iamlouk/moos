@@ -1,13 +1,10 @@
-//! p9srv.rs — the in-process 9P2000.L server for the host runner's emulated
-//! virtio-9p device (--9p). Vendored from ~/dev/projects/050-9p-fs
-//! (proto.rs -> p9proto.rs, fs.rs -> p9fs.rs, passthrough.rs -> p9pass.rs,
-//! and the dispatch half of server.rs below, made synchronous). The
-//! virtio-mmio device model in kernel/arch/host/host-virtio.cc calls
-//! `moos_host_p9_rpc` per queue notification; there is no transport, just one
-//! "connection" (the guest's virtqueue) with its own fid table.
-//!
-//! FFI (called from the C++ device model, which runs in a guest trap
-//! handler): all pointers are guest-physical == host addresses.
+//! p9srv.rs — the in-process 9P2000.L server for the emulated virtio-9p device
+//! (--9p), vendored from ~/dev/projects/050-9p-fs (proto.rs -> p9proto.rs,
+//! fs.rs -> p9fs.rs, passthrough.rs -> p9pass.rs, plus the dispatch half of
+//! server.rs made synchronous). host-virtio.cc calls `moos_host_p9_rpc` per
+//! queue notification: no transport, just one "connection" (the guest's
+//! virtqueue) with its own fid table. All FFI pointers are guest-physical ==
+//! host addresses.
 
 use std::collections::HashMap;
 use std::path::Path;

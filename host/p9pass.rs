@@ -1,15 +1,12 @@
 //! Passthrough backend: serves a real host directory through the `Fs` trait
-//! (vendored from ~/dev/projects/050-9p-fs for the host runner's --9p device;
-//! lopen accepts directories because the moosk client lopens a directory
-//! before Treaddir, like QEMU's server).
+//! (vendored from ~/dev/projects/050-9p-fs for the --9p device; lopen accepts
+//! directories because the moosk client lopens one before Treaddir).
+//! qid.path is the host inode; the qid -> path map is filled in as walks and
+//! creates resolve names and dropped by `forget` once no fid reaches the qid.
 //!
-//! qid.path is the host inode number; a qid -> path map is filled in lazily
-//! as walks and creates resolve names and dropped by `forget` once no fid
-//! references the qid.
-//!
-//! Known limitation: qid.path = inode aliases hard links (two names, one
-//! inode, one remembered path). TODO: cap the map if a client ever lists
-//! huge directories, whose entries are remembered but never clunked.
+//! Known limitation: qid.path = inode aliases hard links. TODO: cap the map if
+//! a client ever lists huge directories, whose entries are remembered but
+//! never clunked.
 
 use std::collections::HashMap;
 use std::fs::{self, File as HostFile, Metadata};

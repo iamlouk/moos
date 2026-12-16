@@ -1,11 +1,9 @@
 /* host-harts.cc — one pthread per emulated hart. Hart 0 enters the kernel at
- * `entry` with x0 = dtb; secondaries are started by the emulated PSCI CPU_ON
- * (hostbm_secondary_start). A timer thread fires SIGPROF (the timer IRQ /
- * timeslice) at each hart's emulated CNTP deadline; a stdin thread feeds the
- * host-console rx fifo and raises its IRQ. Nothing busy-waits: idle harts
- * block in wfi on a condvar, the timer thread timed-waits, the stdin thread
- * polls. The single-threaded fallback (--no-threads) runs hart 0 on the
- * calling thread with the same signal machinery. */
+ * `entry` with x0 = dtb; secondaries come from the emulated PSCI CPU_ON. A
+ * timer thread fires SIGPROF at each hart's CNTP deadline, a stdin thread
+ * feeds the console rx fifo. Nothing busy-waits: idle harts block in wfi on a
+ * condvar, the timer thread timed-waits, stdin polls. --no-threads runs hart 0
+ * on the calling thread with the same signal machinery. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define _DARWIN_C_SOURCE
 #define _XOPEN_SOURCE 700

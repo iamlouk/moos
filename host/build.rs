@@ -1,9 +1,7 @@
-//! build.rs — link flags only. The machine-emulation archive
-//! (kernel/arch/host/host-*.cc) is compiled by duild's bmLib edge in
-//! host/duild.dhall; this script just points cargo at it and makes cargo
-//! relink when the archive changes. The archive path comes from the
-//! duild-generated MOOS_HOST_BM_LIB env (relative to this manifest dir);
-//! standalone `cargo build` falls back to the same default path.
+//! build.rs — link flags only: the machine-emulation archive
+//! (kernel/arch/host/host-*.cc) is built by duild's bmLib edge, so this
+//! script just points cargo at it (MOOS_HOST_BM_LIB, or the same path as a
+//! default for a standalone `cargo build`) and relinks when it changes.
 
 use std::env;
 use std::path::PathBuf;

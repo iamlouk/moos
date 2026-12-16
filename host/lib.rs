@@ -1,12 +1,11 @@
-//! moos-host — the moos(k) host runner: boot-load the arm64 bare-metal
-//! moosk kernel image in-process on an arm64 host. The SAME kernel binary
-//! QEMU boots (aarch64-qemu variant, linked with --emit-relocs) is loaded at
-//! a host-mappable RAM base (macOS arm64: MAP_FIXED only >= 1 TiB) and runs
-//! natively — one pthread per emulated hart, SIGPROF timeslices delivered as
-//! timer IRQs at any instruction boundary, signal IPIs, EL1
-//! sysregs/privileged instructions emulated from SIGILL, device MMIO from
-//! SIGSEGV. The machine differs from QEMU only in the synthesized DTB: console
-//! on host stdin/stdout, direct hostfs device by default, virtio-9p with --9p.
+//! moos-host — boot-loads the arm64 bare-metal moosk kernel image in-process
+//! on an arm64 host: the SAME binary QEMU boots (linked with --emit-relocs),
+//! loaded at a host-mappable RAM base and run natively — one pthread per
+//! emulated hart, SIGPROF timeslices delivered as timer IRQs at any
+//! instruction boundary, signal IPIs, EL1 sysregs/privileged instructions
+//! emulated from SIGILL, device MMIO from SIGSEGV. The machine differs from
+//! QEMU only in the synthesized DTB (console on stdin/stdout, hostfs by
+//! default, virtio-9p with --9p).
 //!
 //! Flat crate root, Error enum at the root, acronyms capitalized (CLI, FFI,
 //! DTB, MMIO), like the other moos(k) Rust crates.
