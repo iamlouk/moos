@@ -40,6 +40,28 @@ extern "C" {
 #define HOSTBM_RESCHED_SGI 1u
 #define HOSTBM_CNTFRQ 1000000000ULL /* 1 GHz: CNTPCT == host monotonic ns */
 
+/* User VA window: the host has no MMU, so a guest user VA is an address in
+ * this process and must be mapable here. macOS arm64 refuses anything below
+ * its 4 GiB __PAGEZERO, so the window lives high; each image load gets its
+ * own slot (one address space cannot hold two images at the same VAs). A
+ * slot must cover the guest layout: code, stack top at +0x10000000 and the
+ * anonymous mmap area up to +0x30000000 (kernel/syscall.cc). */
+#define HOSTBM_USER_WINDOW_HINT 0x800000000UL /* 32 GiB, first probe try */
+/* macOS reserves 4 GiB of __PAGEZERO per process: nothing below it maps */
+#define HOSTBM_USER_MIN_BASE 0x100000000UL /* 4 GiB */
+#define HOSTBM_USER_SLOT_STRIDE 0x40000000UL  /* 1 GiB per live image */
+#define HOSTBM_USER_SLOTS 8u
+#define HOSTBM_USER_WINDOW_SIZE (HOSTBM_USER_SLOT_STRIDE * (size_t)HOSTBM_USER_SLOTS)
+#define HOSTBM_HOST_PAGE 0x4000UL  /* macOS arm64 page size (W^X granular) */
+#define HOSTBM_GUEST_PAGE 0x1000UL /* moosk aarch64 page size */
+/* tracked host pages: 16k * 16 KiB = 256 MiB of live user pages */
+#define HOSTBM_USER_PAGES_MAX 16384u
+
+/* mirrors moosk's kernel/mm.h MMU_PROT_* (the guest's prot flags) */
+#define HOSTBM_PROT_R 0x1u
+#define HOSTBM_PROT_W 0x2u
+#define HOSTBM_PROT_X 0x4u
+
 /* machine constants for the CLI's synthesized DTB */
 struct hostbm_machine {
   uint64_t ram_base;
@@ -67,6 +89,24 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
 /* device models call this to raise an interrupt on a hart (delivered as a
  * pending intid + SIGUSR1) */
 void moos_host_bm_raise_irq(unsigned hart, uint32_t intid);
+
+/* The user VA window this process reserved for guest user pages: probed
+ * once (a PROT_NONE reservation at the first hint macos does not relocate)
+ * and then kept, so nothing else in the process can take the addresses the
+ * guest will use. Returns 1 on success, 0 when no candidate worked. */
+int moos_host_bm_user_window(uint64_t *base, uint64_t *size);
+
+/* The host user-page backend, in the guest's moos::hal::user_page_ops
+ * order; the runner stores it in the loaded kernel image's `user_pages`
+ * before boot. */
+struct hostbm_user_page_ops {
+  uint64_t (*reserve_base)(void *as);
+  int (*map)(void *as, uint64_t va, unsigned prot, void **kpage);
+  int (*protect)(void *as, uint64_t va, unsigned prot);
+  void (*unmap)(void *as, uint64_t va);
+  void (*release)(void *as);
+};
+const struct hostbm_user_page_ops *moos_host_bm_user_pages(void);
 
 #ifdef __cplusplus
 }

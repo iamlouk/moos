@@ -172,6 +172,13 @@ pub struct Loaded {
     pub image_start: u64,
 }
 
+/// Runtime address of symbol `name` in `elf` once loaded (link value + delta).
+pub fn symbol_addr(elf: &[u8], m: &Machine, name: &str) -> Option<u64> {
+    let e = Elf::parse(elf).ok()?;
+    let delta = m.ram_base.wrapping_sub(m.ram_link_base);
+    e.symbol(name).map(|v| v.wrapping_add(delta))
+}
+
 /// Load `elf` into the emulated RAM window.
 pub fn load(elf: &[u8], m: &Machine) -> Result<Loaded, String> {
     let e = Elf::parse(elf)?;

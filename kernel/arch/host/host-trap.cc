@@ -126,8 +126,12 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
   h->esr_stack[i] = esr;
   /* an exception from EL0 runs on SP_EL1, never on the user stack (the
    * kernel's own stack is only reachable through the banked pointer) */
-  if (h->cur_el == 0)
+  if (h->cur_el == 0) {
+    /* SP_EL0 is banked: the exception leaves the user's sp in it, and the
+     * guest kernel reads it back (msr SP_EL0) before any eret */
+    h->sp_el0 = get_sp(uc);
     set_sp(uc, h->sp_el1);
+  }
   h->cur_el = 1;
   h->in_exception++;
   /* architecturally, taking an exception to EL1h masks DAIF */
@@ -443,10 +447,8 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   default:
     break;
   }
-  if ((insn & 0xFFE0001Fu) == 0xD4000001u) { /* svc #imm: EL0 syscall */
-    hostbm_enter_exception(h, uc, 0x600, get_pc(uc) + 4, 0, 0x15u << 26);
-    return;
-  }
+  /* No svc handling: the host kernel owns every SVC instruction and would
+   * run it as a host syscall. Guest syscalls are BRK (SIGTRAP, below). */
   if ((insn & 0xFFE0001Fu) == 0xD4200000u) /* brk */
     dump_and_die(h, uc, "brk", insn);
   if ((insn & 0xFFFF0000u) == 0xD5080000u) { /* tlbi/at: host TLB is ours */
@@ -562,6 +564,22 @@ static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {
    * stays until deliverable */
 }
 
+/* Guest syscall trap (kernel/arch/arm64/trap.cc: BRK is the moosk syscall
+ * instruction on aarch64). Injects the breakpoint exception the guest
+ * kernel expects, with ELR at the BRK itself — the guest skips it. */
+static void sigtrap_handler(int sig, siginfo_t *si, void *vuc) {
+  (void)sig;
+  (void)si;
+  ucontext_t *uc = (ucontext_t *)vuc;
+  struct hostbm_hart *h = tl_hart;
+  if (!h || h->cur_el != 0)
+    dump_and_die(h, uc, "brk outside the guest's user mode",
+                 *(uint32_t *)get_pc(uc));
+  uint32_t insn = *(uint32_t *)get_pc(uc);
+  uint64_t esr = ((uint64_t)0x3c << 26) | ((insn >> 5) & 0xffffu);
+  hostbm_enter_exception(h, uc, 0x600, get_pc(uc), 0, esr);
+}
+
 static void sigfatal_handler(int sig, siginfo_t *si, void *vuc) {
   ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
@@ -602,6 +620,7 @@ void hostbm_install_handlers(void) {
   sigaction(SIGUSR1, &sa, NULL);
   sa.sa_sigaction = sigfatal_handler;
   sigaction(SIGFPE, &sa, NULL);
+  sa.sa_sigaction = sigtrap_handler;
   sigaction(SIGTRAP, &sa, NULL);
 }
 
