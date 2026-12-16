@@ -1,0 +1,23 @@
+# ISO9660 read-only over virtio-blk, end to end in the kernel: boot with the
+# generated fixture image (tests/iso9660/fixtures/basic.img, built by
+# `make fs-fixtures`) attached as a virtio-blk device, then block/mountfs/
+# ls/cat (the Rust moos-fs crate auto-detects the PVD "CD001" at byte 32768).
+# The write/mkdir/rm shell commands must fail with -38 (ENOSYS): the FS is
+# read-only. arm64, the default arch for target-independent tests.
+# RUN: cp %S/../iso9660/fixtures/basic.img %t.img
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\nls /disk/DOCS\ncat /disk/DOCS/A.TXT\ncat /disk/NOPE.TXT\nwrite /disk/X.TXT nope\nmkdir /disk/D\nrm /disk/HELLO.TXT\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# CHECK: virtio-blk up
+# CHECK: block vblk0: 512 B sectors, 2048 sectors (1 MiB)
+# CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk
+# CHECK-DAG: DOCS
+# CHECK-DAG: HELLO.TXT
+# CHECK: Hello, ISO9660!
+# CHECK: A.TXT
+# CHECK: aaaa
+# CHECK: cat: open '/disk/NOPE.TXT': -2
+# CHECK: write: open '/disk/X.TXT': -38
+# CHECK: mkdir: '/disk/D': -38
+# CHECK: rm: '/disk/HELLO.TXT': -38
+# final ls /disk: the failed rm changed nothing
+# CHECK: HELLO.TXT
+# CHECK: moosk: bye
