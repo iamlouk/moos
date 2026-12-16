@@ -16,6 +16,7 @@
 namespace moos {
 
 static constexpr unsigned NMOUNTS = cfg::fs_max_mounts;
+static constexpr unsigned RENAME_CHUNK = cfg::fs_rename_chunk;
 
 struct mount {
   /* owning, no length cap. Zero-initialized static storage is a valid
@@ -262,7 +263,6 @@ int vfs_rmdir(moosk::strref path) { return vfs_rmdir_from(NULL, path); }
 
 /* rename fallback for backends without rename_at (or cross-mount):
  * streamed copy + unlink, same semantics as before. Not atomic. */
-#define VFS_RENAME_CHUNK cfg::fs_rename_chunk
 static int vfs_rename_fallback(const struct vfs_base *base, moosk::strref oldp,
                                moosk::strref newp) {
   struct vfs_stat st;
@@ -288,7 +288,7 @@ static int vfs_rename_fallback(const struct vfs_base *base, moosk::strref oldp,
     vfs_close(&in);
     return rc;
   }
-  uint8_t *buf = (uint8_t *)malloc(VFS_RENAME_CHUNK);
+  uint8_t *buf = (uint8_t *)malloc(RENAME_CHUNK);
   if (!buf) {
     vfs_close(&in);
     vfs_close(&out);
@@ -296,7 +296,7 @@ static int vfs_rename_fallback(const struct vfs_base *base, moosk::strref oldp,
   }
   uint64_t off = 0;
   long r;
-  while ((r = vfs_read(&in, buf, VFS_RENAME_CHUNK, off)) > 0) {
+  while ((r = vfs_read(&in, buf, RENAME_CHUNK, off)) > 0) {
     long w = vfs_write(&out, buf, (size_t)r, off);
     if (w != r) {
       rc = w < 0 ? (int)w : MOOSK_EIO;
@@ -315,7 +315,6 @@ out:
   if (!rc)
     rc = vfs_unlink_from(base, oldp);
   return rc;
-#undef VFS_RENAME_CHUNK
 }
 
 int vfs_rename_from(const struct vfs_base *base, moosk::strref oldp,
