@@ -527,12 +527,13 @@ void timer_irq_enable(void) {
  * as the conduit; SMC is the fallback for EL2 configs (virt.c psci_conduit). */
 static void psci_system_off(void) {
   register long x0 __asm__("x0") = 0x84000008;
+  /* x18 is reserved (-ffixed-x18) and must not appear in a clobber list */
   __asm__ volatile("hvc #0"
                    :
                    : "r"(x0)
                    : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
                      "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
-                     "x18", "memory", "cc");
+                     "memory", "cc");
   /* not reached when handled */
   register long y0 __asm__("x0") = 0x84000008;
   __asm__ volatile("smc #0"
@@ -540,7 +541,7 @@ static void psci_system_off(void) {
                    : "r"(y0)
                    : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
                      "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
-                     "x18", "memory", "cc");
+                     "memory", "cc");
 }
 
 void poweroff(void) {
