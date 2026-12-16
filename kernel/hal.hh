@@ -50,6 +50,7 @@ inline constexpr unsigned long page_shift = 12;
 #endif
 inline constexpr unsigned long page_size = 1UL << page_shift;
 inline constexpr unsigned long page_mask = page_size - 1;
+inline constexpr unsigned long mib_shift = 20;
 
 extern "C" {
 

@@ -1075,7 +1075,7 @@ void sched_secondary_init(void) {
 }
 
 static uint64_t tick_delta(void) {
-  return (uint64_t)hal::timer_freq() * sched_tick_ms / 1000;
+  return (uint64_t)hal::timer_freq() * sched_tick_ms / MSEC_PER_SEC;
 }
 
 /* scheduler entry for the boot cpu (main.cc) and secondary cpus

@@ -42,7 +42,9 @@ namespace virtio {
 #define VIRTIO_QUEUE_SIZE_MAX 1024
 
 /* bdf = bus<<8 | dev<<3 | fn, matching pci_addr's bdf<<8 config encoding */
-#define PCI_BDF_BUS(bdf) ((uint16_t)((bdf) >> 8))
+#define PCI_BDF_SHIFT 8
+#define PCI_CONFIG_ENABLE 0x80000000u
+#define PCI_BDF_BUS(bdf) ((uint16_t)((bdf) >> PCI_BDF_SHIFT))
 #define PCI_BDF_DEV(bdf) ((uint16_t)(((bdf) >> 3) & 0x1F))
 #define PCI_BDF_FN(bdf) ((uint16_t)((bdf) & 7))
 #define PCI_BUS0_BDFS 256 /* bus 0: 32 devs x 8 fns */
@@ -91,7 +93,7 @@ struct vpc_common {
 } __attribute__((packed));
 
 static uint32_t pci_addr(uint16_t bdf, uint8_t off) {
-  return 0x80000000u | ((uint32_t)bdf << 8) | off;
+  return PCI_CONFIG_ENABLE | ((uint32_t)bdf << PCI_BDF_SHIFT) | off;
 }
 
 static uint32_t pci_read32(uint16_t bdf, uint8_t off) {
