@@ -967,7 +967,7 @@ mod tests {
     ) -> u32 {
         use crate::wasi::poll;
         let subs = unsafe { core::slice::from_raw_parts(subs, subs_len) };
-        if subs_len == 0 || subs_len % poll::SUB_SIZE != 0 || subs_len / poll::SUB_SIZE > 64 {
+        if subs_len == 0 || !subs_len.is_multiple_of(poll::SUB_SIZE) || subs_len / poll::SUB_SIZE > 64 {
             return 28; // EINVAL
         }
         let n = subs_len / poll::SUB_SIZE;

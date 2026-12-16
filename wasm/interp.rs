@@ -2483,17 +2483,19 @@ mod layout_tests {
     #[test]
     fn val_slot_layout() {
         assert_eq!(core::mem::size_of::<Val>(), 16);
+        // 32-bit payloads leave the upper half of the 8-byte slot as padding;
+        // only the masked bits are part of the layout contract
         let cases = [
-            (Val::I32(0x11223344), 0u64, 0x11223344u64),
-            (Val::I64(-2), 1, (-2i64) as u64),
-            (Val::F32(0xAABBCCDD), 2, 0xAABBCCDD),
-            (Val::F64(0x1122334455667788), 3, 0x1122334455667788),
-            (Val::ExternRef(9), 5, 9),
+            (Val::I32(0x11223344), 0u64, 0x11223344u64, 0xFFFF_FFFF),
+            (Val::I64(-2), 1, (-2i64) as u64, u64::MAX),
+            (Val::F32(0xAABBCCDD), 2, 0xAABBCCDD, 0xFFFF_FFFF),
+            (Val::F64(0x1122334455667788), 3, 0x1122334455667788, u64::MAX),
+            (Val::ExternRef(9), 5, 9, u64::MAX),
         ];
-        for (v, tag, payload) in cases {
+        for (v, tag, payload, mask) in cases {
             let w: [u64; 2] = unsafe { core::mem::transmute(v) };
             assert_eq!(w[0] & 0xFFFF_FFFF, tag, "tag mismatch for {:?}", v);
-            assert_eq!(w[1], payload, "payload mismatch for {:?}", v);
+            assert_eq!(w[1] & mask, payload, "payload mismatch for {:?}", v);
         }
         // reference slots are moved as opaque 16 bytes by JIT code; only the
         // tag is part of the contract
