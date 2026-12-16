@@ -1516,7 +1516,7 @@ impl Vm {
 
 impl Vm {
     fn call(&mut self, inst: Rc<Instance>, func: u32) -> Result<(), Error> {
-        match self.resolve(inst.clone(), func) {
+        match self.resolve(inst.clone(), func)? {
             CallTarget::WASM(inst, func) => {
                 if self.frames.len() >= MAX_CALL_DEPTH {
                     return Err(Error::Trap(Trap::CallStackExhausted));
@@ -1559,18 +1559,27 @@ impl Vm {
         }
     }
 
-    fn resolve(&self, mut inst: Rc<Instance>, mut func: u32) -> CallTarget {
+    /// Follow re-export links to the function that actually runs. `seen`
+    /// stays allocation-free until a link is actually followed, and a link
+    /// chain that revisits an (instance, func) pair is a cycle, not a call.
+    fn resolve(&self, mut inst: Rc<Instance>, mut func: u32) -> Result<CallTarget, Error> {
+        let mut seen: Vec<(usize, u32)> = Vec::new();
         loop {
             match inst.funcs[func as usize].clone() {
-                FuncInst::WASM { .. } => return CallTarget::WASM(inst, func),
+                FuncInst::WASM { .. } => return Ok(CallTarget::WASM(inst, func)),
                 FuncInst::Host { host, typeidx } => match host {
                     HostFunc::Link { inst: t, func: f } => {
+                        let hop = (Rc::as_ptr(&t) as usize, f);
+                        if seen.contains(&hop) {
+                            return Err(Error::Host("cyclic import link".into()));
+                        }
+                        seen.push(hop);
                         inst = t;
                         func = f;
                     }
                     leaf => {
                         let ty = &inst.module.types[typeidx as usize];
-                        return CallTarget::Host(leaf, ty.params.len(), ty.results.clone());
+                        return Ok(CallTarget::Host(leaf, ty.params.len(), ty.results.clone()));
                     }
                 },
             }
@@ -2795,5 +2804,67 @@ mod layout_tests {
         // JIT code only relies on `val` being the first field of Global
         assert_eq!(layout::GLOBAL_VAL, 0);
         assert_eq!(layout::GLOBAL_PTR_SIZE, 8);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// A module importing one `() -> ()` function as `x.f`.
+    const MINIMAL_IMPORT_MODULE: [u8; 23] = [
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // magic + version
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type: [] -> []
+        0x02, 0x07, 0x01, 0x01, 0x78, 0x01, 0x66, 0x00, 0x00, // import x.f
+    ];
+
+    /// An instance whose only function is the (unresolved) `x.f` import.
+    fn instance(store: &Store) -> Rc<Instance> {
+        let module = Rc::new(crate::binary::decode(&MINIMAL_IMPORT_MODULE).unwrap());
+        store.instantiate(module).unwrap()
+    }
+
+    /// Test-only: turn `inst`'s func 0 into a link to `target`'s func 0. A
+    /// cycle cannot be built through the API, since funcs are fixed once the
+    /// instance is Rc'd, and nothing else borrows the vec here.
+    fn link_to(inst: &Rc<Instance>, target: &Rc<Instance>) {
+        unsafe {
+            let funcs = core::ptr::addr_of_mut!((*(Rc::as_ptr(inst) as *mut Instance)).funcs);
+            (&mut *funcs)[0] = FuncInst::Host {
+                typeidx: 0,
+                host: HostFunc::Link {
+                    inst: target.clone(),
+                    func: 0,
+                },
+            };
+        }
+    }
+
+    #[test]
+    fn resolve_follows_a_link_to_the_target_function() {
+        let store = Store::new();
+        let src = instance(&store);
+        let dst = instance(&store);
+        link_to(&src, &dst);
+        let vm = Vm::new();
+        assert!(matches!(
+            vm.resolve(src, 0),
+            Ok(CallTarget::Host(HostFunc::Nop, 0, _))
+        ));
+    }
+
+    #[test]
+    fn resolve_rejects_a_cyclic_import_link() {
+        let store = Store::new();
+        let a = instance(&store);
+        let b = instance(&store);
+        link_to(&a, &b);
+        link_to(&b, &a);
+        let vm = Vm::new();
+        match vm.resolve(a, 0) {
+            Err(Error::Host(_)) => {}
+            Err(e) => panic!("expected Error::Host, got {e:?}"),
+            Ok(_) => panic!("a cyclic import link must not resolve"),
+        }
     }
 }

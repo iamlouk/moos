@@ -38,6 +38,16 @@ struct State {
     tag: String,
 }
 
+impl State {
+    /// Forget the backend's qid state once no fid references it: the qid ->
+    /// path map is only needed while a fid can still reach the qid.
+    fn release(&mut self, qid: &proto::Qid) {
+        if !self.fids.values().any(|f| f.qid.path == qid.path) {
+            self.fs.forget(qid);
+        }
+    }
+}
+
 static STATE: OnceLock<Mutex<Option<State>>> = OnceLock::new();
 
 fn state() -> &'static Mutex<Option<State>> {
@@ -74,15 +84,13 @@ fn err_reply(req_tag: u16, msg: impl Into<String>) -> Msg {
 fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
     let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
     // the declared size is untrusted: it must fit the descriptor we were given
-    let body = match proto::check_msg_size(size as u32) {
-        Ok(()) if size <= raw.len() => &raw[proto::SIZE_LEN..size],
-        _ => {
-            return proto::encode(&err_reply(
-                request_tag(raw),
-                format!("bad frame size {size}"),
-            ))
-        }
-    };
+    if proto::check_msg_size(size as u32).is_err() || size > raw.len() {
+        return proto::encode(&err_reply(
+            request_tag(raw),
+            format!("bad frame size {size}"),
+        ));
+    }
+    let body = &raw[proto::SIZE_LEN..size];
     match proto::decode(body) {
         Ok(req) => proto::encode(&dispatch(st, req)),
         Err(e) => proto::encode(&err_reply(request_tag(raw), e.to_string())),
@@ -91,7 +99,9 @@ fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
 
 /// The tag of a request frame, for error replies (best effort).
 fn request_tag(raw: &[u8]) -> u16 {
-    match raw.get(5..7) {
+    // frame layout: size[4] type[1] tag[2]
+    const TAG_OFF: usize = proto::SIZE_LEN + 1;
+    match raw.get(TAG_OFF..TAG_OFF + 2) {
         Some(t) => u16::from_le_bytes([t[0], t[1]]),
         None => proto::NOTAG,
     }
@@ -132,10 +142,28 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         Msg::TWalk {
             fid, newfid, names, ..
         } => {
-            let Some(start) = st.fids.get(&fid).map(|f| f.qid) else {
+            let Some(src) = st.fids.get(&fid) else {
                 return err_reply(t, "unknown fid");
             };
-            let mut cur = start;
+            if newfid != fid && st.fids.contains_key(&newfid) {
+                return err_reply(t, "fid already in use");
+            }
+            if names.is_empty() {
+                // 0-name walk clones the fid; an open handle cannot be cloned
+                // (the File trait has no try_clone) and nothing in-tree asks
+                if newfid != fid {
+                    if src.file.is_some() {
+                        return err_reply(t, "cannot 0-name walk an open fid");
+                    }
+                    let qid = src.qid;
+                    st.fids.insert(newfid, Fid { qid, file: None });
+                }
+                return Msg::RWalk {
+                    tag: t,
+                    qids: Vec::new(),
+                };
+            }
+            let mut cur = src.qid;
             let mut qids = Vec::new();
             for name in &names {
                 match fs.walk(&cur, name) {
@@ -146,19 +174,17 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                     Err(_) => break, // partial walk: report how far we got
                 }
             }
-            if qids.is_empty() && !names.is_empty() {
+            if qids.is_empty() {
                 // spec: a walk that visits nothing leaves newfid unattached
                 return err_reply(t, "no such file or directory");
             }
-            let entry = Fid {
-                qid: cur,
-                file: None,
-            };
-            if newfid == fid {
-                st.fids.insert(fid, entry);
-            } else {
-                st.fids.insert(newfid, entry);
-            }
+            st.fids.insert(
+                newfid,
+                Fid {
+                    qid: cur,
+                    file: None,
+                },
+            );
             Msg::RWalk { tag: t, qids }
         }
         Msg::TLOpen { fid, flags, .. } => {
@@ -299,7 +325,9 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             }
         }
         Msg::TClunk { fid, .. } => {
-            st.fids.remove(&fid);
+            if let Some(entry) = st.fids.remove(&fid) {
+                st.release(&entry.qid);
+            }
             Msg::RClunk { tag: t }
         }
         Msg::TRemove { fid, .. } => {
@@ -309,6 +337,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             match fs.remove(&qid) {
                 Ok(()) => {
                     st.fids.remove(&fid);
+                    st.release(&qid);
                     Msg::RRemove { tag: t }
                 }
                 Err(e) => err_reply(t, e.msg),
@@ -365,4 +394,176 @@ pub unsafe extern "C" fn moos_host_p9_tag(buf: *mut u8, cap: u32) -> u32 {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
     }
     n as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A temp share directory holding regular files, removed on drop.
+    struct Share(PathBuf);
+
+    impl Share {
+        fn new(names: &[&str]) -> Share {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "moos-p9srv-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), name.as_bytes()).unwrap();
+            }
+            Share(dir)
+        }
+    }
+
+    impl Drop for Share {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Root fid of a fresh connection over `share`.
+    const ROOT_FID: u32 = 1;
+
+    fn state(share: &Share) -> State {
+        State {
+            fs: Passthrough::new(&share.0).unwrap(),
+            fids: HashMap::new(),
+            msize: SERVER_MSIZE,
+            versioned: true,
+            tag: String::new(),
+        }
+    }
+
+    /// One request/reply round trip through the real dispatcher.
+    fn rpc(st: &mut State, req: proto::Msg) -> proto::Msg {
+        let wire = proto::encode(&req);
+        let reply = handle(st, &wire);
+        proto::decode(&reply[proto::SIZE_LEN..]).unwrap()
+    }
+
+    fn attach(st: &mut State, fid: u32) {
+        let r = rpc(
+            st,
+            proto::Msg::TAttach {
+                tag: 1,
+                fid,
+                afid: proto::NOFID,
+                uname: String::new(),
+                aname: String::new(),
+                n_uname: 0,
+            },
+        );
+        assert!(matches!(r, proto::Msg::RAttach { .. }), "{r:?}");
+    }
+
+    fn walk(st: &mut State, fid: u32, newfid: u32, names: &[&str]) -> proto::Msg {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        rpc(
+            st,
+            proto::Msg::TWalk {
+                tag: 1,
+                fid,
+                newfid,
+                names,
+            },
+        )
+    }
+
+    fn clunk(st: &mut State, fid: u32) -> proto::Msg {
+        rpc(st, proto::Msg::TClunk { tag: 1, fid })
+    }
+
+    fn rerror(msg: proto::Msg) -> String {
+        match msg {
+            proto::Msg::RError { ename, .. } => ename,
+            other => panic!("expected Rerror, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clunk_evicts_the_qid_path_cache() {
+        let files = ["a", "b", "c", "d", "e"];
+        let share = Share::new(&files);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        for (i, name) in files.iter().enumerate() {
+            let fid = ROOT_FID + 1 + i as u32;
+            walk(&mut st, ROOT_FID, fid, &[name]);
+            assert_eq!(st.fs.cached_paths(), 1 + i + 1, "one entry per walked file");
+        }
+        for i in 0..files.len() {
+            clunk(&mut st, ROOT_FID + 1 + i as u32);
+        }
+        assert_eq!(st.fs.cached_paths(), 1, "clunked qids must not stay cached");
+    }
+
+    #[test]
+    fn clunk_keeps_qids_another_fid_reaches() {
+        let share = Share::new(&["a"]);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        walk(&mut st, ROOT_FID, 2, &["a"]);
+        walk(&mut st, ROOT_FID, 3, &["a"]);
+        assert_eq!(st.fs.cached_paths(), 2);
+        clunk(&mut st, 2);
+        assert_eq!(st.fs.cached_paths(), 2, "fid 3 still reaches the qid");
+        clunk(&mut st, 3);
+        assert_eq!(st.fs.cached_paths(), 1);
+    }
+
+    #[test]
+    fn walk_rejects_a_used_newfid() {
+        let share = Share::new(&["a"]);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        assert!(matches!(
+            walk(&mut st, ROOT_FID, 2, &["a"]),
+            proto::Msg::RWalk { .. }
+        ));
+        let err = rerror(walk(&mut st, ROOT_FID, 2, &["a"]));
+        assert!(err.contains("already in use"), "{err}");
+        // moving a fid onto itself is not an "already in use" newfid
+        assert!(matches!(
+            walk(&mut st, ROOT_FID, ROOT_FID, &["a"]),
+            proto::Msg::RWalk { .. }
+        ));
+    }
+
+    #[test]
+    fn zero_name_walk_clones_an_unopened_fid_only() {
+        let share = Share::new(&["a"]);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        let walked = match walk(&mut st, ROOT_FID, 2, &["a"]) {
+            proto::Msg::RWalk { qids, .. } => qids,
+            other => panic!("expected Rwalk, got {other:?}"),
+        };
+        match walk(&mut st, 2, 3, &[]) {
+            proto::Msg::RWalk { qids, .. } => assert!(qids.is_empty(), "clone reports no qids"),
+            other => panic!("expected Rwalk, got {other:?}"),
+        }
+        assert_eq!(st.fids[&3].qid.path, walked[0].path);
+        let opened = rpc(
+            &mut st,
+            proto::Msg::TLOpen {
+                tag: 1,
+                fid: 2,
+                flags: proto::oflag::O_RDONLY,
+            },
+        );
+        assert!(matches!(opened, proto::Msg::RLOpen { .. }), "{opened:?}");
+        // the clone would need File::try_clone (host fd dup), so it is refused
+        let err = rerror(walk(&mut st, 2, 4, &[]));
+        assert!(err.contains("open fid"), "{err}");
+        assert!(!st.fids.contains_key(&4), "a refused walk attaches nothing");
+        // a 0-name walk onto the fid itself is a no-op and keeps the handle
+        walk(&mut st, 2, 2, &[]);
+        assert!(st.fids[&2].file.is_some());
+    }
 }
