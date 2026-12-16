@@ -180,21 +180,53 @@ for name in target_names():
 # build locations so a missing binary fails only the tests that actually use
 # it. A relative value is resolved against the repo root, because duild spells
 # them repo-relative and lit runs each test from its own directory.
+#
+# duild is the exception to the `<crate>/debug/<bin>` shape: the Makefile
+# bootstraps it as build/duild/release/duild, so its fallback lists both (a
+# `cargo test` run of the crate is what leaves a debug build behind).
+def _bin_candidates(*rel):
+    return [os.path.join(moos_root, *parts) for parts in rel]
+
+
 crate_bins = [
-    ("moos-wasm", "MOOS_WASM_BIN", os.path.join(moos_root, "build", "host", "wasm", "debug", "moos-wasm")),
-    ("dhall", "DHALL_BIN", os.path.join(moos_root, "build", "dhallx", "debug", "dhall")),
-    ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "host", "fs", "debug", "moos-fs")),
-    ("duild", "DUILD_BIN", os.path.join(moos_root, "build", "duild", "debug", "duild")),
-    ("moos-host", "MOOS_HOST_BIN", os.path.join(moos_root, "build", "host", "host", "debug", "moos-host")),
+    (
+        "moos-wasm",
+        "MOOS_WASM_BIN",
+        _bin_candidates(("build", "host", "wasm", "debug", "moos-wasm")),
+    ),
+    ("dhall", "DHALL_BIN", _bin_candidates(("build", "dhallx", "debug", "dhall"))),
+    ("fs", "FAT32_BIN", _bin_candidates(("build", "host", "fs", "debug", "moos-fs"))),
+    (
+        "duild",
+        "DUILD_BIN",
+        _bin_candidates(
+            ("build", "duild", "release", "duild"), ("build", "duild", "debug", "duild")
+        ),
+    ),
+    (
+        "moos-host",
+        "MOOS_HOST_BIN",
+        _bin_candidates(("build", "host", "host", "debug", "moos-host")),
+    ),
 ]
-for sub, env, default in crate_bins:
-    bin_path = os.environ.get(env, default)
-    if not os.path.isabs(bin_path):
-        bin_path = os.path.join(moos_root, bin_path)
-    if not os.path.exists(bin_path):
+for sub, env, defaults in crate_bins:
+    # An explicit env path wins and is not second-guessed: a wrong value there
+    # is duild's bug, not something to paper over with a fallback.
+    chosen = os.environ.get(env)
+    candidates = [chosen] if chosen else defaults
+    bin_path = None
+    for cand in candidates:
+        full = cand if os.path.isabs(cand) else os.path.join(moos_root, cand)
+        if os.path.exists(full):
+            bin_path = full
+            break
+    if bin_path is None:
+        bin_path = candidates[0]
+        if not os.path.isabs(bin_path):
+            bin_path = os.path.join(moos_root, bin_path)
         lit_config.note(
-            "{} binary missing: {} ({}); only the tests that need it will fail"
-            .format(sub, bin_path, env)
+            "{} binary missing: tried {} ({}); only the tests that need it will fail"
+            .format(sub, " and ".join(os.path.relpath(c, moos_root) for c in candidates), env)
         )
     config.substitutions.append(("%" + sub, bin_path))
     config.substitutions.append(("%{" + sub + "}", bin_path))
