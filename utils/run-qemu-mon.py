@@ -30,7 +30,6 @@ _spec.loader.exec_module(qemu_util)
 
 BUDGET_S = 90.0
 MARKER_POLL_S = 0.05
-CMD_GAP_S = 0.4
 
 
 class MonitorGate:
@@ -116,7 +115,7 @@ def main(argv):
 
     def reader():
         while True:
-            b = p.stdout.read(1)
+            b = p.stdout.read1(65536)  # what's available, no fill wait
             if not b:
                 break
             with out_lock:
@@ -197,7 +196,7 @@ def main(argv):
                 s.sendall(mcmd.encode() + b"\n")
                 if mcmd.startswith("screendump "):
                     pending_dumps.append(mcmd.split(None, 1)[1].strip())
-                time.sleep(CMD_GAP_S)
+                # the monitor's reply prompt is the pacing: no fixed gap
                 try:
                     s.recv(65536)
                 except socket.timeout:
@@ -212,10 +211,9 @@ def main(argv):
     threading.Thread(target=reader, daemon=True).start()
     threading.Thread(target=feeder, daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
-    deadline = time.time() + BUDGET_S
-    while p.poll() is None and time.time() < deadline:
-        time.sleep(0.2)
-    if p.poll() is None:
+    try:
+        p.wait(timeout=BUDGET_S)
+    except subprocess.TimeoutExpired:
         p.kill()
     p.wait()
     sys.exit(p.returncode)
