@@ -3,7 +3,7 @@
 //! QEMU boots (aarch64-qemu variant, linked with --emit-relocs) is loaded at
 //! a host-mappable RAM base (macOS arm64: MAP_FIXED only >= 1 TiB) and runs
 //! natively — one pthread per emulated hart, SIGPROF timeslices delivered as
-//! timer IRQs through the generic host_trapframe, signal IPIs, EL1
+//! timer IRQs at any instruction boundary, signal IPIs, EL1
 //! sysregs/privileged instructions emulated from SIGILL, device MMIO from
 //! SIGSEGV. The machine differs from QEMU only in the synthesized DTB: console
 //! on host stdin/stdout, direct hostfs device by default, virtio-9p with
