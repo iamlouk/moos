@@ -2,7 +2,7 @@
  * (lib/fs, nostd staticlib libmoos_fs.a; C API in the cbindgen-generated
  * fs.h) on top of a kernel block_dev (virtio-blk via drivers/virtio/vblk.cc,
  * or any other registered block device). The vfs_ops below dispatch into the
- * Rust C API; FS kind is auto-detected inside the crate (fat32 today).
+ * Rust C API; the crate auto-detects the FS kind (fat32, fat16, ext2).
  * Shell cmd: `mountfs <path> [blockdev]` (9p keeps the plain `mount`).
  *
  * The crate's C API is ptr+len throughout: no path, name or message crosses
