@@ -28,6 +28,7 @@ namespace moos {
 #define P9_CHUNK 2048
 #define P9_ROOT_FID 0
 #define P9_NOFID 0xffffffffu
+#define P9_TWALK_MAX_NAMES 16 /* 9p protocol: one Twalk carries at most 16 names */
 #define P9_FIRST_FID 2
 #define P9_LAST_FID 255
 
@@ -220,19 +221,19 @@ static void fid_free(uint32_t fid) {
 static int p9_clunk(uint32_t fid);
 
 /* walk start -> newfid along path ("" = start itself). A single Twalk
- * carries at most 16 names, so a deeper path is walked in chunks:
+ * carries at most P9_TWALK_MAX_NAMES names, so a deeper path is walked in chunks:
  * each intermediate fid is clunked once the next chunk has been walked.
  * There is no component-count limit. */
 static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
     MOOSK_REQUIRES(p9_lk) {
-  moosk::strref comps[16];
+  moosk::strref comps[P9_TWALK_MAX_NAMES];
   uint32_t cur = start;
   uint32_t tmp = 0; /* intermediate fid still to be clunked */
   int rc = 0;
 
   for (;;) {
     unsigned n = 0;
-    while (n < 16 && !path.empty()) {
+    while (n < P9_TWALK_MAX_NAMES && !path.empty()) {
       while (!path.empty() && path[0] == '/')
         path = path.slice(1);
       if (path.empty())
