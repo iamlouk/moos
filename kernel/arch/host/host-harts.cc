@@ -135,12 +135,17 @@ void hostbm_timer_rearm(struct hostbm_hart *h) {
   uint64_t deadline = 0;
   if ((h->cntp_ctl & 1) && h->cntp_tval)
     deadline = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
-  __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
   /* A disarm needs no wakeup: the timer thread re-scans at the deadline it
    * already holds, and an unarmed hart has no tick to deliver. */
-  if (!deadline)
+  if (!deadline) {
+    __atomic_store_n(&h->timer_deadline_ns, 0, __ATOMIC_RELEASE);
     return;
+  }
+  /* Publish AND wake under g_mu: a store outside the lock could land after
+   * the timer thread's scan but before its wait, so its wakeup was lost and
+   * the tick slipped by a whole idle period. */
   pthread_mutex_lock(&g_mu);
+  __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&g_cv); /* wake the timer thread to recompute */
   pthread_mutex_unlock(&g_mu);
 }
