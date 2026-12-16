@@ -61,7 +61,7 @@ extern "C" void kmain(unsigned long cpu, unsigned long dtb_addr) {
     pr_warn("dtb: invalid, using built-in platform map\n");
   moos::printk("moosk: model: %v\n", moos::platform_model.arg());
   moos::printk("moosk: cpus: %u, ram: %u MiB\n", moos::platform_ncpus,
-               (uint32_t)(moos::platform_ram_size >> hal::mib_shift));
+               (uint32_t)(moos::platform_ram_size >> moos::hal::mib_shift));
   moos::printk("moosk: timebase: %u Hz\n", moos::hal::timer_freq());
   moos::printk("moosk: uart: %v @ 0x%lx (irq %u)\n", moos::console_name().arg(),
                moos::platform_uart_base, moos::platform_uart_irq);
