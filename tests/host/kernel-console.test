@@ -1,0 +1,26 @@
+# Host console input and hostfs directory reads through the runner.
+#
+# Two silent-loss bugs lived here: the runner's rx fifo (4096 B) dropped input
+# on the floor once it filled — it discarded the rest of the 256-byte read
+# chunk, so a piped batch lost its tail and `bye` never ran — and hostfs
+# readdir returned only "." because fdopendir ran on a dup that shares the
+# guest fd's directory offset, so every call after the first started where the
+# previous one stopped. Both are data loss, so both legs below are
+# deterministic counts, not transcript spot checks.
+#
+# 12 KB of input into a 4 KB fifo, then a listing: every line must be echoed
+# back as an unknown command, `bye` must still be the last thing the shell
+# reads, and `ls /` must show the share directory's entries.
+# RUN: sh -c 'yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -300 > %t.in; printf "ls /\nbye\n" >> %t.in; timeout 120 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads < %t.in > %t.out 2>%t.err || exit 1; test "$(grep -c "unknown command" %t.out)" = 300 || exit 1; test "$(grep -c "moosk: bye" %t.out)" = 1 || exit 1'
+# RUN: %{FileCheck} %s --check-prefix=LS < %t.out
+# LS: moosk: shell, 'help' lists commands
+# LS: moosk:/> ls /
+# LS-DAG: .
+# LS-DAG: ..
+# LS-DAG: bin
+# LS-DAG: hello.txt
+# LS: moosk:/> bye
+# LS: moosk: bye
+#
+# The same listing through the emulated virtio-9p device (--9p) is covered by
+# kernel-9p.test; this file is the default hostfs backend.

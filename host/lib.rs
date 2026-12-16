@@ -63,7 +63,19 @@ extern "C" {
         share_dir: *const c_char,
         share_len: usize,
         use_9p: i32,
+        guard_lo: u64,
+        guard_hi: u64,
     ) -> i32;
+}
+
+/// The guest's trap-entry sp guard window `[begin, end)` as runtime addresses.
+fn guard_range(kernel: &[u8], m: &dtb::Machine) -> Result<(u64, u64), Error> {
+    let sym = |name: &str| {
+        elf::symbol_addr(kernel, m, name)
+            .ok_or_else(|| Error::Host(format!("kernel image has no {} symbol", name)))
+    };
+    // the boot call validates the window against the emulated RAM
+    Ok((sym("trap_sp_guard_begin")?, sym("trap_sp_guard_end")?))
 }
 
 /// Boot-load the kernel image in-process. `kernel` are the raw ELF bytes of
@@ -91,6 +103,10 @@ pub fn boot(
     unsafe {
         *(slot as *mut *const c_void) = moos_host_bm_user_pages();
     }
+    // Darwin zeroes x18 on signal resume, so the runner needs the guest's
+    // restartable trap-entry sp guard (trap_entry.S) to re-enter it instead of
+    // resuming inside it: resolve it from the symbol table, never guess.
+    let (guard_lo, guard_hi) = guard_range(kernel, &m)?;
     let blob = dtb::DtbBuilder::new().build(&m, cpus, use_9p, bootargs, user);
     // start.S takes the DTB in x0 at the RAM base, i.e. below the kernel image
     if blob.len() as u64 > image.image_start - ram_base {
@@ -117,6 +133,8 @@ pub fn boot(
             share_str.as_ptr() as *const c_char,
             share_str.len(),
             if use_9p { 1 } else { 0 },
+            guard_lo,
+            guard_hi,
         )
     };
     if rc < 0 {

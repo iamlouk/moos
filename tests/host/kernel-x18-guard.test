@@ -1,0 +1,35 @@
+# The trap-entry sp guard (kernel/arch/arm64/trap_entry.S) keeps kva_lo in x18
+# while it compares, and a Darwin arm64 host zeroes x18 — its platform register
+# — when it resumes a thread from a signal. A signal landing inside that
+# 2-instruction window was therefore resumed with x18 == 0 and the guard's
+# `ldr x18, [x18]` faulted at address 0: a ~1%-of-runs, timing-dependent abort
+# in the runner (see the r19 boot-flake report). The runner now re-enters the
+# guard instead of resuming inside it (host-trap.cc trap_guard_fixup).
+#
+# A signal only lands there by chance (one 2-insn window per EL0 trap, sampled
+# at tick rate), so the first leg injects that resume state instead
+# (`MOOS_HOST_TRAP_GUARD_INJECT`, one shot, on the first EL0 syscall trap): the
+# guest must re-run the guard, say so, and finish the run. Without the fix this
+# leg aborts deterministically with `fault addr=0 ... insn=f9400252` at the
+# guard's second instruction — the exact signature of the 1% abort.
+# RUN: printf 'debug off\nrun /bin/arm64/tests hello\nbye\n' | env MOOS_HOST_TRAP_GUARD_INJECT=1 timeout 60 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.out 2>%t.err; true
+# RUN: %{FileCheck} %s --check-prefix=GUARD < %t.err
+# RUN: %{FileCheck} %s --check-prefix=OUT < %t.out
+# GUARD: moos-host: trap entry guard injection: resuming at
+# GUARD: moos-host: trap entry guard restart: resume pc
+# GUARD-NOT: fatal:
+# GUARD-NOT: fault addr
+# OUT: moosk: shell, 'help' lists commands
+# OUT: moosk:/> run /bin/arm64/tests hello
+# OUT: Hello from user!
+# OUT: run: '/bin/arm64/tests' exited (0)
+# OUT: moosk:/> bye
+# OUT: moosk: bye
+#
+# Then soak the real path: every EL0 syscall trap now runs the guard, so run
+# serial boots with the shortest legal tick (1 ms = the highest signal rate the
+# runner delivers, and every tick is a signal that may resume mid-guard). No
+# sleeps, load-independent: each iteration must boot, run its guest and power
+# off with a clean stderr. A hit needs the tick to land in a 2-insn window, so
+# this is coverage, not the regression check — the injected leg above is.
+# RUN: sh -c 'for i in $(seq 1 10); do printf "config set sched.tick_ms 1\nrun /bin/arm64/tests mm\nbye\n" | timeout 30 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.$i 2>%t.$i.err || exit 1; grep -q "mm: malloc ok" %t.$i || exit 1; if grep -q "fatal:\|fault addr" %t.$i.err; then exit 1; fi; done'

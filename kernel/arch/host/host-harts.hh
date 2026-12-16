@@ -66,6 +66,12 @@ extern unsigned hostbm_nharts;
 extern uintptr_t hostbm_ram_base;
 extern size_t hostbm_ram_size;
 extern int hostbm_stop; /* PSCI SYSTEM_OFF: all harts wind down */
+/* the kernel's restartable trap-entry sp guard (trap_entry.S), resolved from
+ * its symbol table before boot: a guest resume inside it must re-enter it,
+ * because Darwin zeroes x18 (the guard's scratch) on signal resume */
+#define HOSTBM_GUARD_MAX 0x100 /* 64 instructions: the guard must stay tiny */
+extern uintptr_t hostbm_guard_lo;
+extern uintptr_t hostbm_guard_hi;
 #define HOSTBM_SHARE_MAX 4096
 extern char hostbm_share[HOSTBM_SHARE_MAX]; /* host dir backing hostfs/9p */
 

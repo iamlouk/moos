@@ -37,6 +37,8 @@ trap_vectors:
  * [272..784]=q0..q31 (FP/SIMD), [784]=fpcr, [792]=fpsr; 800B.
  * x18 is NOT preserved across traps: the entry sp-guard uses it as scratch
  * before anything is stored (user code must not keep live state in x18).
+ * The host runner restarts the guard when a Darwin signal resume lands
+ * inside it (trap_sp_guard_begin/end), so x18 is a usable scratch there.
  * The mrs/msr scratch below is x0 (saved first / restored last) — x18 is
  * unusable for emulated sysreg access on Darwin hosts (the signal ucontext
  * delivers x18 = 0 and resume zeroes it). */
@@ -47,13 +49,22 @@ trap_vectors:
      * and could never get past the first store — infinite trap loop.
      * Legit kernel stacks always live inside the 1:1 RAM map, so a
      * trapping sp outside kva_lo/hi is corruption: panic on the
-     * dedicated stack (the trapping sp may be unusable). */
+     * dedicated stack (the trapping sp may be unusable).
+     * The bound travels in x18, which the bounds check below only reads,
+     * so this window is restartable: a host runner (whose OS zeroes x18 on
+     * signal resume) re-enters it rather than resuming inside it — hence
+     * the exported bounds. The bound itself must be set (mmu_init, before
+     * any trap): a zero bound would wave every sp through. */
+    .globl  trap_sp_guard_begin
+trap_sp_guard_begin:
     ldr     x18, =kva_lo
     ldr     x18, [x18]
+    cbz     x18, 8f
     cmp     sp, x18
     b.lo    8f
     ldr     x18, =kva_hi
     ldr     x18, [x18]
+    cbz     x18, 8f
     cmp     sp, x18
     b.hs    8f
     b       2f
@@ -63,6 +74,8 @@ trap_vectors:
     mov     x0, x1
     bl      trap_loop_panic
 2:
+    .globl  trap_sp_guard_end
+trap_sp_guard_end:
 .endif
     sub     sp, sp, #800
     stp     x0, x1,   [sp, #0]
