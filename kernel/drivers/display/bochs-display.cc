@@ -16,6 +16,9 @@ namespace bochs_display {
 
 /* aarch64 virt PCIe ECAM base (from QEMU virt machine) */
 #define ECAM_BASE 0x4010000000UL
+#define PCI_ECAM_BUS_SHIFT 20
+#define PCI_ECAM_DEV_SHIFT 15
+#define PCI_ECAM_FN_SHIFT 12
 
 #define PCI_VENDOR_BOCHS 0x1234
 #define PCI_DEVICE_BOCHS 0x1111
@@ -52,24 +55,28 @@ static struct fb fb;
 static bool ready;
 
 static uint32_t ecam_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
-  return hal_read32(ECAM_BASE + ((uint32_t)bus << 20) + ((uint32_t)dev << 15) +
-                    ((uint32_t)fn << 12) + off);
+  return hal_read32(ECAM_BASE + ((uint32_t)bus << PCI_ECAM_BUS_SHIFT) +
+                    ((uint32_t)dev << PCI_ECAM_DEV_SHIFT) +
+                    ((uint32_t)fn << PCI_ECAM_FN_SHIFT) + off);
 }
 static uint16_t ecam_read16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
-  return hal_read16(ECAM_BASE + ((uint32_t)bus << 20) + ((uint32_t)dev << 15) +
-                    ((uint32_t)fn << 12) + off);
+  return hal_read16(ECAM_BASE + ((uint32_t)bus << PCI_ECAM_BUS_SHIFT) +
+                    ((uint32_t)dev << PCI_ECAM_DEV_SHIFT) +
+                    ((uint32_t)fn << PCI_ECAM_FN_SHIFT) + off);
 }
 static void ecam_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off,
                          uint16_t v) {
-  hal_write16(ECAM_BASE + ((uint32_t)bus << 20) + ((uint32_t)dev << 15) +
-                  ((uint32_t)fn << 12) + off,
+  hal_write16(ECAM_BASE + ((uint32_t)bus << PCI_ECAM_BUS_SHIFT) +
+                  ((uint32_t)dev << PCI_ECAM_DEV_SHIFT) +
+                  ((uint32_t)fn << PCI_ECAM_FN_SHIFT) + off,
               v);
 }
 /* ecam_write32 kept for future 64-bit BAR writes; silence -Wunused for now */
 [[maybe_unused]] static void ecam_write32(uint8_t bus, uint8_t dev, uint8_t fn,
                                           uint8_t off, uint32_t v) {
-  hal_write32(ECAM_BASE + ((uint32_t)bus << 20) + ((uint32_t)dev << 15) +
-                  ((uint32_t)fn << 12) + off,
+  hal_write32(ECAM_BASE + ((uint32_t)bus << PCI_ECAM_BUS_SHIFT) +
+                  ((uint32_t)dev << PCI_ECAM_DEV_SHIFT) +
+                  ((uint32_t)fn << PCI_ECAM_FN_SHIFT) + off,
               v);
 }
 
