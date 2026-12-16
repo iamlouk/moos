@@ -1,6 +1,6 @@
 /* kernel/sshd/sshd.cc — moosk port glue for the vendored dropbear SSH server
  * (deps/dropbear, built via kernel/duild.dhall from a patched build-dir copy;
- * libc surface in shim.cc). Single-session model: the `sshd` shell command
+ * libc surface in the shared C shim kernel/c-shim/). Single-session model: the `sshd` shell command
  * listens on a TCP port through the landed moos TCP stack (moos_net_*), waits
  * for one connection, and runs one dropbear session (svr_session) in a
  * dedicated task over that socket. No fork/pty: exec channels run one
@@ -30,11 +30,11 @@
 extern "C" {
 void svr_getopts(int argc, char **argv); /* defaults only, argc=1 */
 void crypto_init(void); /* ltc prng + ltc_mp = ltm_desc (svr-main does this) */
-void load_all_hostkeys(void); /* reads ED25519_PRIV_FILENAME via shim */
+void load_all_hostkeys(void); /* reads ED25519_PRIV_FILENAME via c-shim */
 void seedrandom(void);        /* getrandom() -> virtio-rng */
 void svr_session(int sock, int childpipe); /* one full SSH session, blocks */
 
-/* shim.cc */
+/* kernel/c-shim/posix.cc */
 int moos_sshd_shim_attach_tcp(int handle);
 int pipe(int fds[2]);
 long write(int fd, const void *buf, unsigned long count);
