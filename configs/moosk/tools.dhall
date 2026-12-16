@@ -50,8 +50,7 @@ let dhallFiles =
         (append Text (duild.glob "*.dhall")
           (append Text (duild.glob "configs/*.dhall")
             (append Text (duild.glob "configs/moosk/*.dhall")
-              (append Text
-                (duild.glob "configs/variants/*.dhall")
+              (append Text (duild.glob "configs/variants/*.dhall")
                 (duild.glob "configs/ci/*.dhall")))))
         (append Text
           (append Text (duild.glob "kernel/*.dhall")
@@ -62,12 +61,18 @@ let dhallFiles =
             (append Text (duild.glob "host/*.dhall")
               (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
--- Rust user apps (user/<app>/Cargo.toml) join the fmt list via glob.
 let fmtCrates =
+      -- Rust user apps (user/<app>/Cargo.toml) join the fmt list via glob.
       append Text
-        ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
-        (List/map Text Text
-          (\p : Text -> Text/replace "/Cargo.toml" "" p)
+        [ "dhallx"
+        , "wasm"
+        , "lib/fs"
+        , "lib/net"
+        , "lib/moos-rs"
+        , "utils/duild"
+        , "host"
+        ]
+        (List/map Text Text (\p : Text -> Text/replace "/Cargo.toml" "" p)
           (duild.glob "user/*/Cargo.toml"))
 in
    λ(ctx : C.Ctx) ->
@@ -252,6 +257,11 @@ in
                      ]
                  , C.stepIn "../.." "/bin/sh"
                      [ "-c"
+                     , "CARGO_TARGET_DIR=build/host/net " ++ C.cargo ctx ++
+                         " test --lib --manifest-path lib/net/Cargo.toml"
+                     ]
+                 , C.stepIn "../.." "/bin/sh"
+                     [ "-c"
                      , "CARGO_TARGET_DIR=build/host/moos-rs " ++ C.cargo ctx ++
                          " test --lib --manifest-path lib/moos-rs/Cargo.toml"
                      ]
@@ -340,8 +350,7 @@ in
        let checkLit =
              C.defaults //
                { name = "check-lit"
-               , deps =
-                 [boots.wasmCli, boots.fsCli, boots.hostCli]
+               , deps = [boots.wasmCli, boots.fsCli, boots.hostCli]
                , interactive = True
                , env = litEnv
                , cmd =

@@ -255,8 +255,9 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
     strva[i] = cursor;
     ustack_copy(top, npages, pas, cursor, argv[i].data(), len);
   }
-  cursor &= ~0xfUL;
-  cursor -= (uintptr_t)(narg + 1) * ARGV_ENTRY; /* argv[] + terminator */
+  /* reserve the argc word + argv[] + terminator BELOW the packed strings,
+   * aligning once after the full block so the array can never overlap them */
+  cursor -= 8 + (uintptr_t)(narg + 1) * ARGV_ENTRY;
   cursor &= ~0xfUL;
   uintptr_t sp = cursor;
   uintptr_t arr = sp + 8;
