@@ -28,6 +28,7 @@ void *realloc(void *, size_t);
 #include "console.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
+#include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
 #include "syscall.hh"
