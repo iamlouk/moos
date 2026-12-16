@@ -635,42 +635,49 @@ static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
   if (!cap)
     return MOOSK_EINVAL;
 
-  /* refill the per-file batch cache when exhausted */
-  if (f->rdpos >= f->rdlen) {
-    uint32_t n;
-    int rc;
-    {
-      moosk::guard<sleep_lock> g(&p9_lk);
-      rc = p9_readdir(f->fid, f->cookie, P9_CHUNK, &n);
-      if (!rc) {
-        memcpy(f->rdbuf, rbuf + 11, n);
-        f->rdlen = n;
-        f->rdpos = 0;
+  for (;;) {
+    /* refill the per-file batch cache when exhausted */
+    if (f->rdpos >= f->rdlen) {
+      uint32_t n;
+      int rc;
+      {
+        moosk::guard<sleep_lock> g(&p9_lk);
+        rc = p9_readdir(f->fid, f->cookie, P9_CHUNK, &n);
+        if (!rc) {
+          memcpy(f->rdbuf, rbuf + 11, n);
+          f->rdlen = n;
+          f->rdpos = 0;
+        }
       }
+      if (rc)
+        return rc;
+      if (!n)
+        return 0; /* end */
     }
-    if (rc)
-      return rc;
-    if (!n)
-      return 0; /* end */
+    /* one record: qid[13] cookie[8] type[1] name[s] */
+    uint32_t i = f->rdpos;
+    if (i + 24 > f->rdlen)
+      return MOOSK_EIO;
+    uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
+    if (i + 24 + nl > f->rdlen)
+      return MOOSK_EIO;
+    /* advance by the ON-WIRE name length; clamp only what is copied, else
+     * the next call parses mid-record */
+    f->rdpos = i + 24 + nl;
+    f->cookie = 0;
+    for (unsigned k = 0; k < 8; k++)
+      f->cookie |= (uint64_t)f->rdbuf[i + 13 + k] << (8 * k);
+    /* skip the dot entries: 9p reports them, the other backends do not, and
+     * the VFS readdir contract is a listing without them */
+    if ((nl == 1 && f->rdbuf[i + 24] == '.') ||
+        (nl == 2 && f->rdbuf[i + 24] == '.' && f->rdbuf[i + 25] == '.'))
+      continue;
+    if (nl > cap)
+      nl = (uint16_t)cap;
+    memcpy(name, f->rdbuf + i + 24, nl);
+    *cookie = f->cookie; /* mirrors the per-file iteration state */
+    return (long)nl;
   }
-  /* one record: qid[13] cookie[8] type[1] name[s] */
-  uint32_t i = f->rdpos;
-  if (i + 24 > f->rdlen)
-    return MOOSK_EIO;
-  uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
-  if (i + 24 + nl > f->rdlen)
-    return MOOSK_EIO;
-  /* advance by the ON-WIRE name length; clamp only what is copied, else
-   * the next call parses mid-record */
-  f->rdpos = i + 24 + nl;
-  if (nl > cap)
-    nl = (uint16_t)cap;
-  memcpy(name, f->rdbuf + i + 24, nl);
-  f->cookie = 0;
-  for (unsigned k = 0; k < 8; k++)
-    f->cookie |= (uint64_t)f->rdbuf[i + 13 + k] << (8 * k);
-  *cookie = f->cookie; /* mirrors the per-file iteration state */
-  return (long)nl;
 }
 
 static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
