@@ -2,7 +2,7 @@
  * `entry` with x0 = dtb; secondaries are started by the emulated PSCI CPU_ON
  * (hostbm_secondary_start). A timer thread fires SIGPROF (the timer IRQ /
  * timeslice) at each hart's emulated CNTP deadline; a stdin thread feeds the
- * host-console rx fifo and raises its IRQ. No busy-wait anywhere: idle harts
+ * host-console rx fifo and raises its IRQ. Nothing busy-waits: idle harts
  * block in wfi on a condvar, the timer thread timed-waits, the stdin thread
  * polls. The single-threaded fallback (--no-threads) runs hart 0 on the
  * calling thread with the same signal machinery. */
@@ -40,7 +40,17 @@ static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER; /* stop / timer / wake */
  * hostbm_stop (a run whose stdin never closes hung here after poweroff) */
 static int g_wake_rd = -1, g_wake_wr = -1;
 
-/* tl_hart lives in host-trap.cc */
+static void die(const char *what, long err) {
+  fprintf(stderr, "moos-host: %s: %s\n", what, strerror((int)err));
+  abort();
+}
+
+/* every thread/mapping the runner needs at boot is mandatory: a missing one
+ * would silently degrade into a hang (no ticks, no stdin, no trap stack) */
+static void check_rc(int rc, const char *what) {
+  if (rc != 0)
+    die(what, rc);
+}
 
 static uint64_t now_ns(void) {
   struct timespec ts;
@@ -75,13 +85,15 @@ static void hart_call(uintptr_t entry, uint64_t arg0) {
 static void *hart_main(void *arg) {
   struct hostbm_hart *h = (struct hostbm_hart *)arg;
   hostbm_set_tl(h);
-  /* run trap handlers on a dedicated host stack, never on the guest stack */
+  /* trap handlers run on a dedicated host stack, never on the guest stack */
   stack_t ss;
-  ss.ss_size = 256 * 1024;
+  ss.ss_size = HOSTBM_SIGSTACK_SIZE;
   ss.ss_sp = malloc(ss.ss_size);
   ss.ss_flags = 0;
+  if (!ss.ss_sp)
+    die("signal stack malloc failed", ENOMEM);
   h->sigstack = ss.ss_sp;
-  sigaltstack(&ss, NULL);
+  check_rc(sigaltstack(&ss, NULL), "sigaltstack failed");
   sigset_t set;
   hostbm_block_signals(&set);
   pthread_sigmask(SIG_UNBLOCK, &set, NULL);
@@ -90,8 +102,8 @@ static void *hart_main(void *arg) {
     hart_call(g_entry, (uint64_t)(uintptr_t)g_dtb);
   }
   /* secondary: park until PSCI CPU_ON starts us. in_guest stays false while
-   * parked: trap signals arriving here interrupt HOST code and must only
-   * pend the irq, never redirect the host context into the guest */
+   * parked, so a trap signal here only pends the irq and never redirects a
+   * host context into the guest */
   pthread_mutex_lock(&h->mu);
   while (!h->online && !hostbm_stop)
     pthread_cond_wait(&h->cv, &h->mu);
@@ -109,7 +121,8 @@ void hostbm_secondary_start(struct hostbm_hart *h, uintptr_t entry,
   h->entry_ctx = ctx;
   if (!h->thread_started) {
     h->thread_started = true;
-    pthread_create(&h->thread, NULL, hart_main, h);
+    check_rc(pthread_create(&h->thread, NULL, hart_main, h),
+             "hart pthread_create failed");
   }
   pthread_mutex_lock(&h->mu);
   h->online = true;
@@ -128,10 +141,10 @@ void hostbm_wake_all(void) {
   pthread_mutex_unlock(&g_mu);
   if (g_wake_wr >= 0) {
     char b = 1;
-    ssize_t rc =
-        write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
+    ssize_t rc = write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
     (void)rc;
   }
+  hostbm_console_rx_wake(); /* a stdin thread waiting for fifo room */
   for (unsigned i = 0; i < hostbm_nharts; i++) {
     pthread_mutex_lock(&hostbm_harts[i].mu);
     hostbm_harts[i].stop = true;
@@ -209,14 +222,11 @@ static void *timer_main(void *arg) {
   return NULL;
 }
 
-extern void hostbm_console_rx_push(const char *buf, size_t n);
-
 static void *stdin_main(void *arg) {
   (void)arg;
-  /* Feed immediately. The guest shell polls the uart FR register, so no rx
-   * IRQ is needed; raising the console IRQ mid-boot livelocks the kernel, so
-   * push bytes into the fifo only (the IRQ fires once the guest arms it and
-   * idles, via hostbm_console_rx_push's raise when armed). */
+  /* The guest shell polls the uart FR register, so plain bytes in the fifo
+   * are read without an irq; the irq is raised by the push itself once the
+   * guest is idling (raising it mid-boot livelocks the kernel). */
   for (;;) {
     struct pollfd pfd[2] = {{.fd = 0, .events = POLLIN, .revents = 0},
                             {.fd = g_wake_rd, .events = POLLIN, .revents = 0}};
@@ -224,35 +234,34 @@ static void *stdin_main(void *arg) {
     if (rc < 0) {
       if (errno == EINTR)
         continue;
-      break;
+      die("stdin poll failed", errno);
     }
-    if (rc == 0 || pfd[1].revents)
+    if (pfd[1].revents)
       break; /* guest powered off: nothing left to feed */
-    char buf[256];
+    char buf[HOSTBM_STDIN_CHUNK];
     ssize_t n = read(0, buf, sizeof(buf));
     if (n <= 0)
-      break; /* EOF on stdin: stop feeding (guest sees no more input) */
+      break; /* EOF on stdin: the guest sees no more input */
     hostbm_console_rx_push(buf, (size_t)n);
   }
   return NULL;
 }
 
-int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
-                      unsigned ncpus, int threaded, const char *share_dir,
-                      size_t share_len, int use_9p, uintptr_t guard_lo,
-                      uintptr_t guard_hi) {
+void moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
+                       unsigned ncpus, int threaded, const char *share_dir,
+                       size_t share_len, int use_9p, uintptr_t guard_lo,
+                       uintptr_t guard_hi) {
   (void)dtb_len;
   /* always on: the guard bounds decide whether a resumed guest is re-entered
    * or trusted, so a kernel image without them (or with nonsense) must not
-   * boot at all — the alternative is the silent x18 corruption this exists
-   * for, which only shows up in ~1% of runs */
+   * boot at all — the alternative is silent x18 corruption in ~1% of runs */
   if (!guard_lo || guard_hi <= guard_lo ||
       guard_hi - guard_lo > HOSTBM_GUARD_MAX || guard_lo < hostbm_ram_base ||
-      guard_hi > hostbm_ram_base + hostbm_ram_size) {
+      guard_hi > hostbm_ram_base + HOSTBM_RAM_SIZE) {
     fprintf(stderr,
             "moos-host: bad trap-entry sp guard [%#lx, %#lx) (ram %#lx+%#lx)\n",
             (unsigned long)guard_lo, (unsigned long)guard_hi,
-            (unsigned long)hostbm_ram_base, (unsigned long)hostbm_ram_size);
+            (unsigned long)hostbm_ram_base, (unsigned long)HOSTBM_RAM_SIZE);
     abort();
   }
   hostbm_guard_lo = guard_lo;
@@ -278,30 +287,37 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
     h->mpidr = i;    /* QEMU virt: flat mpidrs */
     h->cur_el = 1;   /* the kernel boots at EL1 (user tasks eret to EL0) */
     h->daif = 0x3c0; /* D,A,I,F masked at entry */
-    h->vbar = 0;
     pthread_mutex_init(&h->mu, NULL);
     pthread_cond_init(&h->cv, NULL);
   }
 
   hostbm_install_handlers();
   int pipe_fds[2];
-  if (pipe(pipe_fds) == 0) {
+  int prc = pipe(pipe_fds);
+  if (prc == 0) {
     g_wake_rd = pipe_fds[0];
     g_wake_wr = pipe_fds[1];
     (void)fcntl(g_wake_wr, F_SETFL, O_NONBLOCK);
+  } else {
+    fprintf(stderr, "moos-host: no self-pipe (%s): a held-open stdin will "
+                    "hang the run after poweroff\n",
+            strerror(prc));
   }
   sigset_t set;
   hostbm_block_signals(&set);
 
   pthread_t timer_thread, stdin_thread;
-  pthread_create(&timer_thread, NULL, timer_main, NULL);
-  pthread_create(&stdin_thread, NULL, stdin_main, NULL);
+  check_rc(pthread_create(&timer_thread, NULL, timer_main, NULL),
+           "timer pthread_create failed");
+  check_rc(pthread_create(&stdin_thread, NULL, stdin_main, NULL),
+           "stdin pthread_create failed");
 
   if (threaded) {
     for (unsigned i = 0; i < ncpus; i++) {
       hostbm_harts[i].thread_started = true;
-      pthread_create(&hostbm_harts[i].thread, NULL, hart_main,
-                     &hostbm_harts[i]);
+      check_rc(pthread_create(&hostbm_harts[i].thread, NULL, hart_main,
+                              &hostbm_harts[i]),
+               "hart pthread_create failed");
     }
     /* main thread: block the trap signals, wait for poweroff */
     pthread_sigmask(SIG_BLOCK, &set, NULL);
@@ -310,12 +326,11 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
       pthread_cond_wait(&g_cv, &g_mu);
     pthread_mutex_unlock(&g_mu);
     for (unsigned i = 0; i < ncpus; i++)
-      if (hostbm_harts[i].thread_started)
-        pthread_join(hostbm_harts[i].thread, NULL);
+      pthread_join(hostbm_harts[i].thread, NULL);
   } else {
     /* single-threaded fallback: hart 0 runs here, signals enabled. Register
-     * the calling thread as hart 0's thread so raise_irq/timer can signal
-     * it (wakes the wfi condvar via SIGUSR1). */
+     * the calling thread as hart 0's thread so raise_irq/timer can signal it
+     * (that wakes the wfi condvar). */
     hostbm_harts[0].thread = pthread_self();
     hostbm_harts[0].thread_started = true;
     pthread_sigmask(SIG_UNBLOCK, &set, NULL);
@@ -323,5 +338,4 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
   }
   pthread_join(timer_thread, NULL);
   pthread_join(stdin_thread, NULL);
-  return 0;
 }

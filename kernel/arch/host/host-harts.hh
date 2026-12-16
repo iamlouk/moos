@@ -1,7 +1,6 @@
 /* host-harts.hh — shared state between the host runner's emulator TUs
  * (host-harts.cc, host-trap.cc, host-devices.cc). Helper-internal, not part
- * of the guest kernel. */
-#ifndef HOST_HARTS_HH
+ * of the guest kernel. */#ifndef HOST_HARTS_HH
 #define HOST_HARTS_HH
 
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -16,8 +15,11 @@
 
 #include "host-bm.hh"
 
-#define HOSTBM_MAX_HARTS 8
 #define HOSTBM_EXC_DEPTH 4
+/* irq_pending/irq_enabled are 64-bit intid bitmaps */
+#define HOSTBM_IRQ_MAX 64u
+#define HOSTBM_SIGSTACK_SIZE (256 * 1024) /* trap handlers run here */
+#define HOSTBM_STDIN_CHUNK 256            /* one stdin read per push */
 
 struct hostbm_hart {
   unsigned id;
@@ -33,19 +35,16 @@ struct hostbm_hart {
   uint64_t sp_el0, sp_el1, far, fpcr, fpsr;
   uint64_t cntp_ctl, cntp_tval;
   /* exception state is a STACK: the guest may unmask DAIF.I inside a handler
-   * and take a nested IRQ (real hardware does), so elr/spsr/esr are
-   * per-level, indexed by in_exception */
+   * and take a nested IRQ, as on real hardware */
   uint64_t elr_stack[HOSTBM_EXC_DEPTH];
   uint64_t spsr_stack[HOSTBM_EXC_DEPTH];
   uint64_t esr_stack[HOSTBM_EXC_DEPTH];
   int cur_el;       /* 0 = running guest EL0, 1 = EL1 (kernel) */
   int in_exception; /* current nesting depth (0 = not in a handler) */
-  /* the interrupted context (ucontext) is GUEST code, not host runner code:
-   * only then may deliver_now redirect uc into the guest vector table —
-   * a hart thread parked in host code (e.g. the pre-online cond_wait in
-   * hart_main) must never have a host pc recorded as guest elr */
+  /* only a guest interrupted context may be redirected into the guest vector
+   * table; a hart parked in host code must never record a host pc as elr */
   bool in_guest;
-  /* interrupt state: pending/enabled bitmaps (intids < 64) */
+  /* pending/enabled intid bitmaps (intids < HOSTBM_IRQ_MAX) */
   uint64_t irq_pending;
   uint64_t irq_enabled;
   /* idle (wfi) */
@@ -53,10 +52,8 @@ struct hostbm_hart {
   pthread_cond_t cv;
   bool in_wfi;
   bool stop;
-  /* dedicated signal stack: trap handlers must NOT run on the guest stack
-   * (the hart thread's sp while running guest code is a guest stack in
-   * emulated RAM — the host signal frame pushed there can be overwritten
-   * by guest data, corrupting sigreturn) */
+  /* dedicated signal stack: a host signal frame pushed on a guest stack in
+   * emulated RAM can be overwritten by guest data, corrupting sigreturn */
   void *sigstack;
   uint64_t timer_deadline_ns; /* CNTP_TVAL expiry, 0 = disarmed */
 };
@@ -64,8 +61,18 @@ struct hostbm_hart {
 extern struct hostbm_hart hostbm_harts[HOSTBM_MAX_HARTS];
 extern unsigned hostbm_nharts;
 extern uintptr_t hostbm_ram_base;
-extern size_t hostbm_ram_size;
 extern int hostbm_stop; /* PSCI SYSTEM_OFF: all harts wind down */
+/* true once the boot hart has idled: input pushed earlier must not raise the
+ * console irq mid-boot (it livelocks the kernel) */
+extern int hostbm_guest_idled;
+
+/* host-console rx (host-devices.cc). The fifo has no drop path, so the stdin
+ * thread blocks in push while it is full and the guest's DR reads make room;
+ * wake_all must be able to release it on poweroff. */
+void hostbm_console_rx_push(const char *buf, size_t n);
+void hostbm_console_rx_wake(void);
+bool hostbm_console_rx_pending(void);
+
 /* the kernel's restartable trap-entry sp guard (trap_entry.S), resolved from
  * its symbol table before boot: a guest resume inside it must re-enter it,
  * because Darwin zeroes x18 (the guard's scratch) on signal resume */
@@ -85,14 +92,13 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
                             uint32_t vec_off, uint64_t elr, uint64_t spsr,
                             uint64_t esr);
 /* device models (host-devices.cc): return true when addr is an emulated
- * device register (val filled / consumed) */
-bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val);
-bool hostbm_mmio_write(uintptr_t addr, unsigned width, uint64_t val);
+ * device register (*val read / written) */
+bool hostbm_mmio(bool store, uintptr_t addr, unsigned width, uint64_t *val);
 /* emulated virtio-mmio 9p device (host-virtio.cc), active only with --9p */
 void hostbm_virtio_init(void);
 bool hostbm_virtio_active(void);
-bool hostbm_virtio_read(uintptr_t off, unsigned width, uint64_t *val);
-bool hostbm_virtio_write(uintptr_t off, unsigned width, uint64_t val);
+bool hostbm_virtio_read(uintptr_t off, uint64_t *val);
+bool hostbm_virtio_write(uintptr_t off, uint64_t val);
 /* PSCI call from an hvc/smc emulation: returns the x0 result */
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3);
 /* arm/disarm the hart's timer signal from the emulated CNTP regs */
@@ -107,8 +113,6 @@ void hostbm_secondary_start(struct hostbm_hart *h, uintptr_t entry,
                             uint64_t ctx);
 /* PSCI SYSTEM_OFF: wake everything so the runner can wind down */
 void hostbm_wake_all(void);
-extern int hostbm_guest_idled;
-int hostbm_console_rx_pending(void); /* set once any hart first wfi's */
 /* set the calling thread's hart (tl_hart in host-trap.cc) */
 void hostbm_set_tl(struct hostbm_hart *h);
 

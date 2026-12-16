@@ -1,10 +1,10 @@
 /* host-bm.hh — the host runner's emulated QEMU-virt-style machine (helper
  * side, compiled into the moos-host CLI, NOT into the guest kernel). The
- * guest is the SAME aarch64 moosk kernel binary QEMU boots; the runner loads it
- * at a host-mappable base (macOS arm64 only allows MAP_FIXED at >= 1 TiB, so
- * the QEMU link base 0x40200000 is not mappable in-process — the runner maps
- * RAM at HOSTBM_RAM_BASE and applies the load delta via the kernel's
- * --emit-relocs sections) and differs from QEMU only in the synthesized DTB.
+ * guest is the SAME aarch64 moosk kernel binary QEMU boots; the runner loads
+ * it at a host-mappable base (macOS arm64 only allows MAP_FIXED at >= 1 TiB,
+ * so the QEMU RAM base 0x40000000 is not mappable in-process) and applies the
+ * load delta to the kernel's --emit-relocs sections, so the machine differs
+ * from QEMU only in the synthesized DTB.
  *
  * Execution model: one pthread per emulated hart; a per-hart timer signal
  * (SIGPROF) is the timer IRQ / preemptive timeslice (handler = the IRQ vector
@@ -27,15 +27,32 @@ extern "C" {
  * high base) */
 #define HOSTBM_RAM_BASE 0x10000000000UL /* 1 TiB */
 #define HOSTBM_RAM_SIZE (128UL << 20)
-#define HOSTBM_KERNEL_LINK_BASE 0x40200000UL /* aarch64 linker.ld base */
+/* QEMU virt RAM base: the kernel's load delta is measured from here (its
+ * linker.ld .text starts at +2 MiB, so the image never sits at ram_base) */
+#define HOSTBM_RAM_LINK_BASE 0x40000000UL
 #define HOSTBM_GICD_BASE 0x08000000UL
 #define HOSTBM_GICR_BASE 0x080a0000UL
+#define HOSTBM_MAX_HARTS 8
+#define HOSTBM_GICD_SIZE 0x10000UL
+#define HOSTBM_GICR_STRIDE 0x20000UL /* per-hart redistributor frame */
+/* GICD plus the redistributor frames of every hart, as one MMIO region */
+#define HOSTBM_GICD_REGION_SIZE                                                \
+  (HOSTBM_GICR_BASE - HOSTBM_GICD_BASE + HOSTBM_GICR_STRIDE * HOSTBM_MAX_HARTS)
 #define HOSTBM_UART_BASE 0x09000000UL    /* pl011 (QEMU); unused in host mode */
 #define HOSTBM_VIRTIO_BASE 0x0a000000UL  /* virtio-mmio slot 0 (9p option) */
 #define HOSTBM_CONSOLE_BASE 0x0b000000UL /* moos,host-console */
 #define HOSTBM_HOSTFS_BASE 0x0c000000UL  /* moos,hostfs */
-#define HOSTBM_CONSOLE_IRQ 35u           /* SPI 3 */
-#define HOSTBM_VIRTIO_IRQ 48u            /* SPI 16 */
+/* the two paravirt devices share one page-sized register window */
+#define HOSTDEV_REG_SIZE 0x1000UL
+#define VIRTIO_MMIO_REG_SIZE 0x200UL
+/* the low device window the machine keeps unmapped: GICD .. hostfs end */
+#define HOSTBM_DEV_WINDOW_BASE HOSTBM_GICD_BASE
+#define HOSTBM_DEV_WINDOW_END 0x10000000UL
+/* PCIe ECAM: the guest probes it, no device answers in host mode */
+#define HOSTBM_PCIE_ECAM_BASE 0x4000000000ULL
+#define HOSTBM_PCIE_ECAM_SIZE 0x100000000ULL
+#define HOSTBM_CONSOLE_IRQ 35u /* SPI 3 */
+#define HOSTBM_VIRTIO_IRQ 48u  /* SPI 16 */
 #define HOSTBM_TIMER_PPI 30u
 #define HOSTBM_RESCHED_SGI 1u
 #define HOSTBM_CNTFRQ 1000000000ULL /* 1 GHz: CNTPCT == host monotonic ns */
@@ -85,12 +102,11 @@ uintptr_t moos_host_bm_map_ram(void);
  * trap-entry sp guard (symbols trap_sp_guard_begin/end): Darwin zeroes x18
  * when it resumes a thread from a signal, so the runner must never resume
  * inside that window — it restarts it instead. Blocks until the guest powers
- * off (PSCI SYSTEM_OFF); returns the guest exit code. */
-int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
-                      unsigned ncpus, int threaded, const char *share_dir,
-                      size_t share_len, int use_9p, uintptr_t guard_lo,
-                      uintptr_t guard_hi);
-
+ * off (PSCI SYSTEM_OFF); failures abort the runner rather than return. */
+void moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
+                       unsigned ncpus, int threaded, const char *share_dir,
+                       size_t share_len, int use_9p, uintptr_t guard_lo,
+                       uintptr_t guard_hi);
 /* device models call this to raise an interrupt on a hart (delivered as a
  * pending intid + SIGUSR1) */
 void moos_host_bm_raise_irq(unsigned hart, uint32_t intid);
