@@ -172,7 +172,11 @@ impl DtbBuilder {
         self.prop_u32("#size-cells", 2);
         self.begin_node("chosen");
         self.prop_str("moos,earlycon", "host-console");
-        self.prop_str("moos,default-mount", "share");
+        if use_9p {
+            // the kernel auto-mounts the 9p share named by this property;
+            // the direct hostfs device is found through its own node
+            self.prop_str("moos,default-mount", "share");
+        }
         if let Some(ba) = bootargs {
             self.prop_str("bootargs", ba);
         }

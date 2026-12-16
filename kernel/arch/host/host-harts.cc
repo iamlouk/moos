@@ -118,10 +118,12 @@ void hostbm_wake_all(void) {
 }
 
 void hostbm_timer_rearm(struct hostbm_hart *h) {
+  /* absolute CNTPCT deadline, 0 = disarmed: the timer thread consumes it, so
+   * both sides go through __atomic_* (a plain store raced the expiry scan) */
+  uint64_t deadline = 0;
   if ((h->cntp_ctl & 1) && h->cntp_tval)
-    h->timer_deadline_ns = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
-  else
-    h->timer_deadline_ns = 0;
+    deadline = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
+  __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
   pthread_mutex_lock(&g_mu);
   pthread_cond_broadcast(&g_cv); /* wake the timer thread to recompute */
   pthread_mutex_unlock(&g_mu);
@@ -134,10 +136,12 @@ static void *timer_main(void *arg) {
     if (hostbm_stop)
       break;
     uint64_t deadline = 0;
-    for (unsigned i = 0; i < hostbm_nharts; i++)
-      if (hostbm_harts[i].timer_deadline_ns &&
-          (!deadline || hostbm_harts[i].timer_deadline_ns < deadline))
-        deadline = hostbm_harts[i].timer_deadline_ns;
+    for (unsigned i = 0; i < hostbm_nharts; i++) {
+      uint64_t d =
+          __atomic_load_n(&hostbm_harts[i].timer_deadline_ns, __ATOMIC_ACQUIRE);
+      if (d && (!deadline || d < deadline))
+        deadline = d;
+    }
     uint64_t now = now_ns();
     if (!deadline || deadline > now) {
       struct timespec ts;
@@ -153,11 +157,18 @@ static void *timer_main(void *arg) {
     pthread_mutex_unlock(&g_mu);
     for (unsigned i = 0; i < hostbm_nharts; i++) {
       struct hostbm_hart *h = &hostbm_harts[i];
-      if (h->timer_deadline_ns && h->timer_deadline_ns <= now &&
-          h->thread_started && (h->cntp_ctl & 1)) {
-        h->timer_deadline_ns = 0; /* one-shot: the kernel rearms in the irq */
-        hostbm_inject_irq(h, HOSTBM_TIMER_PPI, NULL);
-      }
+      uint64_t seen = __atomic_load_n(&h->timer_deadline_ns, __ATOMIC_ACQUIRE);
+      if (!h->thread_started || !seen || seen > now)
+        continue;
+      /* one-shot: disarm only the deadline we saw expire — a plain store
+       * here threw away a rearm the guest had just programmed, and with
+       * nothing left to re-arm it the hart lost its tick for good */
+      uint64_t expected = seen;
+      if (!__atomic_compare_exchange_n(&h->timer_deadline_ns, &expected, 0,
+                                       false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_ACQUIRE))
+        continue;
+      hostbm_inject_irq(h, HOSTBM_TIMER_PPI, NULL);
     }
     pthread_mutex_lock(&g_mu);
   }

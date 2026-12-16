@@ -2,7 +2,7 @@
 
 Boot-loads the arm64 bare-metal moosk kernel image **in-process on an arm64
 host** (no QEMU): one pthread per emulated hart, SIGPROF timeslices delivered
-as timer IRQs through the generic `host_trapframe`, signal-based IPIs, a
+as timer IRQs at any instruction boundary, signal-based IPIs, a
 synthesized DTB, an emulated virtio-9p device backed by a 9p server, and
 the PL011 console on host stdin/stdout.
 
@@ -24,7 +24,6 @@ The process exit code is the guest kernel's exit code (poweroff).
 - `duild.dhall` — the `moos-host` cargo CLI (shared `build/host/host/`) plus
   the `bmLib` edge compiling the machine emulation below.
 - `../kernel/arch/host/` — the host machine emulation the kernel runs on:
-  `host-trapframe.{hh,cc}` (generic register context saved on preemption),
   `host-harts.cc` (pthread per hart, per-hart SIGPROF timeslice timer,
   SIGUSR1 resched IPI, condvar idle), `host-trap.cc` (signal-based trap
   emulation: arm64 sysreg/instruction decode, exception entry/eret, MMIO

@@ -786,6 +786,16 @@ static void reap_dead_locked(struct task **freelist,
       pp = &t->next;
       continue;
     }
+    /* TRIPWIRE (permanent): a dying task still RUNS on its own stack until
+     * its task_switch completes, and that switch is what sets ->saved.
+     * Freeing it earlier hands the live stack (and the task struct the
+     * switching hart still reads) to the allocator: the next switch then
+     * resumes a recycled context, which showed up as "switch to X with sp
+     * outside its stack" and as "release of a free lock" under -smp 4. */
+    if (!__atomic_load_n(&t->saved, __ATOMIC_ACQUIRE)) {
+      pp = &t->next;
+      continue;
+    }
     *pp = t->next;
     /* no printk here: sched_lock is held and printk can sleep (tx waitq) */
     if (tasks_all == t) {

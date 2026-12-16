@@ -8,8 +8,7 @@
  *
  * Execution model: one pthread per emulated hart; a per-hart timer signal
  * (SIGPROF) is the timer IRQ / preemptive timeslice (handler = the IRQ vector
- * entry); cross-hart resched IPIs and device IRQs arrive via SIGUSR1; the
- * generic host_trapframe is the register context saved on preemption.
+ * entry); cross-hart resched IPIs and device IRQs arrive via SIGUSR1.
  * EL1 system registers and privileged instructions trap to the host (SIGILL)
  * and are emulated; device MMIO pages stay unmapped so accesses fault
  * (SIGSEGV) into the device models. */
