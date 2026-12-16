@@ -31,8 +31,9 @@
 # CHECK: moosk:/> run /bin/arm64/hello-rs /bin/arm64/tests hello
 # CHECK: ld: '/bin/arm64/hello-rs' ET_DYN base
 # CHECK: hello-rs: hello from Rust user-space
-# CHECK: hello-rs: spawn: id={{[0-9]+}}
-# CHECK: Hello from user!
+# the child races the parent's spawn echo, so those two are unordered
+# CHECK-DAG: hello-rs: spawn: id={{[0-9]+}}
+# CHECK-DAG: Hello from user!
 # CHECK: hello-rs: wait: exit=0
 # CHECK: run: '/bin/arm64/hello-rs' exited (0)
 # CHECK: moosk:/> bye
