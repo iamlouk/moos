@@ -577,9 +577,11 @@ struct wasi2_subscription {
   uint64_t userdata;
   uint8_t kind; /* 0 = clock, 1 = fd_read, 2 = fd_write */
   uint8_t _pad0[7];
-  uint32_t clock_id; /* clock union @16 */
-  uint32_t fd;       /* fd_read/fd_write union @16 */
-  uint64_t timeout;  /* clock @24 */
+  union {              /* @16 */
+    uint32_t clock_id; /* clock */
+    uint32_t fd;       /* fd_read / fd_write */
+  } u;
+  uint64_t timeout; /* clock @24 */
   uint64_t precision;
   uint16_t flags; /* clock @40: bit0 = abstime */
   uint8_t _pad1[6];
@@ -627,7 +629,7 @@ uint32_t k_wasi_poll_oneoff(const uint8_t *subs_buf, size_t subs_len,
   uint64_t now = k_wasi_now_nanos(0);
 
   struct moosk_kpoll_ent ents[MOOSK_KPOLL_MAX_ENTS];
-  unsigned ent_of[MOOSK_KPOLL_MAX_ENTS]; /* sub index -> ent index */
+  unsigned ent_of[MOOSK_KPOLL_MAX_ENTS];   /* sub index -> ent index */
   uint64_t deadline[MOOSK_KPOLL_MAX_ENTS]; /* ns, valid when is_clock[] */
   bool is_clock[MOOSK_KPOLL_MAX_ENTS];
   unsigned nfds = 0;
@@ -659,7 +661,7 @@ uint32_t k_wasi_poll_oneoff(const uint8_t *subs_buf, size_t subs_len,
     e->revents = 0;
     e->f = NULL;
     e->con = NULL;
-    uint32_t fd = s->fd;
+    uint32_t fd = s->u.fd;
     if (fd == 0)
       e->kind = MOOSK_KPOLL_STDIN, e->con = con;
     else if (fd == 1 || fd == 2)

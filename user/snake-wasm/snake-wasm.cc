@@ -72,7 +72,7 @@ static_assert(sizeof(struct poll_event) == 32, "wasip2 event size");
 #define POLL_KIND_CLOCK 0
 #define POLL_KIND_FD_READ 1
 #define POLL_CLOCK_MONOTONIC 1
-#define POLL_SUB_FD 1   /* userdata tag of the stdin subscription */
+#define POLL_SUB_FD 1    /* userdata tag of the stdin subscription */
 #define POLL_SUB_CLOCK 2 /* userdata tag of the clock subscription */
 
 static struct poll_sub g_subs[2];

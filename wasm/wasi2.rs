@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn poll_oneoff_subs_in_events_out() {
         use crate::wasi::poll;
-        use crate::wasi::{poll_rd_u16, poll_rd_u64, poll_wr_u32, poll_wr_u64, poll_wr_u16};
+        use crate::wasi::{poll_rd_u16, poll_rd_u64, poll_wr_u16, poll_wr_u32, poll_wr_u64};
         let inst = mem_instance();
         let mut be = Mock::new();
         // subs at 1024 (3 x 48): fd_write fd=1 ud=0xAAAA, clock mono ud=0xBBBB,
@@ -1132,7 +1132,11 @@ mod tests {
         let s1 = poll::SUB_SIZE;
         poll_wr_u64(&mut subs[s1..], poll::SUB_USERDATA, 0xBBBB);
         subs[s1 + poll::SUB_KIND] = poll::KIND_CLOCK;
-        poll_wr_u32(&mut subs[s1..], poll::SUB_CLOCK_ID, crate::wasi2::CLOCK_MONOTONIC);
+        poll_wr_u32(
+            &mut subs[s1..],
+            poll::SUB_CLOCK_ID,
+            crate::wasi2::CLOCK_MONOTONIC,
+        );
         poll_wr_u64(&mut subs[s1..], poll::SUB_TIMEOUT, 1_000_000);
         let s2 = 2 * poll::SUB_SIZE;
         poll_wr_u64(&mut subs[s2..], poll::SUB_USERDATA, 0xCCCC);
@@ -1148,15 +1152,19 @@ mod tests {
         );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::rd_u32(&inst, 3000), Some(2)); // clock not ready
-        // event 0 at 2048: ud 0xAAAA, error 0, kind fd_write, nbytes 1
+                                                        // event 0 at 2048: ud 0xAAAA, error 0, kind fd_write, nbytes 1
         let e0 = wasi::mem_slice(&inst, 2048, poll::EVENT_SIZE as u32).unwrap();
         assert_eq!(poll_rd_u64(&e0, poll::EVENT_USERDATA), 0xAAAA);
         assert_eq!(poll_rd_u16(&e0, poll::EVENT_ERROR), 0);
         assert_eq!(e0[poll::EVENT_KIND], poll::KIND_FD_WRITE);
         assert_eq!(poll_rd_u64(&e0, poll::EVENT_NBYTES), 1);
         // event 1 at 2080: ud 0xCCCC, error EBADF, kind fd_read
-        let e1 = wasi::mem_slice(&inst, 2048 + poll::EVENT_SIZE as u32, poll::EVENT_SIZE as u32)
-            .unwrap();
+        let e1 = wasi::mem_slice(
+            &inst,
+            2048 + poll::EVENT_SIZE as u32,
+            poll::EVENT_SIZE as u32,
+        )
+        .unwrap();
         assert_eq!(poll_rd_u64(&e1, poll::EVENT_USERDATA), 0xCCCC);
         assert_eq!(poll_rd_u16(&e1, poll::EVENT_ERROR), errno::BADF as u16);
         assert_eq!(e1[poll::EVENT_KIND], poll::KIND_FD_READ);
@@ -1171,7 +1179,12 @@ mod tests {
         let (res, _) = run(
             WASI2Op::PollOneoff,
             &inst,
-            &[i32v(1024), i32v(2048), i32v(poll::MAX_SUBS as i32 + 1), i32v(3000)],
+            &[
+                i32v(1024),
+                i32v(2048),
+                i32v(poll::MAX_SUBS as i32 + 1),
+                i32v(3000),
+            ],
             &mut be,
         );
         assert_eq!(res, vec![i32v(errno::INVAL as i32)]);

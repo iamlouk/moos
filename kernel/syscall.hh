@@ -8,7 +8,7 @@
 
 #include "moosk/moosk.hh"
 #include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
-#include "vfs.hh"            /* struct vfs_file, struct vfs_poll_link */
+#include "vfs.hh"           /* struct vfs_file, struct vfs_poll_link */
 namespace moos {
 
 struct console; /* fwd: console.hh */
@@ -30,10 +30,10 @@ enum moosk_kpoll_kind {
  * console. Callers fill kind/events/f/con; moos_kpoll fills revents. */
 struct moosk_kpoll_ent {
   enum moosk_kpoll_kind kind;
-  unsigned events;          /* requested MOOSK_POLL* mask */
-  unsigned revents;         /* ready mask, filled by moos_kpoll */
-  struct vfs_file *f;       /* MOOSK_KPOLL_VFS */
-  struct console *con;      /* MOOSK_KPOLL_STDIN */
+  unsigned events;           /* requested MOOSK_POLL* mask */
+  unsigned revents;          /* ready mask, filled by moos_kpoll */
+  struct vfs_file *f;        /* MOOSK_KPOLL_VFS */
+  struct console *con;       /* MOOSK_KPOLL_STDIN */
   struct vfs_poll_link link; /* one per entry: the same fd twice is fine */
 };
 
