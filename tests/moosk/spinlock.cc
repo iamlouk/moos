@@ -33,7 +33,8 @@ const void *moosk_spinlock_owner(void) { return g_owner; }
   std::longjmp(g_jmp, 1);
 }
 
-/* host has no irqs to mask: the "saved state" is just a value the test drives */
+/* host has no irqs to mask: the "saved state" is just a value the test drives
+ */
 unsigned long g_ie = 0;
 unsigned long moosk_irq_save(void) { return g_ie; }
 void moosk_irq_restore(unsigned long ie) { g_ie = ie; }
