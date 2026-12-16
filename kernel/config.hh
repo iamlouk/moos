@@ -9,25 +9,16 @@
 namespace moos::cfg {
 
 inline constexpr const char *arch = MOOSK_CFG_ARCH;
-inline constexpr bool debug = MOOSK_CFG_DEBUG;
 
 /* sched */
 inline constexpr unsigned sched_tick_hz = MOOSK_CFG_SCHED_TICK_HZ;
 inline constexpr unsigned sched_tick_ms = 1000 / sched_tick_hz;
 
-/* drivers (fine-grained link switches) */
-inline constexpr bool drivers_uart_ns16550a = MOOSK_CFG_DRIVERS_UART_NS16550A;
-inline constexpr bool drivers_uart_ns16550a_pio =
-    MOOSK_CFG_DRIVERS_UART_NS16550A_PIO;
-inline constexpr bool drivers_uart_pl011 = MOOSK_CFG_DRIVERS_UART_PL011;
-inline constexpr bool drivers_uart_host_console =
-    MOOSK_CFG_DRIVERS_UART_HOST_CONSOLE;
-inline constexpr bool drivers_hostfs = MOOSK_CFG_DRIVERS_HOSTFS;
-inline constexpr bool drivers_virtio = MOOSK_CFG_DRIVERS_VIRTIO;
-inline constexpr bool drivers_virtio_mmio = MOOSK_CFG_DRIVERS_VIRTIO_MMIO;
-inline constexpr bool drivers_virtio_pci = MOOSK_CFG_DRIVERS_VIRTIO_PCI;
-inline constexpr bool drivers_vserial = MOOSK_CFG_DRIVERS_VSERIAL;
+/* drivers: only the switches a source file actually branches on get a C++
+ * alias; the rest select sources in duild and are tested via the
+ * MOOSK_CFG_DRIVERS_* macro directly */
 inline constexpr bool drivers_p9 = MOOSK_CFG_DRIVERS_P9;
+inline constexpr bool drivers_hostfs = MOOSK_CFG_DRIVERS_HOSTFS;
 
 /* runtime knob defaults from the dhall `sched`/`net` records (the runtime
  * values live in sched.cc / net.cc and are the ones CONFIG_SET writes) */
