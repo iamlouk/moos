@@ -151,10 +151,17 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
               return rc;
             }
             long w = vfs_write(&f, text, used, 0);
-            vfs_close(&f);
+            int crc = vfs_close(&f);
             if (w < 0) {
               pr_err("write: '%v': %ld\n", absref.arg(), w);
               return (int)w;
+            }
+            /* a short write (or a failed close) means the file does not hold
+             * what was asked for: say so instead of reporting success */
+            if (w != (long)used || crc) {
+              pr_err("write: '%v': %ld of %zu bytes (close %d)\n", absref.arg(),
+                     w, used, crc);
+              return crc ? crc : MOOSK_EIO;
             }
             sh_printf(con, "write: %ld bytes to %v\n", w, absref.arg());
             return 0;
