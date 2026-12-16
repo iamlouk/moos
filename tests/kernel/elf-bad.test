@@ -3,7 +3,7 @@
 # wedge it. tests/mkbadelf.py writes one file per loader check. A
 # fixed-address image is rejected by name, not silently mapped.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && python3 %S/../mkbadelf.py %t.fs/bin/arm64 arm64
-# RUN: printf 'run /bin/arm64/bad-magic\nrun /bin/arm64/bad-machine\nrun /bin/arm64/bad-phnum\nrun /bin/arm64/bad-etexec\nrun /bin/arm64/bad-base\nrun /bin/arm64/bad-memsz\nrun /bin/arm64/bad-vaddr-high\nrun /bin/arm64/bad-offset\nrun /bin/arm64/bad-filesz\nrun /bin/arm64/bad-noload\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/bad-magic\nrun /bin/arm64/bad-machine\nrun /bin/arm64/bad-phnum\nrun /bin/arm64/bad-etexec\nrun /bin/arm64/bad-base\nrun /bin/arm64/bad-memsz\nrun /bin/arm64/bad-vaddr-high\nrun /bin/arm64/bad-offset\nrun /bin/arm64/bad-filesz\nrun /bin/arm64/bad-noload\nrun /bin/arm64/bad-align\nrun /bin/arm64/bad-overlap\nrun /bin/arm64/bad-reloc\nrun /bin/arm64/bad-trunc\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-magic' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-machine' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-phnum' failed: -8
@@ -17,4 +17,16 @@
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-filesz' failed: -8
 # CHECK: elf: no PT_LOAD segment
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-noload' failed: -8
+# an alignment that is not a power of two: rejected by value, never a panic
+# CHECK: elf: bad PT_LOAD p_align 3000 (must be 0, 1 or a power of two <= 262144)
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-align' failed: -8
+# two PT_LOADs that share bytes but name different file offsets for them
+# CHECK: elf: overlapping PT_LOADs disagree on file offsets (p_vaddr 0/1000)
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-overlap' failed: -8
+# a relocation type a static PIE may not contain
+# CHECK: elf: unsupported relocation type 99 (symbol 0)
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-reloc' failed: -8
+# a file that ends inside its own segment: named and EIO, not a partial load
+# CHECK: elf: truncated image: wanted 1024 bytes at offset 2048, got 120
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-trunc' failed: -5
 # CHECK: moosk: bye

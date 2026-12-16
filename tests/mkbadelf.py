@@ -19,19 +19,24 @@ ET_EXEC, ET_DYN = 2, 3
 PT_LOAD = 1
 
 
-def elf(name, outdir, machine, phdrs, e_type=ET_DYN, entry=0):
+def elf(name, outdir, machine, phdrs, e_type=ET_DYN, entry=0, blobs=None,
+        size=8192):
+    """One fixture: ehdr + phdrs padded to `size` bytes, with the optional
+    {offset: bytes} blobs written over the padding."""
     e_ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)  # ELF64, LE, v1
     eh = EHDR.pack(e_ident, e_type, machine, 1, entry, 64, 0, 0, 64, 56,
                    len(phdrs), 0, 0, 0)
-    blob = eh + b"".join(PHDR.pack(*p) for p in phdrs) + bytes(8192)
+    blob = bytearray(eh + b"".join(PHDR.pack(*p) for p in phdrs) + bytes(size))
+    for off, data in (blobs or {}).items():
+        blob[off:off + len(data)] = data
     with open(os.path.join(outdir, name), "wb") as f:
         f.write(blob)
 
 
-def seg(vaddr, filesz=0x10, memsz=0x1000, offset=None):
+def seg(vaddr, filesz=0x10, memsz=0x1000, offset=None, align=0x1000):
     """One PT_LOAD; offset follows vaddr in-page unless overridden."""
     return (PT_LOAD, 5, 0 if offset is None else offset, vaddr, vaddr,
-            filesz, memsz, 0x1000)
+            filesz, memsz, align)
 
 
 def main():
@@ -67,6 +72,23 @@ def main():
     elf("bad-filesz", outdir, em, [seg(0, filesz=0x2000, memsz=0x1000)])
     # no loadable segment at all
     elf("bad-noload", outdir, em, [(0x6474E551,) + (6,) * 7])  # PT_GNU_STACK
+    # p_align that is not a power of two
+    elf("bad-align", outdir, em, [seg(0, align=0x3000)])
+    # two segments sharing file-backed bytes but not agreeing on where they
+    # come from: vaddr 0x1000 would need file offset 0x1000, not 0x2000
+    elf("bad-overlap", outdir, em,
+        [seg(0, filesz=0x2000, memsz=0x2000), seg(0x1000, offset=0x2000)])
+    # PT_DYNAMIC with one unknown relocation type in its .rela.dyn
+    dyndata = struct.pack("<qQ", 7, 0x300) + struct.pack("<qQ", 8, 24) + \
+        struct.pack("<qQ", 0, 0)
+    false_rela = struct.pack("<QQq", 0x380, 99, 0)  # r_info type 99
+    elf("bad-reloc", outdir, em,
+        [seg(0, filesz=0x400, memsz=0x1000),
+         (2, 6, 0x200, 0x200, 0x200, len(dyndata), len(dyndata), 0x8)],
+        blobs={0x200: dyndata, 0x300: false_rela})
+    # a file that ends in the middle of the segment it describes
+    elf("bad-trunc", outdir, em, [seg(0, filesz=0x2000, memsz=0x2000)],
+        size=0x800)
 
 
 if __name__ == "__main__":
