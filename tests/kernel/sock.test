@@ -1,0 +1,26 @@
+# User-space socket syscalls (MOOSK_SYS_SOCKET/BIND/LISTEN/ACCEPT/CONNECT/
+# SEND/RECV/CLOSE over lib/net smoltcp, kernel/net-sock.cc vfs fds):
+# `run /bin/arm64/tests net ...` covers the error legs, an in-guest
+# listen/accept leg over loopback (a spawned net-dial child connects to the
+# guest's own address 10.0.2.15), and a client leg to a host TCP echo
+# server via QEMU slirp (tests/run-tcp-qemu.py, like tcp.test: slirp maps
+# the guest-visible 10.0.2.2 to host loopback). arm64 leg (new
+# target-independent tests default to arm64); the net device is attached
+# via extra QEMU args here, not in the variant flags, so the per-arch
+# "virtio devices: N" boot counts in boot.test stay unchanged.
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'net addr 10.0.2.15 10.0.2.2\nrun /bin/arm64/tests net 10.0.2.2 18085 10.0.2.15 19997\nbye\n' | python3 %S/../run-tcp-qemu.py 18085 %{qemu-arm64} -netdev user,id=n0 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: moosk: virtio-net up
+# CHECK: net: ip 10.0.2.15 gw 10.0.2.2
+# CHECK: net: err ok
+# CHECK: net: listen ok
+# CHECK: net: accept fd={{[0-9]+}} peer=10.0.2.15:{{[0-9]+}}
+# CHECK: net: loop recv 9: ping-sock
+# CHECK-DAG: net-dial: ok
+# CHECK: net: loop ok
+# CHECK: net: connect ok
+# CHECK: net: poll-out ok
+# CHECK: net: client recv 10: hello-sock
+# CHECK: net: client ok
+# CHECK: net: ok
+# CHECK: moosk: bye

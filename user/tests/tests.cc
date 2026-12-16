@@ -15,6 +15,13 @@
  *   tests caps            - capability mask: inherit, drop, EPERM gates
  *   tests pipe            - pipes + spawn2 fd dup: parent<->child I/O
  *   tests echoline        - read fd 3, write uppercased line to fd 4
+ *   tests net <hip> <hport> <lip> <lport>
+ *                         - socket syscalls: error legs, an in-guest
+ *                           listen/accept leg (spawned net-dial child
+ *                           connects over loopback), client leg to the
+ *                           slirp host echo server hip:hport
+ *   tests net-dial <ip> <port>
+ *                         - connect + send ping-sock + recv pong (child)
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -553,6 +560,207 @@ static int t_pipe(int argc, const moosk::strref *argv) {
   return 0;
 }
 
+/* dotted-quad parse (host byte order), like the kernel's net_parse_ipv4 */
+static bool parse_ipv4(moosk::strref s, uint32_t *out) {
+  uint32_t ip = 0;
+  for (int part = 0; part < 4; part++) {
+    uint32_t v = 0;
+    unsigned i = 0;
+    while (i < s.size() && s.data()[i] >= '0' && s.data()[i] <= '9') {
+      if (i >= 3)
+        return false;
+      v = v * 10 + (uint32_t)(s.data()[i] - '0');
+      i++;
+    }
+    if (!i || v > 255)
+      return false;
+    ip = (ip << 8) | v;
+    if (part < 3) {
+      if (i >= s.size() || s.data()[i] != '.')
+        return false;
+      s = moosk::strref(s.data() + i + 1, s.size() - i - 1);
+    } else if (i != s.size()) {
+      return false;
+    }
+  }
+  *out = ip;
+  return true;
+}
+
+/* net-dial <ip> <port>: connect to ip:port (the parent's listener, over
+ * the in-guest loopback), send ping-sock, expect pong-sock back */
+static int t_net_dial(int argc, const moosk::strref *argv) {
+  uint32_t ip;
+  long port = 0;
+  if (argc < 4 || !parse_ipv4(argv[2], &ip))
+    return 1;
+  for (unsigned i = 0; i < argv[3].size(); i++)
+    port = port * 10 + (argv[3].data()[i] - '0');
+  long fd = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, MOOSK_IPPROTO_TCP);
+  if (fd < 0) {
+    moosk_printf("net-dial: socket: %ld\n", fd);
+    return 1;
+  }
+  struct moosk_sockaddr_in addr = {
+      .sin_family = MOOSK_AF_INET, .sin_port = (uint16_t)port, .sin_addr = ip};
+  long rc = moosk_connect(fd, &addr);
+  if (rc) {
+    moosk_printf("net-dial: connect: %ld\n", rc);
+    return 1;
+  }
+  if (moosk_send(fd, "ping-sock", 9, 0) != 9) {
+    moosk_puts("net-dial: send failed\n");
+    return 1;
+  }
+  char buf[64] = {};
+  long n = moosk_recv(fd, buf, sizeof(buf), 0);
+  if (n != 9 || moosk::strref(buf, (unsigned)n) != "pong-sock") {
+    moosk_printf("net-dial: recv: n=%ld\n", n);
+    return 1;
+  }
+  moosk_close(fd);
+  moosk_puts("net-dial: ok\n");
+  return 0;
+}
+
+/* net <host-ip> <host-port> <loop-ip> <loop-port>: the socket syscalls.
+ * Error legs first (cheap, no traffic), then the listen/accept leg over
+ * the in-guest loopback (a spawned net-dial child connects to loop-ip),
+ * then the client leg against the slirp host echo server. */
+static int t_net(int argc, const moosk::strref *argv) {
+  if (argc < 6) {
+    moosk_puts("net: need <host-ip> <host-port> <loop-ip> <loop-port>\n");
+    return 1;
+  }
+  uint32_t hip, lip;
+  if (!parse_ipv4(argv[2], &hip) || !parse_ipv4(argv[4], &lip)) {
+    moosk_puts("net: bad ip\n");
+    return 1;
+  }
+  long hport = 0, lport = 0;
+  for (unsigned i = 0; i < argv[3].size(); i++)
+    hport = hport * 10 + (argv[3].data()[i] - '0');
+  for (unsigned i = 0; i < argv[5].size(); i++)
+    lport = lport * 10 + (argv[5].data()[i] - '0');
+
+  /* error legs: bad args, unconnected socket, flags, bad/closed fds */
+  char buf[64];
+  if (moosk_socket(999, MOOSK_SOCK_STREAM, 0) != MOOSK_EINVAL ||
+      moosk_socket(MOOSK_AF_INET, 999, 0) != MOOSK_EINVAL) {
+    moosk_puts("net: bad socket args accepted\n");
+    return 1;
+  }
+  long fd = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
+  if (fd < 0) {
+    moosk_printf("net: socket: %ld\n", fd);
+    return 1;
+  }
+  if (moosk_recv(fd, buf, 1, 0) != MOOSK_ENOTCONN ||
+      moosk_send(fd, "x", 1, 0) != MOOSK_ENOTCONN ||
+      moosk_send(fd, "x", 1, 1) != MOOSK_EINVAL ||
+      moosk_recv(99, buf, 1, 0) != MOOSK_EBADF) {
+    moosk_puts("net: err legs wrong\n");
+    return 1;
+  }
+  struct moosk_sockaddr_in badfam = {
+      .sin_family = 999, .sin_port = 1, .sin_addr = 0};
+  if (moosk_bind(fd, &badfam) != MOOSK_EAFNOSUPPORT) {
+    moosk_puts("net: bad family bind accepted\n");
+    return 1;
+  }
+  struct moosk_sockaddr_in zeroport = {
+      .sin_family = MOOSK_AF_INET, .sin_port = 0, .sin_addr = 0};
+  if (moosk_bind(fd, &zeroport) != MOOSK_EINVAL) {
+    moosk_puts("net: port 0 bind accepted\n");
+    return 1;
+  }
+  moosk_close(fd);
+  if (moosk_recv(fd, buf, 1, 0) != MOOSK_EBADF) {
+    moosk_puts("net: closed fd not EBADF\n");
+    return 1;
+  }
+  moosk_puts("net: err ok\n");
+
+  /* loopback leg: listen, spawn the dialer child, accept, exchange one
+   * message each way — entirely in-guest, deterministic */
+  long ls = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
+  struct moosk_sockaddr_in laddr = {
+      .sin_family = MOOSK_AF_INET, .sin_port = (uint16_t)lport, .sin_addr = 0};
+  if (ls < 0 || moosk_bind(ls, &laddr) || moosk_listen(ls, 1)) {
+    moosk_puts("net: listen setup failed\n");
+    return 1;
+  }
+  moosk_puts("net: listen ok\n");
+  moosk::strref av[4] = {argv[0], moosk::strref("net-dial"), argv[4], argv[5]};
+  long id = moosk_spawn(argv[0], av, 4);
+  if (id < 0) {
+    moosk_printf("net: spawn: %ld\n", id);
+    return 1;
+  }
+  struct moosk_sockaddr_in peer = {};
+  long afd = moosk_accept(ls, &peer);
+  if (afd < 0) {
+    moosk_printf("net: accept: %ld\n", afd);
+    return 1;
+  }
+  /* one printf: a multi-part line can interleave with the child's output */
+  moosk_printf("net: accept fd=%ld peer=%u.%u.%u.%u:%u\n", afd,
+               (peer.sin_addr >> 24) & 0xff, (peer.sin_addr >> 16) & 0xff,
+               (peer.sin_addr >> 8) & 0xff, peer.sin_addr & 0xff,
+               peer.sin_port);
+  long n = moosk_recv(afd, buf, sizeof(buf), 0);
+  if (n != 9 || moosk::strref(buf, (unsigned)n) != "ping-sock") {
+    moosk_printf("net: loop recv: n=%ld\n", n);
+    return 1;
+  }
+  moosk_printf("net: loop recv %ld: %v\n", n, moosk::strarg{buf, (unsigned)n});
+  if (moosk_send(afd, "pong-sock", 9, 0) != 9) {
+    moosk_puts("net: loop send failed\n");
+    return 1;
+  }
+  if (moosk_wait(id) != 0) {
+    moosk_puts("net: dial child failed\n");
+    return 1;
+  }
+  moosk_close(afd);
+  moosk_close(ls);
+  moosk_puts("net: loop ok\n");
+
+  /* client leg: connect to the slirp host echo server, send + recv echo */
+  long cs = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
+  struct moosk_sockaddr_in haddr = {.sin_family = MOOSK_AF_INET,
+                                    .sin_port = (uint16_t)hport,
+                                    .sin_addr = hip};
+  if (cs < 0 || moosk_connect(cs, &haddr)) {
+    moosk_puts("net: connect failed\n");
+    return 1;
+  }
+  moosk_puts("net: connect ok\n");
+  struct moosk_pollfd pfd = {
+      .fd = (int32_t)cs, .events = MOOSK_POLLOUT, .revents = 0};
+  long prc = moosk_poll(&pfd, 1, 0);
+  if (prc != 1 || !(pfd.revents & MOOSK_POLLOUT)) {
+    moosk_printf("net: poll-out: rc=%ld revents=%x\n", prc, pfd.revents);
+    return 1;
+  }
+  moosk_puts("net: poll-out ok\n");
+  if (moosk_send(cs, "hello-sock", 10, 0) != 10) {
+    moosk_puts("net: client send failed\n");
+    return 1;
+  }
+  n = moosk_recv(cs, buf, sizeof(buf), 0);
+  if (n != 10 || moosk::strref(buf, (unsigned)n) != "hello-sock") {
+    moosk_printf("net: client recv: n=%ld\n", n);
+    return 1;
+  }
+  moosk_printf("net: client recv %ld: %v\n", n,
+               moosk::strarg{buf, (unsigned)n});
+  moosk_close(cs);
+  moosk_puts("net: client ok\n");
+  moosk_puts("net: ok\n");
+  return 0;
+}
+
 static int t_config(void);
 static int t_env(void);
 
@@ -588,6 +796,11 @@ static int t_badptr(void) {
       {"thread-create",
        moosk_thread_create((void *)low, 0, (void *)0x60000000)},
       {"pipe", moosk_pipe((long *)low)},
+      {"bind-bad", moosk_bind(3, (const struct moosk_sockaddr_in *)low)},
+      {"connect-bad", moosk_connect(3, (const struct moosk_sockaddr_in *)low)},
+      {"accept-bad", moosk_accept(3, (struct moosk_sockaddr_in *)high)},
+      {"send-bad", moosk_send(3, low, 4, 0)},
+      {"recv-bad", moosk_recv(3, (char *)high, 4, 0)},
   };
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     if (bad[i].rc != MOOSK_EFAULT) {
@@ -613,7 +826,7 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex|threads|tmpfs|caps|pipe)\n");
+               "spawn|mutex|threads|tmpfs|caps|pipe|net|net-dial)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -652,6 +865,10 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_pipe(argc, argv);
   if (argv[1] == "echoline")
     return t_echoline();
+  if (argv[1] == "net")
+    return t_net(argc, argv);
+  if (argv[1] == "net-dial")
+    return t_net_dial(argc, argv);
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
