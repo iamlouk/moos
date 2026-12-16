@@ -165,6 +165,12 @@ let rustflags =
              , "-C"
              , "target-feature=+sse,+sse2,-soft-float"
              ]
+        else if arch ctx == "arm64"
+        then
+          -- rustc's aarch64-unknown-none does NOT reserve x18 by default
+          -- (only Darwin targets do); reserve it like clang's -ffixed-x18
+          -- so no rust code keeps live state in x18
+          [ "-C", "panic=abort", "-C", "target-feature=+reserve-x18" ]
         else ["-C", "panic=abort"]
 let RustTC = { cargo : Text, rustc : Text, target : Text }
 let rustOf =

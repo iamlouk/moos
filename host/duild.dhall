@@ -34,7 +34,10 @@ in
                [ C.sh
                    ("mkdir -p ../../build/host/bm/obj; for s in " ++ join bmSrcs ++ "; do " ++
                      C.hostCxx ctx ++
-                     " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
+                     -- -ffixed-x18: keep x18 out of host-compiled code
+                     -- (Darwin reserves it by default; explicit so a future
+                     -- non-Darwin arm64 host cannot use it either)
+                     " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -ffixed-x18 -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
                      C.src ctx "kernel/arch/host" ++ " -I" ++ C.src ctx "lib/moosk" ++
                      " -c " ++ C.src ctx "$s" ++ " -o ../../build/host/bm/obj/$(basename $s).o || exit 1; done; " ++
                      "ar rcs ../../build/host/bm/libmoos_host_bm.a ../../build/host/bm/obj/*.o")
