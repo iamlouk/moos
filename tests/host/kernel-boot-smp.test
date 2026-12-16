@@ -1,0 +1,19 @@
+# Boot-load the arm64 moosk kernel in-process on the host runner at --cpus 4
+# (threaded SMP: one pthread per hart) and verify stdin console input is
+# processed: the piped `help` must produce its listing and `bye` must power
+# off. This pins the SMP rx-IRQ/wakeup path (cross-hart IRQ delivery to a
+# wfi-blocked hart) — it flaked ~50% before the lost-wakeup fix.
+# RUN: printf 'help\nbye\n' | timeout 30 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 4 > %t.out 2>%t.err; true
+# RUN: %{FileCheck} %s < %t.out
+# CHECK: Hello from MOOS!
+# CHECK: cpus: 4, ram: 128 MiB
+# CHECK: uart: host-console
+# CHECK-DAG: moosk: cpu 1 online
+# CHECK-DAG: moosk: cpu 2 online
+# CHECK-DAG: moosk: cpu 3 online
+# CHECK: moosk: shell, 'help' lists commands
+# CHECK: moosk:/> help
+# CHECK: console: per-channel console state (rx drops)
+# CHECK: run: run a user ELF in the foreground
+# CHECK: moosk:/> bye
+# CHECK: moosk: bye
