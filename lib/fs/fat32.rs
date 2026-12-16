@@ -683,7 +683,6 @@ impl<B: BlockDevice> Fat32<B> {
         Ok(done)
     }
 
-    // ---- write path ----
 
     pub fn into_inner(self) -> B {
         self.dev

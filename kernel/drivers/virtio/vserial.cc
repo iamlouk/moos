@@ -115,7 +115,6 @@ static int vserial_tx(const char *buf, uint32_t len) {
   return (int)len;
 }
 
-/* ---- uart_ops vtable for the console channel ---- */
 
 static void vs_init(uintptr_t base, uint32_t clock_hz) {
   (void)base;

@@ -14,7 +14,6 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 typedef unsigned char u8;
 
-/* ---- host imports ---- */
 __attribute__((import_module("moos"), import_name("fb_map"))) extern i32
 moos_fb_map(void);
 __attribute__((import_module("moos"), import_name("fb_dims"))) extern i64
@@ -67,7 +66,6 @@ void *memmove(void *dst, const void *src, unsigned long n) {
   return dst;
 }
 
-/* ---- game ---- */
 
 #define CELL 16 /* px per grid cell */
 #define MAXLEN 128

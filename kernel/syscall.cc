@@ -115,7 +115,6 @@ long task_path(moosk::string &out, moosk::strref name) {
   return vfs_path_join(out, task_cwd(), name);
 }
 
-/* ---- fd helpers ---- */
 
 static long fd_alloc(struct task_fs *fs) {
   /* 0-2 are the implicit console stdio (sys_read/write), never hand
@@ -136,7 +135,6 @@ static struct ufd *fd_get(struct task_fs *fs, long fd) {
   return &fs->fd[fd];
 }
 
-/* ---- individual syscalls (a0..a3), negative errno on error ---- */
 
 static long sys_write(long fd, const char *buf, size_t len) {
   long rc = uvirt_check(buf, len);
@@ -428,7 +426,7 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
   return stat_copy(&st, ust);
 }
 
-/* ---- poll(2)/ppoll(2) ----
+/*
  *
  * Full poll over a user pollfd array: each fd's readiness is checked
  * through the vfs poll hook (or the console for stdio), and when nothing
@@ -608,7 +606,6 @@ static moosk::strref user_str(long ptr, long len) {
   return moosk::strref((const char *)(uintptr_t)ptr, (unsigned)len);
 }
 
-/* ---- dispatch ---- */
 
 long sys_call(long nr, long a0, long a1, long a2, long a3) {
   pr_dbg("syscall %ld (%lx %lx %lx %lx)\n", nr, a0, a1, a2, a3);
@@ -897,7 +894,6 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   }
 }
 
-/* ---- task exit / fault kill ---- */
 
 void sys_task_ctx_destroy(void *ctx) {
   struct task_fs *fs = (struct task_fs *)ctx;

@@ -18,7 +18,6 @@
 #include "trap.hh"
 #include "trapframe.hh"
 
-/* ---- selectors (match the stub's bootstrap GDT layout) ---- */
 #define SEL_CODE32 0x08 /* unused in long mode, placeholder */
 #define SEL_KCODE 0x10
 #define SEL_KDATA 0x18
@@ -26,7 +25,6 @@
 #define SEL_UDATA (0x28 | 3)
 #define SEL_TSS 0x30
 
-/* ---- page-table bits ---- */
 #define PTE_P (1UL << 0)
 #define PTE_RW (1UL << 1)
 #define PTE_US (1UL << 2)
@@ -45,7 +43,6 @@ extern uint64_t boot_pml4[];
 extern uint64_t boot_pdpt[];
 extern void *idt_stubs[256];
 
-/* ---- GDT + TSS ---- */
 /* 64-bit TSS, 0x68 bytes (LTR requires limit >= 0x67). switch.S stores
  * the incoming task's kstack top at tss+4 (RSP0) of THIS cpu's TSS
  * (found via the gs:8 per-cpu slot). */
@@ -130,7 +127,6 @@ static void gdt_load(void) {
   __asm__ volatile("mov %0, %%ax\n\tltr %%ax" : : "r"(tss_sel) : "ax");
 }
 
-/* ---- IDT ---- */
 /* 64-bit IDT gate (SDM 6.14): offset 16-31 at bytes 6-7, 32-63 at 8-11 */
 struct idt_entry {
   uint16_t lo; /* offset bits 0-15 */
@@ -166,7 +162,6 @@ static void idt_load(void) {
   __asm__ volatile("lidt %0" : : "m"(idtr));
 }
 
-/* ---- LAPIC (xAPIC MMIO) + IOAPIC ---- */
 #define LAPIC_BASE 0xFEE00000UL
 #define IOAPIC_BASE 0xFEC00000UL
 
@@ -202,7 +197,6 @@ static void lapic_init(void) {
 
 static void lapic_eoi(void) { lapic_write(0xB0, 0); }
 
-/* ---- timer: TSC clocksource + LAPIC TSC-deadline tick ---- */
 static uint32_t tsc_hz;
 
 /* calibrate the TSC against the PIT (ch2 + gate 0x61, mode 0): every
@@ -240,7 +234,6 @@ void timer_irq_enable(void) {
   lapic_write(0x320, hal::vec_timer);
 }
 
-/* ---- boot ---- */
 
 void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   (void)ram_base;
@@ -290,7 +283,7 @@ uint32_t irq_parse(const struct dtb_prop *p) {
   return hal::vec_ext + dtb_prop_u32(p, 0);
 }
 
-/* ---- per-task 4-level spaces ----
+/*
  * pml4[0] -> per-task pdpt; pdpt[i != 1] = kernel 1 GiB leaves (copied
  * from boot_pdpt); pdpt[1] -> per-task pd covering the user window. */
 struct x86_as {
@@ -452,7 +445,7 @@ void poweroff(void) {
     hal_idle();
 }
 
-/* ---- SMP: AP bring-up via INIT-SIPI-SIPI + reschedule IPI ----
+/*
  * The BSP copies the AP trampoline (percpu.S) to physical 0x8000 and
  * sends INIT then SIPI (vector 0x08) to each AP's LAPIC. The AP comes
  * up in 16-bit real mode at 0x8000, raises long mode on the boot tables

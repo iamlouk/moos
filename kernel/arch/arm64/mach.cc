@@ -24,7 +24,6 @@ uintptr_t kva_hi;
 namespace moos {
 namespace hal {
 
-/* ---- stage-1 MMU: 4 KiB granule, 48-bit VA, 1:1 ---- */
 #define MMU_ATTR_DEVICE 0x04UL /* MAIR attr0: device-nGnRE */
 #define MMU_ATTR_NORMAL 0xFFUL /* MAIR attr1: normal WBWA */
 #define MMU_AF (1UL << 10)     /* access flag (must be set) */
@@ -55,7 +54,7 @@ static uint64_t l3dev[512] __attribute__((aligned(4096)));
 #define UAREA_BASE 0x40000000UL
 #define UAREA_SIZE 0x40000000UL
 
-/* ---- per-task stage-1 spaces ----
+/*
  * task L0[0]->task L1; L1[0] device block shared; L1[1]->task L2 whose
  * first 64 entries are the kernel RAM blocks (S-mode); user maps get
  * level-3 tables in the 0x40000000..0x80000000 window.
@@ -550,7 +549,6 @@ void poweroff(void) {
     hal_idle();
 }
 
-/* ---- SMP ---- */
 
 /* PSCI conduit: QEMU virt with hvf runs the guest at EL1 and handles
  * PSCI via HVC; EL2 configs use SMC. Try HVC, fall back to SMC on

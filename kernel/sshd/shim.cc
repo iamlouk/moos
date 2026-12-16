@@ -124,7 +124,6 @@ static shim_fd *fd_of(int fd) {
   return &fds[i];
 }
 
-/* ---- TCP socket transport (the session socket) ---- */
 
 struct tcp_wait_ctx {
   shim_fd *f;
@@ -234,7 +233,6 @@ static ssize_t tcp_write(shim_fd *f, const void *buf, size_t count) {
   return c.n;
 }
 
-/* ---- pipes ---- */
 
 static int pipe_alloc(int *fd_r, int *fd_w) {
   int r = fd_alloc();
@@ -294,7 +292,6 @@ static ssize_t pipe_write(shim_fd *f, const void *buf, size_t count) {
   return (ssize_t)count;
 }
 
-/* ---- select: is any watched fd ready? ---- */
 
 struct select_ctx {
   fd_set *r, *w;
@@ -345,7 +342,6 @@ static bool select_pred(void *vctx) {
   return c->any;
 }
 
-/* ---- time ---- */
 
 #define SHIM_EPOCH 1767225600 /* 2026-01-01T00:00:00Z; moosk has no RTC */
 
@@ -397,7 +393,6 @@ extern "C" {
 SHIM_WEAK int errno;
 char **environ;
 
-/* ---- allocator ---- */
 SHIM_WEAK void *malloc(size_t n) { return moosk_cpp_malloc(n); }
 SHIM_WEAK void *calloc(size_t n, size_t m) { return moosk_cpp_calloc(n, m); }
 SHIM_WEAK void *realloc(void *p, size_t n) {
@@ -477,7 +472,6 @@ int putenv(char *string) {
   return 0;
 }
 
-/* ---- string / mem ---- */
 SHIM_WEAK void *memchr(const void *p, int c, size_t n) {
   const uint8_t *b = (const uint8_t *)p;
   for (size_t i = 0; i < n; i++)
@@ -576,7 +570,6 @@ char *strtok(char *s, const char *delim) {
   return start;
 }
 
-/* ---- ctype ---- */
 int isdigit(int c) { return c >= '0' && c <= '9'; }
 int isalpha(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 int isalnum(int c) { return isalpha(c) || isdigit(c); }
@@ -593,7 +586,6 @@ int isxdigit(int c) {
 int toupper(int c) { return islower(c) ? c - 'a' + 'A' : c; }
 int tolower(int c) { return isupper(c) ? c - 'A' + 'a' : c; }
 
-/* ---- stdio ---- */
 static FILE shim_stdin = {0, 0}, shim_stdout = {1, 0}, shim_stderr = {2, 0};
 SHIM_WEAK FILE *stdin = &shim_stdin, *stdout = &shim_stdout,
                *stderr = &shim_stderr;
@@ -723,7 +715,6 @@ char *fgets(char *s, int size, FILE *f) {
   return i ? s : NULL;
 }
 
-/* ---- fds: open/read/write/close/pipe/select ---- */
 
 int open(const char *path, int flags, ...) {
   const char *hk = "dropbear_ed25519_host_key";
@@ -943,7 +934,6 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   return n;
 }
 
-/* ---- socket API stubs (only address queries are real) ---- */
 
 int socket(int domain, int type, int protocol) {
   (void)domain;
@@ -1092,7 +1082,6 @@ struct servent *getservbyname(const char *name, const char *proto) {
   return NULL;
 }
 
-/* ---- process/identity stubs ---- */
 pid_t getpid(void) { return 1; }
 pid_t getppid(void) { return 0; }
 uid_t getuid(void) { return 0; }
@@ -1213,7 +1202,6 @@ int usleep(unsigned int usec) {
   return 0;
 }
 
-/* ---- signal: no-ops (single session, BKL) ---- */
 sighandler_t signal(int signum, sighandler_t handler) {
   (void)signum;
   (void)handler;
@@ -1232,7 +1220,6 @@ int sigemptyset(sigset_t *set) {
   return 0;
 }
 
-/* ---- pwd/grp: one fixed user ---- */
 static char pw_name[] = SHIM_USER;
 static char pw_passwd[] = SHIM_PASSWD_CRYPT;
 static char pw_dir[] = "/";
@@ -1267,7 +1254,6 @@ char *crypt(const char *key, const char *salt) {
   return out;
 }
 
-/* ---- misc ---- */
 int stat(const char *path, struct stat *st) {
   (void)path;
   memset(st, 0, sizeof(*st));
@@ -1367,7 +1353,6 @@ ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
   return total;
 }
 
-/* ---- time ---- */
 SHIM_WEAK int gettimeofday(struct timeval *tv, struct timezone *tz) {
   (void)tz;
   if (tv) {
@@ -1401,7 +1386,6 @@ size_t strftime(char *s, size_t max, const char *format, const struct tm *tm) {
                           tm->tm_hour, tm->tm_min, tm->tm_sec);
 }
 
-/* ---- syslog -> kernel log ---- */
 void openlog(const char *ident, int option, int facility) {
   (void)ident;
   (void)option;
@@ -1421,7 +1405,6 @@ void syslog(int priority, const char *format, ...) {
 }
 void closelog(void) {}
 
-/* ---- sshd glue interface ---- */
 
 /* attach the accepted moos TCP handle as a shim socket fd; returns the fd
  * to hand to svr_session() */

@@ -730,7 +730,6 @@ impl<B: BlockDevice> Ext2<B> {
         })
     }
 
-    // ---- write path ----
 
     /// Insert `name` -> `ino` into directory `pino` (splitting a free entry or
     /// growing the directory by one block).

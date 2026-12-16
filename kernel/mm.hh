@@ -31,7 +31,7 @@ unsigned long mm_free_pages(void) MOOSK_NO_BLOCK;
 void *mm_alloc(size_t size, size_t align) MOOSK_MALLOC MOOSK_NO_BLOCK;
 void mm_free(void *p) MOOSK_TAKES(1) MOOSK_NO_BLOCK;
 
-/* ---- shared page-permission layer ----
+/*
  * Arch-agnostic prot flags passed to aspace_map(); the arch
  * backends translate them to PTE bits. Combine MMU_PROT_R with any of
  * W/X; USER selects EL0/U-mode access. W^X callers: text is R|X,

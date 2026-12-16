@@ -20,7 +20,6 @@ static uint32_t timebase_hz = 10000000;
  * machine, mapped 1:1 below so PCI drivers can scan it */
 #define PCIE_ECAM_BASE 0x4010000000UL
 
-/* ---- Sv39 MMU: 1:1 map of low MMIO + RAM ---- */
 #define PTE_V (1UL << 0)
 #define PTE_R (1UL << 1)
 #define PTE_W (1UL << 2)
@@ -74,7 +73,7 @@ void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   printk("moosk: mmu: sv39, 1:1 enabled\n");
 }
 
-/* ---- per-task Sv39 spaces ----
+/*
  * root[0] (low MMIO table) and root[2] (kernel RAM l1pt) are shared with
  * the kernel map (S-mode only, global leaves); root[1] is the per-task
  * user window under this space's ASID. */
@@ -405,7 +404,6 @@ void poweroff(void) {
     hal_idle();
 }
 
-/* ---- SMP ---- */
 
 extern "C" void smp_secondary_entry(void); /* percpu.S */
 

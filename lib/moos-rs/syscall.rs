@@ -182,7 +182,6 @@ pub unsafe fn syscall4(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
     ret
 }
 
-// ---- thin wrappers (the moosk_* inline functions of syscall.hh) ----
 
 pub fn raw_write(fd: i64, buf: *const u8, len: usize) -> i64 {
     unsafe { syscall4(SYS_WRITE, fd, buf as i64, len as i64, 0) }
@@ -353,7 +352,6 @@ pub fn raw_exit(code: i64) -> ! {
     unreachable!()
 }
 
-// ---- safe API ----
 
 pub fn write(fd: i64, buf: &[u8]) -> Result<usize, Error> {
     lift(raw_write(fd, buf.as_ptr(), buf.len())).map(|n| n as usize)

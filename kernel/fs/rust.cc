@@ -34,7 +34,6 @@ void moos_fs_kpanic(const uint8_t *msg, size_t len) {
 namespace moos {
 namespace {
 
-/* ---- block-device ops table (MoosFSBlockOps) over a block_dev ---- */
 
 hal::block_dev *g_dev;
 MoosFSMount *g_mount;
@@ -105,7 +104,7 @@ inline const uint8_t *bytes(moosk::strref s) {
 
 extern const struct vfs_ops rfs_ops; /* defined below, used by rfs_open */
 
-/* ---- vfs nodes + per-open state ----
+/*
  * A rust-fs node carries the resolved mount-relative path plus the
  * entry attr; open turns it into a handle id from the crate's handle
  * API (moos_fs_open), so handle I/O never re-resolves a path string
@@ -344,7 +343,6 @@ const struct vfs_ops rfs_ops = {
     .poll_disarm = nullptr,
 };
 
-/* ---- mount shell cmd ---- */
 
 SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
           [](struct console *con, int argc, const moosk::strref *argv) {

@@ -54,7 +54,7 @@ inline constexpr unsigned con_buf_size = MOOSK_CFG_CON_BUF_SIZE;
 inline constexpr unsigned rng_pool = MOOSK_CFG_RNG_POOL;
 inline constexpr unsigned rng_bufs = MOOSK_CFG_RNG_BUFS;
 
-/* ---- runtime-tunable registry (kernel/config.cc) ----
+/*
  *
  * Entries reference live kernel variables ("sec.name" naming); set/get
  * take the full dotted name and parse/validate against the entry's type

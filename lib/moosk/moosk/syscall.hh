@@ -132,7 +132,6 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
 #endif
 }
 
-/* ---- wrappers ---- */
 
 static inline long moosk_write(long fd, const void *buf, size_t len) {
   return moosk_syscall4(MOOSK_SYS_WRITE, fd, (long)(uintptr_t)buf, (long)len,

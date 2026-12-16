@@ -148,7 +148,6 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
   return vq_xfer_locked(q, req, req_len, resp, resp_cap, resp_len);
 }
 
-/* ---- device irq ---- */
 /* per-dev registration: ack the DEV, then wake each of its queues'
  * waitq (the per-queue preds filter spurious wakes) */
 #define VIRTIO_IRQ_DEVS 4
@@ -178,7 +177,6 @@ int virtio_irq_init(struct virtio_dev *dev, uint32_t irq) {
   return -1;
 }
 
-/* ---- shell ---- */
 SHELL_CMD("virtio", "list virtio devices",
           [](struct console *con, int, const moosk::strref *) {
 #if MOOSK_CFG_DRIVERS_VIRTIO_MMIO

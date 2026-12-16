@@ -27,7 +27,6 @@
 #include "time.hh"
 #include "util.hh"
 
-/* ---- dropbear entry points (deps/dropbear/src, C linkage) ---- */
 extern "C" {
 void svr_getopts(int argc, char **argv); /* defaults only, argc=1 */
 void crypto_init(void); /* ltc prng + ltc_mp = ltm_desc (svr-main does this) */
@@ -42,7 +41,7 @@ long write(int fd, const void *buf, unsigned long count);
 int close(int fd);
 }
 
-/* ---- embedded ed25519 host key (openssh private key format, test-only) ----
+/*
  * generated with: ssh-keygen -t ed25519 -N '' -C moosk-sshd-test-host-key */
 /* dropbear binary private-key format (string "ssh-ed25519", int 64,
  * 32-byte seed, 32-byte pubkey) — converted from an openssh-format key with
@@ -187,7 +186,6 @@ SHELL_CMD("sshd",
 } /* namespace sshd */
 } /* namespace moos */
 
-/* ---- the no-fork exec hook (called from patched svr-chansession.c) ---- */
 extern "C" int moosk_spawn_command(int *ret_writefd, int *ret_readfd,
                                    int *ret_errfd, int *ret_pid,
                                    const char *cmd) {

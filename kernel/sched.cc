@@ -266,7 +266,6 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
  * THEN loads the incoming context — the incoming stack may be a user
  * stack mapped only in the incoming aspace. */
 
-/* ---- ready list (call with sched_lock held) ---- */
 
 /* saved is NOT touched here: it marks whether ->sp holds a complete,
  * resumable snapshot (set by task_switch and for fresh tasks; cleared
@@ -370,7 +369,6 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   return t;
 }
 
-/* ---- task lifecycle ---- */
 
 /* heap-allocate a task with its own stack block; NULL if OOM.
  * NO locks here, and it must stay that way: the buddy allocator lock is
@@ -693,7 +691,7 @@ long sched_wait_task_id(uint64_t id) {
   return sched_wait_task(t); /* manages its own irq state */
 }
 
-/* ---- userspace futexes ----
+/*
  * Wait/wake on a 32-bit word in a user address space, keyed by
  * (aspace, addr) so two tasks never share a futex even at the same VA.
  * Hash buckets each hold one waitq. The value check and the enqueue
@@ -960,7 +958,7 @@ bool sched_aspace_handoff(void *aspace) {
   return handed;
 }
 
-/* ---- introspection snapshot ----
+/*
  * The task lists are mutated only under sched_lock, but a tick on
  * ANOTHER hart reaps and FREES dead tasks concurrently (ISRs run
  * BKL-free), so walking tasks_all while printing is a use-after-free.
@@ -1131,7 +1129,6 @@ void sched_run(void) {
   __builtin_unreachable();
 }
 
-/* ---- blocking ---- */
 
 /* False for contexts that must never block on a waitq: the per-cpu
  * boot/secondary context before the first pick (current == NULL) and
@@ -1184,7 +1181,6 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   }
 }
 
-/* ---- timed wait (sched_wait_until_timeout) ---- */
 
 struct timed_wait_ctx {
   bool (*pred)(void *ctx);
@@ -1230,7 +1226,6 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
   return !tc.timed_out;
 }
 
-/* ---- sleep_lock ---- */
 
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
  * under sched_lock with irqs off, so the claim and the sleep are one
@@ -1435,7 +1430,6 @@ void sched_ipi(void) {
   reschedule();
 }
 
-/* ---- tick ---- */
 
 void sched_tick(void) {
   hal::timer_arm(tick_delta()); /* one-shot re-arm first, per hart */
@@ -1519,7 +1513,6 @@ void sched_tick(void) {
   sched_check_current("tick");
 }
 
-/* ---- big kernel lock: trap entry/exit hooks (see sched.hh) ---- */
 
 void bkl_trap_begin(bool from_user) {
   if (!from_user)
@@ -1561,7 +1554,6 @@ void bkl_guest_end(void) {
   }
 }
 
-/* ---- introspection ---- */
 
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
  * and leave the trap unwound on its stack; other tasks must not see
@@ -1754,7 +1746,7 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
           });
 } /* namespace moos */
 
-/* ---- global-scope context hooks (weak defaults in lib/moosk/alloc.cc) ----
+/*
  * alloc.hh/moosk.hh declare these at global scope and alloc.cc calls them
  * unqualified from global scope: a definition inside namespace moos would
  * mangle to a DIFFERENT symbol and silently never override the weak no-op

@@ -16,7 +16,6 @@ struct trapframe;
 namespace moos {
 namespace hal {
 
-/* ---- MMIO (shared by all targets) ---- */
 static inline uint8_t hal_read8(uintptr_t a) { return *(volatile uint8_t *)a; }
 static inline uint16_t hal_read16(uintptr_t a) {
   return *(volatile uint16_t *)a;
@@ -41,12 +40,17 @@ static inline void hal_write64(uintptr_t a, uint64_t v) {
   *(volatile uint64_t *)a = v;
 }
 
-/* ---- arch page geometry (the only place the size is defined) ---- */
+/* arch page geometry (the only place the size is defined) */
+#ifdef MOOSK_HOSTED
+/* host runner: the host page size (macOS arm64 = 16 KiB); MAP_FIXED
+ * mappings must be host-page aligned */
+inline constexpr unsigned long page_shift = 14;
+#else
 inline constexpr unsigned long page_shift = 12;
+#endif
 inline constexpr unsigned long page_size = 1UL << page_shift;
 inline constexpr unsigned long page_mask = page_size - 1;
 
-/* ---- arch-implemented kernel interface ---- */
 extern "C" {
 
 void init(void);
