@@ -1,8 +1,7 @@
 -- user/duild.dhall — guest applications: crt0, one freestanding ELF per
--- user/<app>/<app>.cc, one cargo-built ELF per user/<app>/ with a
--- Cargo.toml (Rust user apps, globbed), the wasm32 snake/gol modules, and
--- the hardlinks into the 9p share (QEMU 9p does not follow symlinks, so
--- the share gets real files).
+-- user/<app>/<app>.cc, one cargo-built ELF per user/<app>/ with a Cargo.toml
+-- (both globbed), the wasm32 snake/gol modules, and hardlinks into the 9p
+-- share (QEMU 9p does not follow symlinks).
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let Target = C.Target
@@ -90,25 +89,6 @@ in
                       , C.step "ln" ["-f", "user/" ++ e.app ++ ".elf", dest]
                       ]
                     }
-       let snakeWasm =
-             C.defaults //
-               { name = "snake-wasm.wasm"
-               , inputs = ["user/snake-wasm/snake-wasm.cc"]
-               , outputs = ["snake-wasm.wasm"]
-               , cmd =
-                 [ C.step (C.cxx ctx)
-                     [ "--target=wasm32-unknown-unknown"
-                     , "-O2"
-                     , "-g"
-                     , "-nostdlib"
-                     , "-Wl,--no-entry"
-                     , "-Wl,--export=_start"
-                     , "-o"
-                     , "snake-wasm.wasm"
-                     , C.src ctx "user/snake-wasm/snake-wasm.cc"
-                     ]
-                 ]
-               }
        let wasmApp =
              λ(app : Text) ->
                let wasm =
@@ -150,9 +130,8 @@ in
        let golWasmLink = (wasmApp "gol-wasm").link
        let rustDirs =
              -- Rust user apps: every user/<app>/ dir with a Cargo.toml builds
-             -- into user/<app>.elf (cargo links the bin directly; rustc runs with
-             -- cwd = the crate dir, so the -T path is relative to user/<app>/),
-             -- then hardlinks into the 9p share like the C++ apps.
+             -- into user/<app>.elf; rustc runs with cwd = the crate dir, so the
+             -- -T path below is relative to it.
              C.filterOn (C.glob "user/*")
                (\e : Text -> C.exists (e ++ "/Cargo.toml"))
        let rustApps =
@@ -175,10 +154,9 @@ in
                            , "link-arg=-T../../user/user.ld"
                            , "-C"
                            , "link-arg=-pie"
-                           -- the prebuilt rust-std rlibs are not PIC, so
-                           -- their ABS64 data relocations land in .rodata;
-                           -- the loader applies the relocations before it
-                           -- sets the final permissions, so a textrel is safe
+                           -- the prebuilt rust-std rlibs are not PIC, so their
+                           -- ABS64 data relocations need a textrel; the loader
+                           -- relocates before it sets the final permissions
                            , "-C"
                            , "link-arg=-z"
                            , "-C"
