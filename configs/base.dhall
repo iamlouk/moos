@@ -66,7 +66,7 @@ let base : Schema =
           , max_mounts = 4
           , max_fds = 8
           }
-        , sched = { futex_buckets = 64, task_stack_kib = 16 }
+        , sched = { futex_buckets = 64, task_stack_kib = 16, js_task_stack_kib = 512 }
         , wasm = { max_args = 9, max_arg_len = 128, max_file_fds = 8 }
         , shell = { line_max = 256, max_args = 16 }
         , net = { rx_bufs = 8, tx_bufs = 4, arp_cache = 8 }
