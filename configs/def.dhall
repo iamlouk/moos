@@ -40,8 +40,7 @@ in λ(cfg : Schema) ->
                λ(acc : Text) ->
                  flag "DRIVERS_${Text/asciiUpper d.mapKey}" d.mapValue ++ acc) ""
      let l = cfg.limits
-     -- runtime knobs: defaults only; their `config` table row is hand-written
-     -- in kernel/config.cc, so they get no moosk_cfg_static[] entry
+     -- runtime knobs get no moosk_cfg_static[] row (kernel/config.cc owns it)
      let tunables =
            merge2 (foldGroup "sched" (toMap cfg.sched))
              (foldGroup "net" (toMap cfg.net))

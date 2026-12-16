@@ -1,10 +1,6 @@
--- host/duild.dhall — the moos(k) host runner crate: the `moos-host` CLI, a
--- host tool like the wasm/ and lib/fs/ CLIs (variant-independent, shared by
--- every variant's graph, CARGO_TARGET_DIR = build/host/host). The CLI
--- boot-loads the arm64 bare-metal moosk kernel in-process; the machine
--- emulation (pthread per hart, signal traps, device models) lives in
--- kernel/arch/host/host-*.cc and is compiled by the bmLib edge below into a
--- static archive the cargo binary links via RUSTFLAGS.
+-- host/duild.dhall — the `moos-host` CLI, which boot-loads the arm64 kernel
+-- in-process; the machine emulation (kernel/arch/host/host-*.cc) is compiled
+-- into an archive the cargo binary links via RUSTFLAGS.
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let append = C.append
@@ -33,9 +29,7 @@ in
                [ C.sh
                    ("mkdir -p ../../build/host/bm/obj; for s in " ++ join bmSrcs ++
                      "; do " ++ C.hostCxx ctx ++
-                     -- -ffixed-x18: keep x18 out of host-compiled code
-                     -- (Darwin reserves it by default; explicit so a future
-                     -- non-Darwin arm64 host cannot use it either)
+                     -- keep x18 out of host-compiled code on any arm64 host
                      " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -ffixed-x18 -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
                      C.src ctx "kernel/arch/host" ++ " -I" ++ C.src ctx "lib/moosk" ++
                      " -c " ++ C.src ctx "\$s" ++
@@ -52,9 +46,7 @@ in
                , "host/build.rs"
                ]) (append Text bmSrcs bmHeaders)
      let host =
-           -- extraEnv feeds build.rs from duild-generated config: the bmLib
-           -- archive path (relative to the manifest dir, same as the
-           -- fallback build.rs uses for standalone cargo runs)
+           -- build.rs takes the bmLib archive path from this env
            C.hostCargo ctx "host" "../host/host" //
              { extraEnv =
                [ { mapKey = "MOOS_HOST_BM_LIB"

@@ -1,7 +1,6 @@
--- toolchains.dhall — generic toolchain definitions + dhall-side converters
--- (toolchains -> Env / flag lists). The Rust renderer never pattern-matches on
--- these; project-specific toolchains (Homebrew LLVM paths, patched QEMU) live
--- in the project's own dhall files.
+-- toolchains.dhall — generic toolchain definitions and dhall-side converters
+-- (toolchains -> Env / flag lists); project-specific paths live in the
+-- project's own dhall files.
 let duild = ./duild.dhall
 let Toolchains = duild.Toolchains
 let Env = duild.Env

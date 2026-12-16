@@ -1,15 +1,12 @@
--- lib/fs/duild.dhall — the Rust filesystem crate: cbindgen header, the
--- staticlib the kernel links against (with fs's allocator/panic shims weakened
--- so wasm's win at link time — both crates are nostd and define the same lang
--- items), and the host CLI tool the fat32/ext2 test suites drive.
+-- lib/fs/duild.dhall — the Rust filesystem crate: cbindgen header, kernel
+-- staticlib (its lang items weakened so wasm's win at link time) and host CLI.
 let C = ../../configs/moosk/ctx.dhall
 let duild = ../../utils/duild/duild.dhall
 in
    λ(ctx : C.Ctx) ->
      let inputs = C.crateSrcs "lib/fs" ["lib/fs/*.rs", "lib/fs/fat32/*.rs"]
      let weaken =
-           -- weaken ALL __rustc::* lang-item shims (wildcard, independent of the
-           -- core disambiguator hash — precompiled std vs -Zbuild-std differ)
+           -- wildcard so the core disambiguator hash does not matter
            [ C.step (C.objcopy ctx)
                [ "--wildcard"
                , "--weaken-symbol=_RNv*___rustc*"

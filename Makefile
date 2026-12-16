@@ -1,11 +1,7 @@
 # moos — minimal OS, RV64G + AArch64 + x86_64
 #
-# The build is duild (utils/duild): configs/variants/<id>.dhall renders
-# build/<id>/build.ninja and ninja executes it. This Makefile is ONLY the
-# bootstrap (dhallx + duild) plus a forwarder — every other target is a duild
-# target, so `make size` is `duild build configs/variants/<CONFIG>.dhall size`
-# and `make snake` (or `make gol`) is the same with the app target. `make help`
-# lists them.
+# This Makefile only bootstraps dhallx + duild and forwards every other target
+# to duild, which renders build/<variant>/build.ninja from configs/*.dhall.
 #
 #   make                            build every variant in VARIANTS
 #   make CONFIG=aarch64-qemu run    single-variant focus
@@ -22,8 +18,7 @@ endif
 
 .DEFAULT_GOAL := all
 
-# host LLVM toolchain — a property of the build host, overridable from the
-# environment. The per-variant dhall configs carry the rest.
+# host LLVM toolchain, overridable from the environment
 LLVM_PREFIX ?= /opt/homebrew/opt/llvm
 LLVM_BUILD ?= $(abspath $(CURDIR)/../llvm-project/build/rel+deb)
 
@@ -47,11 +42,8 @@ $(DUILD): $(DUILD_SRC)
 
 DUILD_RUN := $(DUILD) --root $(CURDIR)
 
-# stock Homebrew QEMU on macOS 26+ has an all-black cocoa window (main GCD
-# queue never drains under [NSApp run]); ~/dev/qemu build-cocoa carries the
-# ui/cocoa.m CFRunLoopPerformBlock fix (branch cocoa-tahoe-fix). Prefer it when
-# present for this arch — `make QEMU=...` still overrides. Exported so the run
-# rules' `${QEMU:-<schema default>}` picks it up.
+# Stock Homebrew QEMU has an all-black cocoa window on macOS 26+; prefer the
+# patched ~/dev/qemu build when present unless QEMU is set.
 ifeq ($(CONFIG),aarch64-qemu)
 _PATCHED_QEMU_ARCH := aarch64
 else ifeq ($(CONFIG),rv64-qemu)
@@ -64,16 +56,18 @@ QEMU ?= $(HOME)/dev/qemu/build-cocoa/qemu-system-$(_PATCHED_QEMU_ARCH)
 endif
 export QEMU
 
+# duild passes this on to ninja, which otherwise uses one job per host core.
+JOBS ?= 4
+export JOBS
+
 # ---- build ----
 all: $(addprefix build-,$(VARIANTS))
 build-%: duild
 	$(DUILD_RUN) build configs/variants/$*.dhall
 
 # ---- test: the one target that cannot be a duild target ----
-# The lit suite covers every variant at once (incl. tests/host, which boots
-# build/aarch64-qemu/moosk), so it needs ALL variants built — not just CONFIG —
-# otherwise a stale aarch64 kernel binary silently runs old code.
-# Everything after that is duild's: `test` = test-lit + test-cargo.
+# The lit suite covers every variant at once (tests/host boots the aarch64
+# kernel), so it needs ALL variants built, not just CONFIG.
 test test-lit: duild
 	@for v in $(VARIANTS); do \
 		echo "== building $$v =="; \
@@ -82,16 +76,10 @@ test test-lit: duild
 	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall $(if $(filter test-lit,$@),test-lit,test)
 
 # ---- forwarder: every other target is a duild target ----
-# size, disasm, headers, symbols, analyze, tidy, lldb, loc, fmt, fmt-check,
-# run, run-interactive, gdb, snake, snake-vnc, snake-curses, gol, gol-vnc,
-# gol-curses, fs-fixtures, ...
-#
-# This is driven off MAKECMDGOALS rather than a `%:` pattern rule: a catch-all
-# pattern would also match the bootstrap's own prerequisites (utils/duild/*.rs
-# and friends), which make then reports as a circular dependency on `duild`.
+# Driven off MAKECMDGOALS: a `%:` pattern rule would also match the bootstrap's
+# own prerequisites, which make reports as a circular dependency on `duild`.
 
-# the fb wasm apps (snake, gol) are only exercised on aarch64, so they do not
-# follow CONFIG
+# the fb wasm apps (snake, gol) are only exercised on aarch64
 SNAKE_CONFIG ?= aarch64-qemu
 snake snake-vnc snake-curses gol gol-vnc gol-curses: duild
 	@$(DUILD_RUN) build configs/variants/$(SNAKE_CONFIG).dhall $@
@@ -106,20 +94,19 @@ KNOWN := all test test-lit clean clean-all compile-commands dhallx duild \
 FORWARD := $(filter-out $(KNOWN),$(MAKECMDGOALS))
 ifneq ($(FORWARD),)
 .PHONY: $(FORWARD)
-# dhallx too: the fmt-dhall target formats with the in-tree `dhall --format`
+# dhallx too: fmt-dhall uses the in-tree `dhall --format`
 $(FORWARD): duild dhallx
 	@$(DUILD_RUN) build configs/variants/$(CONFIG).dhall $@
 endif
 
 # ---- housekeeping ----
-# duild writes build/<id>/compile_commands.json at render time; the root file
-# is a symlink to the focused variant's, so it is always fresh
+# duild writes build/<id>/compile_commands.json; the root file is a symlink to
+# the focused variant's, so it is always fresh
 compile-commands: duild
 	$(DUILD_RUN) compdb configs/variants/$(CONFIG).dhall
 
-# clean drops the whole build/ tree: every variant, every host tool and the
-# dhallx/duild bootstrap binaries. clean-all also drops the generated test
-# fixtures (tests/fixture/bin is written by the per-variant user builds).
+# clean drops every variant, every host tool and the bootstrap binaries;
+# clean-all also drops the generated test fixtures
 clean:
 	rm -rf $(CURDIR)/build
 

@@ -1,16 +1,6 @@
 -- configs/moosk/ctx.dhall — the context every per-directory duild.dhall gets,
--- plus the helpers that turn source lists into targets.
---
--- Split out of configs/moosk.dhall so kernel/, lib/moosk/, user/, wasm/ and
--- lib/fs/ can each own their part of the graph: dhall has no import cycles, so
--- the directory files import this, and configs/moosk.dhall imports both.
---
--- Path convention: ninja runs every command with cwd = build/<id>/, so every
--- path in a recipe is relative to that directory. Repo files are spelled
--- `../../<repo-relative>` (ctx.root ++ "/" ++ p, or C.src), build outputs are
--- bare (`obj/config.o`). Nothing in build.ninja is absolute, so the checkout
--- can be moved and the build still works. The one exception is the host
--- toolchain (clang, ld.lld, cargo, ...), which is a property of the machine.
+-- plus the helpers that turn source lists into targets; nothing in
+-- build.ninja is absolute, so the checkout stays movable.
 let duild = ../../utils/duild/duild.dhall
 let tcLib = ../../utils/duild/toolchains.dhall
 let Schema = ../schema.dhall
@@ -24,8 +14,7 @@ let Ctx =
       , cfg : Schema
       , tc : duild.Toolchains
       , root : Text
-      -- the variant file this build renders (usually configs/variants/<id>.dhall,
-      -- but e.g. the CI variant lives outside that dir)
+      -- the variant file this build renders (not always in configs/variants/)
       , variantFile : Text
       }
 let src = λ(ctx : Ctx) -> λ(p : Text) -> ctx.root ++ "/" ++ p
@@ -147,8 +136,7 @@ let kernelFlags =
           , "-I."
           , "-I" ++ src ctx "lib/moosk"
           ]
--- User-space code is position independent: the loader places the image at
--- the platform's user base (user/user.ld links it at 0).
+-- user images are PIC: the loader places them at the platform user base
 let picFlags = ["-fPIE"]
 let libFlags =
       λ(ctx : Ctx) ->
@@ -172,9 +160,7 @@ let rustflags =
              , "target-feature=+sse,+sse2,-soft-float"
              ]
         else if arch ctx == "arm64"
-             -- rustc's aarch64-unknown-none does NOT reserve x18 by default
-             -- (only Darwin targets do); reserve it like clang's -ffixed-x18
-             -- so no rust code keeps live state in x18
+             -- aarch64-unknown-none does not reserve x18; match clang's -ffixed-x18
              then ["-C", "panic=abort", "-C", "target-feature=+reserve-x18"]
              else ["-C", "panic=abort"]
 let RustTC = { cargo : Text, rustc : Text, target : Text }
@@ -185,8 +171,7 @@ let rustOf =
 let rustTarget = λ(ctx : Ctx) -> (rustOf ctx).target
 let cargo = λ(ctx : Ctx) -> (rustOf ctx).cargo
 let obj =
-      -- One object-file target: compile `srcRepo` (repo-relative) with `compiler`
-      -- and `flags` into `objRel` (build-dir-relative), with a header depfile.
+      -- compile `srcRepo` (repo-relative) into `objRel` with a header depfile
       λ(ctx : Ctx) ->
         λ(compiler : Text) ->
           λ(flags : List Text) ->
@@ -209,7 +194,7 @@ let obj =
                       , compileFile = compileFile
                       }
 let cxxObj =
-      -- A C++ object compiled with the kernel flags
+      -- a C++ object compiled with the kernel flags
       λ(ctx : Ctx) ->
         λ(shared : Shared) ->
           λ(srcRepo : Text) ->
@@ -250,8 +235,7 @@ let generated =
                  , inputs = [duildBin]
                  , outputs = [out]
                  , depfile = Some (out ++ ".d")
-                 -- the generator's and the variant's transitive imports come from
-                 -- the depfile `duild text` writes, not from a hand-kept list
+                 -- `duild text` writes the import list as the depfile
                  , cmd =
                    [ sh
                        (duildCmd ctx ++ " --root " ++ ctx.root ++ " text " ++
@@ -299,8 +283,7 @@ let cargoTarget =
                        else [duild.cargoStep c, duild.step "cp" [artifact, out]]
                      }
 let limitsEnv =
-      -- `limits` knobs the Rust crates read, exported as MOOSK_CFG_<GROUP>_<NAME>
-      -- env vars and parsed at compile time by lib/net/cfg.rs
+      -- `limits` knobs the Rust crates read, as MOOSK_CFG_<GROUP>_<NAME> env
       λ(ctx : Ctx) ->
         [ { mapKey = "MOOSK_CFG_NET_ARP_CACHE"
           , mapValue = Natural/show ctx.cfg.limits.net.arp_cache
@@ -310,11 +293,7 @@ let kernelCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(targetDir : Text) ->
-            -- arm64 kernel legs build std from source (nightly -Zbuild-std)
-            -- so core/alloc/compiler_builtins also get +reserve-x18: the
-            -- precompiled aarch64-unknown-none rlibs keep live state in
-            -- x18, which the Darwin kernel zeroes on signal resume — fatal
-            -- under the host runner, where trap signals hit any hart.
+            -- -Zbuild-std so the precompiled rlibs' x18 use is rebuilt away
             let arm64 = arch ctx == "arm64"
             in duild.cargoDefaults //
                  { exe = cargo ctx

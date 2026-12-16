@@ -39,12 +39,9 @@ fn remove_dir(dir: &Path) -> Result<(), duild::Error> {
     }
 }
 
-/// Write a ninja depfile for `deps` (absolute paths) at `path`, with the
-/// dependencies spelled relative to the depfile's directory. Ninja runs from
-/// the build dir and the depfile lives there, so the paths stay valid when the
-/// whole repo is moved. The Makefile target is the edge OUTPUT — the depfile
-/// path minus its `.d` suffix (ninja discards a depfile that does not mention
-/// the output, which would leave the edge permanently dirty).
+/// Write a ninja depfile for `deps` at `path`, spelled relative to the
+/// depfile's directory; the target is the edge output (the path minus `.d`),
+/// because ninja discards a depfile that does not mention it.
 fn write_depfile(path: &Path, deps: &[String], root: &Path) -> Result<(), duild::Error> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -112,11 +109,8 @@ enum Cmd {
     List { variant: PathBuf },
     /// Print the variant's target config as JSON (used by utils/dhallconf.py)
     Config { variant: PathBuf },
-    /// Apply a dhall generator function to a dhall argument expression and
-    /// print the resulting Text (generated files: config.def, moos.dts).
-    /// With `--depfile`, also write a ninja depfile naming every dhall file the
-    /// generator and its argument imported, so the target needs no
-    /// hand-maintained `inputs` list.
+    /// Apply a dhall generator to an argument expression and print the Text
+    /// (config.def, moos.dts); `--depfile` also names every dhall file it read.
     Text {
         generator: PathBuf,
         arg: String,
@@ -160,11 +154,8 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
     };
     let root = std::fs::canonicalize(&root)
         .map_err(|e| duild::Error::Io(format!("--root {}: {}", root.display(), e)))?;
-    // Resolve the variant path against the caller's cwd before switching to
-    // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
-    // variant files are repo-root-relative. `text` is the exception — its
-    // generator is repo-relative, so it is left alone and resolved after the
-    // chdir.
+    // variant paths are resolved before the chdir because dhall glob patterns
+    // are repo-root-relative; `text` already spells everything that way
     let cmd = match cli.cmd {
         Cmd::Render { variant } => Cmd::Render {
             variant: absolutize(&variant)?,
@@ -226,6 +217,13 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
             let dir = duild::build_dir(&root, &v);
             let mut cmd = std::process::Command::new("ninja");
             cmd.arg("-C").arg(&dir);
+            // make's jobserver pipe is ignored by ninja (it warns), so the job
+            // count is passed explicitly: JOBS keeps a shared host from being
+            // oversubscribed by one build
+            cmd.env_remove("MAKEFLAGS").env_remove("MFLAGS");
+            if let Ok(jobs) = std::env::var("JOBS") {
+                cmd.arg("-j").arg(jobs);
+            }
             for t in targets {
                 cmd.arg(t);
             }
@@ -287,8 +285,7 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
 
 #[cfg(test)]
 mod tests {
-    //! `write_depfile` is the one place duild writes a ninja depfile, and both
-    //! of its invariants are silent-failure shaped.
+    //! `write_depfile`'s invariants both fail silently if broken.
     use super::*;
     use std::fs;
 
@@ -328,8 +325,7 @@ mod tests {
 
 #[cfg(test)]
 mod lit {
-    //! Drive the lit/FileCheck suite under tests/duild from `cargo test`
-    //! (same pattern as dhallx/cli.rs: one #[test] driver per crate).
+    //! One #[test] driver for the lit suite under tests/duild.
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -363,9 +359,7 @@ mod lit {
                     .ok_or(())
             })
             .unwrap_or_else(|_| {
-                // <repo>/utils/duild -> <repo>/.. -> the llvm-project checkout
-                // that sits next to the repo (the same layout tests/lit.cfg.py
-                // derives from MOOS_LLVM_BIN)
+                // the llvm-project checkout next to the repo, like lit.cfg.py
                 manifest
                     .parent()
                     .unwrap()

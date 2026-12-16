@@ -1,11 +1,6 @@
--- configs/moosk/tools.dhall — host-tool targets: inspection, formatting,
--- static analysis and the test driver. They are duild targets like any other,
--- so the root Makefile only bootstraps dhallx + duild and forwards everything
--- else here (`make size` == `duild build <variant> size`).
---
--- Recipes run with cwd = build/<id>/ like every other target; the ones that
--- drive repo-relative tools use `stepIn "../.."` so their paths read the same
--- as the shell commands they replace.
+-- configs/moosk/tools.dhall — host-tool targets (inspection, formatting,
+-- static analysis, test driver, fixtures); recipes that drive repo-relative
+-- tools use `stepIn "../.."`.
 let C = ./ctx.dhall
 let duild = ../../utils/duild/duild.dhall
 let Target = C.Target
@@ -44,8 +39,7 @@ let Boots =
       }
 let dhallFmt = "build/dhallx/debug/dhall"
 let dhallFiles =
-      -- The in-tree dhallx binary formats the build dhall files (the root Makefile
-      -- builds it before forwarding any target, so it is always fresh here)
+      -- the in-tree dhallx formats the build files (the Makefile builds it first)
       append Text
         (append Text (duild.glob "*.dhall")
           (append Text (duild.glob "configs/*.dhall")
@@ -62,7 +56,7 @@ let dhallFiles =
               (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
 let fmtCrates =
-      -- Rust user apps (user/<app>/Cargo.toml) join the fmt list via glob.
+      -- Rust user apps (user/<app>/Cargo.toml) join the fmt list via glob
       append Text
         [ "dhallx"
         , "wasm"
@@ -136,10 +130,7 @@ in λ(ctx : C.Ctx) ->
                runIn "../.." (if check then "fmt-check-cxx" else "fmt-cxx")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- pin (user decision 2026-12-15): run only when the resolved
-                 -- binary is exactly the pinned clang-format version, else
-                 -- print a clear message and skip, so a Homebrew bump cannot
-                 -- silently change what "formatted" means
+                 -- pinned version or skip with a message (user decision)
                  , "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version " ++
                      fmtVer ++ "\"" ++ " || { echo \"fmt: " ++ fmtBin ++
                      " is not the pinned clang-format " ++ fmtVer ++
@@ -154,8 +145,7 @@ in λ(ctx : C.Ctx) ->
                runIn "../.." (if check then "fmt-check-rust" else "fmt-rust")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- same pin rule as fmtCxx: run only when the active rustfmt
-                 -- is exactly the pinned version, else skip with a message
+                 -- same pin rule as fmt-cxx
                  , C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt " ++
                      ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
                      " || { echo \"fmt: cargo fmt is not the pinned rustfmt " ++
@@ -169,8 +159,7 @@ in λ(ctx : C.Ctx) ->
                runIn "../.." (if check then "fmt-check-dhall" else "fmt-dhall")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- same pin rule: run only while the in-tree dhallx is the
-                 -- pinned commit whose --format output is canonical
+                 -- same pin rule, keyed on the dhallx commit
                  , "git log -1 --format=%h -- dhallx | grep -qx \"" ++
                      ctx.cfg.toolchain.dhallx_format ++ "\"" ++
                      " || { echo \"fmt: dhallx moved past pinned " ++
@@ -223,12 +212,8 @@ in λ(ctx : C.Ctx) ->
                  ]
                , interactive = True
                , env = litEnv
-               -- moderate default parallelism: lit defaults to one worker
-               -- per host core, and that many parallel QEMU boots starve
-               -- each other on a loaded host (input loss, slow boots =
-               -- flakes). 8 is a deliberate cap below the 10-core host;
-               -- run llvm-lit directly with a higher -j for a faster but
-               -- load-sensitive pass.
+               -- deliberately below the host core count: parallel QEMU boots
+               -- starve each other and flake (run llvm-lit directly for more)
                , cmd =
                  [ C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
                      ["-v", "-j", "8", "tests/"]

@@ -1,6 +1,5 @@
--- kernel/duild.dhall — the kernel's part of the moosk build graph: one edge
--- per source, the link, the flat image on x86_64, and the `kernel` phony.
--- The shared helpers and the Ctx type live in configs/moosk/ctx.dhall.
+-- kernel/duild.dhall — one edge per kernel source, the link, the x86_64 flat
+-- image and the `kernel` phony.
 let C = ../configs/moosk/ctx.dhall
 let Target = C.Target
 let Dep = C.Dep
@@ -53,11 +52,8 @@ in
        let asmSrcs = C.glob ("kernel/arch/" ++ arch ++ "/*.S")
        let sharedNames = ["alloc", "printf", "string", "new"]
        let qjsDir =
-             -- QuickJS (deps/quickjs) glue: vendored core C files + our shim/glue.
-             -- x86_64 is excluded: the kernel builds -mno-sse -msoft-float there and
-             -- quickjs needs SSE regs for double returns (moos-quickjs.md).
-             -- In a git worktree the submodule content sits one level deeper
-             -- (deps/quickjs/quickjs), so probe which spelling exists.
+             -- QuickJS glue; not on x86_64 (it needs SSE for double returns),
+             -- and a worktree keeps the submodule content one level deeper.
              if C.exists "deps/quickjs/quickjs.c"
              then "deps/quickjs"
              else "deps/quickjs/quickjs"
@@ -99,8 +95,7 @@ in
                , "-I" ++ C.src ctx "kernel/c-shim/quickjs"
                ]
        let cShimQjsSrcs =
-             -- the shared C shim's quickjs leg: generic libc + libm (strong
-             -- symbols; the sshd leg's copies are weak, see kernel/c-shim)
+             -- shared C shim, quickjs leg (its symbols are the strong set)
              ["kernel/c-shim/libc.cc", "kernel/c-shim/libm.cc"]
        let cShimQjsObjs =
              map Text Target
@@ -125,8 +120,7 @@ in
              else [] : List Target
        let netRs = ../lib/net/duild.dhall ctx
        let netObj =
-             -- kernel/net.cc drives the Rust net stack (lib/net) through netrs.h, so
-             -- its object additionally depends on the cbindgen header target
+             -- kernel/net.cc drives the Rust stack through netrs.h, so it needs it
              C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
                [ C.dep shared.configDef
                , C.dep shared.wasmHeader
@@ -134,13 +128,9 @@ in
                , C.dep netRs.header
                ] "kernel/net.cc" "obj/net.o" (Some (C.src ctx "kernel/net.cc"))
        let dbDir =
-             -- sshd: the dropbear port (kernel/sshd/*). The vendored tree
-             -- (deps/dropbear) is copied into the build dir, the moosk patch is
-             -- applied and default_options_guard.h is generated, then the server
-             -- file set + vendored crypto libs are compiled against the shared
-             -- C shim headers in kernel/c-shim/include (+ the sshd leg config in
-             -- kernel/c-shim/sshd). In a git worktree the submodule
-             -- content may sit one level deeper — probe which spelling exists.
+             -- sshd: the dropbear port (kernel/sshd/*) is patched into the build
+             -- dir and compiled against the shared C shim; a worktree keeps the
+             -- submodule content one level deeper.
              if C.exists "deps/dropbear/src/svr-session.c"
              then "deps/dropbear"
              else "deps/dropbear/dropbear"
@@ -255,8 +245,7 @@ in
                , "-MP"
                ]
        let dbObj =
-             -- one object from the patched build-dir copy: rel is relative to
-             -- dropbear/ (build-dir), objRel the output
+             -- one object from the patched build-dir copy (rel is build-dir)
              λ(rel : Text) ->
                λ(objRel : Text) ->
                  C.defaults //
@@ -265,8 +254,7 @@ in
                    , inputs = [] : List Text
                    , outputs = [objRel]
                    , cmd =
-                     -- order-only: the source is the
-                     -- patched build-dir copy, repo inputs live on dbPrep
+                     -- the source is the patched copy; repo inputs are on dbPrep
                      [ C.step (C.cc ctx)
                          (C.append Text dbCFlags
                            ["-c", "dropbear/" ++ rel, "-o", objRel])
@@ -374,8 +362,7 @@ in
                    ]) (\p : Text -> Text/replace "/sober128tab.c" "" p == p))
        let ltmCFlags = C.append Text dbCFlags ["-Idropbear/libtommath"]
        let ltmObj =
-             -- sober128tab.c is an unguarded table for a disabled prng
-             -- libtommath: same flags as the dropbear sources + its own dir
+             -- libtommath: dropbear's flags plus its own include dir
              λ(p : Text) ->
                let f = Text/replace (dbDir ++ "/libtommath/") "" p
                in
@@ -398,16 +385,14 @@ in
                     }
        let ltmObjs = map Text Target ltmObj (C.glob (dbDir ++ "/libtommath/*.c"))
        let sshdGlueFlags =
-             -- our glue: compiled with the kernel flags + the shared C shim
-             -- headers + the sshd leg's per-dep config
+             -- our glue: kernel flags + the shared C shim + the sshd leg config
              C.append Text (C.kernelFlags ctx)
                [ "-I" ++ C.src ctx "kernel/sshd"
                , "-I" ++ C.src ctx "kernel/c-shim/include"
                , "-I" ++ C.src ctx "kernel/c-shim/sshd"
                ]
        let cShimSshdObjs =
-             -- the shared C shim's sshd leg: generic libc (weak duplicates of
-             -- the quickjs leg's strong set) + the POSIX/fd layer
+             -- shared C shim, sshd leg: weak libc duplicates + the POSIX layer
              map Text Target
                (λ(s : Text) ->
                  C.obj ctx (C.cxx ctx) sshdGlueFlags
@@ -437,10 +422,8 @@ in
        let aObjs = map Text Target (C.asmObj ctx shared) asmSrcs
        let sObjs = map Text Target (C.sharedObj ctx shared) sharedNames
        let cObjs =
-             -- asm objects go last: hand-written `adr` (arm64 trap_entry.S ->
-             -- panic_stack in .bss) only reaches +-1 MiB, so .text must stay small
-             -- AFTER the last asm object — the ~1 MiB of quickjs text and the Rust
-             -- staticlibs (wasm/fs/net) all go before
+             -- asm objects last: arm64 `adr` reaches only +-1 MiB, so .text
+             -- must stay small after the last asm object
              append Target kObjs
                (append Target qjsObjs (append Target qjsGlueObjs sObjs))
        let objs = append Target cObjs aObjs

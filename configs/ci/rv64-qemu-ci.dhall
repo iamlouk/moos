@@ -1,12 +1,7 @@
--- configs/ci/rv64-qemu-ci.dhall — the GitHub CI variant: the rv64-qemu config
--- with Linux/Alpine-friendly toolchain paths (system clang/lld/llvm/dtc instead
--- of Homebrew + ~/dev/linux) and a /chosen/moos,ci-wasm property, so the
--- kernel auto-runs user/hello-wasm/hello.wasm from the 9p share at boot and
--- powers off (QEMU exits on the virt test device).
---
--- It deliberately lives OUTSIDE configs/variants/: `make all` builds exactly
--- the three dev variants, CI builds this one explicitly with
--- `duild build configs/ci/rv64-qemu-ci.dhall`.
+-- configs/ci/rv64-qemu-ci.dhall — the rv64-qemu config with system toolchain
+-- paths plus a /chosen/moos,ci-wasm property, so the kernel auto-runs the CI
+-- wasm module at boot and powers off. Outside configs/variants/ on purpose:
+-- `make all` builds only the dev variants.
 let duild = ../../utils/duild/duild.dhall
 let moosk = ../../duild.dhall
 let rv64 = ../variants/rv64-qemu.dhall
@@ -36,9 +31,7 @@ let cfg =
         { dev =
           rv64.config.dev //
             {
-            -- guest VFS path: the 9p share (mount_tag=hostshare) is mounted at
-            -- /, and CI shares <repo>/user, so the module sits at
-            -- /hello-wasm/hello.wasm inside the guest
+            -- CI shares <repo>/user as /, so the module is /hello-wasm/hello.wasm
             chosen_props =
               [{ key = "moosk,ci-wasm", value = "/hello-wasm/hello.wasm" }]
             }

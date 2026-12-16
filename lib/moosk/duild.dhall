@@ -1,6 +1,5 @@
--- lib/moosk/duild.dhall — the user-space support library (libmoosk.a).
--- The kernel compiles the same sources separately (obj/shared/*.o, see
--- kernel/duild.dhall): different flags, different consumers.
+-- lib/moosk/duild.dhall — the user-space support library (libmoosk.a); the
+-- kernel compiles the same sources separately (obj/shared/*.o).
 let C = ../../configs/moosk/ctx.dhall
 let Target = C.Target
 let Dep = C.Dep
@@ -9,8 +8,7 @@ let map = C.map
 in
    λ(ctx : C.Ctx) ->
      let names = ["string", "userio", "alloc", "provider", "printf", "new"]
-     -- -MMD/-MP through C.obj: the archive must rebuild when a header the
-     -- sources include changes, or a stale .a silently keeps the old stubs.
+     -- -MMD/-MP so the archive rebuilds when an included header changes
      let obj =
            λ(n : Text) ->
              let srcRepo = "lib/moosk/" ++ n ++ ".cc"

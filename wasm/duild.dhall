@@ -1,7 +1,5 @@
--- wasm/duild.dhall — the wasm interpreter crate: its cbindgen header, the
--- staticlib the kernel links against, and the host CLI tool the test suite
--- drives. Both cargo invocations set CARGO_TARGET_DIR, so nothing is ever
--- written into wasm/.
+-- wasm/duild.dhall — the wasm interpreter crate: cbindgen header, kernel
+-- staticlib and host CLI; both cargo runs set CARGO_TARGET_DIR.
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 in

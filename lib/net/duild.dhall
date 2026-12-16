@@ -1,7 +1,5 @@
--- lib/net/duild.dhall — the Rust net stack crate (moos-net, smoltcp wrapper):
--- cbindgen header netrs.h, and the staticlib the kernel links against. The
--- crate defines no allocator; its panic-handler copy is weakened so the wasm
--- crate's wins at kernel link time (same pattern as lib/fs).
+-- lib/net/duild.dhall — the Rust net stack crate (smoltcp wrapper): cbindgen
+-- header and kernel staticlib, its panic handler weakened like lib/fs.
 let C = ../../configs/moosk/ctx.dhall
 let duild = ../../utils/duild/duild.dhall
 in
