@@ -18,6 +18,13 @@ extern size_t platform_ram_size;
 extern unsigned platform_ncpus;
 extern unsigned platform_nvirtio;
 extern moosk::strref platform_model;
+/* The user VA window [platform_user_base, platform_user_base +
+ * platform_user_size): every user image, stack and mmap region lives inside
+ * it (the kernel's own map is outside, which is what makes uvirt_check a
+ * security boundary). A platform that cannot map the default base overrides
+ * it with the dtb `chosen` properties `moos,user-base` / `moos,user-size`. */
+extern uintptr_t platform_user_base;
+extern size_t platform_user_size;
 
 void platform_init(const struct dtb_node *root);
 

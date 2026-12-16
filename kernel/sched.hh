@@ -140,6 +140,12 @@ struct task {
    * creation; -1 = none. Set via task_create_user's dup params. */
   long dup_fd[2] = {-1, -1};
   struct vfs_file dup_file[2] = {};
+  /* Base the user VA layout offsets are relative to: the placement base of
+   * the task's image, or the platform's window base for a fixed-address
+   * image (0 for a task without one). Set by the loader (kernel/elf.cc)
+   * before the task first runs; threads inherit nothing (they share the
+   * creator's address space and are never loaded). */
+  uintptr_t uva_base = 0;
 };
 
 /* env-like per-task key/value config (sched.cc). A null val (default

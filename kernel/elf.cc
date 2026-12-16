@@ -1,7 +1,12 @@
 /* ELF64 loader: reads a static ELF from the VFS, maps its PT_LOAD
  * segments + a user stack into a fresh per-task address space and
  * spawns a U-mode task. argv strings are copied onto the user stack
- * (sp points at argc, then argv[] pointers, then NULL). */
+ * (sp points at argc, then argv[] pointers, then NULL).
+ *
+ * Position-independent (ET_DYN) images are placed at the platform's load
+ * base and self-relocated from .rela.dyn before the first instruction runs
+ * (no dynamic linker, no shared objects: only R_*_RELATIVE is accepted).
+ * Fixed-address (ET_EXEC) images keep their own VAs. */
 #include <stdint.h>
 
 #include "config.hh"
@@ -27,11 +32,36 @@ namespace moos {
 #endif
 
 #define PT_LOAD 1
+#define PT_DYNAMIC 2
 #define PF_X 1u
 #define PF_W 2u
 #define PF_R 4u
 #define E_TYPE_EXEC 2
+#define E_TYPE_DYN 3
 #define ELF_MAGIC 0x7f /* e_ident[0] of every ELF file */
+
+/* the only relocation type a static position-independent image may need:
+ * R_<arch>_RELATIVE (word32 = base + addend) */
+#if defined(__riscv)
+#define R_RELATIVE 3 /* R_RISCV_RELATIVE */
+#elif defined(__x86_64__)
+#define R_RELATIVE 8 /* R_X86_64_RELATIVE */
+#else
+#define R_RELATIVE 1027 /* R_AARCH64_RELATIVE */
+#endif
+
+/* .dynamic tags we consume or must reject (ELF gABI) */
+#define DT_NULL 0
+#define DT_NEEDED 1
+#define DT_PLTRELSZ 2
+#define DT_RELA 7
+#define DT_RELASZ 8
+#define DT_RELAENT 9
+#define DT_REL 17
+#define DT_RELSZ 18
+#define DT_JMPREL 23
+#define DT_RELRSZ 35
+#define DT_RELR 36
 /* e_phnum cap; phs[] in elf_run is sized to this */
 #define PHDR_MAX cfg::elf_phdr_max
 
@@ -48,6 +78,16 @@ struct elf64_ehdr {
 struct elf64_phdr {
   uint32_t p_type, p_flags;
   uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
+};
+
+struct elf64_dyn {
+  int64_t d_tag;
+  uint64_t d_val;
+};
+
+struct elf64_rela {
+  uint64_t r_offset, r_info;
+  int64_t r_addend;
 };
 
 /* vfs backends cap reads; read in chunks of this */
@@ -80,7 +120,8 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
 
 struct lpage {
   uintptr_t va;
-  void *pa;
+  void *pa; /* kernel-writable alias (the physical page, or va itself) */
+  unsigned prot;
 };
 /* RAII: buf owns the entry array (dtor frees it); e.size() = used entries,
  * e.cap() = capacity */
@@ -88,7 +129,29 @@ struct lpage_cache {
   moosk::buf<struct lpage> e;
 };
 
-/* map one user page: allocate + zero + map (cached per VA) */
+/* kernel alias of a already-loaded image address, NULL when unmapped */
+static void *image_kptr(struct lpage_cache *c, uintptr_t va) {
+  uintptr_t page = va & ~hal::page_mask;
+  for (unsigned i = 0; i < c->e.size(); i++)
+    if (c->e[i].va == page)
+      return (char *)c->e[i].pa + (va & hal::page_mask);
+  return NULL;
+}
+
+/* copy len bytes out of the image at user VA va (page-straddling safe) */
+static int image_copy(struct lpage_cache *c, void *dst, uintptr_t va,
+                      size_t len) {
+  uint8_t *d = (uint8_t *)dst;
+  for (size_t i = 0; i < len; i++) {
+    const char *k = (const char *)image_kptr(c, va + i);
+    if (!k)
+      return MOOSK_ENOEXEC;
+    d[i] = *k;
+  }
+  return 0;
+}
+
+/* map one user page (cached per VA, first segment's prot wins) */
 static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
                     unsigned prot, void **pa_out) {
   va &= ~hal::page_mask;
@@ -97,11 +160,12 @@ static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
       *pa_out = c->e[i].pa;
       return 0;
     }
-  void *p = mm_page_alloc();
-  if (!p)
-    return MOOSK_ENOMEM;
-  memset(p, 0, hal::page_size);
-  int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
+  if (c->e.size() >= c->e.cap()) { /* unreachable while the upfront cap holds */
+    pr_err("elf: lpage cache full (cap %u) — raise LPAGE_MAX\n", c->e.cap());
+    return MOOSK_EIO;
+  }
+  void *p;
+  int rc = hal::user_pages->map(as, va, prot, &p);
   if (rc) {
     /* EEXIST here = the VA was already mapped but is not in the cache,
      * which the upfront sizing in elf_run makes impossible — loud, not
@@ -109,16 +173,9 @@ static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
     if (rc == MOOSK_EEXIST)
       pr_err("elf: va %p already mapped, not in lpage cache (cap %u)\n",
              (void *)va, c->e.cap());
-    mm_page_free(p);
     return rc;
   }
-  if (c->e.size() >= c->e.cap()) { /* unreachable while the upfront cap holds */
-    pr_err("elf: lpage cache full (cap %u) — raise LPAGE_MAX\n", c->e.cap());
-    hal::aspace_unmap(as, va, NULL);
-    mm_page_free(p);
-    return MOOSK_EIO;
-  }
-  c->e.push(lpage{va, p});
+  c->e.push(lpage{va, p, prot});
   *pa_out = p;
   return 0;
 }
@@ -144,48 +201,79 @@ static void ustack_copy(uintptr_t top, size_t npages, void **pas, uintptr_t uva,
 }
 
 static void load_fail(void *as) {
-  /* loader runs on the kernel map; the fresh space is unmapped by
-   * simply destroying it */
+  /* the loader runs on the kernel map; the fresh space is dropped by its
+   * backend (which also hands the placement base back) */
+  hal::user_pages->release(as);
   hal::aspace_destroy(as);
 }
 
-/* ehdr sanity: ELF64, our machine, EXEC with phdrs we can walk */
+/* ehdr sanity: ELF64, our machine, EXEC or DYN with phdrs we can walk */
 static int elf_check(const struct elf64_ehdr *eh) {
   if (eh->e_ident[0] != ELF_MAGIC || eh->e_ident[1] != 'E' ||
       eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F' || eh->e_ident[4] != 2)
     return MOOSK_ENOEXEC; /* not ELF64 */
-  if (eh->e_type != E_TYPE_EXEC || eh->e_machine != ELF_MACHINE ||
-      !eh->e_phnum || eh->e_phnum > PHDR_MAX ||
+  if ((eh->e_type != E_TYPE_EXEC && eh->e_type != E_TYPE_DYN) ||
+      eh->e_machine != ELF_MACHINE || !eh->e_phnum || eh->e_phnum > PHDR_MAX ||
       eh->e_phentsize < sizeof(struct elf64_phdr))
     return MOOSK_ENOEXEC;
   return 0;
 }
 
+/* Untrusted (vaddr, len) placed at `base`: it must land inside the user VA
+ * window and not wrap — len is compared against the remaining room, never
+ * added to the address. `base` 0 = a fixed-address image (vaddr is
+ * absolute); otherwise vaddr is relative to it. */
+static int uva_check(uintptr_t base, uint64_t vaddr, uint64_t len,
+                     uintptr_t *out) {
+  uintptr_t lo = task_uva_base(), hi = task_uva_top();
+  if (!base) {
+    if (vaddr < lo || vaddr > hi || len > hi - vaddr)
+      return MOOSK_ENOEXEC;
+    *out = (uintptr_t)vaddr;
+    return 0;
+  }
+  if (base < lo || base >= hi) /* platform bug, not user input */
+    panic("elf: load base %p outside the user window [%p,%p)\n", (void *)base,
+          (void *)lo, (void *)hi);
+  uintptr_t room = hi - base; /* > 0 */
+  if (vaddr >= room || len > room - vaddr)
+    return MOOSK_ENOEXEC;
+  *out = base + (uintptr_t)vaddr;
+  return 0;
+}
+
 /* validate one PT_LOAD phdr (untrusted input: it must sit inside the
- * user VA window and not wrap — p_memsz is compared against the
- * remaining window, never added to p_vaddr) and return its page count.
- * Shared by the cache-sizing pre-pass and load_segment. */
-static int phdr_pages(const struct elf64_phdr *ph, size_t *npages_out) {
+ * user VA window and not wrap) and return its page count. Shared by the
+ * cache-sizing pre-pass and load_segment. */
+static int phdr_pages(uintptr_t base, const struct elf64_phdr *ph,
+                      size_t *npages_out) {
   if (!ph->p_memsz) {
     *npages_out = 0;
     return 0;
   }
-  if (ph->p_vaddr < task_uva_base() || ph->p_vaddr >= task_uva_top())
+  if (ph->p_filesz > ph->p_memsz)
     return MOOSK_ENOEXEC;
-  uintptr_t room = task_uva_top() - ph->p_vaddr; /* > 0, no wrap */
-  if (ph->p_memsz > room || ph->p_filesz > ph->p_memsz)
-    return MOOSK_ENOEXEC;
-  size_t inoff = ph->p_vaddr & hal::page_mask;
-  *npages_out = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
+  uintptr_t va;
+  int rc = uva_check(base, ph->p_vaddr, ph->p_memsz, &va);
+  if (rc)
+    return rc;
+  size_t inoff = va & hal::page_mask;
+  size_t npages = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
+  /* the last page must stay inside the window too */
+  uintptr_t last;
+  rc = uva_check(base, ph->p_vaddr + ph->p_memsz - 1, 1, &last);
+  if (rc)
+    return rc;
+  *npages_out = npages;
   return 0;
 }
 
 /* map one PT_LOAD segment into as, copying p_filesz bytes from the
  * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
 static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
-                        const struct elf64_phdr *ph) {
+                        const struct elf64_phdr *ph, uintptr_t base) {
   size_t npages;
-  int rc = phdr_pages(ph, &npages);
+  int rc = phdr_pages(base, ph, &npages);
   if (rc)
     return rc;
   if (!npages)
@@ -193,8 +281,11 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
   /* file and vaddr offsets must match in-page (simple loader) */
   if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
-  uintptr_t vbase = ph->p_vaddr & ~hal::page_mask;
-  size_t inoff = ph->p_vaddr & hal::page_mask;
+  uintptr_t va;
+  if ((rc = uva_check(base, ph->p_vaddr, 0, &va)))
+    return rc;
+  uintptr_t vbase = va & ~hal::page_mask;
+  size_t inoff = va & hal::page_mask;
   unsigned prot = MMU_PROT_R | MMU_PROT_USER;
   if (ph->p_flags & PF_W)
     prot |= MMU_PROT_W;
@@ -287,6 +378,100 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
   return 0;
 }
 
+/* Apply the image's own dynamic relative relocations: every entry must be
+ * an R_<arch>_RELATIVE (value = load base + addend), which is all a static
+ * position-independent image needs when it is not loaded at its link
+ * address. Anything else (PLT/JUMP_SLOT, REL, packed RELR, DT_NEEDED) means
+ * the image needs a real dynamic linker: reject it loudly instead of
+ * loading something that will crash later. */
+static int relocate(struct lpage_cache *c, const struct elf64_phdr *dyn,
+                    uintptr_t base) {
+  uintptr_t dyn_va;
+  int rc = uva_check(base, dyn->p_vaddr, dyn->p_memsz, &dyn_va);
+  if (rc)
+    return rc;
+  uint64_t rela = 0, relasz = 0;
+  for (size_t off = 0; off + sizeof(struct elf64_dyn) <= dyn->p_memsz;
+       off += sizeof(struct elf64_dyn)) {
+    struct elf64_dyn d;
+    rc = image_copy(c, &d, dyn_va + off, sizeof(d));
+    if (rc)
+      return rc;
+    if (d.d_tag == DT_NULL)
+      break;
+    switch (d.d_tag) {
+    case DT_RELA:
+      rela = d.d_val;
+      break;
+    case DT_RELASZ:
+      relasz = d.d_val;
+      break;
+    case DT_RELAENT:
+      if (d.d_val != sizeof(struct elf64_rela)) {
+        pr_err("elf: DT_RELAENT %llu != %zu\n", (unsigned long long)d.d_val,
+               sizeof(struct elf64_rela));
+        return MOOSK_ENOEXEC;
+      }
+      break;
+    case DT_NEEDED:
+    case DT_PLTRELSZ:
+    case DT_REL:
+    case DT_RELSZ:
+    case DT_JMPREL:
+    case DT_RELRSZ:
+    case DT_RELR:
+      if (!d.d_val)
+        break; /* a zero tag is "absent" */
+      pr_err("elf: dynamic tag %lld needs a dynamic linker\n",
+             (long long)d.d_tag);
+      return MOOSK_ENOEXEC;
+    default:
+      break; /* hash/symtab/debug tags: nothing to do for a static image */
+    }
+  }
+  if (!relasz)
+    return 0;
+  if (!rela || relasz % sizeof(struct elf64_rela)) {
+    pr_err("elf: bad .rela.dyn (addr %llx, size %llu)\n",
+           (unsigned long long)rela, (unsigned long long)relasz);
+    return MOOSK_ENOEXEC;
+  }
+  uintptr_t rela_va;
+  rc = uva_check(base, rela, relasz, &rela_va);
+  if (rc)
+    return rc;
+  for (uint64_t off = 0; off < relasz; off += sizeof(struct elf64_rela)) {
+    struct elf64_rela r;
+    rc = image_copy(c, &r, rela_va + off, sizeof(r));
+    if (rc)
+      return rc;
+    uint32_t type = (uint32_t)r.r_info;
+    uint64_t sym = r.r_info >> 32;
+    if (type != R_RELATIVE || sym) {
+      pr_err("elf: unsupported relocation type %u (symbol %llu)\n", type,
+             (unsigned long long)sym);
+      return MOOSK_ENOEXEC;
+    }
+    uintptr_t va, end;
+    rc = uva_check(base, r.r_offset, sizeof(uint64_t), &va);
+    if (!rc)
+      rc = uva_check(base, r.r_offset + sizeof(uint64_t), 0, &end);
+    if (rc) {
+      pr_err("elf: relocation offset %llx outside the image\n",
+             (unsigned long long)r.r_offset);
+      return rc;
+    }
+    char *p = (char *)image_kptr(c, va);
+    if (!p) {
+      pr_err("elf: relocation target %p is not mapped\n", (void *)va);
+      return MOOSK_ENOEXEC;
+    }
+    uint64_t val = base + (uint64_t)r.r_addend;
+    memcpy(p, &val, sizeof(val));
+  }
+  return 0;
+}
+
 int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
             struct task **task_out, const long *dup_fd,
             const struct vfs_file *dup_file) {
@@ -307,6 +492,9 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   struct lpage_cache cache = {};
   struct elf64_phdr phs[PHDR_MAX];
   size_t total;
+  /* load_base is added to every image VA (0 = the image's own addresses);
+   * win_base is where the image's stack/mmap offsets are measured from */
+  uintptr_t load_base = 0, win_base = task_uva_base();
 
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
@@ -318,6 +506,19 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (!as) {
     rc = MOOSK_ENOMEM;
     goto out;
+  }
+
+  if (eh.e_type == E_TYPE_DYN) {
+    win_base = hal::user_pages->reserve_base(as);
+    if (!win_base)
+      win_base = task_uva_base();
+    /* TRIPWIRE (permanent): the platform owes us a page-aligned placement
+     * base whose whole layout fits in the window it advertised */
+    if ((win_base & hal::page_mask) ||
+        win_base + task_mmap_offset() + task_mmap_max() > task_uva_top())
+      panic("elf: load base %p does not fit the user window [%p,%p)\n",
+            (void *)win_base, (void *)task_uva_base(), (void *)task_uva_top());
+    load_base = win_base;
   }
 
   /* read all phdrs once, then size the page cache to the actual
@@ -335,7 +536,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
     if (phs[i].p_type != PT_LOAD)
       continue;
     size_t np;
-    rc = phdr_pages(&phs[i], &np);
+    rc = phdr_pages(load_base, &phs[i], &np);
     if (!rc)
       total += np; /* per-segment window check keeps each np sane */
   }
@@ -355,9 +556,24 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
 
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
     if (phs[i].p_type == PT_LOAD)
-      rc = load_segment(&f, as, &cache, &phs[i]);
+      rc = load_segment(&f, as, &cache, &phs[i], load_base);
   if (rc)
     goto fail;
+
+  /* The image is in place, but its data pointers still hold link-time
+   * addresses: relocate and only then hand out the final permissions (the
+   * loader writes through the pages' kernel alias, so this also works for
+   * a textrel in a read-only segment). */
+  for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
+    if (phs[i].p_type == PT_DYNAMIC)
+      rc = relocate(&cache, &phs[i], load_base);
+  if (rc)
+    goto fail;
+  for (unsigned i = 0; i < cache.e.size(); i++) {
+    rc = hal::user_pages->protect(as, cache.e[i].va, cache.e[i].prot);
+    if (rc)
+      goto fail;
+  }
 
   uintptr_t top;
   size_t npages;
@@ -366,7 +582,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   int narg;
   struct task *t;
 
-  top = task_ustack_top();
+  top = win_base + task_ustack_offset();
   npages = task_ustack_pages();
   /* TRIPWIRE (permanent): pas[] must hold every stack page — the
    * syscall layer's USTACK_PAGES and this array were once silently
@@ -381,12 +597,13 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true, dup_fd,
-                       dup_file);
+  t = task_create_user(argv[0], as, load_base + eh.e_entry, sp, narg, sp + 8,
+                       true, dup_fd, dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;
   }
+  t->uva_base = win_base; /* the layout offsets are relative to this */
   *task_out = t;
   vfs_close(&f);
   return 0;

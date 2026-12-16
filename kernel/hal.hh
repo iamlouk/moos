@@ -74,6 +74,30 @@ aspace_root(void *as); /* value task_switch loads into the address-space CSR:
  * so the caller can free it. Used to roll back partial mappings. */
 int aspace_unmap(void *as, uintptr_t va, uintptr_t *pa_out);
 void aspace_destroy(void *as) MOOSK_TAKES(1);
+
+/* User pages: the MMU backend (kernel/mm.cc) allocates a page and maps it;
+ * a platform without an MMU maps the user VA itself, so it installs its own
+ * table here (the host runner does: a user VA is a host address there, and
+ * only the host process can mmap it). prot per kernel/mm.h. */
+struct user_page_ops {
+  /* Placement base for one image load; 0 = the platform's window base. */
+  uintptr_t (*reserve_base)(void *as);
+  /* Map a fresh zeroed page at va; *kpage gets a kernel-writable pointer to
+   * its content (the physical page, or va itself when there is no MMU). */
+  int (*map)(void *as, uintptr_t va, unsigned prot, void **kpage);
+  /* Apply the page's final permissions (the loader writes through *kpage
+   * first, so map() always grants write access). */
+  int (*protect)(void *as, uintptr_t va, unsigned prot);
+  void (*unmap)(void *as, uintptr_t va);
+  /* Drop every page of as (task exit / failed load); its base is reusable. */
+  void (*release)(void *as);
+};
+extern const struct user_page_ops *user_pages;
+
+/* install a user_page_ops table (a platform without an MMU calls this at
+ * boot, before the first task exists) */
+void user_pages_install(const struct user_page_ops *ops);
+
 void user_tf_init(struct trapframe *tf, uintptr_t entry, uintptr_t sp,
                   unsigned long a0, unsigned long a1);
 void user_ret(struct trapframe *tf) __attribute__((noreturn));

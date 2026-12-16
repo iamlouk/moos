@@ -221,6 +221,53 @@ SHELL_CMD("heap", "heap allocation stats (debug builds)",
             return 0;
           });
 #endif
+
+/* The MMU user-page backend: a page from the allocator, mapped at the user
+ * VA with the page tables. The loader writes its content through the
+ * physical page, so the final permissions can be set right at map time. */
+static uintptr_t mmu_reserve_base(void *) { return 0; }
+
+static int mmu_user_map(void *as, uintptr_t va, unsigned prot, void **kpage) {
+  void *p = mm_page_alloc();
+  if (!p)
+    return MOOSK_ENOMEM;
+  memset(p, 0, hal::page_size);
+  int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
+  if (rc) {
+    mm_page_free(p);
+    return rc;
+  }
+  *kpage = p;
+  return 0;
+}
+
+static int mmu_user_protect(void *, uintptr_t, unsigned) { return 0; }
+
+static void mmu_user_unmap(void *as, uintptr_t va) {
+  uintptr_t pa;
+  if (!hal::aspace_unmap(as, va, &pa))
+    mm_page_free((void *)pa);
+}
+
+/* aspace_destroy already frees the pages reachable from the tables */
+static void mmu_user_release(void *) {}
+
+static const struct hal::user_page_ops mmu_user_pages = {
+    .reserve_base = mmu_reserve_base,
+    .map = mmu_user_map,
+    .protect = mmu_user_protect,
+    .unmap = mmu_user_unmap,
+    .release = mmu_user_release,
+};
+
+const struct hal::user_page_ops *hal::user_pages = &mmu_user_pages;
+
+void hal::user_pages_install(const struct hal::user_page_ops *ops) {
+  if (!ops || !ops->map || !ops->protect || !ops->unmap || !ops->release ||
+      !ops->reserve_base)
+    panic("hal: incomplete user_page_ops\n");
+  user_pages = ops;
+}
 } /* namespace moos */
 
 /* C-linkage provider hook, see moosk/alloc.h */
