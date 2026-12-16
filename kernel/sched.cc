@@ -59,6 +59,9 @@ moosk::spinlock sched_lock;
  * the buddy lock (the -smp wedge). alloc/free happen BEFORE taking
  * sched_lock, never inside. */
 static unsigned sched_lock_depths[SMP_MAX_CPUS];
+/* Where the open section on each cpu was entered, so the alloc tripwire can
+ * name the holder as well as the allocating site. */
+static const void *sched_lock_sites[SMP_MAX_CPUS];
 /* RAII around sched_lock; use this instead of a bare guard<spinlock>.
  * Permanent tripwires (they CAN fire from inside the lock, so they must
  * not deadlock — see the panic() note in printk.cc): per-cpu sanity
@@ -74,9 +77,11 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
     if (hal::hal_irqs_enabled())
       panic("sched: sched_lock taken with irqs enabled\n");
     if (sched_lock_depths[slot])
-      panic("sched: RECURSIVE sched_lock acquisition (depth %u)\n",
-            sched_lock_depths[slot]);
+      panic("sched: RECURSIVE sched_lock acquisition (depth %u, held by "
+            "%p)\n",
+            sched_lock_depths[slot], sched_lock_sites[slot]);
     sched_lock_depths[slot]++;
+    sched_lock_sites[slot] = __builtin_return_address(0);
   }
   ~sched_guard() MOOSK_RELEASE() { sched_lock_depths[slot]--; }
 };
@@ -1831,13 +1836,20 @@ SHELL_CMD("spin", "busy-wait <ms> without yielding (stall watchdog test)",
 /* Alloc guard: panics instead of silently deadlocking — allocation/free
  * while a sched_lock section is open on this cpu wedges SMP (lock-order
  * inversion, see sched_lock_depths). panic() itself must not allocate
- * (it emits via con_emit only). No "in irq handler" panic: since
+ * (it emits via con_emit only). The message names the allocating site and
+ * the section that holds the lock. No "in irq handler" panic: since
  * spinlock::lock/unlock mask/restore irqs, a buddy holder always runs with
  * irqs off and can never be preempted mid-hold, so irq-context alloc/free
  * can only spin cross-hart on a holder guaranteed to release. */
-void moosk_alloc_may_alloc_check(void) {
-  if (moos::sched_lock_depths[moos::this_cpu()->id])
-    moos::panic("alloc: malloc/free under sched_lock (lock-order inversion)\n");
+void moosk_alloc_may_alloc_check(const void *caller) {
+  unsigned slot = moos::this_cpu()->id;
+  if (!moos::sched_lock_depths[slot])
+    return;
+  struct moos::task *cur = moos::this_cpu()->current;
+  moos::panic("alloc: malloc/free under sched_lock (cpu %u, allocator "
+              "caller %p, section held by %p, task %v)\n",
+              slot, caller, moos::sched_lock_sites[slot],
+              cur ? cur->name->arg() : moosk::strarg{"none", 4});
 }
 
 /* spinlock tripwire hooks (moosk.hh): owner = this cpu (spinlocks are
