@@ -190,6 +190,39 @@ mod tests {
     }
 
     #[test]
+    fn tcp_accept_handoff() {
+        let mut r = rig();
+        r.a.set_addr(A_IP, GW, 24);
+        r.b.set_addr(B_IP, GW, 24);
+        let listener = r.b.tcp_listen(9997, false).unwrap();
+        // still listening: accept refuses
+        assert!(r.b.tcp_accept(listener).is_err());
+        let h = r.a.tcp_open(B_IP, 9997).unwrap();
+        r.pump(500);
+        assert_eq!(r.a.tcp_state(h), TcpState::Established as i32);
+        assert_eq!(r.b.tcp_state(listener), TcpState::Established as i32);
+        // the listener itself became the connection
+        let acc = r.b.tcp_accept(listener).unwrap();
+        assert_eq!(acc, listener);
+        // a consumed listener cannot accept again
+        assert!(r.b.tcp_accept(listener).is_err());
+        // data flows both ways on the accepted handle
+        r.a.tcp_send(h, b"ping").unwrap();
+        r.pump(100);
+        let mut buf = [0u8; 64];
+        let n = r.b.tcp_recv(acc, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"ping");
+        r.b.tcp_send(acc, b"pong").unwrap();
+        r.pump(100);
+        let n = r.a.tcp_recv(h, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"pong");
+        // a non-listener handle is not acceptable
+        let h2 = r.b.tcp_open(A_IP, 9996).unwrap();
+        assert!(r.b.tcp_accept(h2).is_err());
+        assert!(r.b.tcp_accept(MAX_TCP_SOCKETS).is_err());
+    }
+
+    #[test]
     fn arp_ping_udp_echo() {
         let mut r = rig();
         r.a.set_addr(A_IP, GW, 24);

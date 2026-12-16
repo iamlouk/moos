@@ -314,6 +314,9 @@ impl<O: NetOps> Device for OpsDevice<O> {
 struct TcpSlot {
     handle: Option<SocketHandle>,
     echo: bool,
+    /// Created via [`NetStack::tcp_listen`]; cleared by `tcp_accept` once
+    /// the listener became the accepted connection.
+    listening: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -356,6 +359,7 @@ impl<O: NetOps> NetStack<O> {
             tcp_slots: [TcpSlot {
                 handle: None,
                 echo: false,
+                listening: false,
             }; MAX_TCP_SOCKETS],
             udp_slots: [UdpSlot {
                 handle: None,
@@ -654,6 +658,7 @@ impl<O: NetOps> NetStack<O> {
         self.tcp_slots[i] = TcpSlot {
             handle: Some(h),
             echo: false,
+            listening: false,
         };
         Ok(i)
     }
@@ -671,8 +676,32 @@ impl<O: NetOps> NetStack<O> {
         self.tcp_slots[i] = TcpSlot {
             handle: Some(h),
             echo,
+            listening: true,
         };
         Ok(i)
+    }
+
+    /// Accept a connection on a listening socket. smoltcp turns the
+    /// listening socket itself into the connection (one connection per
+    /// socket), so once the slot's state is Established the slot IS the
+    /// accepted connection: returns its handle and clears the listening
+    /// flag (a second accept on the same slot fails — re-listen on a fresh
+    /// socket for the next connection). Err while still listening, on a
+    /// non-listener, or on a bad handle; the caller distinguishes
+    /// "still listening" from "dead" via [`NetStack::tcp_state`].
+    pub fn tcp_accept(&mut self, handle: usize) -> Result<usize, Error> {
+        let Some(s) = self.tcp_slots.get_mut(handle) else {
+            return Err(Error::InvalidState);
+        };
+        if !s.listening || s.handle.is_none() {
+            return Err(Error::InvalidState);
+        }
+        let h = s.handle.unwrap();
+        if self.sockets.get::<tcp::Socket>(h).state() != tcp::State::Established {
+            return Err(Error::InvalidState);
+        }
+        s.listening = false;
+        Ok(handle)
     }
 
     pub fn tcp_state(&self, handle: usize) -> i32 {
