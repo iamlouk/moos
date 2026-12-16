@@ -14,6 +14,7 @@
 #include "mm.hh"
 #include "moosk/alloc.hh"
 #include "moosk/string.hh"
+#include "net.hh"
 #include "printk.hh"
 #include "sched.hh"
 #include "shell.hh"
@@ -122,6 +123,21 @@ static struct wasm_file_fd
 static struct vfs_file g_wasm_preopen MOOSK_GUARDED_BY(g_wasm_args_lock);
 static bool g_wasm_preopen_open MOOSK_GUARDED_BY(g_wasm_args_lock);
 
+/* WASI socket fds live above the file fds (0-2 = stdio, 3 = preopen,
+ * 4..4+WASM_MAX_FILE_FDS = files). Each maps to one engine TCP handle;
+ * the table size mirrors MAX_TCP_SOCKETS in lib/net (netrs.h is only
+ * generated with the net driver, so the constant is repeated here).
+ * Socket fds carry data through the plain fd-read/fd-write/fd-close ops. */
+#define WASM_FIRST_SOCKET_FD 64u
+#define WASM_MAX_SOCKET_FDS 4u
+#define WASM_SOCK_WAIT_MS 5000u
+struct wasm_sock_fd {
+  bool used;
+  int handle; /* engine TCP handle, -1 = created but not connected/listening */
+};
+static struct wasm_sock_fd
+    g_wasm_socks[WASM_MAX_SOCKET_FDS] MOOSK_GUARDED_BY(g_wasm_args_lock);
+
 /* wasip2 oflags / rights bits (only the ones the VFS can honor) */
 #define WASI2_OFLAG_CREAT 1u
 #define WASI2_OFLAG_DIRECTORY 2u
@@ -187,6 +203,18 @@ static uint32_t wasi_err_from_vfs(int e) {
 
 uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
+#if MOOSK_CFG_DRIVERS_NET
+  if (fd >= WASM_FIRST_SOCKET_FD) {
+    if (fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+      return WASI_EBADF;
+    struct wasm_sock_fd *s = &g_wasm_socks[fd - WASM_FIRST_SOCKET_FD];
+    if (!s->used || s->handle < 0)
+      return WASI_EBADF;
+    int n = net::net_tcp_send_wait(s->handle, buf, (uint32_t)len,
+                                   WASM_SOCK_WAIT_MS);
+    return n == (int)len ? 0 : WASI_EIO;
+  }
+#endif
   if (fd >= WASM_FIRST_FILE_FD) {
     if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
       return WASI_EBADF;
@@ -212,6 +240,19 @@ uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
 
 int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
+#if MOOSK_CFG_DRIVERS_NET
+  if (fd >= WASM_FIRST_SOCKET_FD) {
+    if (fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+      return -(int)WASI_EBADF;
+    struct wasm_sock_fd *s = &g_wasm_socks[fd - WASM_FIRST_SOCKET_FD];
+    if (!s->used || s->handle < 0)
+      return -(int)WASI_EBADF;
+    /* blocks until data arrives; a closed peer reads as EOF (0) */
+    int n = net::net_tcp_recv_wait(s->handle, buf, (uint32_t)len,
+                                   WASM_SOCK_WAIT_MS);
+    return n > 0 ? (int64_t)n : 0;
+  }
+#endif
   if (fd >= WASM_FIRST_FILE_FD) {
     if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
       return -(int)WASI_EBADF;
@@ -241,6 +282,20 @@ int64_t k_wasi_read(uint32_t fd, uint8_t *buf, size_t len)
 }
 
 uint32_t k_wasi_close(uint32_t fd) MOOSK_REQUIRES(&g_wasm_args_lock) {
+#if MOOSK_CFG_DRIVERS_NET
+  if (fd >= WASM_FIRST_SOCKET_FD) {
+    if (fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+      return WASI_EBADF;
+    struct wasm_sock_fd *s = &g_wasm_socks[fd - WASM_FIRST_SOCKET_FD];
+    if (!s->used)
+      return WASI_EBADF;
+    if (s->handle >= 0)
+      net::net_tcp_close(s->handle);
+    s->used = false;
+    s->handle = -1;
+    return 0;
+  }
+#endif
   if (fd < WASM_FIRST_FILE_FD)
     return 0;
   if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
@@ -255,6 +310,10 @@ uint32_t k_wasi_close(uint32_t fd) MOOSK_REQUIRES(&g_wasm_args_lock) {
 
 uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
                      uint64_t *new_offset) MOOSK_REQUIRES(&g_wasm_args_lock) {
+#if MOOSK_CFG_DRIVERS_NET
+  if (fd >= WASM_FIRST_SOCKET_FD)
+    return WASI_EINVAL; /* sockets are not seekable */
+#endif
   if (fd < WASM_FIRST_FILE_FD)
     return WASI_ENOSYS; /* console is not seekable */
   if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
@@ -724,6 +783,118 @@ uint32_t k_wasi_poll_oneoff(const uint8_t *subs_buf, size_t subs_len,
   return 0;
 }
 
+/* wasip2 `wasi:sockets` TCP ops over the smoltcp engine (kernel/net*'s
+ * blocking helpers). Socket fds are table slots above WASM_FIRST_SOCKET_FD;
+ * with the net driver off every op answers ENOSYS (create still hands out
+ * a slot, close frees it). */
+
+/* socket address arg: 4 raw IPv4 octets, or a dotted quad ("10.0.2.2") */
+static uint32_t sock_addr(const uint8_t *p, size_t len, uint32_t *out_ip) {
+  if (len == 4) {
+    *out_ip = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+              ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    return 0;
+  }
+  if (net::net_parse_ipv4(moosk::strref{(const char *)p, (unsigned)len},
+                          out_ip))
+    return 0;
+  return WASI_EINVAL;
+}
+
+uint32_t k_wasi_sock_tcp_create(uint32_t family, uint32_t *out_fd)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  /* wasip2 address-family: 0 = unspecified, 1 = ipv4, 2 = ipv6 (none) */
+  if (family > 1)
+    return WASI_EINVAL;
+  for (unsigned i = 0; i < WASM_MAX_SOCKET_FDS; i++)
+    if (!g_wasm_socks[i].used) {
+      g_wasm_socks[i].used = true;
+      g_wasm_socks[i].handle = -1;
+      *out_fd = WASM_FIRST_SOCKET_FD + i;
+      return 0;
+    }
+  return WASI_ENOSPC;
+}
+
+uint32_t k_wasi_sock_tcp_connect(uint32_t fd, const uint8_t *addr,
+                                 size_t addr_len, uint16_t port)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd < WASM_FIRST_SOCKET_FD ||
+      fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+    return WASI_EBADF;
+  struct wasm_sock_fd *s = &g_wasm_socks[fd - WASM_FIRST_SOCKET_FD];
+  if (!s->used)
+    return WASI_EBADF;
+  if (s->handle >= 0)
+    return WASI_EINVAL; /* already connected/listening */
+#if !MOOSK_CFG_DRIVERS_NET
+  return WASI_ENOSYS;
+#else
+  uint32_t ip;
+  uint32_t e = sock_addr(addr, addr_len, &ip);
+  if (e)
+    return e;
+  int h = net::net_tcp_connect_wait(ip, port, WASM_SOCK_WAIT_MS);
+  if (h < 0)
+    return WASI_EIO;
+  s->handle = h;
+  return 0;
+#endif
+}
+
+uint32_t k_wasi_sock_tcp_listen(uint32_t fd, uint16_t port, uint32_t backlog)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  (void)backlog; /* smoltcp: one connection per listen socket */
+  if (fd < WASM_FIRST_SOCKET_FD ||
+      fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+    return WASI_EBADF;
+  struct wasm_sock_fd *s = &g_wasm_socks[fd - WASM_FIRST_SOCKET_FD];
+  if (!s->used)
+    return WASI_EBADF;
+  if (s->handle >= 0)
+    return WASI_EINVAL;
+#if !MOOSK_CFG_DRIVERS_NET
+  return WASI_ENOSYS;
+#else
+  int h = net::net_tcp_listen(port, false);
+  if (h < 0)
+    return WASI_EIO;
+  s->handle = h;
+  return 0;
+#endif
+}
+
+uint32_t k_wasi_sock_tcp_accept(uint32_t fd, uint32_t *out_fd)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (fd < WASM_FIRST_SOCKET_FD ||
+      fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)
+    return WASI_EBADF;
+  unsigned listen_idx = fd - WASM_FIRST_SOCKET_FD;
+  struct wasm_sock_fd *s = &g_wasm_socks[listen_idx];
+  if (!s->used || s->handle < 0)
+    return WASI_EBADF;
+#if !MOOSK_CFG_DRIVERS_NET
+  return WASI_ENOSYS;
+#else
+  int h = net::net_tcp_accept_wait(s->handle, WASM_SOCK_WAIT_MS);
+  if (h < 0)
+    return WASI_EIO;
+  /* the listener became the connection: hand the engine handle to a fresh
+   * fd and consume the listen fd */
+  for (unsigned i = 0; i < WASM_MAX_SOCKET_FDS; i++)
+    if (!g_wasm_socks[i].used) {
+      g_wasm_socks[i].used = true;
+      g_wasm_socks[i].handle = h;
+      g_wasm_socks[listen_idx].used = false;
+      g_wasm_socks[listen_idx].handle = -1;
+      *out_fd = WASM_FIRST_SOCKET_FD + i;
+      return 0;
+    }
+  net::net_tcp_close(h); /* no fd slot left for the accepted connection */
+  return WASI_ENOSPC;
+#endif
+}
+
 void k_wasi_random(uint8_t *buf, size_t len) {
 #if MOOSK_CFG_DRIVERS_VRNG
   if (hal::virtio_rng::vrng_available()) {
@@ -826,6 +997,10 @@ const MoosWASMOps k_wasm_ops = {
             .path_remove_directory = k_wasi_path_remove_directory,
             .path_rename = k_wasi_path_rename,
             .poll_oneoff = k_wasi_poll_oneoff,
+            .sock_tcp_create = k_wasi_sock_tcp_create,
+            .sock_tcp_connect = k_wasi_sock_tcp_connect,
+            .sock_tcp_listen = k_wasi_sock_tcp_listen,
+            .sock_tcp_accept = k_wasi_sock_tcp_accept,
         },
     .moos =
         {
@@ -968,12 +1143,17 @@ static void wasm_run_task(struct wasm_run *wr) {
   bkl_guest_end();
 
 out:
-  /* the guest may have exited (proc_exit) with files still open */
+  /* the guest may have exited (proc_exit) with files/sockets still open */
   for (unsigned i = 0; i < WASM_MAX_FILE_FDS; i++)
     if (g_wasm_fds[i].used) {
       vfs_close(&g_wasm_fds[i].f);
       g_wasm_fds[i].used = false;
     }
+#if MOOSK_CFG_DRIVERS_NET
+  for (unsigned i = 0; i < WASM_MAX_SOCKET_FDS; i++)
+    if (g_wasm_socks[i].used && g_wasm_socks[i].handle >= 0)
+      net::net_tcp_close(g_wasm_socks[i].handle);
+#endif
   if (g_wasm_preopen_open) {
     vfs_close(&g_wasm_preopen);
     g_wasm_preopen_open = false;

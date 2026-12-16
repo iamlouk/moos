@@ -314,6 +314,13 @@ impl<O: NetOps> Device for OpsDevice<O> {
 struct TcpSlot {
     handle: Option<SocketHandle>,
     echo: bool,
+    /// Created via [`NetStack::tcp_listen`]; cleared by `tcp_accept` once
+    /// the listener became the accepted connection.
+    listening: bool,
+    /// close() was called: the socket stays in the set until it drained
+    /// (Closed/TimeWait, swept in poll) so queued data + the FIN are still
+    /// emitted — removing it right away would drop them.
+    closing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -356,6 +363,8 @@ impl<O: NetOps> NetStack<O> {
             tcp_slots: [TcpSlot {
                 handle: None,
                 echo: false,
+                listening: false,
+                closing: false,
             }; MAX_TCP_SOCKETS],
             udp_slots: [UdpSlot {
                 handle: None,
@@ -468,6 +477,7 @@ impl<O: NetOps> NetStack<O> {
         }
         self.drain_icmp();
         self.echo_sockets();
+        self.sweep_closed();
         flags
     }
 
@@ -654,6 +664,8 @@ impl<O: NetOps> NetStack<O> {
         self.tcp_slots[i] = TcpSlot {
             handle: Some(h),
             echo: false,
+            listening: false,
+            closing: false,
         };
         Ok(i)
     }
@@ -671,8 +683,40 @@ impl<O: NetOps> NetStack<O> {
         self.tcp_slots[i] = TcpSlot {
             handle: Some(h),
             echo,
+            listening: true,
+            closing: false,
         };
         Ok(i)
+    }
+
+    /// Accept a connection on a listening socket. smoltcp turns the
+    /// listening socket itself into the connection (one connection per
+    /// socket), so once the slot left the Listen state the slot IS the
+    /// accepted connection: returns its handle and clears the listening
+    /// flag (a second accept on the same slot fails — re-listen on a fresh
+    /// socket for the next connection). Any post-Listen live state counts
+    /// (Established, but also CloseWait etc. — the peer's FIN can arrive in
+    /// the same poll batch as the handshake, making Established transient).
+    /// Err while still listening, on a dead socket, a non-listener, or a
+    /// bad handle; the caller distinguishes "still listening" from "dead"
+    /// via [`NetStack::tcp_state`].
+    pub fn tcp_accept(&mut self, handle: usize) -> Result<usize, Error> {
+        let Some(s) = self.tcp_slots.get_mut(handle) else {
+            return Err(Error::InvalidState);
+        };
+        if !s.listening || s.handle.is_none() {
+            return Err(Error::InvalidState);
+        }
+        let h = s.handle.unwrap();
+        match self.sockets.get::<tcp::Socket>(h).state() {
+            tcp::State::Listen | tcp::State::Closed | tcp::State::TimeWait => {
+                Err(Error::InvalidState)
+            }
+            _ => {
+                s.listening = false;
+                Ok(handle)
+            }
+        }
     }
 
     pub fn tcp_state(&self, handle: usize) -> i32 {
@@ -721,13 +765,39 @@ impl<O: NetOps> NetStack<O> {
         sock.recv_slice(buf).map_err(|_| Error::Truncated)
     }
 
+    /// Close: queue the FIN but keep the socket in the set until it drained
+    /// (the poll sweep below removes it at Closed/TimeWait) — removing it
+    /// immediately would drop still-queued tx data and the FIN itself.
     pub fn tcp_close(&mut self, handle: usize) -> Result<(), Error> {
-        let Some(h) = self.tcp_slots.get_mut(handle).and_then(|s| s.handle.take()) else {
+        let Some(s) = self.tcp_slots.get_mut(handle) else {
+            return Err(Error::InvalidState);
+        };
+        let Some(h) = s.handle else {
             return Err(Error::InvalidState);
         };
         self.sockets.get_mut::<tcp::Socket>(h).close();
-        self.sockets.remove(h);
+        s.closing = true;
         Ok(())
+    }
+
+    /// Remove closed sockets that finished draining; frees their slot.
+    fn sweep_closed(&mut self) {
+        for i in 0..MAX_TCP_SOCKETS {
+            let s = &mut self.tcp_slots[i];
+            if !s.closing {
+                continue;
+            }
+            let Some(h) = s.handle else { continue };
+            if matches!(
+                self.sockets.get::<tcp::Socket>(h).state(),
+                tcp::State::Closed | tcp::State::TimeWait
+            ) {
+                self.sockets.remove(h);
+                s.handle = None;
+                s.closing = false;
+                s.listening = false;
+            }
+        }
     }
 
     pub fn tcp_count(&self) -> u32 {

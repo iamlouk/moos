@@ -25,6 +25,11 @@ pub mod module {
     pub const RANDOM: &str = "wasi:random/random";
     pub const FILESYSTEM: &str = "wasi:filesystem/filesystem";
     pub const POLL: &str = "wasi:io/poll";
+    pub const SOCKETS_INSTANCE: &str = "wasi:sockets/instance";
+    pub const SOCKETS_NETWORK: &str = "wasi:sockets/network";
+    pub const SOCKETS_IP_NAME_LOOKUP: &str = "wasi:sockets/ip-name-lookup";
+    pub const SOCKETS_TCP: &str = "wasi:sockets/tcp";
+    pub const SOCKETS_TCP_CREATE: &str = "wasi:sockets/tcp-create-socket";
 }
 
 /// All known p2 module names (unversioned spelling).
@@ -38,6 +43,11 @@ static MODULES: &[&str] = &[
     module::RANDOM,
     module::FILESYSTEM,
     module::POLL,
+    module::SOCKETS_INSTANCE,
+    module::SOCKETS_NETWORK,
+    module::SOCKETS_IP_NAME_LOOKUP,
+    module::SOCKETS_TCP,
+    module::SOCKETS_TCP_CREATE,
 ];
 
 /// fd of the preopen directory (the guest-visible root, "/" in-kernel).
@@ -133,6 +143,17 @@ pub enum WASI2Op {
     PathRename,
     /// wasi:io/poll: poll-oneoff(in, out, nsubscriptions, nevents-out) -> errno
     PollOneoff,
+    /// wasi:sockets/instance: network() -> fd (0 = the single interface)
+    SockNetwork,
+    /// wasi:sockets/tcp-create-socket: create-tcp-socket(family, out-fd) -> errno
+    SockTcpCreate,
+    /// wasi:sockets/tcp: connect(fd, addr-ptr, addr-len, port) -> errno
+    /// (addr = 4 raw IPv4 octets or a dotted quad; blocks until established)
+    SockTcpConnect,
+    /// listen(fd, port, backlog) -> errno
+    SockTcpListen,
+    /// accept(fd, out-fd) -> errno (blocks until a connection arrives)
+    SockTcpAccept,
     /// known module, unknown function: ENOSYS
     Enosys,
 }
@@ -190,6 +211,15 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
     ),
     (module::FILESYSTEM, "path-rename", WASI2Op::PathRename),
     (module::POLL, "poll-oneoff", WASI2Op::PollOneoff),
+    (module::SOCKETS_INSTANCE, "network", WASI2Op::SockNetwork),
+    (
+        module::SOCKETS_TCP_CREATE,
+        "create-tcp-socket",
+        WASI2Op::SockTcpCreate,
+    ),
+    (module::SOCKETS_TCP, "connect", WASI2Op::SockTcpConnect),
+    (module::SOCKETS_TCP, "listen", WASI2Op::SockTcpListen),
+    (module::SOCKETS_TCP, "accept", WASI2Op::SockTcpAccept),
 ];
 
 /// Strip the `@version` suffix: `wasi:cli/args@0.2.0` -> `wasi:cli/args`.
@@ -246,6 +276,10 @@ pub fn signature(op: WASI2Op) -> (&'static [ValType], &'static [ValType]) {
         }
         WASI2Op::PathRename => (&[I32, I32, I32, I32, I32, I32], &[I32]),
         WASI2Op::PollOneoff => (&[I32, I32, I32, I32], &[I32]),
+        WASI2Op::SockNetwork => (&[], &[I32]),
+        WASI2Op::SockTcpCreate | WASI2Op::SockTcpAccept => (&[I32, I32], &[I32]),
+        WASI2Op::SockTcpConnect => (&[I32, I32, I32, I32], &[I32]),
+        WASI2Op::SockTcpListen => (&[I32, I32, I32], &[I32]),
     }
 }
 
@@ -457,6 +491,58 @@ pub fn call(
                 Err(e) => push_i32(stack, e as i32),
             }
         }
+        WASI2Op::SockNetwork => push_i32(stack, 0), // one interface: network fd 0
+        WASI2Op::SockTcpCreate => {
+            let out_fd = pop_i32(stack) as u32;
+            let family = pop_i32(stack) as u32;
+            match be.sock_tcp_create(family) {
+                Ok(fd) => {
+                    if !wasi::wr_u32(inst, out_fd, fd) {
+                        push_i32(stack, errno::FAULT as i32);
+                        return Ok(());
+                    }
+                    push_i32(stack, errno::SUCCESS as i32);
+                }
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::SockTcpConnect => {
+            let port = pop_i32(stack) as u32;
+            let addr_len = pop_i32(stack) as u32;
+            let addr_ptr = pop_i32(stack) as u32;
+            let fd = pop_i32(stack) as u32;
+            let Some(addr) = wasi::mem_slice(inst, addr_ptr, addr_len) else {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            };
+            match be.sock_tcp_connect(fd, &addr, port as u16) {
+                Ok(()) => push_i32(stack, errno::SUCCESS as i32),
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::SockTcpListen => {
+            let backlog = pop_i32(stack) as u32;
+            let port = pop_i32(stack) as u32;
+            let fd = pop_i32(stack) as u32;
+            match be.sock_tcp_listen(fd, port as u16, backlog) {
+                Ok(()) => push_i32(stack, errno::SUCCESS as i32),
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::SockTcpAccept => {
+            let out_fd = pop_i32(stack) as u32;
+            let fd = pop_i32(stack) as u32;
+            match be.sock_tcp_accept(fd) {
+                Ok(new_fd) => {
+                    if !wasi::wr_u32(inst, out_fd, new_fd) {
+                        push_i32(stack, errno::FAULT as i32);
+                        return Ok(());
+                    }
+                    push_i32(stack, errno::SUCCESS as i32);
+                }
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
         WASI2Op::Enosys => push_i32(stack, errno::NOSYS as i32),
     }
     Ok(())
@@ -526,6 +612,10 @@ mod tests {
         unlinked: Vec<Vec<u8>>,
         removed: Vec<Vec<u8>>,
         renamed: Vec<(Vec<u8>, Vec<u8>)>,
+        socks_created: Vec<u32>,
+        socks_connected: Vec<(u32, Vec<u8>, u16)>,
+        socks_listened: Vec<(u32, u16, u32)>,
+        next_sock_fd: u32,
     }
 
     impl Mock {
@@ -539,6 +629,10 @@ mod tests {
                 unlinked: Vec::new(),
                 removed: Vec::new(),
                 renamed: Vec::new(),
+                socks_created: Vec::new(),
+                socks_connected: Vec::new(),
+                socks_listened: Vec::new(),
+                next_sock_fd: 10,
             }
         }
     }
@@ -695,6 +789,37 @@ mod tests {
             }
             self.renamed.push((old_path.to_vec(), new_path.to_vec()));
             Ok(())
+        }
+        fn sock_tcp_create(&mut self, family: u32) -> Result<u32, u32> {
+            if family > 1 {
+                return Err(errno::INVAL); // only unspecified/ipv4 exist here
+            }
+            self.socks_created.push(family);
+            let fd = self.next_sock_fd;
+            self.next_sock_fd += 1;
+            Ok(fd)
+        }
+        fn sock_tcp_connect(&mut self, fd: u32, addr: &[u8], port: u16) -> Result<(), u32> {
+            if fd != 10 {
+                return Err(errno::BADF);
+            }
+            self.socks_connected.push((fd, addr.to_vec(), port));
+            Ok(())
+        }
+        fn sock_tcp_listen(&mut self, fd: u32, port: u16, backlog: u32) -> Result<(), u32> {
+            if fd != 10 {
+                return Err(errno::BADF);
+            }
+            self.socks_listened.push((fd, port, backlog));
+            Ok(())
+        }
+        fn sock_tcp_accept(&mut self, fd: u32) -> Result<u32, u32> {
+            if fd != 10 {
+                return Err(errno::BADF);
+            }
+            let fd = self.next_sock_fd;
+            self.next_sock_fd += 1;
+            Ok(fd)
         }
         fn poll_oneoff(&mut self, subs: &[u8]) -> Result<Vec<u8>, u32> {
             use crate::wasi::poll;
@@ -1195,6 +1320,74 @@ mod tests {
             &mut be,
         );
         assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+    }
+
+    #[test]
+    fn socket_ops_dispatch_to_backend() {
+        let inst = mem_instance();
+        let mut be = Mock::new();
+        // network() -> fd 0 (the single interface)
+        let (res, _) = run(WASI2Op::SockNetwork, &inst, &[], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        // create-tcp-socket(family=1, out=32) -> SUCCESS, fd 10 written to out
+        let (res, _) = run(WASI2Op::SockTcpCreate, &inst, &[i32v(1), i32v(32)], &mut be);
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::rd_u32(&inst, 32), Some(10));
+        assert_eq!(be.socks_created, vec![1]);
+        // family 2 (ipv6) -> EINVAL, no fd written
+        let (res, _) = run(WASI2Op::SockTcpCreate, &inst, &[i32v(2), i32v(36)], &mut be);
+        assert_eq!(res, vec![i32v(errno::INVAL as i32)]);
+        assert_eq!(wasi::rd_u32(&inst, 36), Some(0));
+        // connect(fd=10, addr at 64 (4 raw octets), len 4, port 18084)
+        assert!(wasi::mem_write(&inst, 64, &[10, 0, 2, 2]));
+        let (res, _) = run(
+            WASI2Op::SockTcpConnect,
+            &inst,
+            &[i32v(10), i32v(64), i32v(4), i32v(18084)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.socks_connected, vec![(10, vec![10, 0, 2, 2], 18084)]);
+        // OOB addr pointer -> EFAULT, backend not called
+        let (res, _) = run(
+            WASI2Op::SockTcpConnect,
+            &inst,
+            &[i32v(10), i32v(65534), i32v(4), i32v(18084)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
+        assert_eq!(be.socks_connected.len(), 1);
+        // listen(fd=10, port=2223, backlog=1)
+        let (res, _) = run(
+            WASI2Op::SockTcpListen,
+            &inst,
+            &[i32v(10), i32v(2223), i32v(1)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(be.socks_listened, vec![(10, 2223, 1)]);
+        // accept(fd=10, out=32) -> SUCCESS, fd 11 written to out
+        let (res, _) = run(
+            WASI2Op::SockTcpAccept,
+            &inst,
+            &[i32v(10), i32v(32)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::rd_u32(&inst, 32), Some(11));
+        // module names: versioned or not; unknown fn -> Enosys
+        assert!(is_p2_module("wasi:sockets/tcp@0.2.0"));
+        assert!(is_p2_module("wasi:sockets/instance"));
+        assert!(!is_p2_module("wasi:sockets/udp"));
+        assert_eq!(
+            lookup("wasi:sockets/tcp@0.2.0", "connect"),
+            WASI2Op::SockTcpConnect
+        );
+        assert_eq!(lookup("wasi:sockets/tcp", "nope"), WASI2Op::Enosys);
+        assert_eq!(
+            lookup("wasi:sockets/ip-name-lookup@0.2.0", "resolve"),
+            WASI2Op::Enosys
+        );
     }
 
     #[test]

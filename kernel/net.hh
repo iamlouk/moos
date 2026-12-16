@@ -8,6 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "moosk/moosk.hh" /* moosk::strref */
+
 namespace moos {
 namespace net {
 
@@ -43,6 +45,24 @@ void net_mac(uint8_t out[6]);
 bool net_addr(uint32_t *ipv4,
               uint32_t *gw); /* host byte order, false = unset */
 const struct iface_stats *net_stats(void);
+/* dotted-quad parse ("10.0.2.2" -> host byte order); false on bad input */
+bool net_parse_ipv4(moosk::strref s, uint32_t *out);
+
+/* Blocking TCP helpers for embedders outside the shell (kernel/wasm.cc's
+ * WASI socket ops): same pump+flush discipline as the `net` shell ops, only
+ * callable from task context (they may block in vnet_rx_wait). All handle-
+ * returning ones give an engine handle >= 0 or a negative error;
+ * net_tcp_send_wait/net_tcp_recv_wait give a byte count >= 0 (recv: 0 =
+ * timeout, -1 = closed/bad handle) or a negative error. */
+int net_tcp_connect_wait(uint32_t ip, uint16_t port, uint32_t timeout_ms);
+int net_tcp_listen(uint16_t port, bool echo);
+int net_tcp_accept_wait(int listen_handle, uint32_t timeout_ms);
+int net_tcp_send_wait(int handle, const uint8_t *data, uint32_t len,
+                      uint32_t timeout_ms);
+int net_tcp_recv_wait(int handle, uint8_t *buf, uint32_t cap,
+                      uint32_t timeout_ms);
+int net_tcp_close(int handle);
+int net_tcp_state(int handle);
 
 } /* namespace net */
 } /* namespace moos */

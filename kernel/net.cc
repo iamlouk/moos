@@ -364,7 +364,132 @@ static bool tcp_recv_pred(void *ctx) {
   return c->n != 0;
 }
 
-static bool parse_ipv4(moosk::strref s, uint32_t *out) {
+/* stop waiting once the listener left Listen (the connection arrived — the
+ * handshake + the peer's FIN can complete within one pump, so Established
+ * alone is transient) or the socket died */
+static bool tcp_accept_pred(void *ctx) {
+  struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)ctx;
+  net_pump_locked();
+  int st = moos_net_tcp_state(c->handle);
+  return st < 0 || st == NET_TCP_CLOSED || st > NET_TCP_LISTEN;
+}
+
+struct tcp_send_ctx {
+  int handle;
+  const uint8_t *data;
+  uint32_t len, sent;
+};
+
+/* queue as much of the payload as fits; done when all of it is queued */
+static bool tcp_send_pred(void *ctx) {
+  struct tcp_send_ctx *c = (struct tcp_send_ctx *)ctx;
+  net_pump_locked();
+  if (c->sent < c->len) {
+    int n = moos_net_tcp_send(c->handle, c->data + c->sent, c->len - c->sent);
+    if (n > 0)
+      c->sent += (uint32_t)n;
+  }
+  return c->sent >= c->len;
+}
+
+/* Blocking TCP helpers for embedders outside the shell (the WASI socket
+ * ops in kernel/wasm.cc). Same discipline as the shell ops: engine ops under
+ * net_lock, waits via vnet_rx_wait (preds pump + flush), task-context
+ * flush after. */
+int net_tcp_connect_wait(uint32_t ip, uint16_t port, uint32_t timeout_ms) {
+  if (!up)
+    return -1;
+  int h;
+  {
+    net_lock nl;
+    h = moos_net_tcp_open(ip, port);
+    moos_net_poll(); /* emit the SYN (or the ARP request for it) */
+  }
+  tx_flush();
+  if (h < 0)
+    return -1;
+  struct tcp_wait_ctx c = {};
+  c.handle = h;
+  hal::virtio_net::vnet_rx_wait(tcp_connect_pred, &c, timeout_ms);
+  tx_flush();
+  int st;
+  {
+    net_lock nl;
+    st = moos_net_tcp_state(h);
+  }
+  return st == NET_TCP_ESTABLISHED ? h : -1;
+}
+
+int net_tcp_listen(uint16_t port, bool echo) {
+  if (!up)
+    return -1;
+  net_lock nl;
+  return moos_net_tcp_listen(port, echo);
+}
+
+int net_tcp_accept_wait(int listen_handle, uint32_t timeout_ms) {
+  if (!up)
+    return -1;
+  struct tcp_wait_ctx c = {};
+  c.handle = listen_handle;
+  hal::virtio_net::vnet_rx_wait(tcp_accept_pred, &c, timeout_ms);
+  tx_flush();
+  net_lock nl;
+  return moos_net_tcp_accept(listen_handle);
+}
+
+int net_tcp_send_wait(int handle, const uint8_t *data, uint32_t len,
+                      uint32_t timeout_ms) {
+  if (!up || (len && !data))
+    return -1;
+  struct tcp_send_ctx c = {};
+  c.handle = handle;
+  c.data = data;
+  c.len = len;
+  if (len) {
+    hal::virtio_net::vnet_rx_wait(tcp_send_pred, &c, timeout_ms);
+    tx_flush();
+  }
+  return (int)c.sent;
+}
+
+int net_tcp_recv_wait(int handle, uint8_t *buf, uint32_t cap,
+                      uint32_t timeout_ms) {
+  if (!up || (cap && !buf))
+    return -1;
+  struct tcp_wait_ctx c = {};
+  c.handle = handle;
+  hal::virtio_net::vnet_rx_wait(tcp_recv_pred, &c, timeout_ms);
+  tx_flush();
+  if (c.n <= 0)
+    return c.n < 0 ? -1 : 0;
+  /* the pred received into its own buffer: copy out to the caller's */
+  uint32_t n = (uint32_t)c.n > cap ? cap : (uint32_t)c.n;
+  memcpy(buf, c.buf, n);
+  return c.n;
+}
+
+int net_tcp_close(int handle) {
+  if (!up)
+    return -1;
+  int rc;
+  {
+    net_lock nl;
+    rc = moos_net_tcp_close(handle);
+    moos_net_poll();
+  }
+  tx_flush();
+  return rc;
+}
+
+int net_tcp_state(int handle) {
+  if (!up)
+    return -1;
+  net_lock nl;
+  return moos_net_tcp_state(handle);
+}
+
+bool net_parse_ipv4(moosk::strref s, uint32_t *out) {
   uint32_t ip = 0;
   for (int part = 0; part < 4; part++) {
     uint32_t v = 0;
@@ -436,11 +561,11 @@ SHELL_CMD(
       if (argv[1] == "addr" && argc >= 3) {
         uint32_t ip;
         uint32_t gw = 0;
-        if (!parse_ipv4(argv[2], &ip)) {
+        if (!net_parse_ipv4(argv[2], &ip)) {
           sh_printf(con, "moosk: net: bad ip\n");
           return 0;
         }
-        if (argc >= 4 && !parse_ipv4(argv[3], &gw)) {
+        if (argc >= 4 && !net_parse_ipv4(argv[3], &gw)) {
           sh_printf(con, "moosk: net: bad gw\n");
           return 0;
         }
@@ -462,7 +587,7 @@ SHELL_CMD(
       }
       if (argv[1] == "arp" && argc >= 3) {
         uint32_t ip;
-        if (!parse_ipv4(argv[2], &ip)) {
+        if (!net_parse_ipv4(argv[2], &ip)) {
           sh_printf(con, "moosk: net: bad ip\n");
           return 0;
         }
@@ -490,7 +615,7 @@ SHELL_CMD(
       }
       if (argv[1] == "ping" && argc >= 3) {
         uint32_t ip;
-        if (!parse_ipv4(argv[2], &ip)) {
+        if (!net_parse_ipv4(argv[2], &ip)) {
           sh_printf(con, "moosk: net: bad ip\n");
           return 0;
         }
@@ -536,8 +661,8 @@ SHELL_CMD(
       if (argv[1] == "udp" && argc >= 5) {
         uint32_t ip;
         uint32_t port;
-        if (!parse_ipv4(argv[2], &ip) || u32_parse(argv[3], &port) || !port ||
-            port > PORT_MAX) {
+        if (!net_parse_ipv4(argv[2], &ip) || u32_parse(argv[3], &port) ||
+            !port || port > PORT_MAX) {
           sh_printf(con, "moosk: net: bad addr/port\n");
           return 0;
         }
@@ -579,11 +704,7 @@ SHELL_CMD(
           }
           sh_printf(con, "net: tcp sockets %u\n", n);
           for (int i = 0; i < MAX_TCP_SOCKETS; i++) {
-            int st;
-            {
-              net_lock nl;
-              st = moos_net_tcp_state(i);
-            }
+            int st = net_tcp_state(i);
             if (st >= 0)
               sh_printf(con, "net: tcp %d state %d\n", i, st);
           }
@@ -592,37 +713,21 @@ SHELL_CMD(
         if (argv[2] == "connect" && argc >= 5) {
           uint32_t ip;
           uint32_t port;
-          if (!parse_ipv4(argv[3], &ip) || u32_parse(argv[4], &port) || !port ||
-              port > PORT_MAX) {
+          if (!net_parse_ipv4(argv[3], &ip) || u32_parse(argv[4], &port) ||
+              !port || port > PORT_MAX) {
             sh_printf(con, "moosk: net: bad addr/port\n");
             return 0;
           }
-          int h;
-          {
-            net_lock nl;
-            h = moos_net_tcp_open(ip, (uint16_t)port);
-            moos_net_poll(); /* emit the SYN (or the ARP request for it) */
-          }
-          tx_flush();
+          int h = net_tcp_connect_wait(ip, (uint16_t)port, NET_TCP_TIMEOUT_MS);
           if (h < 0) {
-            sh_printf(con, "moosk: net: tcp connect failed\n");
+            sh_printf(con, "net: tcp connect ");
+            print_ip(con, ip);
+            sh_printf(con, ":%u failed\n", port);
             return 0;
-          }
-          struct tcp_wait_ctx c = {};
-          c.handle = h;
-          bool done = hal::virtio_net::vnet_rx_wait(tcp_connect_pred, &c,
-                                                    NET_TCP_TIMEOUT_MS);
-          tx_flush();
-          int st;
-          {
-            net_lock nl;
-            st = moos_net_tcp_state(h);
           }
           sh_printf(con, "net: tcp %d connect ", h);
           print_ip(con, ip);
-          sh_printf(con, ":%u %s\n", port,
-                    done && st == NET_TCP_ESTABLISHED ? "established"
-                                                      : "failed");
+          sh_printf(con, ":%u established\n", port);
           return 0;
         }
         if ((argv[2] == "listen" || argv[2] == "echo") && argc >= 4) {
@@ -632,11 +737,7 @@ SHELL_CMD(
             return 0;
           }
           bool echo = argv[2] == "echo";
-          int h;
-          {
-            net_lock nl;
-            h = moos_net_tcp_listen((uint16_t)port, echo);
-          }
+          int h = net_tcp_listen((uint16_t)port, echo);
           if (h < 0)
             sh_printf(con, "moosk: net: tcp listen failed (no socket)\n");
           else
@@ -651,14 +752,9 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          int n;
-          {
-            net_lock nl;
-            n = moos_net_tcp_send(h, (const uint8_t *)argv[4].data(),
-                                  (uint32_t)argv[4].size());
-            moos_net_poll();
-          }
-          tx_flush();
+          int n =
+              net_tcp_send_wait(h, (const uint8_t *)argv[4].data(),
+                                (uint32_t)argv[4].size(), NET_TCP_TIMEOUT_MS);
           if (n < 0)
             sh_printf(con, "net: tcp %d tx failed\n", h);
           else
@@ -672,17 +768,14 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          struct tcp_wait_ctx c = {};
-          c.handle = h;
-          bool done = hal::virtio_net::vnet_rx_wait(tcp_recv_pred, &c,
-                                                    NET_TCP_TIMEOUT_MS);
-          tx_flush();
-          if (c.n > 0)
-            sh_printf(con, "net: tcp %d rx %d bytes: %v\n", h, c.n,
-                      moosk::strarg{(const char *)c.buf, (unsigned)c.n});
+          uint8_t buf[NET_TCP_RECV_BUF];
+          int n = net_tcp_recv_wait(h, buf, sizeof(buf), NET_TCP_TIMEOUT_MS);
+          if (n > 0)
+            sh_printf(con, "net: tcp %d rx %d bytes: %v\n", h, n,
+                      moosk::strarg{(const char *)buf, (unsigned)n});
           else
             sh_printf(con, "net: tcp %d rx %s\n", h,
-                      done ? "closed" : "timeout");
+                      n < 0 ? "closed" : "timeout");
           return 0;
         }
         if (argv[2] == "close" && argc >= 4) {
@@ -692,13 +785,7 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          int rc;
-          {
-            net_lock nl;
-            rc = moos_net_tcp_close(h);
-            moos_net_poll();
-          }
-          tx_flush();
+          int rc = net_tcp_close(h);
           sh_printf(con, "net: tcp %d %s\n", h,
                     rc == 0 ? "closed" : "bad handle");
           return 0;

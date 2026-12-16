@@ -211,6 +211,22 @@ pub unsafe extern "C" fn moos_net_tcp_open(dst: u32, dst_port: u16) -> i32 {
     }
 }
 
+/// Accept on a listening socket: once the listener has transitioned to
+/// Established, returns its (same) handle as the accepted connection.
+/// -1 = bad handle / engine not initialized, -2 = not an established
+/// listener (still listening or dead).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moos_net_tcp_accept(handle: i32) -> i32 {
+    if handle < 0 {
+        return -1;
+    }
+    match with(|e| e.tcp_accept(handle as usize)) {
+        Some(Ok(h)) => h as i32,
+        Some(Err(_)) => -2,
+        None => -1,
+    }
+}
+
 /// Listen on `port` (echo mode sends received data back); returns the handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn moos_net_tcp_listen(port: u16, echo: bool) -> i32 {
@@ -289,7 +305,12 @@ pub unsafe extern "C" fn moos_net_udp_open(port: u16, echo: bool) -> i32 {
 
 /// Send one UDP datagram from the client socket to `dst:dst_port`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn moos_net_udp_send(dst: u32, dst_port: u16, data: *const u8, len: u32) -> i32 {
+pub unsafe extern "C" fn moos_net_udp_send(
+    dst: u32,
+    dst_port: u16,
+    data: *const u8,
+    len: u32,
+) -> i32 {
     if len > 0 && data.is_null() {
         return -1;
     }
