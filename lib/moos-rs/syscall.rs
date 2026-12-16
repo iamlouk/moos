@@ -44,6 +44,7 @@ pub const SYS_ACCEPT: i64 = 35;
 pub const SYS_CONNECT: i64 = 36;
 pub const SYS_SEND: i64 = 37;
 pub const SYS_RECV: i64 = 38;
+pub const SYS_TRUNCATE: i64 = 41;
 
 // sockets (IP/TCP only); CLOSE is the shared SYS_CLOSE
 pub const AF_INET: i64 = 2;
@@ -258,6 +259,10 @@ pub fn raw_stat(path: StrRef, st: *mut Stat) -> i64 {
     unsafe { syscall4(SYS_STAT, path.ptr as i64, path.len as i64, st as i64, 0) }
 }
 
+pub fn raw_truncate(fd: i64, size: i64) -> i64 {
+    unsafe { syscall4(SYS_TRUNCATE, fd, size, 0, 0) }
+}
+
 pub fn raw_poll(fds: *mut PollFd, nfds: i64, timeout_ms: i64) -> i64 {
     unsafe { syscall4(SYS_POLL, fds as i64, nfds, timeout_ms, 0) }
 }
@@ -453,6 +458,12 @@ pub fn chdir(path: &str) -> Result<(), Error> {
 /// Returns the cwd length written (no NUL).
 pub fn getcwd(buf: &mut [u8]) -> Result<usize, Error> {
     lift(raw_getcwd(buf.as_mut_ptr(), buf.len())).map(|n| n as usize)
+}
+
+/// ftruncate(2)-ish: set an open file's size (shrink or grow); the fd's
+/// offset is unchanged.
+pub fn truncate(fd: i64, size: u64) -> Result<(), Error> {
+    lift(raw_truncate(fd, size as i64)).map(|_| ())
 }
 
 pub fn fstat(fd: i64) -> Result<Stat, Error> {

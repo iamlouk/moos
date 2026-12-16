@@ -244,6 +244,18 @@ static long sys_seek(long fd, long off, long whence) {
   return (long)ufd->pos;
 }
 
+/* ftruncate(2)-ish: set the size of an open fd; a negative size is EINVAL
+ * (the VFS takes an unsigned size) */
+static long sys_truncate(long fd, long size) {
+  if (size < 0)
+    return MOOSK_EINVAL;
+  struct task_fs *fs = fs_init();
+  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  if (!ufd)
+    return MOOSK_EBADF;
+  return vfs_ftruncate(&ufd->f, (uint64_t)size);
+}
+
 /* readdir(2)-ish: one entry name per call; *cookie is the in/out cursor,
  * 0 starts the iteration. Returns the name length, 0 = end, -errno. */
 static long sys_readdir(long fd, uint64_t *cookie, char *name, size_t cap) {
@@ -795,6 +807,8 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return sys_seek(a0, a1, a2);
   case MOOSK_SYS_READDIR:
     return sys_readdir(a0, (uint64_t *)a1, (char *)a2, (size_t)a3);
+  case MOOSK_SYS_TRUNCATE:
+    return sys_truncate(a0, a1);
   case MOOSK_SYS_MKDIR: {
     long rc = ustr_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_mkdir(user_str(a0, a1));

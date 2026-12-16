@@ -110,6 +110,7 @@ static const struct vfs_ops sock_ops = {
     .write = sock_write,
     .readdir = sock_no_readdir,
     .fstat = sock_fstat,
+    .truncate = NULL, /* not a file: vfs_ftruncate reports ENOSYS */
     .close = sock_close,
     .dup = NULL, /* not shareable across SPAWN2 */
     .poll = sock_poll,

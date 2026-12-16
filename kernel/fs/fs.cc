@@ -111,8 +111,8 @@ SHELL_CMD("mkdir", "make a directory",
             return rc;
           });
 
-/* write <path> <text...>: create-or-truncate semantics (unlink first, then
- * create), the remaining args joined with single spaces */
+/* write <path> <text...>: create-or-truncate semantics (a real truncate of
+ * the opened file), the remaining args joined with single spaces */
 SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
           [](struct console *con, int argc, const moosk::strref *argv) {
             if (argc < 3) {
@@ -137,11 +137,16 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
               used += l;
             }
 
-            vfs_unlink(absref); /* ignore errors: truncate semantics */
             struct vfs_file f;
             int rc = vfs_open(absref, VFS_O_WRONLY | VFS_O_CREAT, &f);
             if (rc) {
               pr_err("write: open '%v': %d\n", absref.arg(), rc);
+              return rc;
+            }
+            rc = vfs_ftruncate(&f, 0);
+            if (rc) {
+              pr_err("write: truncate '%v': %d\n", absref.arg(), rc);
+              vfs_close(&f);
               return rc;
             }
             long w = vfs_write(&f, text, used, 0);

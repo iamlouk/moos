@@ -35,6 +35,7 @@ enum : uint64_t {
   HFS_OP_DUP = 12,   /* a0=fd                     -> ret0=newfd|err */
   HFS_OP_RENAME =
       13, /* a0=oldpath a1=oldlen a2=newpath a3=newlen -> ret0=0|err */
+  HFS_OP_TRUNCATE = 14, /* a0=fd a1=size            -> ret0=0|err */
 };
 
 /* one request; posted at HFS_REQ, executed on the HFS_DOORBELL write.

@@ -87,6 +87,8 @@ int fs_err(int32_t rc) {
     return MOOSK_EISDIR;
   case MOOS_FS_ENOSPC:
     return MOOSK_ENOSPC;
+  case MOOS_FS_EROFS:
+    return MOOSK_EROFS;
   case MOOS_FS_EUNSUPPORTED:
     return MOOSK_ENOSYS;
   case MOOS_FS_EINVAL:
@@ -310,6 +312,14 @@ int rfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
   return 0;
 }
 
+int rfs_truncate(struct vfs_file *vf, uint64_t size) {
+  struct rustfs_file *f = (struct rustfs_file *)vf->priv;
+  int rc = fs_err(moos_fs_truncate_handle(g_mount, f->handle, size));
+  if (rc == 0)
+    moos_fs_flush(g_mount); /* persist to the block device */
+  return rc;
+}
+
 int rfs_close(struct vfs_file *vf) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
   int rc = fs_err(moos_fs_close(g_mount, f->handle));
@@ -333,6 +343,7 @@ const struct vfs_ops rfs_ops = {
     .write = rfs_write,
     .readdir = rfs_readdir,
     .fstat = rfs_fstat,
+    .truncate = rfs_truncate,
     .close = rfs_close,
     .dup = nullptr, /* rust-fs files are not shareable across tasks */
     /* no poll ops: regular files are always ready (the vfs default) */

@@ -91,6 +91,7 @@ static const struct vfs_ops pipe_ops = {
     .write = pipe_write,
     .readdir = pipe_no_readdir,
     .fstat = pipe_fstat,
+    .truncate = NULL, /* not a file: vfs_ftruncate reports ENOSYS */
     .close = pipe_close,
     .dup = pipe_dup,
     .poll = pipe_poll,
