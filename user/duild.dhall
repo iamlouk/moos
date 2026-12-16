@@ -120,7 +120,16 @@ in
                           , cmd =
                             [ C.step "mkdir"
                                 ["-p", C.src ctx "tests/fixture/bin"]
-                            , C.step "ln" ["-f", app ++ ".wasm", dest]
+                            -- the module is arch-independent, so every variant
+                            -- links the same file: stage it per arch and rename,
+                            -- which is atomic, instead of racing `ln -f` (it
+                            -- fails with EEXIST when two builds collide)
+                            , C.step "/bin/sh"
+                                [ "-c"
+                                , "ln -f " ++ app ++ ".wasm " ++ dest ++ "."
+                                    ++ arch ++ " && mv -f " ++ dest ++ "."
+                                    ++ arch ++ " " ++ dest
+                                ]
                             ]
                           }
                in { wasm = wasm, link = link }
