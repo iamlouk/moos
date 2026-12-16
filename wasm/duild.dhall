@@ -2,8 +2,7 @@
 -- staticlib and host CLI; both cargo runs set CARGO_TARGET_DIR.
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      let inputs = C.crateSrcs "wasm" ["wasm/*.rs", "wasm/arch/*.rs"]
      let header = C.cbindgenHeader ctx "wasm" "moos-wasm" inputs "wasm.h"
      let staticlib =
@@ -14,8 +13,7 @@ in
      let cli =
            C.cargoTarget host (duild.cargoArtifact host "moos-wasm") inputs
              (duild.cargoArtifact host "moos-wasm") "moos-wasm"
-     in
-        { targets = [header, staticlib, cli]
+     in { targets = [header, staticlib, cli]
         , header = header
         , staticlib = staticlib
         , cli = cli

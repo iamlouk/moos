@@ -39,7 +39,7 @@ let Target =
       , compileFile : Optional Text
       , interactive : Bool
       }
-let dep = \t : Target -> ({ name = t.name, outputs = t.outputs } : Dep)
+let dep = λ(t : Target) -> ({ name = t.name, outputs = t.outputs } : Dep)
 let targetDefaults : Target =
       { name = ""
       , deps = [] : List Dep
@@ -65,7 +65,7 @@ let joinText =
             (λ(x : Text) ->
               λ(r : Optional Text) ->
                 Some (Optional/fold Text r Text (\s : Text -> x ++ " " ++ s) x))
-            (None Text)) Text (\s : Text -> s) ""
+            (None Text)) Text (λ(s : Text) -> s) ""
 let Cargo =
       { exe : Text
       , dir : Text
@@ -91,7 +91,7 @@ let cargoDefaults : Cargo =
       , extraEnv = [] : List { mapKey : Text, mapValue : Text }
       }
 let profileDir =
-      \p : <Debug | Release> -> merge { Debug = "debug", Release = "release" } p
+      λ(p : <Debug | Release>) -> merge { Debug = "debug", Release = "release" } p
 let cargoArtifact =
       λ(c : Cargo) ->
         λ(rel : Text) ->
@@ -103,10 +103,9 @@ let cargoStep =
         let featureArgs =
               List/fold Text c.features (List Text)
                 (λ(f : Text) ->
-                  \r : List Text -> List/append Text ["--features", f] r)
+                  λ(r : List Text) -> List/append Text ["--features", f] r)
                 ([] : List Text)
-        in
-           ({ exe = c.exe
+        in ({ exe = c.exe
             , args =
               List/append Text ["build"]
                 (List/append Text
@@ -118,7 +117,7 @@ let cargoStep =
                     (List/append Text featureArgs
                       (List/append Text
                         (Optional/fold Text c.triple (List Text)
-                          (\t : Text -> ["--target", t]) ([] : List Text))
+                          (λ(t : Text) -> ["--target", t]) ([] : List Text))
                         (List/append Text c.zflags
                           ["--manifest-path", c.dir ++ "/Cargo.toml"])))))
             , dir = None Text
@@ -131,9 +130,8 @@ let cargoEnv =
             , { mapKey = "RUSTFLAGS", mapValue = joinText c.rustflags }
             ] c.extraEnv)
 let glob = duild/fs/glob
-let sources = \dir : Text -> glob (dir ++ "/*.cc")
-in
-   { Env = Env
+let sources = λ(dir : Text) -> glob (dir ++ "/*.cc")
+in { Env = Env
    , Clang = Clang
    , Rust = Rust
    , Toolchains = Toolchains

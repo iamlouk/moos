@@ -14,8 +14,7 @@ let MooskVariant =
       , toolchains : duild.Toolchains
       , build : duild.Build
       }
-let Args =
-      { id : Text, cfg : Schema, tc : duild.Toolchains, variant : Text }
+let Args = { id : Text, cfg : Schema, tc : duild.Toolchains, variant : Text }
 let mkBuild : Args -> duild.Build =
       λ(a : Args) ->
         let ctx =
@@ -32,13 +31,13 @@ let mkBuild : Args -> duild.Build =
                 { name = "moos.dtb"
                 , deps = [C.dep dts]
                 , outputs = ["moos.dtb"]
+                -- x86 has no DT interrupt controller to resolve `interrupts`
                 , cmd =
-                  -- x86 has no DT interrupt controller to resolve `interrupts`
                   [ C.step (C.dtc ctx)
                       (append Text
                         (if C.arch ctx == "x86_64"
-                          then ["-Wno-interrupts_property"]
-                          else [] : List Text)
+                        then ["-Wno-interrupts_property"]
+                        else [] : List Text)
                         ["-I", "dts", "-O", "dtb", "-o", "moos.dtb", "moos.dts"])
                   ]
                 }
@@ -62,11 +61,7 @@ let mkBuild : Args -> duild.Build =
                 { kernel = kernel.kernel, dtb = dtb, user = user.user }
         let all = C.phony "all" [C.dep kernel.kernel, C.dep dtb, C.dep user.user]
         let host =
-              C.phony "host"
-                [ C.dep wasm.cli
-                , C.dep fs.cli
-                , C.dep hostRunner.cli
-                ]
+              C.phony "host" [C.dep wasm.cli, C.dep fs.cli, C.dep hostRunner.cli]
         let tools =
               ./configs/moosk/tools.dhall ctx
                 { all = C.dep all
@@ -76,8 +71,7 @@ let mkBuild : Args -> duild.Build =
                 , fsCli = C.dep fs.cli
                 , hostCli = C.dep hostRunner.cli
                 }
-        in
-           { rootEnv = tcLib.toEnv a.tc
+        in { rootEnv = tcLib.toEnv a.tc
            , targets =
              append Target [configDef, dts, dtbFile, dtb, all, host]
                (append Target kernel.targets

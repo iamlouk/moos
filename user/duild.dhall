@@ -7,8 +7,7 @@ let Target = C.Target
 let Dep = C.Dep
 let append = C.append
 let map = C.map
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      λ(shared : C.Shared) ->
        let arch = C.arch ctx
        let crt0 =
@@ -36,12 +35,11 @@ in
        let apps =
              C.filterOn
                (map Text Text (\x : Text -> Text/replace "user/" "" x) appDirs)
-               (\x : Text -> x != "snake-wasm" && x != "gol-wasm")
+               (λ(x : Text) -> x != "snake-wasm" && x != "gol-wasm")
        let appObj =
              λ(app : Text) ->
                let src = "user/" ++ app ++ "/" ++ app ++ ".cc"
-               in
-                  C.obj ctx (C.cxx ctx)
+               in C.obj ctx (C.cxx ctx)
                     (C.append Text (C.userFlags ctx) ["-MMD", "-MP"])
                     ([] : List Dep) src ("user/" ++ app ++ ".o")
                     (Some (C.src ctx src))
@@ -49,8 +47,7 @@ in
              λ(app : Text) ->
                let outRel = "user/" ++ app ++ ".elf"
                let obj = appObj app
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = outRel
                     , deps = [C.dep shared.libmoosk, C.dep crt0, C.dep obj]
                     , inputs = ["user/user.ld"]
@@ -70,12 +67,11 @@ in
                     }
        let appElves =
              map Text { app : Text, elf : Target }
-               (\app : Text -> { app = app, elf = appElf app }) apps
+               (λ(app : Text) -> { app = app, elf = appElf app }) apps
        let appLink =
              λ(e : { app : Text, elf : Target }) ->
                let dest = C.src ctx ("tests/fixture/bin/" ++ arch ++ "/" ++ e.app)
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = dest
                     , deps = [C.dep e.elf]
                     , outputs = [dest]
@@ -127,8 +123,7 @@ in
                        }
                let link =
                      let dest = C.src ctx ("tests/fixture/bin/" ++ app ++ ".wasm")
-                     in
-                        C.defaults //
+                     in C.defaults //
                           { name = dest
                           , deps = [C.dep wasm]
                           , outputs = [dest]
@@ -147,7 +142,7 @@ in
              -- every user/<app>/ with a Cargo.toml builds user/<app>.elf, then
              -- hardlinks into the 9p share like the C++ apps
              C.filterOn (C.glob "user/*")
-               (\e : Text -> C.exists (e ++ "/Cargo.toml"))
+               (λ(e : Text) -> C.exists (e ++ "/Cargo.toml"))
        let rustApps =
              map Text Text (\x : Text -> Text/replace "user/" "" x) rustDirs
        let rustElf =
@@ -185,14 +180,12 @@ in
                        , "lib/moos-rs/Cargo.toml"
                        , "lib/moos-rs/Cargo.lock"
                        ]
-               in
-                  C.cargoTarget userCargo ("user-rs-" ++ app ++ "/" ++ app)
+               in C.cargoTarget userCargo ("user-rs-" ++ app ++ "/" ++ app)
                     inputs ("user/" ++ app ++ ".elf") app
        let rustLink =
              λ(app : Text) ->
                let dest = C.src ctx ("tests/fixture/bin/" ++ arch ++ "/" ++ app)
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = dest
                     , deps = [C.dep (rustElf app)]
                     , outputs = [dest]
@@ -210,8 +203,7 @@ in
                (append Dep (map Target Dep C.dep links)
                  (append Dep [C.dep snakeWasmLink, C.dep golWasmLink]
                    (map Target Dep C.dep rustLinks)))
-       in
-          { targets =
+       in { targets =
             append Target [crt0]
               (append Target (map Text Target appObj apps)
                 (append Target (map Text Target appElf apps)

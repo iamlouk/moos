@@ -24,8 +24,7 @@ let toEnv : Toolchains -> Env =
         let qemuEnv =
               λ(q : { binary : Text, flags : List Text }) ->
                 Map/fromList Text Text [{ mapKey = "QEMU", mapValue = q.binary }]
-        in
-           Map/merge Text Text
+        in Map/merge Text Text
              (Map/merge Text Text
                (Optional/fold
                  { cc : Text
@@ -42,7 +41,7 @@ let toEnv : Toolchains -> Env =
                  (Map/empty Text Text)))
              (Optional/fold { binary : Text, flags : List Text } tc.QEMU
                (Map Text Text)
-               (\q : { binary : Text, flags : List Text } -> qemuEnv q)
+               (λ(q : { binary : Text, flags : List Text }) -> qemuEnv q)
                (Map/empty Text Text))
 let ccFlags : Toolchains -> List Text =
       λ(tc : Toolchains) ->
@@ -69,19 +68,19 @@ let ccFlags : Toolchains -> List Text =
 let qemuFlags : Toolchains -> List Text =
       λ(tc : Toolchains) ->
         Optional/fold { binary : Text, flags : List Text } tc.QEMU (List Text)
-          (\q : { binary : Text, flags : List Text } -> q.flags) ([] : List Text)
+          (λ(q : { binary : Text, flags : List Text }) -> q.flags)
+          ([] : List Text)
 let llvmBin : Toolchains -> Text =
       λ(tc : Toolchains) ->
         Optional/fold { prefix : Text, build : Text } tc.llvm Text
-          (\l : { prefix : Text, build : Text } -> l.build ++ "/bin") ""
+          (λ(l : { prefix : Text, build : Text }) -> l.build ++ "/bin") ""
 let llvmTool : Toolchains -> Text -> Text =
-      \tc : Toolchains -> \name : Text -> llvmBin tc ++ "/" ++ name
+      λ(tc : Toolchains) -> λ(name : Text) -> llvmBin tc ++ "/" ++ name
 let llvmPrefixBin : Toolchains -> Text =
       λ(tc : Toolchains) ->
         Optional/fold { prefix : Text, build : Text } tc.llvm Text
-          (\l : { prefix : Text, build : Text } -> l.prefix ++ "/bin") ""
-in
-   { toEnv = toEnv
+          (λ(l : { prefix : Text, build : Text }) -> l.prefix ++ "/bin") ""
+in { toEnv = toEnv
    , ccFlags = ccFlags
    , qemuFlags = qemuFlags
    , llvmBin = llvmBin

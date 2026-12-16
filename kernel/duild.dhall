@@ -5,8 +5,7 @@ let Target = C.Target
 let Dep = C.Dep
 let append = C.append
 let map = C.map
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      λ(shared : C.Shared) ->
        let arch = C.arch ctx
        let d = ctx.cfg.drivers
@@ -18,9 +17,7 @@ in
                , src = "drivers/uart/ns16550a_pio/ns16550a_pio.cc"
                }
              , { on = d.uart_pl011, src = "drivers/uart/pl011/pl011.cc" }
-             , { on = d.uart_host_console
-               , src = "arch/host/host-console.cc"
-               }
+             , { on = d.uart_host_console, src = "arch/host/host-console.cc" }
              , { on = d.hostfs, src = "arch/host/hostfs.cc" }
              , { on = d.virtio, src = "drivers/virtio/virtio.cc" }
              , { on = d.virtio_mmio, src = "drivers/virtio/virtio_mmio.cc" }
@@ -65,15 +62,15 @@ in
                , "-ffreestanding"
                , "-fno-builtin"
                , "-fno-stack-protector"
-               , -- sqrt/fabs/... must stay single FP insns
-                 "-fno-math-errno"
-               , -- vendored code is not held to -Werror
-                 "-w"
+               -- sqrt/fabs/... must stay single FP insns
+               , "-fno-math-errno"
+               -- vendored code is not held to -Werror
+               , "-w"
                , "-DQUICKJS_NG_BUILD"
                , "-DNO_TM_GMTOFF"
                , "-Dalloca(n)=__builtin_alloca(n)"
-               , -- the shared C shim headers + the quickjs leg's config
-                 "-I" ++ C.src ctx "kernel/c-shim/include"
+               -- the shared C shim headers + the quickjs leg's config
+               , "-I" ++ C.src ctx "kernel/c-shim/include"
                , "-I" ++ C.src ctx "kernel/c-shim/quickjs"
                , "-I" ++ C.src ctx qjsDir
                , "-MMD"
@@ -102,16 +99,15 @@ in
                (λ(s : Text) ->
                  C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef] s
                    ("obj/c-shim-qjs/" ++
-                     Text/replace ".cc" ".o"
-                       (Text/replace "kernel/c-shim/" "" s))
+                     Text/replace ".cc" ".o" (Text/replace "kernel/c-shim/" "" s))
                    (Some (C.src ctx s))) cShimQjsSrcs
        let qjsGlueObjs =
              if qjsOn
              then C.append Target
                     (map Text Target
                       (λ(s : Text) ->
-                        C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
-                          s
+                        C.obj ctx (C.cxx ctx) qjsGlueFlags
+                          [C.dep shared.configDef] s
                           ("obj/quickjs-glue/" ++
                             Text/replace ".cc" ".o"
                               (Text/replace "kernel/quickjs/" "" s))
@@ -230,11 +226,11 @@ in
                , "-ffreestanding"
                , "-fno-builtin"
                , "-fno-stack-protector"
-               , -- vendored code is not held to -Werror
-                 "-w"
+               -- vendored code is not held to -Werror
+               , "-w"
                , "-DLOCALOPTIONS_H_EXISTS"
-               , -- use the vendored libtomcrypt/libtommath
-                 "-DBUNDLED_LIBTOM"
+               -- use the vendored libtomcrypt/libtommath
+               , "-DBUNDLED_LIBTOM"
                , "-I" ++ C.src ctx "kernel/c-shim/include"
                , "-I" ++ C.src ctx "kernel/c-shim/sshd"
                , "-I" ++ C.src ctx "kernel/sshd"
@@ -253,8 +249,8 @@ in
                    , deps = [C.dep dbPrep]
                    , inputs = [] : List Text
                    , outputs = [objRel]
+                   -- the source is the patched copy; repo inputs are on dbPrep
                    , cmd =
-                     -- the source is the patched copy; repo inputs are on dbPrep
                      [ C.step (C.cc ctx)
                          (C.append Text dbCFlags
                            ["-c", "dropbear/" ++ rel, "-o", objRel])
@@ -262,7 +258,7 @@ in
                    , depfile = Some (Text/replace ".o" ".d" objRel)
                    , restat = True
                    }
-       let dbRel = \p : Text -> "dropbear/" ++ Text/replace (dbDir ++ "/") "" p
+       let dbRel = λ(p : Text) -> "dropbear/" ++ Text/replace (dbDir ++ "/") "" p
        let dbSrcObjs =
              -- repo-relative glob path -> patched-copy-relative path
              map Text Target
@@ -274,8 +270,7 @@ in
        let ltcObj =
              λ(p : Text) ->
                let rel = Text/replace (dbDir ++ "/") "" p
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = "obj/sshd/ltc/" ++ rel ++ ".o"
                     , deps = [C.dep dbPrep]
                     , inputs = [] : List Text
@@ -359,14 +354,13 @@ in
                    , dbDir ++ "/libtomcrypt/src/stream/chacha/*.c"
                    , dbDir ++ "/libtomcrypt/src/stream/rc4/*.c"
                    , dbDir ++ "/libtomcrypt/src/stream/sober128/*.c"
-                   ]) (\p : Text -> Text/replace "/sober128tab.c" "" p == p))
+                   ]) (λ(p : Text) -> Text/replace "/sober128tab.c" "" p == p))
        let ltmCFlags = C.append Text dbCFlags ["-Idropbear/libtommath"]
        let ltmObj =
              -- libtommath: dropbear's flags plus its own include dir
              λ(p : Text) ->
                let f = Text/replace (dbDir ++ "/libtommath/") "" p
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = "obj/sshd/ltm/" ++ f ++ ".o"
                     , deps = [C.dep dbPrep]
                     , inputs = [] : List Text
@@ -398,8 +392,7 @@ in
                  C.obj ctx (C.cxx ctx) sshdGlueFlags
                    [C.dep shared.configDef, C.dep netRs.header] s
                    ("obj/c-shim-sshd/" ++
-                     Text/replace ".cc" ".o"
-                       (Text/replace "kernel/c-shim/" "" s))
+                     Text/replace ".cc" ".o" (Text/replace "kernel/c-shim/" "" s))
                    (Some (C.src ctx s)))
                ["kernel/c-shim/libc.cc", "kernel/c-shim/posix.cc"]
        let sshdObj =
@@ -479,8 +472,7 @@ in
        let kernelPhony =
              C.phony "kernel"
                (append Dep [C.dep link] (map Target Dep C.dep flatImage))
-       in
-          { targets =
+       in { targets =
             append Target netRs.targets
               (append Target objs
                 (append Target [link]

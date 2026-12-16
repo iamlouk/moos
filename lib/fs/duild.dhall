@@ -2,8 +2,7 @@
 -- staticlib (its lang items weakened so wasm's win at link time) and host CLI.
 let C = ../../configs/moosk/ctx.dhall
 let duild = ../../utils/duild/duild.dhall
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      let inputs = C.crateSrcs "lib/fs" ["lib/fs/*.rs", "lib/fs/fat32/*.rs"]
      let weaken =
            -- wildcard so the core disambiguator hash does not matter
@@ -23,8 +22,7 @@ in
      let cli =
            C.cargoTarget host (duild.cargoArtifact host "moos-fs") inputs
              (duild.cargoArtifact host "moos-fs") "moos-fs"
-     in
-        { targets = [header, staticlib, cli]
+     in { targets = [header, staticlib, cli]
         , header = header
         , staticlib = staticlib
         , cli = cli

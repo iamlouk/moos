@@ -5,8 +5,7 @@ let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let append = C.append
 let join = C.join
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      let bmSrcs =
            [ "kernel/arch/host/host-harts.cc"
            , "kernel/arch/host/host-trap.cc"

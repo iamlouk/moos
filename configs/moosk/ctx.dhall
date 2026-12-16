@@ -158,8 +158,8 @@ let rustflags =
       λ(ctx : Ctx) ->
         append Text ["-C", "panic=abort"]
           (if arch ctx == "x86_64"
-           then ["-C", "target-feature=+sse,+sse2,-soft-float"]
-           else [] : List Text)
+          then ["-C", "target-feature=+sse,+sse2,-soft-float"]
+          else [] : List Text)
 -- keep x18 out of Rust's live state like clang's -ffixed-x18; only nightly
 -- honours that, so this is the kernel legs' flag (they already select nightly)
 let nightlyRustflags =
@@ -265,8 +265,8 @@ let cbindgenHeader =
                           " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'" ++
                           " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' " ++
                           out ++ ".raw > " ++ out ++
-                          " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ out ++
-                          " && rm " ++ out ++ ".raw")
+                          " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++
+                          out ++ " && rm " ++ out ++ ".raw")
                     ]
                   }
 let cargoTarget =
@@ -339,7 +339,7 @@ let crateSrcs =
       λ(dir : Text) ->
         λ(globs : List Text) ->
           append Text (globAll globs)
-            [ dir ++ "/Cargo.toml", dir ++ "/Cargo.lock" ]
+            [dir ++ "/Cargo.toml", dir ++ "/Cargo.lock"]
 let defaults = duild.targetDefaults
 let glob = duild.glob
 let exists = duild/fs/exists
