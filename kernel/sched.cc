@@ -51,7 +51,7 @@ static struct task *ready_tail MOOSK_GUARDED_BY(sched_lock);
 static struct task *sleepers MOOSK_GUARDED_BY(sched_lock);
 /* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
  * per-cpu current/idle pick. Taken only with irqs disabled. */
-moosk::spinlock sched_lock;
+sched_lock_t sched_lock;
 /* PER-CPU depth of open sched_lock sections. The alloc guard panics if
  * the buddy allocator is entered from inside a section: task contexts take
  * the buddy lock with irqs ENABLED, so a tick nested on the buddy holder
@@ -62,29 +62,51 @@ static unsigned sched_lock_depths[SMP_MAX_CPUS];
 /* Where the open section on each cpu was entered, so the alloc tripwire can
  * name the holder as well as the allocating site. */
 static const void *sched_lock_sites[SMP_MAX_CPUS];
-/* RAII around sched_lock; use this instead of a bare guard<spinlock>.
- * Permanent tripwires (they CAN fire from inside the lock, so they must
- * not deadlock — see the panic() note in printk.cc): per-cpu sanity
- * (a poisoned sscratch/tp lands here with tp in user space — was the
- * -smp wedge), irqs disabled, and depth 0 (the lock is NOT reentrant). */
-struct MOOSK_SCOPED_LOCKABLE sched_guard {
-  moosk::guard<moosk::spinlock> g;
-  unsigned slot;
-  sched_guard() MOOSK_ACQUIRE(&sched_lock)
-      : g(&sched_lock), slot(this_cpu()->id) {
-    if (slot >= SMP_MAX_CPUS || cpus[slot].id != slot)
-      panic("sched: corrupt per-cpu (slot %u, poisoned sscratch/tp?)\n", slot);
-    if (hal::hal_irqs_enabled())
-      panic("sched: sched_lock taken with irqs enabled\n");
-    if (sched_lock_depths[slot])
-      panic("sched: RECURSIVE sched_lock acquisition (depth %u, held by "
-            "%p)\n",
-            sched_lock_depths[slot], sched_lock_sites[slot]);
-    sched_lock_depths[slot]++;
-    sched_lock_sites[slot] = __builtin_return_address(0);
-  }
-  ~sched_guard() MOOSK_RELEASE() { sched_lock_depths[slot]--; }
-};
+
+/* Permanent tripwires (they CAN fire from inside the lock, so they must not
+ * deadlock — see the panic() note in printk.cc): per-cpu sanity (a poisoned
+ * sscratch/tp lands here with tp in user space — was the -smp wedge), irqs
+ * disabled, and depth 0 (the lock is NOT reentrant). The irq state is
+ * sampled BEFORE raw.lock() masks it: after the spin, irqs are always off,
+ * so a check there could never fire. */
+void sched_lock_t::lock() MOOSK_ACQUIRE() {
+  const bool irqs_on = hal::hal_irqs_enabled();
+  raw.lock();
+  const unsigned slot = this_cpu()->id; /* irqs off now: the slot is stable */
+  if (slot >= SMP_MAX_CPUS || cpus[slot].id != slot)
+    panic("sched: corrupt per-cpu (slot %u, poisoned sscratch/tp?)\n", slot);
+  if (irqs_on)
+    panic("sched: sched_lock taken with irqs enabled (cpu %u, caller %p)\n",
+          slot, __builtin_return_address(0));
+  if (sched_lock_depths[slot])
+    panic("sched: RECURSIVE sched_lock acquisition (cpu %u, depth %u, held "
+          "by %p, caller %p)\n",
+          slot, sched_lock_depths[slot], sched_lock_sites[slot],
+          __builtin_return_address(0));
+  sched_lock_depths[slot]++;
+  sched_lock_sites[slot] = __builtin_return_address(0);
+}
+
+void sched_lock_t::unlock() MOOSK_RELEASE() {
+  const unsigned slot = this_cpu()->id; /* irqs still off: the section's cpu */
+  if (slot >= SMP_MAX_CPUS || !sched_lock_depths[slot])
+    panic("sched: sched_lock release without an open section (cpu %u)\n",
+          slot);
+  sched_lock_depths[slot]--;
+  raw.unlock();
+}
+
+bool sched_lock_held(void) {
+  const unsigned slot = this_cpu()->id;
+  return slot < SMP_MAX_CPUS && sched_lock_depths[slot];
+}
+
+sched_irq_state::~sched_irq_state() { hal::hal_irq_restore(ie); }
+
+sched_guard::sched_guard() MOOSK_ACQUIRE(&sched_lock)
+    : irq{hal::hal_irq_save()}, g(&sched_lock) {}
+
+sched_guard::~sched_guard() MOOSK_RELEASE() {}
 /* BIG KERNEL LOCK (SMP stopgap): with >1 cpu online only ONE hart runs
  * kernel code at a time. It is dropped/re-taken across every task switch
  * (blocking while holding it is fine) and is always the OUTERMOST lock
@@ -1579,7 +1601,7 @@ void sched_tick(void) {
  * irqs first. None of them re-enables them: the trap epilogue reprograms
  * ELR/SPSR before its eret and the guest window deliberately runs irqs-off,
  * so the mask is left to the trap return / the next block. */
-void bkl_trap_begin(bool from_user) {
+void bkl_trap_begin(bool from_user, const char *origin) {
   if (!from_user)
     return; /* S-origin: already held, or BKL-free sched/irq code */
   struct task *t = this_cpu()->current;
@@ -1589,9 +1611,10 @@ void bkl_trap_begin(bool from_user) {
   /* TRIPWIRE (permanent): a task entering the kernel from user mode owns no
    * BKL — a set flag here is a leak from an earlier hold (trap_end/switch). */
   if (t->bkl_held)
-    panic("bkl: user trap for task %v that still holds the BKL "
-          "(cpu %u, caller %p)\n",
-          t->name->arg(), this_cpu()->id, __builtin_return_address(0));
+    panic("bkl: %s trap from user for task %v that still holds the BKL "
+          "(cpu %u, trap %u, irq %u, caller %p)\n",
+          origin, t->name->arg(), this_cpu()->id, t->trap_depth, t->irq_depth,
+          __builtin_return_address(0));
   bkl_acquire();
   t->bkl_held = true;
 }
@@ -1662,8 +1685,7 @@ static struct task *stack_task_locked(uintptr_t a) {
 }
 struct task *sched_stack_task(const void *p) {
   uintptr_t a = (uintptr_t)p;
-  unsigned slot = this_cpu()->id;
-  if (slot < SMP_MAX_CPUS && sched_lock_depths[slot])
+  if (sched_lock_held())
     return stack_task_locked(a);
   /* not holding it: become a proper critical section (irqs off, lock
    * held) for the walk; restore the caller's irq state afterwards —
@@ -1843,7 +1865,7 @@ SHELL_CMD("spin", "busy-wait <ms> without yielding (stall watchdog test)",
  * can only spin cross-hart on a holder guaranteed to release. */
 void moosk_alloc_may_alloc_check(const void *caller) {
   unsigned slot = moos::this_cpu()->id;
-  if (!moos::sched_lock_depths[slot])
+  if (slot >= moos::SMP_MAX_CPUS || !moos::sched_lock_depths[slot])
     return;
   struct moos::task *cur = moos::this_cpu()->current;
   moos::panic("alloc: malloc/free under sched_lock (cpu %u, allocator "

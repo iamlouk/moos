@@ -20,8 +20,36 @@ struct task;
 /* The big scheduler lock (defined in sched.cc): guards the ready /
  * sleepers / dead / all-tasks lists, the per-cpu current/idle pick and
  * the waitq/scheduler-owned task fields below. Taken only with irqs
- * disabled, never recursive. */
-extern moosk::spinlock sched_lock;
+ * disabled, never recursive.
+ *
+ * Acquisition goes through this type, not a bare guard<spinlock>: it keeps
+ * the per-cpu section depth the alloc guard checks, records the section's
+ * entry site and enforces the permanent tripwires (per-cpu sanity, irqs
+ * off, not recursive) on EVERY acquisition. */
+struct MOOSK_LOCKABLE sched_lock_t {
+  moosk::spinlock raw;
+  void lock() MOOSK_ACQUIRE();
+  void unlock() MOOSK_RELEASE();
+};
+extern sched_lock_t sched_lock;
+/* true when this cpu has a sched_lock section open */
+bool sched_lock_held(void);
+
+/* The caller's irq mask, restored when the section closes. */
+struct sched_irq_state {
+  unsigned long ie;
+  ~sched_irq_state();
+};
+
+/* RAII around sched_lock. Member order IS the irq discipline: `irq` is
+ * declared first, so it is destroyed LAST and the section is released while
+ * irqs are still off. */
+struct MOOSK_SCOPED_LOCKABLE sched_guard {
+  sched_irq_state irq;
+  moosk::guard<sched_lock_t> g;
+  sched_guard() MOOSK_ACQUIRE(&sched_lock);
+  ~sched_guard() MOOSK_RELEASE();
+};
 
 /* Interactive console of the current task (its shell), for sh_printf. */
 struct console *sched_con(void);
@@ -262,7 +290,7 @@ bool sched_may_block(void);
  * ENABLED (unlike a spinlock), so every ownership change — including the
  * task's bkl_held flag — happens in an irqs-off section: the scheduler reads
  * that pair from interrupt context (tick, resched IPI). */
-void bkl_trap_begin(bool from_user);
+void bkl_trap_begin(bool from_user, const char *origin);
 void bkl_trap_end(bool from_user);
 /* GUEST EXECUTION (in-kernel WASM via run-wasm): the BKL is RELEASED while
  * a task runs guest code, so the other harts can make progress (guest

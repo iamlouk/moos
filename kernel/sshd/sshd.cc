@@ -80,17 +80,6 @@ static void sshd_init_once(void) {
   initialised = true;
 }
 
-/* sched_lock with the irq discipline (member order rule, see net.cc) */
-struct irq_restore {
-  unsigned long ie;
-  ~irq_restore() { hal::hal_irq_restore(ie); }
-};
-struct net_guard {
-  irq_restore irq;
-  moosk::guard<moosk::spinlock> g;
-  net_guard() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
-};
-
 struct accept_ctx {
   int handle;
 };
@@ -133,7 +122,7 @@ SHELL_CMD("sshd",
             sshd_init_once();
             int h;
             {
-              net_guard ng;
+              sched_guard ng;
               h = moos_net_tcp_listen((uint16_t)port, false);
               moos_net_poll();
             }
@@ -148,12 +137,12 @@ SHELL_CMD("sshd",
                                                      SSHD_ACCEPT_TIMEOUT_MS);
             int st;
             {
-              net_guard ng;
+              sched_guard ng;
               st = moos_net_tcp_state(h);
             }
             if (!got || st != NET_TCP_ESTABLISHED) {
               sh_printf(con, "sshd: no connection (state %d)\n", st);
-              net_guard ng;
+              sched_guard ng;
               moos_net_tcp_close(h);
               return 0;
             }
@@ -162,20 +151,20 @@ SHELL_CMD("sshd",
             session_fd = moos_sshd_shim_attach_tcp(h);
             if (session_fd < 0) {
               sh_printf(con, "moosk: sshd: no shim fd\n");
-              net_guard ng;
+              sched_guard ng;
               moos_net_tcp_close(h);
               return 0;
             }
             struct task *t = task_create_held("ssh-sess", session_task);
             if (!t) {
               sh_printf(con, "moosk: sshd: task create failed\n");
-              net_guard ng;
+              sched_guard ng;
               moos_net_tcp_close(h);
               return 0;
             }
             long code = sched_wait_task(t);
             {
-              net_guard ng;
+              sched_guard ng;
               moos_net_tcp_close(h);
               moos_net_poll();
             }

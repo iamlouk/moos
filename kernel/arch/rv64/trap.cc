@@ -26,7 +26,7 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
   /* big kernel lock (SMP stopgap): U-mode traps take it, S-mode ones
    * already hold it (or are BKL-free sched/irq code) */
   bool from_user = !(tf->sstatus & SSTATUS_SPP);
-  moos::bkl_trap_begin(from_user);
+  moos::bkl_trap_begin(from_user, (scause & (1UL << 63)) ? "irq" : "sync");
 
   if (scause & (1UL << 63)) { /* async */
     unsigned long cause = scause & 0xff;

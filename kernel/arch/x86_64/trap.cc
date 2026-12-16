@@ -46,7 +46,8 @@ extern "C" void trap_dispatch(struct trapframe *tf) {
    * kernel-origin traps already hold it (or are BKL-free sched/irq
    * code) — same convention as arm64/rv64 */
   bool from_user = (tf->cs & 3) == 3;
-  moos::bkl_trap_begin(from_user);
+  moos::bkl_trap_begin(from_user, tf->vector >= moos::hal::vec_timer ? "irq"
+                                                                  : "sync");
   unsigned long v = tf->vector;
 
   if (v == moos::hal::vec_syscall) {

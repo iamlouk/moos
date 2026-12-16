@@ -194,7 +194,7 @@ out:
    * wake the waiting shell */
   hal::hal_irq_disable();
   {
-    moosk::guard<moosk::spinlock> g(&sched_lock);
+    sched_guard g;
     r->done = true;
   }
   sched_wake_all(&r->wq);

@@ -107,19 +107,6 @@ struct shim_fd {
 
 static shim_fd fds[FD_MAX];
 
-/* sched_lock with the irq discipline (same member-order rule as net.cc's
- * net_lock: the guard is declared AFTER the irq member so it is released
- * while irqs are still off) */
-struct irq_restore {
-  unsigned long ie;
-  ~irq_restore() { hal::hal_irq_restore(ie); }
-};
-struct net_guard {
-  irq_restore irq;
-  moosk::guard<moosk::spinlock> g;
-  net_guard() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
-};
-
 static int fd_alloc(void) {
   for (int i = 0; i < FD_MAX; i++)
     if (fds[i].type == FD_FREE)
@@ -212,7 +199,7 @@ static ssize_t tcp_write(shim_fd *f, const void *buf, size_t count) {
   c.txlen = (uint32_t)count;
   while (c.txlen && !f->closed) {
     {
-      net_guard ng;
+      sched_guard ng;
       int n = moos_net_tcp_send(f->handle, c.tx, c.txlen);
       moos_net_poll();
       if (n > 0) {
@@ -525,7 +512,7 @@ int close(int fd) {
   }
   if (f->type == FD_TCP) {
     {
-      net_guard ng;
+      moos::sched_guard ng;
       moos_net_tcp_close(f->handle);
       moos_net_poll();
     }

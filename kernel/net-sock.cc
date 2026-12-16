@@ -46,19 +46,6 @@ struct sock {
 
 static struct sock *g_socks;
 
-/* sched_lock with the irq discipline of net.cc's net_lock: the guard is
- * declared AFTER the irq-restore member so members destroy in the right
- * order (unlock with irqs off, then restore) */
-struct sock_irq_restore {
-  unsigned long ie;
-  ~sock_irq_restore() { hal::hal_irq_restore(ie); }
-};
-struct sock_lock {
-  sock_irq_restore irq;
-  moosk::guard<moosk::spinlock> g;
-  sock_lock() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
-};
-
 static long sock_read(struct vfs_file *f, void *buf, size_t len, uint64_t off);
 static long sock_write(struct vfs_file *f, const void *buf, size_t len,
                        uint64_t off);
@@ -127,12 +114,12 @@ static void registry_push_locked(struct sock *s) {
 }
 
 static void registry_push(struct sock *s) {
-  sock_lock lk;
+  sched_guard lk;
   registry_push_locked(s);
 }
 
 static void registry_remove(struct sock *s) {
-  sock_lock lk;
+  sched_guard lk;
   struct sock **pp = &g_socks;
   while (*pp && *pp != s)
     pp = &(*pp)->next;
@@ -204,7 +191,7 @@ int net_sock_accept(struct vfs_file *listen_f, struct vfs_file *out,
   ls->listening = false;
   ls->state = NET_TCP_CLOSED;
   {
-    sock_lock lk;
+    sched_guard lk;
     uint32_t ip = 0;
     uint16_t port = 0;
     moos_net_tcp_peer(h, &ip, &port);
