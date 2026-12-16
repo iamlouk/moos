@@ -760,14 +760,20 @@ impl<B: BlockDevice> Ext2<B> {
                 let name_len = b[off + 6] as usize;
                 let actual = (DIR_ENTRY_FIXED + name_len + 3) & !3;
                 let placed = if dino == 0 && rec_len >= need {
-                    // reuse a free entry, keep the remainder as a free tail
-                    put_dir_entry(&mut b, off, ino, need as u16, ftype, name);
-                    if rec_len > need {
+                    // reuse a free entry; the leftover only becomes a free tail
+                    // when it can hold a whole entry — a 4-byte stub is corrupt
+                    let kept = if rec_len - need >= DIR_ENTRY_FIXED {
+                        need
+                    } else {
+                        rec_len
+                    };
+                    put_dir_entry(&mut b, off, ino, kept as u16, ftype, name);
+                    if rec_len > kept {
                         put_dir_entry(
                             &mut b,
-                            off + need,
+                            off + kept,
                             0,
-                            (rec_len - need) as u16,
+                            (rec_len - kept) as u16,
                             FT_UNKNOWN,
                             "",
                         );
@@ -1257,6 +1263,33 @@ mod tests {
     fn mount_rejects_garbage() {
         let d = MemDisk::new(64, 512);
         assert!(matches!(Ext2::mount(d), Err(Error::NotExt2)));
+    }
+
+    /// Reusing a free dir entry must never leave a stub shorter than a fixed
+    /// entry behind: a 12-byte name in a 16-byte slot used to leave a 4-byte
+    /// tail, which e2fsck reports as "directory corrupted".
+    #[test]
+    fn reuse_leaves_no_short_entry() {
+        let mut fs = mounted();
+        fs.create("/new.txt", 0x20).unwrap();
+        fs.unlink("/new.txt").unwrap();
+        fs.mkdir("/D").unwrap();
+        fs.create("/D/F.TXT", 0x20).unwrap();
+        let inode = fs.read_inode(ROOT_INO).unwrap();
+        let bs = fs.block_size;
+        let phys = fs.block_of(&inode, 0).unwrap();
+        let mut b = alloc::vec![0u8; bs];
+        fs.read_block(phys, &mut b).unwrap();
+        let mut off = 0usize;
+        while off < bs {
+            let rec_len = le_u16(&b, off + 4) as usize;
+            assert!(
+                rec_len >= DIR_ENTRY_FIXED && rec_len.is_multiple_of(4),
+                "rec_len {rec_len} at {off}"
+            );
+            off += rec_len;
+        }
+        assert_eq!(off, bs);
     }
 
     #[test]
