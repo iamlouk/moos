@@ -12,3 +12,21 @@
 # CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
 # CHECK: moosk: rng 16 bytes: {{[0-9a-f][0-9a-f ]+}} (total {{[0-9]+}})
 # CHECK: moosk: bye
+
+# BKL ownership under -smp 4: a user task did blocking virtio-blk IO inside a
+# syscall with a resched IPI arriving at the trap epilogue. The BKL and
+# task->bkl_held are one piece of state read from interrupt context, so an
+# interrupt taken between the release and the flag clear re-entered the
+# scheduler, which released the already-free BKL again ('unlock by
+# non-owner (held 0, owner 0x0)' on the syscall wait path). The 1 ms tick
+# raises the interrupt rate; fs-rw/tasks put several tasks in flight so
+# wakeups IPI the other harts. Stress leg: it hammers the window rather than
+# hitting it every run (measured ~1 in 3 runs before the fix).
+# RUN: cp %S/../fat32/fixtures/basic.img %t.img
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'config sched.tick_ms 1\nblock\nmountfs \/disk\nrun \/bin\/arm64\/tests fs-rw \/disk\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests stat \/disk\/HELLO.TXT\nrun \/bin\/arm64\/tests tasks\nrun \/bin\/arm64\/tests tasks\nrun \/bin\/arm64\/tests tasks\nrun \/bin\/arm64\/tests tasks\nrun \/bin\/arm64\/tests tasks\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} --check-prefix=BKL %s
+# BKL: fs: ok
+# BKL: stat: /disk/HELLO.TXT size {{[0-9]+}}
+# BKL: futex handoff done counter=3
+# BKL: tasks: ok
+# BKL: moosk: bye

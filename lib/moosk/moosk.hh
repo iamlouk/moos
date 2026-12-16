@@ -349,7 +349,11 @@ struct MOOSK_LOCKABLE spinlock {
   unsigned long ie = 0; /* irq state saved by lock(), restored by unlock */
 
   void lock() noexcept MOOSK_ACQUIRE() {
-    ie = moosk_irq_save();
+    /* Keep the saved state in a local and publish it only once the lock is
+     * OURS: a waiter that wrote `ie` while still spinning would hand its own
+     * irq state to the holder, whose unlock() would then restore the wrong
+     * mask (irqs enabled inside a critical section). */
+    const unsigned long saved = moosk_irq_save();
     const void *me = moosk_spinlock_owner();
     if (__atomic_load_n(&held, __ATOMIC_ACQUIRE) && owner == me)
       moosk_lock_violation("recursive lock", this);
@@ -358,6 +362,7 @@ struct MOOSK_LOCKABLE spinlock {
     while (__atomic_test_and_set(&held, __ATOMIC_ACQUIRE))
       moosk_cpu_relax();
     __atomic_store_n(&owner, me, __ATOMIC_RELEASE);
+    ie = saved;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
   }
   void unlock() noexcept MOOSK_RELEASE() {
@@ -370,12 +375,14 @@ struct MOOSK_LOCKABLE spinlock {
     moosk_irq_restore(ie);
   }
   bool try_lock() noexcept {
-    ie = moosk_irq_save();
+    const unsigned long saved = moosk_irq_save();
     bool succ = !__atomic_test_and_set(&held, __ATOMIC_ACQUIRE);
-    if (succ)
+    if (succ) {
       __atomic_store_n(&owner, moosk_spinlock_owner(), __ATOMIC_RELEASE);
-    else
-      moosk_irq_restore(ie);
+      ie = saved;
+    } else {
+      moosk_irq_restore(saved);
+    }
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return succ;
   }
