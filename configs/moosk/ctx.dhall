@@ -160,13 +160,25 @@ let rustflags =
           (if arch ctx == "x86_64"
           then ["-C", "target-feature=+sse,+sse2,-soft-float"]
           else [] : List Text)
--- keep x18 out of Rust's live state like clang's -ffixed-x18; only nightly
--- honours that, so this is the kernel legs' flag (they already select nightly)
-let nightlyRustflags =
+-- keep x18 out of Rust's live state like clang's -ffixed-x18: -Zfixed-x18 is
+-- the only spelling rustc honours, and it is nightly-only, so arm64 legs also
+-- rebuild the std rlibs (-Zbuild-std), whose precompiled x18 use is the residual
+let x18BuildStd =
+      [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
+      , "-Zbuild-std-features=compiler-builtins-mem"
+      ]
+let x18Nightly =
       λ(ctx : Ctx) ->
-        if arch ctx == "arm64"
-        then append Text (rustflags ctx) ["-Zfixed-x18"]
-        else rustflags ctx
+        λ(c : duild.Cargo) ->
+          if arch ctx != "arm64"
+          then c
+          else c //
+                 { rustflags = append Text c.rustflags ["-Zfixed-x18"]
+                 , zflags = append Text c.zflags x18BuildStd
+                 , extraEnv =
+                   append { mapKey : Text, mapValue : Text } c.extraEnv
+                     [{ mapKey = "RUSTUP_TOOLCHAIN", mapValue = "nightly" }]
+                 }
 let RustTC = { cargo : Text, rustc : Text, target : Text }
 let rustOf =
       λ(ctx : Ctx) ->
@@ -297,33 +309,18 @@ let kernelCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(targetDir : Text) ->
-            -- -Zbuild-std so the precompiled rlibs' x18 use is rebuilt away
-            let arm64 = arch ctx == "arm64"
-            in duild.cargoDefaults //
-                 { exe = cargo ctx
-                 , dir = src ctx dir
-                 , targetDir = targetDir
-                 , profile = <Debug | Release>.Release
-                 , features = ["kernel"]
-                 , noDefaultFeatures = True
-                 , triple = Some (rustTarget ctx)
-                 , rustflags =
-                   if arm64 then nightlyRustflags ctx else rustflags ctx
-                 , zflags =
-                   if arm64
-                   then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
-                        , "-Zbuild-std-features=compiler-builtins-mem"
-                        ]
-                   else [] : List Text
-                 , extraEnv =
-                   append { mapKey : Text, mapValue : Text } (limitsEnv ctx)
-                     (if arm64
-                     then [ { mapKey = "RUSTUP_TOOLCHAIN"
-                            , mapValue = "nightly"
-                            }
-                          ]
-                     else [] : List { mapKey : Text, mapValue : Text })
-                 }
+            x18Nightly ctx
+              (duild.cargoDefaults //
+                { exe = cargo ctx
+                , dir = src ctx dir
+                , targetDir = targetDir
+                , profile = <Debug | Release>.Release
+                , features = ["kernel"]
+                , noDefaultFeatures = True
+                , triple = Some (rustTarget ctx)
+                , rustflags = rustflags ctx
+                , extraEnv = limitsEnv ctx
+                })
 let hostCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
@@ -388,7 +385,7 @@ in { Ctx = Ctx
    , libFlags = libFlags
    , userFlags = userFlags
    , rustflags = rustflags
-   , nightlyRustflags = nightlyRustflags
+   , x18Nightly = x18Nightly
    , rustTarget = rustTarget
    , cargo = cargo
    , obj = obj

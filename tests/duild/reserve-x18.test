@@ -1,0 +1,11 @@
+# The arm64 Rust user ELFs must not touch x18. The host runner zeroes the
+# platform register on signal resume, so a user app that kept live state there
+# would corrupt itself, and stable rustc ignores `-C target-feature=+reserve-x18`
+# — the arm64 user legs therefore build on nightly with `-Zfixed-x18` and
+# `-Zbuild-std` (the precompiled core/alloc/compiler_builtins rlibs carry the
+# residual x18 use: a stable-built hello-rs has 19 x18 references, a nightly
+# one 0). clang's `-ffixed-x18` covers the C/C++ half of the same images.
+# rv64/x86_64 do not reserve x18 and are not covered here.
+# RUN: llvm-objdump -d %S/../../build/aarch64-qemu/user/hello-rs.elf | %not grep -E '\bx18\b'
+# RUN: llvm-objdump -d %S/../../build/aarch64-qemu/user/alloc-rs.elf | %not grep -E '\bx18\b'
+# RUN: llvm-objdump -d %S/../../build/aarch64-qemu/user/crt0.o | %not grep -E '\bx18\b'

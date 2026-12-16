@@ -139,29 +139,30 @@ in λ(ctx : C.Ctx) ->
              λ(app : Text) ->
                let dir = "user/" ++ app
                let userCargo =
-                     duild.cargoDefaults //
-                       { exe = C.cargo ctx
-                       , dir = C.src ctx dir
-                       , targetDir = "user-rs-" ++ app
-                       , profile = <Debug | Release>.Release
-                       , triple = Some (C.rustTarget ctx)
-                       , rustflags =
-                         C.append Text (C.rustflags ctx)
-                           [ "-C"
-                           , "relocation-model=pic"
-                           , "-C"
-                           , "link-arg=-T../../user/user.ld"
-                           , "-C"
-                           , "link-arg=-pie"
-                           -- rust-std rlibs are not PIC, so their ABS64 data
-                           -- relocs land in .rodata; the loader relocates before
-                           -- setting permissions, so a textrel is safe
-                           , "-C"
-                           , "link-arg=-z"
-                           , "-C"
-                           , "link-arg=notext"
-                           ]
-                       }
+                     C.x18Nightly ctx
+                       (duild.cargoDefaults //
+                         { exe = C.cargo ctx
+                         , dir = C.src ctx dir
+                         , targetDir = "user-rs-" ++ app
+                         , profile = <Debug | Release>.Release
+                         , triple = Some (C.rustTarget ctx)
+                         , rustflags =
+                           C.append Text (C.rustflags ctx)
+                             [ "-C"
+                             , "relocation-model=pic"
+                             , "-C"
+                             , "link-arg=-T../../user/user.ld"
+                             , "-C"
+                             , "link-arg=-pie"
+                             -- rust-std rlibs are not PIC on the stable legs,
+                             -- so their ABS64 data relocs land in .rodata; the
+                             -- loader relocates before setting permissions
+                             , "-C"
+                             , "link-arg=-z"
+                             , "-C"
+                             , "link-arg=notext"
+                             ]
+                         })
                let inputs =
                      C.append Text
                        (C.globAll [dir ++ "/*.rs", "lib/moos-rs/*.rs"])
