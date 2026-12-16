@@ -134,6 +134,8 @@ pub enum WASI2Op {
     /// path-ptr, path-len, filestat-out) -> errno
     FdFilestatGet,
     PathFilestatGet,
+    /// fd-filestat-set-size(fd, size) -> errno
+    FdFilestatSetSize,
     /// path-create-directory / path-unlink-file / path-remove-directory
     /// (dirfd, path-ptr, path-len) -> errno
     PathCreateDirectory,
@@ -193,6 +195,11 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
         module::FILESYSTEM,
         "path-filestat-get",
         WASI2Op::PathFilestatGet,
+    ),
+    (
+        module::FILESYSTEM,
+        "fd-filestat-set-size",
+        WASI2Op::FdFilestatSetSize,
     ),
     (
         module::FILESYSTEM,
@@ -270,6 +277,7 @@ pub fn signature(op: WASI2Op) -> (&'static [ValType], &'static [ValType]) {
         WASI2Op::PathOpen => (&[I32, I32, I32, I32, I32, I64, I64, I32, I32], &[I32]),
         WASI2Op::FdReaddir => (&[I32, I32, I32, I64, I32], &[I32]),
         WASI2Op::FdFilestatGet => (&[I32, I32], &[I32]),
+        WASI2Op::FdFilestatSetSize => (&[I32, I64], &[I32]),
         WASI2Op::PathFilestatGet => (&[I32, I32, I32, I32, I32], &[I32]),
         WASI2Op::PathCreateDirectory | WASI2Op::PathUnlinkFile | WASI2Op::PathRemoveDirectory => {
             (&[I32, I32, I32], &[I32])
@@ -407,6 +415,14 @@ pub fn call(
                     }
                     push_i32(stack, errno::SUCCESS as i32);
                 }
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::FdFilestatSetSize => {
+            let size = pop_i64(stack) as u64;
+            let fd = pop_i32(stack) as u32;
+            match be.fd_filestat_set_size(fd, size) {
+                Ok(()) => push_i32(stack, errno::SUCCESS as i32),
                 Err(e) => push_i32(stack, e as i32),
             }
         }
@@ -715,6 +731,18 @@ mod tests {
                 .get(cookie as usize)
                 .map(|(ft, name)| (cookie + 1, *ft, name.to_vec())))
         }
+        fn fd_filestat_set_size(&mut self, fd: u32, size: u64) -> Result<(), u32> {
+            if fd == PREOPEN_FD {
+                return Err(errno::ISDIR);
+            }
+            match self.files.iter_mut().find(|(f, _)| *f == fd) {
+                Some((_, data)) => {
+                    data.resize(size as usize, 0);
+                    Ok(())
+                }
+                None => Err(errno::BADF),
+            }
+        }
         fn fd_filestat_get(&mut self, fd: u32) -> Result<wasi::Filestat, u32> {
             if fd == PREOPEN_FD {
                 return Ok(wasi::Filestat {
@@ -883,6 +911,79 @@ mod tests {
 
     fn i32v(x: i32) -> Val {
         Val::I32(x)
+    }
+
+    #[test]
+    fn fd_filestat_set_size_resizes_and_names_the_condition() {
+        let mut be = Mock::new();
+        let inst = mem_instance();
+        let size = |n: u64| Val::I64(n as i64);
+        // fd 4 holds "file-data" (9 bytes): shrink, then grow
+        let (res, _) = run(
+            WASI2Op::FdFilestatSetSize,
+            &inst,
+            &[i32v(4), size(3)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::SUCCESS as i32)]);
+        assert_eq!(be.files[0].1, b"fil".to_vec());
+        let (res, _) = run(
+            WASI2Op::FdFilestatSetSize,
+            &inst,
+            &[i32v(4), size(5)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::SUCCESS as i32)]);
+        assert_eq!(be.files[0].1, b"fil\0\0".to_vec());
+        // the preopen is a directory: EISDIR, not EBADF
+        let (res, _) = run(
+            WASI2Op::FdFilestatSetSize,
+            &inst,
+            &[i32v(PREOPEN_FD as i32), size(0)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::ISDIR as i32)]);
+        // an fd that was never opened is the one case that IS EBADF
+        let (res, _) = run(
+            WASI2Op::FdFilestatSetSize,
+            &inst,
+            &[i32v(99), size(0)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::BADF as i32)]);
+        // a backend without a truncate op (the trait default) says ENOSYS
+        struct NoTruncate;
+        impl WASIBackend for NoTruncate {
+            fn write(&mut self, _fd: u32, _buf: &[u8]) -> u32 {
+                errno::SUCCESS
+            }
+            fn read(&mut self, _fd: u32, _buf: &mut [u8]) -> Result<u32, u32> {
+                Ok(0)
+            }
+            fn close(&mut self, _fd: u32) -> u32 {
+                errno::SUCCESS
+            }
+            fn seek(&mut self, _fd: u32, _off: i64, _whence: u8, new: &mut u64) -> u32 {
+                *new = 0;
+                errno::SUCCESS
+            }
+            fn now_nanos(&mut self, _clock_id: u32) -> u64 {
+                0
+            }
+            fn random(&mut self, _buf: &mut [u8]) {}
+            fn args(&self) -> Vec<Vec<u8>> {
+                Vec::new()
+            }
+            fn environ(&self) -> Vec<Vec<u8>> {
+                Vec::new()
+            }
+        }
+        let mut plain = NoTruncate;
+        let mut st = Stack::new();
+        st.push(i32v(4));
+        st.push(size(0));
+        call(WASI2Op::FdFilestatSetSize, &inst, &mut st, &mut plain).unwrap();
+        assert_eq!(st.pop(), Some(i32v(errno::NOSYS as i32)));
     }
 
     #[test]

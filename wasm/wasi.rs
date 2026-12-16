@@ -288,6 +288,14 @@ pub trait WASIBackend {
     fn fd_filestat_get(&mut self, _fd: u32) -> Result<Filestat, u32> {
         Err(errno::NOSYS)
     }
+    /// preview2 fd-filestat-set-size: set the size of the open file `fd`
+    /// (shrink or grow), leaving the descriptor's offset alone. A descriptor
+    /// that has no size at all (stdio, a socket, a pipe) is ENOSYS — the
+    /// descriptor itself is valid, so EBADF would be a lie — and a directory
+    /// is EISDIR. Default: ENOSYS.
+    fn fd_filestat_set_size(&mut self, _fd: u32, _size: u64) -> Result<(), u32> {
+        Err(errno::NOSYS)
+    }
     /// preview2 path-filestat-get (`flags` bit 0 = symlink-follow; there are
     /// no symlinks in this surface, so it is ignored). Default: ENOSYS.
     fn path_filestat_get(

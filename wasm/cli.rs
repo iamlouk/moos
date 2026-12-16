@@ -421,6 +421,24 @@ impl moos_wasm::wasi::WASIBackend for StdWASI {
         }
     }
 
+    fn fd_filestat_set_size(&mut self, fd: u32, size: u64) -> Result<(), u32> {
+        use moos_wasm::wasi::errno;
+        // the same three answers as the kernel backend: a descriptor with no
+        // size is ENOSYS, a directory EISDIR, and only an fd naming no open
+        // file is EBADF
+        if fd < moos_wasm::wasi2::PREOPEN_FD {
+            return Err(errno::NOSYS);
+        }
+        if fd == moos_wasm::wasi2::PREOPEN_FD {
+            return Err(errno::ISDIR);
+        }
+        match self.slot(fd) {
+            None => Err(errno::BADF),
+            Some(e) if e.is_dir => Err(errno::ISDIR),
+            Some(e) => e.file.set_len(size).map_err(|e| io_errno(&e)),
+        }
+    }
+
     fn path_filestat_get(
         &mut self,
         dir_fd: u32,
