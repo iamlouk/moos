@@ -60,18 +60,21 @@ moos_root = os.path.dirname(config.test_source_root)
 # the FSKit daemons reloaded (reboot / killall cfprefsd fskitd). So probe with
 # a real mount via the fs CLI when its binary is available. MOOS_MACFUSE=1
 # forces the feature on; old kext-era /dev/macFUSE counts directly.
+# Returns (works, reason): every skip prints its reason, so a `REQUIRES:
+# macfuse` test can never be reported UNSUPPORTED for an unexpected cause
+# (a missing binary, a crashed mount) without saying so.
 def macfuse_works():
     if os.environ.get("MOOS_MACFUSE"):
-        return True
+        return True, "MOOS_MACFUSE=1"
     if os.path.exists("/dev/macFUSE"):
-        return True
+        return True, "kext-era /dev/macFUSE"
     if not glob.glob("/dev/macfuse*"):
-        return False
+        return False, "macFUSE not installed"
     bin_path = os.environ.get("FAT32_BIN") or os.path.join(
-        moos_root, "build", "fs", "debug", "moos-fs"
+        moos_root, "build", "host", "fs", "debug", "moos-fs"
     )
     if not os.path.exists(bin_path):
-        return False
+        return False, "no fs CLI at " + bin_path + " (run `make host`)"
     import subprocess
     import tempfile
     import time
@@ -92,22 +95,25 @@ def macfuse_works():
             try:
                 for _ in range(50):  # up to 10 s
                     if os.path.ismount(mnt):
-                        return True
+                        return True, "mounted via " + bin_path
                     if proc.poll() is not None:
-                        return False
+                        return False, "macFUSE installed but the mount failed (FSKit daemons?)"
                     time.sleep(0.2)
-                return False
+                return False, "macFUSE mount timed out (FSKit daemons?)"
             finally:
                 subprocess.run(["umount", mnt], capture_output=True)
                 try:
                     proc.wait(timeout=10)
                 except Exception:
                     proc.kill()
-        except Exception:
-            return False
+        except Exception as e:
+            return False, "macFUSE probe raised {}: {}".format(type(e).__name__, e)
 
-if macfuse_works():
+_macfuse, _macfuse_why = macfuse_works()
+if _macfuse:
     config.available_features.add("macfuse")
+else:
+    lit_config.note("macfuse feature off: " + _macfuse_why)
 
 # e2fsprogs for ext2 cross-checks (e2fsck on our images, mke2fs/debugfs-made
 # images read by our driver). Homebrew installs it under
@@ -116,6 +122,10 @@ e2fsck = shutil.which("e2fsck") or next(
     (p for p in ("/opt/homebrew/opt/e2fsprogs/sbin/e2fsck", "/usr/local/sbin/e2fsck") if os.path.exists(p)),
     None,
 )
+if not e2fsck:
+    lit_config.note(
+        "e2fsprogs feature off: no e2fsck on PATH or in /opt/homebrew/opt/e2fsprogs/sbin"
+    )
 if e2fsck:
     config.available_features.add("e2fsprogs")
     e2fsprogs_sbin = os.path.dirname(e2fsck)
@@ -128,11 +138,18 @@ llvm_bin = os.environ.get(
 
 config.environment["PATH"] = llvm_bin + os.pathsep + config.environment.get("PATH", "")
 
-# FileCheck / not, both substitution spellings (%FileCheck and %{FileCheck})
-for sub in ("%FileCheck", "%{FileCheck}"):
-    config.substitutions.append((sub, os.path.join(llvm_bin, "FileCheck")))
-for sub in ("%not", "%{not}"):
-    config.substitutions.append((sub, os.path.join(llvm_bin, "not")))
+# FileCheck / not, both substitution spellings (%FileCheck and %{FileCheck}).
+# A missing one fails every test with "command not found", which hides the real
+# cause, so refuse to run instead.
+for tool in ("FileCheck", "not"):
+    path = os.path.join(llvm_bin, tool)
+    if not os.path.exists(path):
+        lit_config.fatal(
+            "{} not found at {} (set MOOS_LLVM_BIN to the LLVM build's bin/)"
+            .format(tool, path)
+        )
+    for sub in ("%" + tool, "%{" + tool + "}"):
+        config.substitutions.append((sub, path))
 
 # Per-test 9p share: tests copy %S/../fixture into their own %t dir and
 # pass "-share %t.fs" to the runner scripts (utils/run-qemu.py and
@@ -174,6 +191,11 @@ for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)
     if not os.path.isabs(bin_path):
         bin_path = os.path.join(moos_root, bin_path)
+    if not os.path.exists(bin_path):
+        lit_config.note(
+            "{} binary missing: {} ({}); only the tests that need it will fail"
+            .format(sub, bin_path, env)
+        )
     config.substitutions.append(("%" + sub, bin_path))
     config.substitutions.append(("%{" + sub + "}", bin_path))
 
@@ -182,7 +204,13 @@ for sub, env, default in crate_bins:
 # whatever clang++ is on PATH. It must be the clang++ spelling: the driver
 # picks C++ mode (and links libc++) from argv[0], so plain `clang` leaves
 # operator new undefined.
-host_cxx = os.environ.get("MOOS_HOST_CXX") or shutil.which("clang++") or "clang++"
+host_cxx = os.environ.get("MOOS_HOST_CXX") or shutil.which("clang++")
+if not host_cxx:
+    lit_config.note(
+        "MOOS_HOST_CXX unset and no clang++ on PATH: the tests/moosk header tests "
+        "cannot compile"
+    )
+    host_cxx = "clang++"
 config.substitutions.append(("%{hostcxx}", host_cxx))
 config.substitutions.append(("%{mooskinc}", os.path.join(moos_root, "lib", "moosk")))
 # -O2, not -O0: the header is inline code, and the optimizer is what turns

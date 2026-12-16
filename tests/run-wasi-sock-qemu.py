@@ -1,59 +1,46 @@
 #!/usr/bin/env python3
-"""run-wasi-sock-qemu.py <connect-port> <hostfwd-port> <qemu-runner...> — lit
-helper for tests/kernel/wasm/wasi-sockets.wat.
+"""run-wasi-sock-qemu.py [--wat <in.wat> --wasm <out.wasm>] <qemu-runner...> —
+lit helper for tests/kernel/wasm/wasi-sockets.wat.
 
-Two host peers for the guest's wasi:sockets TCP test, both deterministic:
-  - an echo server on 127.0.0.1:<connect-port> for the guest's OUTBOUND leg
-    (slirp maps the guest-visible 10.0.2.2 to host loopback, same as
-    tcp.test);
+Two host peers for the guest's wasi:sockets TCP test, both on ephemeral ports:
+  - an echo server on 127.0.0.1:`{port}` for the guest's OUTBOUND leg (slirp
+    maps the guest-visible 10.0.2.2 to host loopback, same as tcp.test);
   - a client for the INBOUND leg: QEMU runs with
-    hostfwd=tcp:127.0.0.1:<hostfwd-port>-:2223, so connecting to the host
-    port reaches the guest's listen socket on 10.0.2.15:2223. The client is
-    started exactly once, as soon as the guest's "sock-listening" marker has
-    been seen (buffered scan, so a marker split across reads still matches) —
-    no fixed sleeps. It sends "wasi-ping" and checks the echo.
+    hostfwd=tcp:127.0.0.1:`{hostfwd}`-:2223, so connecting to that host port
+    reaches the guest's listen socket on 10.0.2.15:2223. The client is started
+    exactly once, as soon as the guest's "sock-listening" marker has been seen
+    (buffered scan, so a marker split across reads still matches) — no fixed
+    sleeps. It sends "wasi-ping" and checks the echo.
+
+`{port}`/`{hostfwd}` are substituted in the QEMU argv, in the guest input and
+in the .wat source; with `--wat/--wasm` the helper assembles that source with
+`wat2wasm` first, because the module bakes the outbound port into its code.
 
 The runner's stdin/stdout are forwarded, so the RUN line stays a simple pipe
 into FileCheck; the client's verdict line is printed after the guest stream.
-
-  printf '...' | python3 %S/../../run-wasi-sock-qemu.py 18084 12324 \\
-    %{qemu-arm64} -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12324-:2223 \\
-    -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 """
+import importlib.util
+import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 
 PING = b"wasi-ping"
 
 
-def echo_server(port: int) -> None:
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", port))
-    srv.listen(4)
+def _load(name: str, filename: str):
+    """qemu-ports.py has a hyphen (repo naming rule), so load it by path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    def handle(conn: socket.socket) -> None:
-        with conn:
-            while True:
-                try:
-                    data = conn.recv(4096)
-                except OSError:
-                    return
-                if not data:
-                    return
-                conn.sendall(data)
 
-    def serve() -> None:
-        while True:
-            try:
-                conn, _ = srv.accept()
-            except OSError:
-                return
-            threading.Thread(target=handle, args=(conn,), daemon=True).start()
-
-    threading.Thread(target=serve, daemon=True).start()
+ports = _load("qemu_ports", "qemu-ports.py")
 
 
 def host_client(port: int, out: list, done: threading.Event) -> None:
@@ -90,28 +77,58 @@ def host_client(port: int, out: list, done: threading.Event) -> None:
         done.set()
 
 
-def main() -> int:
-    if len(sys.argv) < 4:
-        sys.exit(
-            "run-wasi-sock-qemu.py: need <connect-port> <hostfwd-port> and a qemu runner"
-        )
-    connect_port = int(sys.argv[1])
-    hostfwd_port = int(sys.argv[2])
-    echo_server(connect_port)
+def assemble_wat(wat: str, wasm_out: str, chosen: dict) -> None:
+    wat2wasm = shutil.which("wat2wasm")
+    if not wat2wasm:
+        ports.die("wat2wasm is not on PATH (needed to build {})".format(wat))
+    with open(wat) as f:
+        source = ports.substitute_text(f.read(), chosen, what=wat)
+    # temp file next to the output, so the wasm keeps its own directory
+    with tempfile.NamedTemporaryFile(
+        "w", dir=os.path.dirname(os.path.abspath(wasm_out)), suffix=".wat", delete=False
+    ) as f:
+        f.write(source)
+        generated = f.name
+    try:
+        r = subprocess.run([wat2wasm, generated, "-o", wasm_out], capture_output=True, text=True)
+    finally:
+        os.unlink(generated)
+    if r.returncode != 0:
+        ports.die("wat2wasm {} failed: {}".format(wat, r.stderr.strip()))
 
-    qemu = subprocess.Popen(sys.argv[3:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+def main() -> int:
+    argv = sys.argv[1:]
+    wat = wasm_out = None
+    if argv[:1] == ["--wat"]:
+        if len(argv) < 5 or argv[2] != "--wasm":
+            ports.die("--wat needs <in.wat> --wasm <out.wasm> and a qemu runner")
+        wat, wasm_out, argv = argv[1], argv[3], argv[4:]
+    if not argv:
+        ports.die("need a qemu runner command (utils/run-qemu.py <arch> ...)")
+
+    echo = ports.EchoServer()
+    chosen = {"port": echo.port, "hostfwd": ports.free_port("QEMU hostfwd")}
+    guest_input = sys.stdin.read()
+    ports.require_ports_in(
+        " ".join(argv) + guest_input + (open(wat).read() if wat else ""), chosen, __file__
+    )
+    qemu_argv = ports.substitute(argv, chosen)
+    if wat:
+        assemble_wat(wat, wasm_out, chosen)
+
+    qemu = subprocess.Popen(
+        qemu_argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
     client_out = []
     client_done = threading.Event()
 
     def feed_guest() -> None:
-        # the RUN line's printf piped stdin: forward to qemu, close at EOF
-        for line in sys.stdin:
-            try:
-                qemu.stdin.write(line.encode())
-                qemu.stdin.flush()
-            except BrokenPipeError:
-                break
         try:
+            qemu.stdin.write(ports.substitute_text(guest_input, chosen).encode())
+            qemu.stdin.flush()
             qemu.stdin.close()
         except BrokenPipeError:
             pass
@@ -127,12 +144,15 @@ def main() -> int:
         if not client_started and b"sock-listening" in seen:
             client_started = True
             threading.Thread(
-                target=host_client, args=(hostfwd_port, client_out, client_done),
+                target=host_client,
+                args=(chosen["hostfwd"], client_out, client_done),
                 daemon=True,
             ).start()
     qemu.wait()
     if client_started:
-        client_done.wait(timeout=30)
+        # a client that never reports is a test failure, not a silent pass
+        if not client_done.wait(timeout=30):
+            client_out.append("host-client-fail: timeout\n")
     for chunk in client_out:
         sys.stdout.write(chunk)
         sys.stdout.flush()

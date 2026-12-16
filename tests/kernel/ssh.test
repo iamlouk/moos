@@ -1,12 +1,13 @@
 # SSH login over QEMU slirp hostfwd (tests/run-ssh-qemu.py): the guest runs the
-# in-kernel dropbear sshd on port 2222, QEMU forwards host 127.0.0.1:12322 to
+# in-kernel dropbear sshd on port 2222, QEMU forwards host 127.0.0.1:{hostfwd}
+# (an ephemeral port the helper picks, so parallel lit runs cannot collide) to
 # guest 10.0.2.15:2222, and a scripted host ssh client (password auth,
 # SSH_ASKPASS, no tty) logs in as moos/moos and runs one command. The exec
 # channel runs a fixed in-kernel command whose output the client prints.
 # arm64 leg only (new target-independent tests default to arm64,
 # 2026-12-15); the net device is attached via extra QEMU args here, not in the
 # variant flags, so per-arch "virtio devices: N" boot counts stay unchanged.
-# RUN: printf 'net addr 10.0.2.15 10.0.2.2\nsshd 2222\nbye\n' | python3 %S/../run-ssh-qemu.py 12322 'moosk-echo' %{qemu-arm64} -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12322-:2222 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
+# RUN: printf 'net addr 10.0.2.15 10.0.2.2\nsshd 2222\nbye\n' | python3 %S/../run-ssh-qemu.py 'moosk-echo' %{qemu-arm64} -netdev user,id=n0,hostfwd=tcp:127.0.0.1:{hostfwd}-:2222 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
 # CHECK: moosk: virtio-net up
 # CHECK: net: ip 10.0.2.15 gw 10.0.2.2
 # CHECK: sshd: listening on port 2222

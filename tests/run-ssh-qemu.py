@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""run-ssh-qemu.py <hostport> <cmd> <qemu-runner...> — lit helper for
+"""run-ssh-qemu.py <cmd> <qemu-runner...> — lit helper for
 tests/kernel/ssh.test.
 
-QEMU runs with slirp user networking + hostfwd (host 127.0.0.1:<hostport> ->
-guest 10.0.2.15:2222, the port the guest `sshd` command listens on). The
-runner's stdin/stdout are inherited/forwarded, so the RUN line stays a simple
-pipe into FileCheck:
+QEMU runs with slirp user networking + hostfwd (host 127.0.0.1:`{hostfwd}` ->
+guest 10.0.2.15:2222, the port the guest `sshd` command listens on). The port is
+an ephemeral one the helper picks and substitutes, so two lit runs cannot
+collide on it. The runner's stdin/stdout are forwarded, so the RUN line stays a
+simple pipe into FileCheck:
 
   printf 'net addr 10.0.2.15 10.0.2.2\\nsshd 2222\\nbye\\n' | \\
-    python3 %S/../run-ssh-qemu.py 12322 'moosk-echo' %{qemu-arm64} \\
-      -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12322-:2222 \\
+    python3 %S/../run-ssh-qemu.py 'moosk-echo' %{qemu-arm64} \\
+      -netdev user,id=n0,hostfwd=tcp:127.0.0.1:{hostfwd}-:2222 \\
       -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} | %{FileCheck} %s
 
 Deterministic, no fixed sleeps: the host ssh client is started exactly once,
@@ -18,6 +19,7 @@ a marker split across reads still matches). The client's output is printed
 after the guest stream, so FileCheck ordering is deterministic. Input
 pacing is prompt-gated by the qemu runner itself.
 """
+import importlib.util
 import os
 import subprocess
 import sys
@@ -27,12 +29,25 @@ import threading
 ASKPASS = "#!/bin/sh\necho moos\n"
 
 
+def _load(name: str, filename: str):
+    """qemu-ports.py has a hyphen (repo naming rule), so load it by path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ports = _load("qemu_ports", "qemu-ports.py")
+
+
 def main() -> int:
-    if len(sys.argv) < 4:
-        sys.exit("run-ssh-qemu.py: need <hostport> <cmd> and a qemu runner command")
-    hostport = sys.argv[1]
-    cmd = sys.argv[2]
-    runner = sys.argv[3:]
+    if len(sys.argv) < 3:
+        sys.exit("run-ssh-qemu.py: need <cmd> and a qemu runner command")
+    cmd = sys.argv[1]
+    hostport = ports.free_port("the guest sshd hostfwd")
+    ports.require_ports_in(" ".join(sys.argv[2:]), {"hostfwd": hostport}, __file__)
+    runner = ports.substitute(sys.argv[2:], {"hostfwd": hostport})
 
     # per-process temp file, not a fixed /tmp path: parallel lit runs (also
     # across worktrees) would share and unlink each other's askpass script
@@ -60,7 +75,8 @@ def run_qemu(hostport, cmd, runner, askpass) -> int:
         env["DISPLAY"] = ":0"
         ssh_cmd = [
             "ssh",
-            "-p", hostport,
+            "-p",
+            str(hostport),
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "PubkeyAuthentication=no",
