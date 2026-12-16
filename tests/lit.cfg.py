@@ -44,9 +44,9 @@ config.test_exec_root = config.test_source_root
 # A backstop, not the real limit: utils/qemu-util.py kills a wedged guest
 # after MOOS_QEMU_BUDGET (90 s) so FileCheck reports a plain FAIL. This has
 # to sit above the worst case of a test that boots several guests in
-# sequence — fat32.test boots three (rv64, arm64, x86_64) and takes ~60 s
-# even on an idle host, so a 60 s per-test timeout made it flake under
-# parallel load.
+# sequence — crash.test runs three legs at 8 s panic budget each and
+# longpath.test paces ~200 shell commands, so a tight per-test timeout
+# would flake under parallel load.
 config.maxIndividualTestTime = 300
 # 9p share fixtures + dhall import data dirs are not tests
 # lit matches excludes against basenames only

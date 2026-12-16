@@ -86,20 +86,27 @@ def drive(sock_path, log, plog):
     t = threading.Thread(target=drain, daemon=True)
     t.start()
 
-    def send(line):
-        s.sendall(line.encode() + b"\n")
+    def send_wait(line, marker, tenths, attempts=6):
+        # The port can come up after the main shell banner, and bytes sent
+        # before the guest's virtio-serial driver is ready are dropped, so
+        # a single send can be lost silently: resend (loud note) until the
+        # reply marker shows up. All shell commands used here are idempotent.
+        for a in range(1, attempts + 1):
+            s.sendall(line.encode() + b"\n")
+            if wait_log(plog, marker, tenths):
+                return True
+            print(f"run-vshell: no {marker!r} within {tenths / 10:.0f}s, "
+                  f"resending {line!r} (attempt {a}/{attempts})", file=sys.stderr)
+        return False
 
     # the second shell (and the 9p mount) must be up before 'run'
     if not wait_log(log, "moosk: shell", 300):
-        return
-    send("hello")
-    if not wait_log(plog, "moosk: hello world", 100):
-        return
-    send(f"run /bin/{ARCH}/tests hello")
-    if not wait_log(plog, "Hello from user!", 200):
-        return
-    send("bye")
-    wait_log(plog, "moosk: bye", 100)
+        return None
+    if not send_wait("hello", "moosk: hello world", 100):
+        return t
+    if not send_wait(f"run /bin/{ARCH}/tests hello", "Hello from user!", 200):
+        return t
+    send_wait("bye", "moosk: bye", 100)
     return t
 
 
