@@ -118,13 +118,8 @@ fn main() -> ExitCode {
 
 fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dhallrs::Error> {
     // The pipeline stages (parse/resolve/typecheck/normalize) are Context
-    // methods; the callbacks registered in main do the actual I/O.
-    let node = ctx.parse(path, source)?;
-
-    if cli.parse {
-        return Ok(format!("{}\n", node));
-    }
-
+    // methods; the callbacks registered in main do the actual I/O. `--format`
+    // parses on its own (it needs the comment trivia), so it goes first.
     if cli.format {
         let formatted = dhallrs::fmt::format_source(path, source, ctx)?;
         if cli.format_check {
@@ -153,6 +148,12 @@ fn run(source: &str, path: &str, cli: &Cli, ctx: &Context) -> Result<String, dha
             return Ok(String::new());
         }
         return Ok(formatted);
+    }
+
+    let node = ctx.parse(path, source)?;
+
+    if cli.parse {
+        return Ok(format!("{}\n", node));
     }
 
     if cli.alpha_normalize {
