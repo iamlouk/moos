@@ -90,8 +90,12 @@ static void print_stats(const char *what, int steps) {
 /* WASI entry point (the engine invokes "_start") */
 extern "C" int _start(void) {
   i32 argc = args_init();
-  if (argc < 0 || fb_init("gol-wasm")) {
-    print("gol-wasm: bad args or no framebuffer\n");
+  if (argc < 0) {
+    print("gol-wasm: argv does not fit\n");
+    return 1;
+  }
+  if (fb_init()) {
+    print("gol-wasm: no framebuffer (moos.fb_map failed)\n");
     return 1;
   }
   int step_mode = argc >= 3 && arg_eq(1, "step");

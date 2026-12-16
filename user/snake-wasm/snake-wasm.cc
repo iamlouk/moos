@@ -165,8 +165,12 @@ static bool handle_key(int c) {
 /* WASI entry point (the engine invokes "_start") */
 extern "C" int _start(void) {
   i32 argc = args_init();
-  if (argc < 0 || fb_init("snake-wasm")) {
-    print("snake-wasm: bad args or no framebuffer\n");
+  if (argc < 0) {
+    print("snake-wasm: argv does not fit\n");
+    return 1;
+  }
+  if (fb_init()) {
+    print("snake-wasm: no framebuffer (moos.fb_map failed)\n");
     return 1;
   }
   step_mode = argc >= 3 && arg_eq(1, "step");

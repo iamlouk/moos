@@ -182,17 +182,14 @@ static i64 now_ms(void) {
 }
 
 /* framebuffer: fb_map grows the linear memory by the fb size and returns its
- * byte offset; comes back as 0, or -1 after printing the failure */
+ * byte offset; 0 on success, -1 when the host offers no framebuffer */
 static u8 *g_fb;
 static u32 g_fb_w, g_fb_h;
 
-static int fb_init(const char *app) {
+static int fb_init(void) {
   i32 off = moos_fb_map();
-  if (off < 0) {
-    print(app);
-    print(": no framebuffer (moos.fb_map failed)\n");
+  if (off < 0)
     return -1;
-  }
   g_fb = (u8 *)(unsigned long)(u32)off;
   i64 dims = moos_fb_dims();
   g_fb_w = (u32)(u64)(dims >> 32);
