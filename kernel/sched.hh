@@ -112,7 +112,11 @@ struct task {
   uint64_t caps = 0;
   void *userframe = nullptr; /* first-entry trapframe (user tasks) */
   void *ctx = nullptr;       /* per-task private data (syscall fs ctx) */
-  uint8_t *stack = nullptr;  /* heap block of STACK_SIZE */
+  uint8_t *stack = nullptr;  /* heap block holding the task's stack */
+  /* nominal stack size in bytes (stack block = stack_size - buddy header).
+   * Defaults to the limits.sched.task_stack_kib stack; task_create_sized
+   * spawns with a different size (e.g. run-js's bigger JS stack). */
+  size_t stack_size = 0;
   enum tstate state MOOSK_GUARDED_BY(sched_lock) = T_READY;
   struct waitq exit_wq = {}; /* parent blocked in sched_wait_task */
   int exit_code MOOSK_GUARDED_BY(sched_lock) = 0;
@@ -157,6 +161,11 @@ int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn);
  * elf_run's user tasks use. Kernel tasks are plain tasks like any other. */
 struct task *task_create_held(moosk::strref name,
                               moosk::fn<void(struct task *)> fn);
+/* like task_create, but with a per-task stack size in bytes (>= MIN_TASK_STACK,
+ * see sched.cc): the knob-sized stacks for tasks that need more room than the
+ * default (run-js's QuickJS task uses limits.sched.js_task_stack_kib). */
+int task_create_sized(moosk::strref name, moosk::fn<void(struct task *)> fn,
+                      size_t stack_bytes);
 /* argv_va is the USER virtual address of the guest argv[] array (the
  * loader already packed it onto the user stack) */
 struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,

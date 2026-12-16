@@ -24,11 +24,15 @@
 #include "vfs.hh"
 namespace moos {
 
-/* kernel task stack size: the dhall limits.sched.task_stack_kib knob
- * (canonical in configs/schema.dhall, exposed as cfg::sched_task_stack_kib) */
+/* default kernel task stack size: the dhall limits.sched.task_stack_kib
+ * knob (canonical in configs/schema.dhall, exposed as
+ * cfg::sched_task_stack_kib); task_create_sized overrides it per task */
 #define STACK_SIZE (cfg::sched_task_stack_kib * 1024)
-/* buddy header (16 B) stays below the block: usable = STACK_SIZE - 16 */
-#define STACK_USABLE (STACK_SIZE - 16)
+/* buddy header stays below the block: usable = stack_size - STACK_HEADER */
+#define STACK_HEADER 16
+/* smallest stack a task may be spawned with (a trapframe plus the
+ * trampoline frames must fit); spawning below this is a programmer error */
+#define MIN_TASK_STACK (4 * 1024)
 /* TRAPFRAME_SIZE comes from arch/$(ARCH)/trapframe.hh (static_assert'ed
  * against sizeof(struct trapframe) there) */
 
@@ -200,11 +204,12 @@ static void sw_log_forget_locked(struct task *t,
 static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
                       struct task *next, bool *saved) {
   uintptr_t sp = (uintptr_t)next->sp;
-  if (sp < (uintptr_t)next->stack || sp >= (uintptr_t)next->stack + STACK_SIZE)
+  if (sp < (uintptr_t)next->stack ||
+      sp >= (uintptr_t)next->stack + next->stack_size)
     panic("sched: switch to %v with sp %p outside its stack [%p,%p) "
           "(from %v, cpu %u, at %v)\n",
           next->name->arg(), (void *)sp, (void *)next->stack,
-          (void *)(next->stack + STACK_SIZE),
+          (void *)(next->stack + next->stack_size),
           prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
           where.arg());
   note_switch(where, pc, prev, next);
@@ -219,7 +224,7 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
   /* publish the incoming task as current exactly at the switch point (see
    * above); kstack_top travels with it (trap_entry reads it per trap) */
   pc->current = next;
-  pc->kstack_top = next->stack + STACK_USABLE;
+  pc->kstack_top = next->stack + next->stack_size - STACK_HEADER;
   /* prev == NULL is the boot/secondary context: it has no task, so its
    * outgoing sp goes to the per-cpu boot slot (never resumed) */
   void **old_sp = prev ? &prev->sp : &boot_sp[pc->id];
@@ -258,7 +263,7 @@ void sched_check_current(moosk::strref where) {
   if (pc->current) {
     uintptr_t sp = (uintptr_t)&pc;
     if (sp < (uintptr_t)pc->current->stack ||
-        sp >= (uintptr_t)pc->current->stack + STACK_SIZE)
+        sp >= (uintptr_t)pc->current->stack + pc->current->stack_size)
       panic("sched: stale current %v (state %d), real %v (cpu %u, at %v, "
             "lastsw %v->%v@%u#%u/%v)\n",
             pc->current->name->arg(), (int)pc->current->state,
@@ -332,12 +337,18 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
  * the buddy holder spins on sched_lock while the reaper under sched_lock
  * spins on buddy_lock — the -smp wedge). Alloc/free BEFORE taking
  * sched_lock, never inside. */
-static struct task *task_new(moosk::strref name) {
+static struct task *task_new(moosk::strref name, size_t stack_bytes) {
+  /* TRIPWIRE (permanent): a stack too small for a trapframe plus the
+   * trampoline frames is a spawn-site bug, not an OOM */
+  if (stack_bytes < MIN_TASK_STACK)
+    panic("sched: task stack %zu bytes < MIN_TASK_STACK %d\n", stack_bytes,
+          (int)MIN_TASK_STACK);
   struct task *t = new task();
   if (!t)
     return NULL;
-  t->stack =
-      (uint8_t *)moosk_alloc_aligned(STACK_SIZE - 16, 16); /* one exact block */
+  t->stack_size = stack_bytes;
+  t->stack = (uint8_t *)moosk_alloc_aligned(stack_bytes - STACK_HEADER,
+                                            16); /* one exact block */
   if (!t->stack) {
     delete t;
     return NULL;
@@ -366,7 +377,8 @@ static void task_start(struct task *t, moosk::fn<void(struct task *)> fn)
   t->state = T_READY;
   t->bkl_held = true;   /* kernel task: takes the BKL when switched in */
   t->con = sched_con(); /* inherit the spawner's console, like user tasks */
-  t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
+  t->sp = task_sp_init(t->stack + t->stack_size - STACK_HEADER,
+                       (void *)task_trampoline);
   ready_push_tail(t);
   t->saved = true; /* task_sp_init built a complete context */
 }
@@ -383,7 +395,8 @@ static void idle_new(struct per_cpu *pc, struct task *t)
   t->is_idle = true;
   t->saved = true; /* task_sp_init built a complete context */
   t->state = T_READY;
-  t->sp = task_sp_init(t->stack + STACK_USABLE, (void *)task_trampoline);
+  t->sp = task_sp_init(t->stack + t->stack_size - STACK_HEADER,
+                       (void *)task_trampoline);
   pc->idle = t;
 }
 
@@ -479,8 +492,9 @@ static void kick_others(void) {
  * (alloc + string copies take the buddy lock, never under sched_lock),
  * then link + start under it. kernel=true gets CAP_ALL (trusted); user
  * tasks inherit the creator's caps. */
-static struct task *task_create_base(moosk::strref name, bool kernel) {
-  struct task *t = task_new(name); /* alloc OUTSIDE sched_lock */
+static struct task *task_create_base(moosk::strref name, bool kernel,
+                                     size_t stack_bytes) {
+  struct task *t = task_new(name, stack_bytes); /* alloc OUTSIDE sched_lock */
   if (!t)
     return NULL;
   struct task *creator = sched_current();
@@ -496,8 +510,8 @@ static struct task *task_create_base(moosk::strref name, bool kernel) {
  * sched_wait_task it (born held, exactly like elf_run's user children) */
 static struct task *task_create_fn(moosk::strref name,
                                    moosk::fn<void(struct task *)> fn,
-                                   bool wait) {
-  struct task *t = task_create_base(name, /*kernel=*/true);
+                                   bool wait, size_t stack_bytes) {
+  struct task *t = task_create_base(name, /*kernel=*/true, stack_bytes);
   if (!t)
     return NULL;
   hal::hal_irq_disable();
@@ -513,12 +527,19 @@ static struct task *task_create_fn(moosk::strref name,
 }
 
 int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
-  return task_create_fn(name, moosk::move(fn), false) ? 0 : MOOSK_ENOMEM;
+  return task_create_fn(name, moosk::move(fn), false, STACK_SIZE) ? 0
+                                                                   : MOOSK_ENOMEM;
 }
 
 struct task *task_create_held(moosk::strref name,
                               moosk::fn<void(struct task *)> fn) {
-  return task_create_fn(name, moosk::move(fn), true);
+  return task_create_fn(name, moosk::move(fn), true, STACK_SIZE);
+}
+
+int task_create_sized(moosk::strref name, moosk::fn<void(struct task *)> fn,
+                      size_t stack_bytes) {
+  return task_create_fn(name, moosk::move(fn), false, stack_bytes) ? 0
+                                                                   : MOOSK_ENOMEM;
 }
 
 /* switch to the picked task. Irqs off, sched_lock NOT held: the lock is
@@ -826,7 +847,7 @@ static void task_start_user_locked(struct task *t, const struct user_spawn *u)
     }
   t->con = sched_con(); /* inherit the spawning task's console */
   t->fn = user_trampoline;
-  t->userframe = t->stack + STACK_USABLE - TRAPFRAME_SIZE;
+  t->userframe = t->stack + t->stack_size - STACK_HEADER - TRAPFRAME_SIZE;
   hal::user_tf_init((struct trapframe *)t->userframe, u->entry, u->usp, u->a0,
                     u->a1);
   t->state = T_READY;
@@ -840,7 +861,7 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
                               bool wait, const long *dup_fd,
                               const struct vfs_file *dup_file) {
   /* all allocations OUTSIDE sched_lock (see task_create_base) */
-  struct task *t = task_create_base(name, /*kernel=*/false);
+  struct task *t = task_create_base(name, /*kernel=*/false, STACK_SIZE);
   if (!t)
     return NULL;
   struct user_spawn u = {
@@ -870,7 +891,7 @@ struct task *task_create_user(moosk::strref name, void *aspace, uintptr_t entry,
 struct task *task_create_thread(moosk::strref name, void *aspace,
                                 uintptr_t entry, uintptr_t arg,
                                 uintptr_t ustack_top, bool wait) {
-  struct task *t = task_create_base(name, /*kernel=*/false);
+  struct task *t = task_create_base(name, /*kernel=*/false, STACK_SIZE);
   if (!t)
     return NULL;
   struct user_spawn u = {
@@ -1027,7 +1048,7 @@ static void idle(struct task *t) {
 
 void sched_init(void) {
   started = true;
-  struct task *t = task_new("idle0"); /* alloc OUTSIDE sched_lock */
+  struct task *t = task_new("idle0", STACK_SIZE); /* alloc OUTSIDE sched_lock */
   hal::hal_irq_disable();
   {
     sched_guard g;
@@ -1041,7 +1062,8 @@ void sched_secondary_init(void) {
   per_cpu *pc = this_cpu();
   static char idle_name[SMP_MAX_CPUS][8];
   int n = moosk_snprintf(idle_name[pc->id], 8, "idle%u", pc->id);
-  struct task *t = task_new(moosk::strref(idle_name[pc->id], (unsigned)n));
+  struct task *t =
+      task_new(moosk::strref(idle_name[pc->id], (unsigned)n), STACK_SIZE);
   hal::hal_irq_disable();
   {
     sched_guard g;
@@ -1523,7 +1545,7 @@ struct task *sched_stack_task(const void *p) MOOSK_NO_TSA;
 static struct task *stack_task_locked(uintptr_t a) MOOSK_REQUIRES(sched_lock);
 static struct task *stack_task_locked(uintptr_t a) {
   for (struct task *t = tasks_all; t; t = t->allnext)
-    if (a >= (uintptr_t)t->stack && a < (uintptr_t)t->stack + STACK_SIZE)
+    if (a >= (uintptr_t)t->stack && a < (uintptr_t)t->stack + t->stack_size)
       return t;
   return NULL;
 }
