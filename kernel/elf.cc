@@ -30,7 +30,8 @@ namespace moos {
 #define PF_W 2u
 #define PF_R 4u
 #define E_TYPE_EXEC 2
-#define PHDR_MAX 64 /* e_phnum cap; phs[] in elf_run is sized to this */
+#define ELF_MAGIC 0x7f /* e_ident[0] of every ELF file */
+#define PHDR_MAX 64    /* e_phnum cap; phs[] in elf_run is sized to this */
 
 struct elf64_ehdr {
   uint8_t e_ident[16];
@@ -147,7 +148,7 @@ static void load_fail(void *as) {
 
 /* ehdr sanity: ELF64, our machine, EXEC with phdrs we can walk */
 static int elf_check(const struct elf64_ehdr *eh) {
-  if (eh->e_ident[0] != 0x7f || eh->e_ident[1] != 'E' ||
+  if (eh->e_ident[0] != ELF_MAGIC || eh->e_ident[1] != 'E' ||
       eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F' || eh->e_ident[4] != 2)
     return MOOSK_ENOEXEC; /* not ELF64 */
   if (eh->e_type != E_TYPE_EXEC || eh->e_machine != ELF_MACHINE ||
