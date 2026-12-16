@@ -568,9 +568,159 @@ uint32_t k_wasi_path_rename(uint32_t old_dir_fd, const uint8_t *old_path,
   return wasi_err_from_vfs(wasi_rename_abs(old_abs.ref(), new_abs.ref()));
 }
 
+/* wasip2 `wasi:io/poll` wire layout (mirrors wasi::poll in the wasm crate):
+ * subscription = u64 userdata @0, u8 kind @8, pad, 32-byte union @16 — clock
+ * {u32 clock_id, u64 timeout, u64 precision, u16 flags}, fd_read/fd_write
+ * {u32 fd}; event = u64 userdata @0, u16 error @8, u8 kind @10, pad,
+ * fd_readwrite {u64 nbytes, u16 flags} @16. */
+struct wasi2_subscription {
+  uint64_t userdata;
+  uint8_t kind; /* 0 = clock, 1 = fd_read, 2 = fd_write */
+  uint8_t _pad0[7];
+  uint32_t clock_id; /* clock union @16 */
+  uint32_t fd;       /* fd_read/fd_write union @16 */
+  uint64_t timeout;  /* clock @24 */
+  uint64_t precision;
+  uint16_t flags; /* clock @40: bit0 = abstime */
+  uint8_t _pad1[6];
+};
+struct wasi2_event {
+  uint64_t userdata;
+  uint16_t error;
+  uint8_t kind;
+  uint8_t _pad0[5];
+  uint64_t nbytes; /* fd_readwrite @16 */
+  uint16_t flags;  /* fd_readwrite @24: bit0 = hangup */
+  uint8_t _pad1[6];
+};
+static_assert(sizeof(struct wasi2_subscription) == 48);
+static_assert(sizeof(struct wasi2_event) == 32);
+
+#define WASI2_SUB_CLOCK 0u
+#define WASI2_SUB_FD_READ 1u
+#define WASI2_SUB_FD_WRITE 2u
+#define WASI2_SUB_CLOCK_ABSTIME 1u
+#define WASI2_EVENT_FD_HANGUP 1u
+
 static constexpr uint64_t NS_PER_MS = 1000000ull;
 
 uint64_t k_wasi_now_nanos(uint32_t) { return time_uptime_ms() * NS_PER_MS; }
+
+/* preview2 wasi:io/poll poll-oneoff over the kernel poll machinery: fd
+ * subscriptions become moosk_kpoll entries (console for stdio, the open
+ * vfs_file for file fds, POLLNVAL for bad ones), clock subscriptions set
+ * the wait deadline (relative, or absolute when FLAG_CLOCK_ABSTIME — both
+ * clock domains read as the uptime clock in-kernel). Returns SUCCESS with
+ * one event per ready subscription, or a WASI errno. */
+uint32_t k_wasi_poll_oneoff(const uint8_t *subs_buf, size_t subs_len,
+                            uint8_t *events_buf, size_t events_cap,
+                            size_t *nevents) MOOSK_REQUIRES(&g_wasm_args_lock) {
+  if (subs_len == 0 || subs_len % sizeof(struct wasi2_subscription) != 0)
+    return WASI_EINVAL;
+  unsigned nsubs = (unsigned)(subs_len / sizeof(struct wasi2_subscription));
+  if (nsubs > MOOSK_KPOLL_MAX_ENTS ||
+      events_cap < (size_t)nsubs * sizeof(struct wasi2_event))
+    return WASI_EINVAL;
+  const struct wasi2_subscription *subs =
+      (const struct wasi2_subscription *)subs_buf;
+  struct console *con = sched_con();
+  uint64_t now = k_wasi_now_nanos(0);
+
+  struct moosk_kpoll_ent ents[MOOSK_KPOLL_MAX_ENTS];
+  unsigned ent_of[MOOSK_KPOLL_MAX_ENTS]; /* sub index -> ent index */
+  uint64_t deadline[MOOSK_KPOLL_MAX_ENTS]; /* ns, valid when is_clock[] */
+  bool is_clock[MOOSK_KPOLL_MAX_ENTS];
+  unsigned nfds = 0;
+  bool have_deadline = false;
+  uint64_t min_deadline = 0;
+  for (unsigned i = 0; i < nsubs; i++) {
+    const struct wasi2_subscription *s = &subs[i];
+    is_clock[i] = false;
+    if (s->kind == WASI2_SUB_CLOCK) {
+      /* 2/3 (cpu-time clocks) read as the uptime clock in-kernel */
+      is_clock[i] = true;
+      if (s->flags & WASI2_SUB_CLOCK_ABSTIME)
+        deadline[i] = s->timeout;
+      else if (s->timeout > UINT64_MAX - now)
+        deadline[i] = UINT64_MAX; /* saturate: effectively never */
+      else
+        deadline[i] = now + s->timeout;
+      if (!have_deadline || deadline[i] < min_deadline) {
+        min_deadline = deadline[i];
+        have_deadline = true;
+      }
+      continue;
+    }
+    if (s->kind != WASI2_SUB_FD_READ && s->kind != WASI2_SUB_FD_WRITE)
+      return WASI_EINVAL;
+    ent_of[i] = nfds;
+    struct moosk_kpoll_ent *e = &ents[nfds++];
+    e->events = s->kind == WASI2_SUB_FD_READ ? MOOSK_POLLIN : MOOSK_POLLOUT;
+    e->revents = 0;
+    e->f = NULL;
+    e->con = NULL;
+    uint32_t fd = s->fd;
+    if (fd == 0)
+      e->kind = MOOSK_KPOLL_STDIN, e->con = con;
+    else if (fd == 1 || fd == 2)
+      e->kind = MOOSK_KPOLL_STDOUT;
+    else if (fd == WASM_PREOPEN_FD && g_wasm_preopen_open)
+      e->kind = MOOSK_KPOLL_VFS, e->f = &g_wasm_preopen;
+    else if (fd >= WASM_FIRST_FILE_FD &&
+             fd < WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS &&
+             g_wasm_fds[fd - WASM_FIRST_FILE_FD].used)
+      e->kind = MOOSK_KPOLL_VFS, e->f = &g_wasm_fds[fd - WASM_FIRST_FILE_FD].f;
+    else
+      e->kind = MOOSK_KPOLL_BAD; /* POLLNVAL, not an error */
+  }
+
+  long timeout_ms = -1; /* no clock sub: wait forever */
+  if (have_deadline) {
+    if (min_deadline <= now)
+      timeout_ms = 0;
+    else {
+      uint64_t ms = (min_deadline - now + NS_PER_MS - 1) / NS_PER_MS;
+      timeout_ms = ms > (uint64_t)UINT32_MAX ? -1 : (long)ms;
+    }
+  }
+  long ready = moos_kpoll(ents, nfds, timeout_ms);
+  if (ready < 0)
+    return wasi_err_from_vfs((int)ready);
+
+  uint64_t now2 = k_wasi_now_nanos(0);
+  unsigned nev = 0;
+  for (unsigned i = 0; i < nsubs; i++) {
+    const struct wasi2_subscription *s = &subs[i];
+    struct wasi2_event *ev =
+        (struct wasi2_event *)(events_buf + (size_t)nev * sizeof(*ev));
+    bool fire = false;
+    unsigned rev = 0;
+    if (s->kind == WASI2_SUB_CLOCK) {
+      fire = is_clock[i] && deadline[i] <= now2;
+    } else {
+      rev = ents[ent_of[i]].revents;
+      fire = rev != 0;
+    }
+    if (!fire)
+      continue;
+    memset(ev, 0, sizeof(*ev));
+    ev->userdata = s->userdata;
+    ev->kind = s->kind;
+    if (s->kind != WASI2_SUB_CLOCK) {
+      if (rev & MOOSK_POLLNVAL)
+        ev->error = WASI_EBADF;
+      else if (rev & MOOSK_POLLERR)
+        ev->error = WASI_EIO;
+      /* the VFS has no byte-count query: 1 = at least one byte op ready */
+      ev->nbytes = (rev & (MOOSK_POLLIN | MOOSK_POLLOUT)) ? 1 : 0;
+      if (rev & MOOSK_POLLHUP)
+        ev->flags = WASI2_EVENT_FD_HANGUP;
+    }
+    nev++;
+  }
+  *nevents = nev;
+  return 0;
+}
 
 void k_wasi_random(uint8_t *buf, size_t len) {
 #if MOOSK_CFG_DRIVERS_VRNG
@@ -673,6 +823,7 @@ const MoosWASMOps k_wasm_ops = {
             .path_unlink_file = k_wasi_path_unlink_file,
             .path_remove_directory = k_wasi_path_remove_directory,
             .path_rename = k_wasi_path_rename,
+            .poll_oneoff = k_wasi_poll_oneoff,
         },
     .moos =
         {
