@@ -49,7 +49,6 @@ const BRANCH: u32 = 0x63;
 const JAL: u32 = 0x6F;
 const JALR: u32 = 0x67;
 const LUI: u32 = 0x37;
-const SYSTEM: u32 = 0x73;
 
 /// Canonical NaN bit patterns (spec constants; same as interp's).
 const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;

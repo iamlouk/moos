@@ -300,7 +300,6 @@ impl Drop for Stack {
 /// Byte offsets JIT code relies on; Val's internals aren't nameable via
 /// offset_of! (enum), so payload-off + tag values are pinned by the layout test.
 pub(crate) mod layout {
-    pub const VAL_SIZE: usize = core::mem::size_of::<super::Val>();
     pub const VAL_TAG_OFF: usize = 0;
     pub const VAL_PAYLOAD_OFF: usize = 8;
     pub const VM_STACK: usize = core::mem::offset_of!(super::Vm, stack);
@@ -1354,21 +1353,6 @@ fn module_table_type(m: &Module, idx: u32) -> Option<(RefType, Limits)> {
     }
 }
 
-fn module_mem_type(m: &Module, idx: u32) -> Option<MemType> {
-    let n_im = m.import_counts().2;
-    if idx < n_im {
-        m.imports
-            .iter()
-            .filter_map(|i| match &i.desc {
-                ImportDesc::Mem(t) => Some(*t),
-                _ => None,
-            })
-            .nth(idx as usize)
-    } else {
-        m.mems.get((idx - n_im) as usize).copied()
-    }
-}
-
 fn module_global_type(m: &Module, idx: u32) -> Option<GlobalType> {
     let n_ig = m.import_counts().3;
     if idx < n_ig {
@@ -1569,14 +1553,6 @@ impl Vm {
 
     pub(crate) fn ret_pub(&mut self) {
         self.ret()
-    }
-
-    pub(crate) fn branch_pub(&mut self, depth: u32) {
-        self.branch(depth)
-    }
-
-    pub(crate) fn exec_num_pub(&mut self, op: NumOp) -> Result<(), Error> {
-        self.exec_num(op)
     }
 
     pub(crate) fn exec_pub(&mut self, _inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
@@ -2862,7 +2838,7 @@ mod layout_tests {
             let w: [u64; 2] = unsafe { core::mem::transmute(v) };
             assert_eq!(w[0] & 0xFFFF_FFFF, tag);
         }
-        assert_eq!(layout::VAL_SIZE, 16);
+        assert_eq!(core::mem::size_of::<Val>(), 16);
         assert_eq!(layout::VAL_PAYLOAD_OFF, 8);
         // JIT code only relies on `val` being the first field of Global
         assert_eq!(layout::GLOBAL_VAL, 0);

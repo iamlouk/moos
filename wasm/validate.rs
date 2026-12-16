@@ -507,10 +507,6 @@ impl<'a> FuncValidator<'a> {
         self.stack.push(VType::Known(t));
     }
 
-    fn push_unknown(&mut self) {
-        self.stack.push(VType::Unknown);
-    }
-
     fn push_vt(&mut self, v: VType) {
         self.stack.push(v);
     }

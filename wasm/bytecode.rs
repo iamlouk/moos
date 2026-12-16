@@ -319,7 +319,6 @@ enum Slot {
 
 /// One open control frame while compiling.
 struct Ctrl {
-    is_loop: bool,
     /// pc of the instruction that opened the frame (the If, for else_pc)
     start: u32,
     /// (instr idx, Slot::End) fixups patched when the frame closes
@@ -354,7 +353,6 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
     let mut code: Vec<Instr> = Vec::new();
     // function-level frame: branches to depth == ctrl.len()-1 return
     let mut ctrl: Vec<Ctrl> = alloc::vec![Ctrl {
-        is_loop: false,
         start: 0,
         end_fixups: Vec::new(),
         is_if: false,
@@ -373,7 +371,6 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 });
                 let idx = code.len() - 1;
                 ctrl.push(Ctrl {
-                    is_loop: false,
                     start: idx as u32,
                     end_fixups: alloc::vec![(idx, Slot::End)],
                     is_if: false,
@@ -387,7 +384,6 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                     res: results,
                 });
                 ctrl.push(Ctrl {
-                    is_loop: true,
                     start: (code.len() - 1) as u32,
                     end_fixups: Vec::new(),
                     is_if: false,
@@ -404,7 +400,6 @@ fn compile_body(m: &Module, body: &[Op]) -> Result<Vec<Instr>, Error> {
                 });
                 let idx = code.len() - 1;
                 ctrl.push(Ctrl {
-                    is_loop: false,
                     start: idx as u32,
                     end_fixups: alloc::vec![(idx, Slot::End), (idx, Slot::ElsePc)],
                     is_if: true,

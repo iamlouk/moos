@@ -249,10 +249,6 @@ const WINDOW: usize = 7;
 /// largest load/store offset encodable on both backends (rv64 imm12).
 const LDST_IMM_MAX: u32 = 2040;
 
-/// Canonical NaN bit patterns (spec constants; same as interp's).
-const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
-const F64_CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
-
 /// Trapping float->int trunc bounds (hi, lo, lo_rel) as source-width bit
 /// patterns; the caller range-checks with fcmp before converting.
 fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, FRel) {
@@ -1850,7 +1846,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
 /// data (kept alive for jh_br_table_static's entry pointer).
 pub struct CompiledCode {
     entries: Vec<*const u8>,
-    bte: Vec<BrTableEntry>,
+    _bte: Vec<BrTableEntry>,
     _code: Vec<u8>, // keeps the allocation alive
 }
 
@@ -1955,7 +1951,7 @@ pub fn compile_func<B: JITBackend>(
     }
     Ok(Box::new(CompiledCode {
         entries,
-        bte,
+        _bte: bte,
         _code: code,
     }))
 }

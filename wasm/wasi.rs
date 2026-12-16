@@ -85,38 +85,40 @@ pub mod poll {
     pub const MAX_SUBS: u32 = 64;
 }
 
-/// Read a little-endian u64 at `off` inside one subscription/event blob.
+/// Read a little-endian `N`-byte int at `off` inside a poll subscription/event
+/// blob (test helpers).
+#[cfg(test)]
 pub(crate) fn poll_rd_u64(b: &[u8], off: usize) -> u64 {
     let mut a = [0u8; 8];
     a.copy_from_slice(&b[off..off + 8]);
     u64::from_le_bytes(a)
 }
 
-/// Read a little-endian u32 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_rd_u32(b: &[u8], off: usize) -> u32 {
     let mut a = [0u8; 4];
     a.copy_from_slice(&b[off..off + 4]);
     u32::from_le_bytes(a)
 }
 
-/// Read a little-endian u16 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_rd_u16(b: &[u8], off: usize) -> u16 {
     let mut a = [0u8; 2];
     a.copy_from_slice(&b[off..off + 2]);
     u16::from_le_bytes(a)
 }
 
-/// Write a little-endian u64 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u64(b: &mut [u8], off: usize, v: u64) {
     b[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Write a little-endian u32 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u32(b: &mut [u8], off: usize, v: u32) {
     b[off..off + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Write a little-endian u16 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u16(b: &mut [u8], off: usize, v: u16) {
     b[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
