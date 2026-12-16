@@ -38,10 +38,9 @@
 # CHECK: moosk:/> bye
 # CHECK: moosk: bye
 
-# alloc-rs: the moos-rs free-list allocator doing ~12.8 k futex-serialized
-# alloc/free cycles in user mode, plus one over-chunk mmap that must be
-# munmap'd on drop. `timeout` again only so a wedged guest shows up as a
-# FileCheck failure instead of a stuck test.
+# alloc-rs: the moos-rs free-list allocator over ~12.8 k futex-serialized
+# alloc/free cycles, plus one over-chunk mmap that must be munmap'd on drop;
+# the `timeout` backstop again only so a wedged guest fails FileCheck.
 # RUN: printf 'debug off\nrun /bin/arm64/alloc-rs\nbye\n' | timeout 180 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.alloc.out 2>%t.alloc.err; true
 # RUN: %{FileCheck} %s --check-prefix=ALLOC < %t.alloc.out
 # ALLOC: moosk:/> debug off
