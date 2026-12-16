@@ -27,17 +27,17 @@ in
            ]
      let bmLib =
            C.defaults //
-             { name = "../host/bm/libmoos_host_bm.a"
+             { name = "../../build/host/bm/libmoos_host_bm.a"
              , inputs = append Text bmSrcs bmHeaders
-             , outputs = ["../host/bm/libmoos_host_bm.a"]
+             , outputs = ["../../build/host/bm/libmoos_host_bm.a"]
              , cmd =
                [ C.sh
-                   ("mkdir -p ../host/bm/obj; for s in " ++ join bmSrcs ++ "; do " ++
+                   ("mkdir -p ../../build/host/bm/obj; for s in " ++ join bmSrcs ++ "; do " ++
                      C.hostCxx ctx ++
                      " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
                      C.src ctx "kernel/arch/host" ++ " -I" ++ C.src ctx "lib/moosk" ++
-                     " -c " ++ C.src ctx "$s" ++ " -o ../host/bm/obj/$(basename $s).o || exit 1; done; " ++
-                     "ar rcs ../host/bm/libmoos_host_bm.a ../host/bm/obj/*.o")
+                     " -c " ++ C.src ctx "$s" ++ " -o ../../build/host/bm/obj/$(basename $s).o || exit 1; done; " ++
+                     "ar rcs ../../build/host/bm/libmoos_host_bm.a ../../build/host/bm/obj/*.o")
                ]
              }
      let inputs =
