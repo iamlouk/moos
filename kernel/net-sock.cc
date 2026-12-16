@@ -54,54 +54,28 @@ static int sock_close(struct vfs_file *f);
 static unsigned sock_poll(struct vfs_file *f, unsigned events);
 static void sock_poll_arm(struct vfs_file *f, struct vfs_poll_link *l);
 static void sock_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l);
-/* sockets are created by SOCKET, not by path ops: no fs surface */
-static int sock_no_root(struct vfs_node *) { return MOOSK_ENOSYS; }
-static int sock_no_lookup_at(struct vfs_node *, moosk::strref,
-                             struct vfs_node *) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_open(struct vfs_node *, uint32_t, struct vfs_file *) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_create(struct vfs_node *, moosk::strref, uint32_t,
-                          struct vfs_file *) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_leaf(struct vfs_node *, moosk::strref) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_rename(struct vfs_node *, moosk::strref, struct vfs_node *,
-                          moosk::strref) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_stat(struct vfs_node *, struct vfs_stat *) {
-  return MOOSK_ENOSYS;
-}
-static int sock_no_release(struct vfs_node *) { return MOOSK_ENOSYS; }
-static long sock_no_readdir(struct vfs_file *, uint64_t *, char *, size_t) {
-  return MOOSK_ENOSYS;
-}
-
 static const struct vfs_ops sock_ops = {
     .name = "sock",
-    .root = sock_no_root,
-    .lookup_at = sock_no_lookup_at,
-    .open = sock_no_open,
-    .create_at = sock_no_create,
-    .mkdir_at = sock_no_leaf,
-    .unlink_at = sock_no_leaf,
-    .rmdir_at = sock_no_leaf,
-    .rename_at = sock_no_rename,
-    .stat = sock_no_stat,
-    .release = sock_no_release,
+    /* a socket is not path-addressable: no path/node op is wired, and this
+     * table is never mounted (vfs_mount refuses a table without them) */
+    .root = nullptr,
+    .lookup_at = nullptr,
+    .open = nullptr,
+    .create_at = nullptr,
+    .mkdir_at = nullptr,
+    .unlink_at = nullptr,
+    .rmdir_at = nullptr,
+    .rename_at = nullptr,
+    .stat = nullptr,
+    .release = nullptr,
     .read = sock_read,
     .write = sock_write,
-    .readdir = sock_no_readdir,
+    .readdir = nullptr,
     .fstat = sock_fstat,
-    .truncate = NULL, /* not a file: vfs_ftruncate reports EINVAL */
-    .stream = true,   /* no byte offset: seek is ESPIPE */
+    .truncate = nullptr, /* not a file: vfs_ftruncate reports EINVAL */
+    .stream = true,      /* no byte offset: seek is ESPIPE */
     .close = sock_close,
-    .dup = NULL, /* not shareable across SPAWN2 */
+    .dup = nullptr, /* not shareable across SPAWN2 */
     .poll = sock_poll,
     .poll_arm = sock_poll_arm,
     .poll_disarm = sock_poll_disarm,
