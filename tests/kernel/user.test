@@ -1,12 +1,14 @@
 # Userspace: one ELF test binary (tests) from the 9p share exercises the
 # syscall layer (write/read/open/close/stat/mkdir/chdir/getcwd/mmap +
 # exit), the per-task fd table + cwd, and the mmap-backed userspace
-# malloc. Also the Rust user-space proof (hello-rs from lib/moos-rs:
-# WRITE greeting, then SPAWN + WAIT of the C++ tests child) — round r9,
-# absorbs rust-user.test in the same boot. Outputs are DAGs: user tasks run concurrently with the shell.
+# malloc. Also the Rust user-space proofs: hello-rs (WRITE greeting, then
+# SPAWN + WAIT of the C++ tests child) — round r9, absorbs rust-user.test
+# in the same boot — and alloc-rs (user/alloc-rs: 200 alloc/free cycles
+# over the mmap/munmap-backed free-list allocator + one over-chunk
+# munmap). Outputs are DAGs: user tasks run concurrently with the shell.
 # Arch-neutral: single arm64 leg (round r9); absorbs aarch64/user-arm64.test.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests hello\ncat hello.txt\nrun /bin/arm64/tests cat hello.txt\nrun /bin/arm64/tests stat hello.txt\nrun /bin/arm64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/arm64/tests pwd\nrun /bin/arm64/tests mm\nrun /bin/arm64/tests poll\nrun /bin/arm64/tests badptr\nrun /bin/arm64/tests printf\nrun /bin/arm64/hello-rs /bin/arm64/tests hello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/tests hello\ncat hello.txt\nrun /bin/arm64/tests cat hello.txt\nrun /bin/arm64/tests stat hello.txt\nrun /bin/arm64/tests mkdir /tmpdir\ncd /tmpdir\npwd\nrun /bin/arm64/tests pwd\nrun /bin/arm64/tests mm\nrun /bin/arm64/tests poll\nrun /bin/arm64/tests badptr\nrun /bin/arm64/tests printf\nrun /bin/arm64/hello-rs /bin/arm64/tests hello\nrun /bin/arm64/alloc-rs\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK-DAG: run: '{{[^']+}}/tests' started
 # CHECK-DAG: Hello from user!
 # CHECK-DAG: moosk 9p works
@@ -30,4 +32,8 @@
 # CHECK-DAG: hello-rs: spawn: id={{[0-9]+}}
 # CHECK-DAG: Hello from user!
 # CHECK: hello-rs: wait: exit=0
+# CHECK-DAG: alloc-rs: 200 alloc/free cycles ok
+# CHECK-DAG: alloc-rs: over-chunk alloc freed (munmap)
+# CHECK-DAG: alloc-rs: post-free alloc ok (1600 bytes)
+# CHECK-DAG: alloc-rs: done
 # CHECK-DAG: moosk: bye
