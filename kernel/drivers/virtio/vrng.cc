@@ -27,8 +27,8 @@ namespace virtio_rng {
 #define RNG_BUFSZ 512 /* bytes per buffer */
 #define RNG_POOL 4096 /* entropy pool ring capacity */
 
-#define RNG_SHELL_DEFAULT 16  /* bytes when the `rng` cmd gets no arg */
-#define RNG_SHELL_MAX 256     /* cap on the cmd's n (one line of hex output) */
+#define RNG_SHELL_DEFAULT 16 /* bytes when the `rng` cmd gets no arg */
+#define RNG_SHELL_MAX 256    /* cap on the cmd's n (one line of hex output) */
 
 static struct virtio::virtio_dev dev;
 static struct virtio::virtqueue q;

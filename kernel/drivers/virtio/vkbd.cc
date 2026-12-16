@@ -37,7 +37,7 @@ struct virtio_input_event {
 
 #define N_EVENTS 64 /* events per posted buffer */
 
-#define KEYMAP_SIZE 128 /* linux keycodes below this are mapped */
+#define KEYMAP_SIZE 128     /* linux keycodes below this are mapped */
 #define KEY_ARROW_FIRST 103 /* KEY_UP */
 #define KEY_ARROW_LAST 108  /* KEY_DOWN */
 

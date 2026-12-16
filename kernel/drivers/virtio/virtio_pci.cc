@@ -46,7 +46,8 @@ namespace virtio {
 #define PCI_BDF_DEV(bdf) ((uint16_t)(((bdf) >> 3) & 0x1F))
 #define PCI_BDF_FN(bdf) ((uint16_t)((bdf) & 7))
 #define PCI_BUS0_BDFS 256 /* bus 0: 32 devs x 8 fns */
-#define VIRTIO_PCI_DEV_ID_MAX 0x3F /* highest virtio id above VIRTIO_PCI_DEV_BASE */
+#define VIRTIO_PCI_DEV_ID_MAX                                                  \
+  0x3F /* highest virtio id above VIRTIO_PCI_DEV_BASE */
 
 #define PCI_CAP_VNDR 0x09
 #define PCI_CAP_MSIX 0x11
