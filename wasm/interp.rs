@@ -2489,7 +2489,12 @@ mod layout_tests {
             (Val::I32(0x11223344), 0u64, 0x11223344u64, 0xFFFF_FFFF),
             (Val::I64(-2), 1, (-2i64) as u64, u64::MAX),
             (Val::F32(0xAABBCCDD), 2, 0xAABBCCDD, 0xFFFF_FFFF),
-            (Val::F64(0x1122334455667788), 3, 0x1122334455667788, u64::MAX),
+            (
+                Val::F64(0x1122334455667788),
+                3,
+                0x1122334455667788,
+                u64::MAX,
+            ),
             (Val::ExternRef(9), 5, 9, u64::MAX),
         ];
         for (v, tag, payload, mask) in cases {
