@@ -10,13 +10,11 @@ in
            C.append Text (C.globAll ["lib/fs/*.rs", "lib/fs/fat32/*.rs"])
              ["lib/fs/Cargo.toml", "lib/fs/Cargo.lock"]
      let weaken =
+           -- weaken ALL __rustc::* lang-item shims (wildcard, independent of the
+           -- core disambiguator hash — precompiled std vs -Zbuild-std differ)
            [ C.step (C.objcopy ctx)
-               [ "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc12___rust_alloc"
-               , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_dealloc"
-               , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc14___rust_realloc"
-               , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc19___rust_alloc_zeroed"
-               , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc26___rust_alloc_error_handler"
-               , "--weaken-symbol=_RNvCs1njKG4L9aB3_7___rustc17rust_begin_unwind"
+               [ "--wildcard"
+               , "--weaken-symbol=_RNv*___rustc*"
                , "fs-kernel/libmoos_fs.a"
                ]
            ]
