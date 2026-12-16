@@ -28,7 +28,7 @@
 struct hostbm_hart hostbm_harts[HOSTBM_MAX_HARTS];
 unsigned hostbm_nharts;
 int hostbm_stop;
-int hostbm_guest_idled;
+int hostbm_guest_idled; /* accessed via __atomic_* (cross-thread handshake) */
 
 static uintptr_t g_entry; /* hart 0 entry (load-delta adjusted) */
 static const void *g_dtb;
@@ -58,19 +58,30 @@ static void hart_call(uintptr_t entry, uint64_t arg0) {
 static void *hart_main(void *arg) {
   struct hostbm_hart *h = (struct hostbm_hart *)arg;
   hostbm_set_tl(h);
+  /* run trap handlers on a dedicated host stack, never on the guest stack */
+  stack_t ss;
+  ss.ss_size = 256 * 1024;
+  ss.ss_sp = malloc(ss.ss_size);
+  ss.ss_flags = 0;
+  h->sigstack = ss.ss_sp;
+  sigaltstack(&ss, NULL);
   sigset_t set;
   hostbm_block_signals(&set);
   pthread_sigmask(SIG_UNBLOCK, &set, NULL);
   if (h->id == 0) {
+    h->in_guest = true;
     hart_call(g_entry, (uint64_t)(uintptr_t)g_dtb);
   }
-  /* secondary: park until PSCI CPU_ON starts us */
+  /* secondary: park until PSCI CPU_ON starts us. in_guest stays false while
+   * parked: trap signals arriving here interrupt HOST code and must only
+   * pend the irq, never redirect the host context into the guest */
   pthread_mutex_lock(&h->mu);
   while (!h->online && !hostbm_stop)
     pthread_cond_wait(&h->cv, &h->mu);
   pthread_mutex_unlock(&h->mu);
   if (hostbm_stop)
     return NULL;
+  h->in_guest = true;
   hart_call(h->entry, h->entry_ctx);
   return NULL;
 }
@@ -136,14 +147,16 @@ static void *timer_main(void *arg) {
       pthread_cond_timedwait(&g_cv, &g_mu, &ts);
       continue;
     }
-    /* expired: fire SIGPROF on the harts whose deadline passed */
+    /* expired: pend the timer PPI on the harts whose deadline passed (the
+     * pend wakes a wfi-blocked hart via the condvar; SIGPROF alone could
+     * not — it is masked inside the trap handler that runs the wfi wait) */
     pthread_mutex_unlock(&g_mu);
     for (unsigned i = 0; i < hostbm_nharts; i++) {
       struct hostbm_hart *h = &hostbm_harts[i];
       if (h->timer_deadline_ns && h->timer_deadline_ns <= now &&
-          h->thread_started) {
+          h->thread_started && (h->cntp_ctl & 1)) {
         h->timer_deadline_ns = 0; /* one-shot: the kernel rearms in the irq */
-        pthread_kill(h->thread, SIGPROF);
+        hostbm_inject_irq(h, HOSTBM_TIMER_PPI, NULL);
       }
     }
     pthread_mutex_lock(&g_mu);

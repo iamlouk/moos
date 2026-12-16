@@ -100,7 +100,7 @@ void hostbm_console_rx_push(const char *buf, size_t n) {
   /* Raise the rx IRQ only once the guest has armed the console interrupt
    * AND idled (wfi): an rx IRQ landing mid-boot livelocks the kernel. The
    * shell polls FR, so input is consumed even without the IRQ. */
-  if (n && hostbm_guest_idled)
+  if (n && __atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE))
     moos_host_bm_raise_irq(0, HOSTBM_CONSOLE_IRQ);
 }
 

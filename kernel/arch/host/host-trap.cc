@@ -106,19 +106,28 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
   abort();
 }
 
+/* current exception level for guest sysreg reads (ELR/SPSR/ESR_EL1) */
+static inline unsigned cur_exc(struct hostbm_hart *h) {
+  return h->in_exception > 0 ? (unsigned)h->in_exception - 1 : 0;
+}
+
 void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
                             uint32_t vec_off, uint64_t elr, uint64_t spsr,
                             uint64_t esr) {
+  /* nesting is allowed up to HOSTBM_EXC_DEPTH: the guest may unmask DAIF.I
+   * inside a handler and real hardware would take a pending irq nested —
+   * refusing to nest deadlocks a handler that idles with a pending irq */
+  if (h->in_exception >= HOSTBM_EXC_DEPTH)
+    dump_and_die(h, uc, "exception nesting exceeds HOSTBM_EXC_DEPTH", 0);
+  unsigned i = (unsigned)h->in_exception;
   /* the register context at the preemption point */
-  host_trapframe_save(&h->tf, uc);
-  h->elr = elr;
-  h->spsr = spsr;
-  h->esr = esr;
+  host_trapframe_save(&h->tf_stack[i], uc);
+  h->elr_stack[i] = elr;
+  h->spsr_stack[i] = spsr;
+  h->esr_stack[i] = esr;
   h->cur_el = 1;
   h->in_exception++;
-  /* architecturally, taking an exception to EL1h masks DAIF; without this the
-   * emulated handler would read DAIF as unmasked and our injector could nest
-   * a second exception, clobbering elr/spsr/tf */
+  /* architecturally, taking an exception to EL1h masks DAIF */
   h->daif = 0x3c0;
   set_pc(uc, h->vbar + vec_off);
   set_cpsr(uc, (uint32_t)(spsr & 0xF0000000u)); /* NZCV */
@@ -141,8 +150,8 @@ static bool irqs_deliverable(struct hostbm_hart *h) {
 /* deliver the lowest pending enabled IRQ right now (uc = the interrupted
  * guest context) */
 static void deliver_now(struct hostbm_hart *h, ucontext_t *uc) {
-  if (h->in_exception)
-    return; /* never nest: elr/spsr/tf are single-level; deliver on eret */
+  if (h->in_exception >= HOSTBM_EXC_DEPTH)
+    return; /* nesting depth cap; elr/spsr/tf are per-level stacks */
   uint32_t intid = lowest_pending(h);
   if (intid >= 1020)
     return;
@@ -162,13 +171,29 @@ static void deliver_now(struct hostbm_hart *h, ucontext_t *uc) {
 void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc) {
   if (intid >= 64)
     return;
-  h->irq_pending |= 1ull << intid;
-  if (uc && !h->in_wfi && irqs_deliverable(h)) {
-    deliver_now(h, uc);
+  if (uc) {
+    /* called from the hart's own signal handler: no lock needed (same
+     * thread), just pend and maybe deliver now — only when the interrupted
+     * context is guest code (in_guest); a host-context interrupt must only
+     * pend, else a host pc becomes the guest elr */
+    h->irq_pending |= 1ull << intid;
+    if (h->in_guest && !h->in_wfi && irqs_deliverable(h))
+      deliver_now(h, uc);
     return;
   }
-  if (h->thread_started)
-    pthread_kill(h->thread, SIGUSR1); /* wake: wfi loop or running guest */
+  /* cross-thread injection: pend under h->mu AND wake the wfi condvar. A
+   * bare pthread_kill cannot wake a hart blocked in do_wfi's cond_wait —
+   * that wait runs inside the (masked) trap signal handler, so the signal
+   * stays pending and is never delivered; without the cond_signal the hart
+   * would sleep forever with a pending irq (lost stdin / lost IPI). */
+  pthread_mutex_lock(&h->mu);
+  h->irq_pending |= 1ull << intid;
+  bool in_wfi = h->in_wfi;
+  if (in_wfi)
+    pthread_cond_signal(&h->cv);
+  pthread_mutex_unlock(&h->mu);
+  if (h->thread_started && !in_wfi)
+    pthread_kill(h->thread, SIGUSR1); /* running guest: deliver via handler */
 }
 
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
@@ -233,16 +258,16 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
     dst = &h->ttbr0;
     break; /* TTBR0_EL1 */
   case K(0xd5384020):
-    dst = &h->elr;
+    dst = &h->elr_stack[cur_exc(h)];
     break; /* ELR_EL1 */
   case K(0xd5384000):
-    dst = &h->spsr;
+    dst = &h->spsr_stack[cur_exc(h)];
     break; /* SPSR_EL1 */
   case K(0xd5384100):
     dst = &h->sp_el0;
     break; /* SP_EL0 */
   case K(0xd5385200):
-    dst = &h->esr;
+    dst = &h->esr_stack[cur_exc(h)];
     break; /* ESR_EL1 */
   case K(0xd5386000):
     dst = &h->far;
@@ -338,16 +363,20 @@ static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
   /* "scheduler is up" signal: only the boot hart's first wfi counts — it
    * only reaches wfi via the idle task after sched_run; secondaries can
    * wfi earlier during bring-up. */
-  if (!hostbm_guest_idled && h->id == 0) {
-    hostbm_guest_idled = 1;
+  if (!__atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE) && h->id == 0) {
+    __atomic_store_n(&hostbm_guest_idled, 1, __ATOMIC_RELEASE);
     /* input may have arrived while the guest was still booting: raise the
      * console rx irq now that the guest is idling and can take it */
     if (hostbm_console_rx_pending())
       moos_host_bm_raise_irq(0, HOSTBM_CONSOLE_IRQ);
   }
-  h->in_wfi = true;
   pthread_mutex_lock(&h->mu);
-  while (!hostbm_stop && !h->stop && !irqs_deliverable(h))
+  h->in_wfi = true;
+  /* WFI wakes on any GIC-ENABLED pending irq, even while DAIF masks it (the
+   * PE resumes but does not take the irq until unmasked) — waiting for
+   * irqs_deliverable here would sleep forever inside a trap handler whose
+   * DAIF.I is masked, wedging the hart with a pending rx irq */
+  while (!hostbm_stop && !h->stop && !(h->irq_pending & h->irq_enabled))
     pthread_cond_wait(&h->cv, &h->mu);
   pthread_mutex_unlock(&h->mu);
   if (hostbm_stop || h->stop) {
@@ -382,7 +411,8 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   uint32_t insn = *(uint32_t *)get_pc(uc);
   switch (insn) {
   case 0xd69f03e0: { /* eret: pop the emulated exception state */
-    uint64_t spsr = h->spsr, elr = h->elr;
+    unsigned i = cur_exc(h);
+    uint64_t spsr = h->spsr_stack[i], elr = h->elr_stack[i];
     if ((spsr & 0xf) == 0) {
       set_sp(uc, h->sp_el0);
       h->cur_el = 0;
@@ -391,11 +421,12 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
     }
     h->daif = (spsr >> 6) & 0xfu;
     h->daif <<= 6; /* DAIF field lives at pstate[9:6] */
-    h->in_exception--;
+    if (h->in_exception > 0)
+      h->in_exception--; /* clamp: a boot-context eret has no matching entry */
     set_pc(uc, elr);
     set_cpsr(uc, (uint32_t)(spsr & 0xF0000000u));
-    if (!h->in_exception && irqs_deliverable(h))
-      deliver_now(h, uc); /* pending irq taken before resuming */
+    if (irqs_deliverable(h))
+      deliver_now(h, uc); /* pending irq taken before resuming (may nest) */
     return;
   }
   case 0xd503207f: /* wfi */
@@ -512,7 +543,7 @@ static void sigprof_handler(int sig, siginfo_t *si, void *vuc) {
   struct hostbm_hart *h = tl_hart;
   /* timer IRQ (PPI 30) when the emulated timer is enabled */
   if (h->cntp_ctl & 1)
-    hostbm_inject_irq(h, HOSTBM_TIMER_PPI, uc);
+    hostbm_inject_irq(h, HOSTBM_TIMER_PPI, uc); /* inject gates on in_guest */
 }
 
 static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {
@@ -520,9 +551,10 @@ static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {
   (void)si;
   ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
-  if (!h->in_wfi && irqs_deliverable(h))
+  if (h->in_guest && !h->in_wfi && irqs_deliverable(h))
     deliver_now(h, uc);
-  /* else: wfi loop or masked — the pending bit stays until deliverable */
+  /* else: wfi loop, host-context interrupt or masked — the pending bit
+   * stays until deliverable */
 }
 
 static void sigfatal_handler(int sig, siginfo_t *si, void *vuc) {
@@ -550,7 +582,11 @@ void hostbm_install_handlers(void) {
   sigaddset(&sa.sa_mask, SIGFPE);
   sigaddset(&sa.sa_mask, SIGTRAP);
   sa.sa_sigaction = sigill_handler;
-  sa.sa_flags = SA_SIGINFO; /* no SA_RESTART: cond waits must see signals */
+  /* SA_ONSTACK: handlers run on the hart's dedicated sigaltstack — the hart
+   * thread's sp while running guest code is a guest stack, and a host
+   * signal frame pushed there can be clobbered by guest data (corrupt
+   * sigreturn). No SA_RESTART: cond waits must see signals. */
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigaction(SIGILL, &sa, NULL);
   sa.sa_sigaction = sigsegv_handler;
   sigaction(SIGSEGV, &sa, NULL);

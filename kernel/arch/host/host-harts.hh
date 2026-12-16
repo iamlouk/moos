@@ -31,10 +31,22 @@ struct hostbm_hart {
   uint64_t entry_ctx;
   /* emulated EL1/EL0 register file */
   uint64_t daif, spsel, cpacr, tpidr_el1, vbar, sctlr, mair, tcr, ttbr0;
-  uint64_t elr, spsr, sp_el0, esr, far, fpcr, fpsr;
+  uint64_t sp_el0, far, fpcr, fpsr;
   uint64_t cntp_ctl, cntp_tval;
+  /* exception state is a STACK: the guest may unmask DAIF.I inside a handler
+   * and take a nested IRQ (real hardware does), so elr/spsr/esr/tf are
+   * per-level, indexed by in_exception */
+  uint64_t elr_stack[HOSTBM_EXC_DEPTH];
+  uint64_t spsr_stack[HOSTBM_EXC_DEPTH];
+  uint64_t esr_stack[HOSTBM_EXC_DEPTH];
+  struct host_trapframe tf_stack[HOSTBM_EXC_DEPTH];
   int cur_el;       /* 0 = running guest EL0, 1 = EL1 (kernel) */
-  int in_exception; /* inside the emulated trap handler (elr/spsr live) */
+  int in_exception; /* current nesting depth (0 = not in a handler) */
+  /* the interrupted context (ucontext) is GUEST code, not host runner code:
+   * only then may deliver_now redirect uc into the guest vector table —
+   * a hart thread parked in host code (e.g. the pre-online cond_wait in
+   * hart_main) must never have a host pc recorded as guest elr */
+  bool in_guest;
   /* interrupt state: pending/enabled bitmaps (intids < 64) */
   uint64_t irq_pending;
   uint64_t irq_enabled;
@@ -45,6 +57,11 @@ struct hostbm_hart {
   pthread_cond_t cv;
   bool in_wfi;
   bool stop;
+  /* dedicated signal stack: trap handlers must NOT run on the guest stack
+   * (the hart thread's sp while running guest code is a guest stack in
+   * emulated RAM — the host signal frame pushed there can be overwritten
+   * by guest data, corrupting sigreturn) */
+  void *sigstack;
   uint64_t timer_deadline_ns; /* CNTP_TVAL expiry, 0 = disarmed */
 };
 
