@@ -539,7 +539,7 @@ fn not_absolute(p: &str) -> bool {
     !Path::new(p).is_absolute()
 }
 
-/// An env name usable in the rendered `env K=V` prefix, which is NOT quoted.
+/// An env name usable in the rendered `K=V` assignment, which is NOT quoted.
 fn env_key_ok(k: &str) -> bool {
     !k.is_empty()
         && k.chars()
@@ -561,8 +561,8 @@ fn validate(v: &Variant) -> Result<(), Error> {
             v.id, BUILD_DIR
         )));
     }
-    // rootEnv is merged into every target's `env K=V` prefix, so its names are
-    // as load-bearing as a target's own
+    // rootEnv is merged into every target's env assignment list, so its names
+    // are as load-bearing as a target's own
     for (k, _) in &v.root_env {
         if !env_key_ok(k) {
             return Err(Error::Graph(format!(
@@ -613,7 +613,7 @@ fn validate(v: &Variant) -> Result<(), Error> {
             if !env_key_ok(k) {
                 return Err(Error::Graph(format!(
                     "target `{}`: env name `{}` is not a plain identifier (it is rendered \
-                     unquoted as `env {}=...`)",
+                     unquoted as `{}=...`)",
                     t.name, k, k
                 )));
             }
@@ -805,13 +805,13 @@ fn render_argv(s: &Step) -> String {
     out
 }
 
-/// Render one step: `( cd <dir> && <argv> )` when it has a dir, then the env
-/// prefix and the argv. The `cd` has to come first — `env ... cd <dir>` would
-/// run `cd` as a program and leave the shell where it was. The subshell keeps
-/// every step's `dir` relative to build/<id>/: a bare `cd` would be relative to
-/// the previous step's cwd, so a target chaining two `stepIn "../.."` steps
-/// would climb two levels above the repo.
-fn render_step_with(s: &Step, env_prefix: &str) -> String {
+/// Render one step: `( cd <dir> && <env><argv> )` when it has a dir, else
+/// `<env><argv>`. The env stays inside the subshell because `K=V ( cd ... )`,
+/// i.e. an assignment before a compound command, is a syntax error. The
+/// subshell keeps every step's `dir` relative to build/<id>/: a bare `cd`
+/// would be relative to the previous step's cwd, so a target chaining two
+/// `stepIn "../.."` steps would climb two levels above the repo.
+fn render_step(s: &Step, env_prefix: &str) -> String {
     let argv = format!("{}{}", env_prefix, render_argv(s));
     match &s.dir {
         Some(dir) => format!("( cd {} && {} )", sh_quote(dir), argv),
@@ -820,8 +820,7 @@ fn render_step_with(s: &Step, env_prefix: &str) -> String {
 }
 
 /// Effective env of a target: rootEnv with the target's own env merged over
-/// it (child wins — decision 10). Rendered as an `env K=V ...` prefix, where
-/// the shell's last-assignment-wins gives the same semantics.
+/// it (child wins — decision 10).
 fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
     let mut env = v.root_env.clone();
     for (k, val) in &t.env {
@@ -831,23 +830,50 @@ fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
     env
 }
 
+/// The env as a POSIX assignment list (`K='v 2' K2='x'`), which the shell
+/// applies to the command it prefixes with no `env` process in between.
+fn env_assignments(env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(k, v)| format!("{}={}", k, sh_quote(v)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The target's command line. Convention (decision 21): cmd args in dhall
 /// are already relative to build/<id>/ (inputs spelled ../../path, outputs
 /// bare). Stop joins with &&, Continue with ;
+///
+/// Ninja has no per-rule environment and always runs an edge through
+/// `/bin/sh -c`, so the env is POSIX prefix assignments (`K=V cmd`) rather than
+/// an `env` command: the shell applies them itself at execve, which drops one
+/// process per edge (2000 trivial edges, -j8: 2.57 s with `env` vs 1.52 s with
+/// assignments, ~40%). One assignment list per edge, never per step, and never
+/// in ninja's own environment (that would leak into a hand-run `ninja -f`).
+/// A multi-step edge exports the list once instead of prefixing, because an
+/// assignment binds to a single simple command — it cannot prefix a subshell
+/// and does not carry across `&&`, so the later steps would lose the env.
 fn render_cmd(v: &Variant, t: &Target) -> String {
-    let env = effective_env(v, t);
-    let mut prefix = String::new();
-    if !env.is_empty() {
-        prefix.push_str("env");
-        for (k, val) in &env {
-            prefix.push(' ');
-            prefix.push_str(&format!("{}={}", k, sh_quote(val)));
-        }
-        prefix.push(' ');
-    }
-    let steps: Vec<String> = t.cmd.iter().map(|s| render_step_with(s, &prefix)).collect();
     let sep = if t.on_error_stop { " && " } else { " ; " };
-    steps.join(sep)
+    let env = env_assignments(&effective_env(v, t));
+    if t.cmd.len() == 1 {
+        let prefix = if env.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", env)
+        };
+        return render_step(&t.cmd[0], &prefix);
+    }
+    let chain = t
+        .cmd
+        .iter()
+        .map(|s| render_step(s, ""))
+        .collect::<Vec<_>>()
+        .join(sep);
+    if chain.is_empty() || env.is_empty() {
+        chain
+    } else {
+        format!("export {}; {}", env, chain)
+    }
 }
 
 /// build/<id>/ -> repo root. Every path in a rendered recipe is relative to
@@ -1476,8 +1502,11 @@ mod tests {
             },
         )
         .unwrap();
-        // rootEnv ROOT=1 merged under the target's own env (child wins)
-        assert!(n.contains("rule r_app\n  command = env ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
+        // rootEnv ROOT=1 merged under the target's own env (child wins), as a
+        // prefix assignment rather than an `env` process
+        assert!(n.contains(
+            "rule r_app\n  command = ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"
+        ));
         assert!(n.contains("build app: r_app obj ../../main.cc\n"));
         assert!(n.contains("build all: phony app"));
         assert!(n.contains("  depfile = main.o.d"));
@@ -1543,11 +1572,51 @@ mod tests {
             dir: Some("/repo/kernel".to_string()),
         };
         assert_eq!(
-            render_step_with(&s, ""),
+            render_step(&s, ""),
             "( cd '/repo/kernel' && 'clang' '-c' 'a.cc' )"
         );
         let s = Step { dir: None, ..s };
-        assert_eq!(render_step_with(&s, ""), "'clang' '-c' 'a.cc'");
+        assert_eq!(render_step(&s, ""), "'clang' '-c' 'a.cc'");
+    }
+
+    /// The env is one POSIX assignment prefix on a single-step edge and one
+    /// `export` head on a chain: never an `env` process, never per step.
+    #[test]
+    fn env_is_one_assignment_list_per_edge() {
+        let mut v = fixture_variant();
+        v.root_env = vec![("ROOT".to_string(), "two words".to_string())];
+        let t = v.targets[1].clone();
+        assert_eq!(
+            render_cmd(&v, &t),
+            "ROOT='two words' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"
+        );
+        // a chain exports once instead of repeating the list per step
+        let mut chained = t.clone();
+        chained.cmd = vec![t.cmd[0].clone(), t.cmd[0].clone()];
+        assert_eq!(
+            render_cmd(&v, &chained),
+            "export ROOT='two words' CXX='clang++'; 'clang++' '-o' 'app' '../../main.cc' && \
+             'clang++' '-o' 'app' '../../main.cc'"
+        );
+        // a step with a dir keeps the assignments with the command inside the
+        // subshell: `K=V ( cd ... )` is not valid shell
+        let mut dir_step = t.clone();
+        dir_step.cmd = vec![Step {
+            dir: Some("../..".to_string()),
+            ..t.cmd[0].clone()
+        }];
+        assert_eq!(
+            render_cmd(&v, &dir_step),
+            "( cd '../..' && ROOT='two words' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc' )"
+        );
+        // no env at all -> a bare command line
+        let mut bare = fixture_variant();
+        bare.root_env.clear();
+        bare.targets[1].env.clear();
+        assert_eq!(
+            render_cmd(&bare, &bare.targets[1]),
+            "'clang++' '-o' 'app' '../../main.cc'"
+        );
     }
 
     /// A step dir is relative to build/<id>/, not to the previous step's cwd:
