@@ -26,7 +26,7 @@
  *                           read/seek/fstat/stat/readdir/rename/unlink):
  *                           point it at a FAT32, ext2 or 9p directory
  *   tests fs-ro <dir>     - read-only-VFS contract on the ISO9660 fixture
- *                           layout: read/stat/readdir, every write -> ENOSYS
+ *                           layout: read/stat/readdir, every write -> EROFS
  *   tests tasks           - several tasks in one deterministic order, no
  *                           sleeps: a pipe token chain (3 spawned tasks) and
  *                           a futex ticket handoff between 3 threads
@@ -447,6 +447,25 @@ static int t_tmpfs(void) {
     moosk_puts("tmpfs: path below a file resolved\n");
     return 1;
   }
+  /* truncate: shrink, then grow with a zero-filled gap */
+  fd = moosk_open(moosk::strref("/tmp/d/f"), MOOSK_O_RDWR);
+  if (fd < 0) {
+    moosk_printf("tmpfs: reopen-rw: %ld\n", fd);
+    return 1;
+  }
+  if (moosk_truncate(fd, 5) || moosk_fstat(fd, &st) || st.size != 5 ||
+      moosk_truncate(fd, 9) || moosk_seek(fd, 0, MOOSK_SEEK_SET) != 0) {
+    moosk_printf("tmpfs: truncate: size %lu\n", st.size);
+    return 1;
+  }
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n != 9 || moosk::strref(buf, 5) != moosk::strref("hello", 5) ||
+      buf[5] || buf[6] || buf[7] || buf[8]) {
+    moosk_printf("tmpfs: truncate read: n=%ld\n", n);
+    return 1;
+  }
+  moosk_printf("tmpfs: truncate kept 5 of %ld bytes\n", n);
   moosk_puts("tmpfs: ok\n");
   return 0;
 }
@@ -1001,13 +1020,75 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
     return step_fail("readdir-sub", cnt);
   print_names("fs: ls-d", names, cnt);
 
+  /* truncate: shrink, grow (the new bytes must read as zeros) and a mid-file
+   * cut, all through the fd (the path form goes through moos_fs_truncate in
+   * the shell instead) */
+  moosk::string tr;
+  fd = moosk_open(path_join(tr, dir.ref(), "T.TXT"),
+                  MOOSK_O_CREAT | MOOSK_O_RDWR);
+  if (fd < 0)
+    return step_fail("create-trunc", fd);
+  if (moosk_write(fd, "hello fs!", 9) != 9)
+    return step_fail("write-trunc", -1);
+  if (moosk_truncate(fd, 5))
+    return step_fail("truncate-shrink", -1);
+  if (moosk_fstat(fd, &st) || st.size != 5)
+    return step_fail("truncate-shrink-size", (long)st.size);
+  moosk_printf("fs: truncate shrank to %lu\n", st.size);
+  /* truncate leaves the offset alone: rewind and read the head back */
+  if (moosk_seek(fd, 0, MOOSK_SEEK_SET) != 0)
+    return step_fail("seek-after-truncate", -1);
+  n = moosk_read(fd, buf, sizeof(buf));
+  if (n != 5)
+    return step_fail("read-after-shrink", n);
+  moosk_printf("fs: truncated [%v]\n", moosk::strarg{buf, (unsigned)n});
+  if (moosk_truncate(fd, 12))
+    return step_fail("truncate-grow", -1);
+  if (moosk_seek(fd, 0, MOOSK_SEEK_SET) != 0)
+    return step_fail("seek-after-grow", -1);
+  n = moosk_read(fd, buf, sizeof(buf));
+  if (n != 12)
+    return step_fail("read-after-grow", n);
+  for (long i = 5; i < 12; i++)
+    if (buf[i])
+      return step_fail("truncate-grow gap not zero", i);
+  moosk_printf("fs: grew to %ld\n", n);
+  if (moosk_truncate(fd, 3))
+    return step_fail("truncate-mid", -1);
+  if (moosk_truncate(fd, -1) != MOOSK_EINVAL) /* rejected before the fd */
+    return step_fail("truncate negative size", -1);
+  moosk_close(fd);
+  if (moosk_stat(tr.ref(), &st) || st.size != 3)
+    return step_fail("stat-after-mid-truncate", (long)st.size);
+  fd = moosk_open(tr.ref(), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("reopen-trunc", fd);
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n != 3)
+    return step_fail("reread-after-mid-truncate", n);
+  moosk_printf("fs: mid cut [%v]\n", moosk::strarg{buf, (unsigned)n});
+  /* error legs: a dead fd and a directory */
+  if (moosk_truncate(999, 0) != MOOSK_EBADF)
+    return step_fail("truncate bad fd", -1);
+  long dfd = moosk_open(dir.ref(), MOOSK_O_RDONLY | MOOSK_O_DIRECTORY);
+  if (dfd < 0)
+    return step_fail("open-dir-trunc", dfd);
+  long drc = moosk_truncate(dfd, 0);
+  moosk_close(dfd);
+  if (drc != MOOSK_EISDIR)
+    return step_fail("truncate dir", drc);
+  moosk_puts("fs: truncate errors ok\n");
+  if (moosk_unlink(tr.ref()))
+    return step_fail("unlink-trunc", -1);
+
   moosk_puts("fs: ok\n");
   return 0;
 }
 
 /* fs-ro <dir>: the read-only-VFS contract on the ISO9660 fixture layout
  * (HELLO.TXT + DOCS/A.TXT): positioned reads, stat, readdir, and every
- * write op must fail with ENOSYS instead of touching the image. */
+ * write op must fail with EROFS instead of touching the image. */
 static int t_fs_ro(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("fs-ro: need a directory\n");
@@ -1054,12 +1135,19 @@ static int t_fs_ro(int argc, const moosk::strref *argv) {
   moosk_printf("fs-ro: docs [%v]\n", moosk::strarg{buf, (unsigned)n});
 
   moosk::strref freshref = path_join(fresh, base, "X.TXT");
-  if (moosk_open(freshref, MOOSK_O_CREAT | MOOSK_O_WRONLY) != MOOSK_ENOSYS ||
-      moosk_mkdir(freshref) != MOOSK_ENOSYS ||
-      moosk_unlink(file.ref()) != MOOSK_ENOSYS ||
-      moosk_rename(file.ref(), freshref) != MOOSK_ENOSYS)
+  if (moosk_open(freshref, MOOSK_O_CREAT | MOOSK_O_WRONLY) != MOOSK_EROFS ||
+      moosk_mkdir(freshref) != MOOSK_EROFS ||
+      moosk_unlink(file.ref()) != MOOSK_EROFS ||
+      moosk_rename(file.ref(), freshref) != MOOSK_EROFS)
     return step_fail("read-only fs accepted a write op", 0);
-  moosk_puts("fs-ro: write ops ENOSYS ok\n");
+  fd = moosk_open(file.ref(), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("reopen", fd);
+  long trc = moosk_truncate(fd, 0);
+  moosk_close(fd);
+  if (trc != MOOSK_EROFS)
+    return step_fail("truncate on a read-only fs", trc);
+  moosk_puts("fs-ro: write ops EROFS ok\n");
   moosk_puts("fs-ro: ok\n");
   return 0;
 }

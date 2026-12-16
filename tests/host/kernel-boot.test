@@ -16,3 +16,15 @@
 # CHECK: mount: hostfs (host runner share)
 # CHECK: moosk: shell, 'help' lists commands
 # CHECK: moosk:/>
+# hostfs write/truncate on a COPY of the fixture share: the shell `write`
+# truncates the file it opens (aaaaaaaaaa -> bb) instead of unlink+recreate,
+# which reaches the host runner's HFS_OP_TRUNCATE (a real host ftruncate(2)).
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'bye\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %t.fs --cpus 1 --no-threads --bootargs "cat /hello.txt; write /T.TXT aaaaaaaaaa; write /T.TXT bb; cat /T.TXT; cat /nope.txt" > %t.trunc.out 2>%t.trunc.err; true
+# RUN: %{FileCheck} %s --check-prefix=TRUNC < %t.trunc.out
+# TRUNC: moosk 9p works
+# TRUNC: write: 10 bytes to /T.TXT
+# TRUNC: write: 2 bytes to /T.TXT
+# cat prints no newline, so "bb" running straight into the next error line is
+# what proves the file is exactly 2 bytes and not "bbaaaaaaaa"
+# TRUNC: {{^}}bbE: cat: open '/nope.txt': -2
