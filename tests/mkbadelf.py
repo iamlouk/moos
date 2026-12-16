@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Write deliberately malformed ELF64 files into <outdir> for the
 negative loader lit test (tests/kernel/elf-bad.test). Each file trips exactly
-one loader check and must be rejected with MOOSK_ENOEXEC (-8)."""
+one loader check and must be rejected with MOOSK_ENOEXEC (-8).
+
+User images are position independent: ET_DYN (PIE) linked at base 0, so the
+fixtures are ET_DYN too — a fixed-address image is rejected on its own
+(bad-etexec) and would mask every other check.
+"""
 import os
 import struct
 import sys
@@ -10,42 +15,52 @@ EM = {"rv64": 243, "x86_64": 62, "arm64": 183}
 
 EHDR = struct.Struct("<16sHHIQQQIHHHHHH")
 PHDR = struct.Struct("<IIQQQQQQ")
+ET_EXEC, ET_DYN = 2, 3
+PT_LOAD = 1
 
 
-def elf(name, outdir, machine, phdrs):
+def elf(name, outdir, machine, phdrs, e_type=ET_DYN, entry=0):
     e_ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)  # ELF64, LE, v1
-    eh = EHDR.pack(e_ident, 2, machine, 1, 0x50000000, 64, 0, 0, 64, 56,
+    eh = EHDR.pack(e_ident, e_type, machine, 1, entry, 64, 0, 0, 64, 56,
                    len(phdrs), 0, 0, 0)
-    blob = eh + b"".join(PHDR.pack(*p) for p in phdrs) + bytes(4096)
+    blob = eh + b"".join(PHDR.pack(*p) for p in phdrs) + bytes(8192)
     with open(os.path.join(outdir, name), "wb") as f:
         f.write(blob)
+
+
+def seg(vaddr, filesz=0x10, memsz=0x1000, offset=None):
+    """One PT_LOAD; offset follows vaddr in-page unless overridden."""
+    return (PT_LOAD, 5, 0 if offset is None else offset, vaddr, vaddr,
+            filesz, memsz, 0x1000)
 
 
 def main():
     outdir, arch = sys.argv[1], sys.argv[2]
     em = EM[arch]
     os.makedirs(outdir, exist_ok=True)
-    good_load = (1, 5, 0x200, 0x50000000, 0x50000000, 0x10, 0x1000, 0x1000)
-    elf("bad-magic", outdir, em, [good_load])  # patched below
+    elf("bad-magic", outdir, em, [seg(0)])  # patched below
     with open(os.path.join(outdir, "bad-magic"), "r+b") as f:
         f.write(b"\x7fELX")
-    elf("bad-machine", outdir, em + 1, [good_load])
-    elf("bad-phnum", outdir, em, [good_load])  # patched below
+    elf("bad-machine", outdir, em + 1, [seg(0)])
+    elf("bad-phnum", outdir, em, [seg(0)])  # patched below
     with open(os.path.join(outdir, "bad-phnum"), "r+b") as f:
         f.seek(56)  # e_phnum offset in ehdr
         f.write(struct.pack("<H", 0))
+    # fixed-address image: ET_EXEC at the bare-metal user window base
+    elf("bad-etexec", outdir, em, [seg(0x50000000)], e_type=ET_EXEC,
+        entry=0x50000000)
+    # ET_DYN but linked at a non-zero base
+    elf("bad-base", outdir, em, [seg(0x1000)])
     # segment with p_memsz wrapping the address space (window check)
-    elf("bad-memsz", outdir, em,
-        [(1, 5, 0x200, 0x50000000, 0x50000000, 0x10, 0xFFFFFFFFFFFF0000, 0)])
-    # segment below the user window
-    elf("bad-vaddr", outdir, em,
-        [(1, 5, 0x200, 0x1000, 0x1000, 0x10, 0x1000, 0x1000)])
-    # segment above the user window (mmap area top + 1)
-    elf("bad-vaddr-high", outdir, em,
-        [(1, 5, 0x200, 0x80000000, 0x80000000, 0x10, 0x1000, 0x1000)])
+    elf("bad-memsz", outdir, em, [seg(0, memsz=0xFFFFFFFFFFFF0000)])
+    # second segment outside the user window (the first keeps base 0 valid)
+    elf("bad-vaddr-high", outdir, em, [seg(0), seg(0x80000000)])
+    # second segment whose file and vaddr offsets differ in-page
+    elf("bad-offset", outdir, em, [seg(0), seg(0x3000, offset=0x200)])
     # p_filesz > p_memsz
-    elf("bad-filesz", outdir, em,
-        [(1, 5, 0x200, 0x50000000, 0x50000000, 0x2000, 0x1000, 0x1000)])
+    elf("bad-filesz", outdir, em, [seg(0, filesz=0x2000, memsz=0x1000)])
+    # no loadable segment at all
+    elf("bad-noload", outdir, em, [(0x6474E551,) + (6,) * 7])  # PT_GNU_STACK
 
 
 if __name__ == "__main__":

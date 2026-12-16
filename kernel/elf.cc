@@ -3,10 +3,12 @@
  * spawns a U-mode task. argv strings are copied onto the user stack
  * (sp points at argc, then argv[] pointers, then NULL).
  *
- * Position-independent (ET_DYN) images are placed at the platform's load
- * base and self-relocated from .rela.dyn before the first instruction runs
- * (no dynamic linker, no shared objects: only R_*_RELATIVE is accepted).
- * Fixed-address (ET_EXEC) images keep their own VAs. */
+ * Images are position independent: an ET_DYN image linked at base 0 is
+ * placed at the base the platform picks for the task and self-relocated from
+ * .rela.dyn before the first instruction runs (no dynamic linker, no shared
+ * objects: only R_*_RELATIVE is accepted). A fixed-address image is rejected
+ * by name — mapping one at its own VAs is exactly what a host process cannot
+ * do, and nothing in-tree links that way any more. */
 #include <stdint.h>
 
 #include "config.hh"
@@ -217,6 +219,29 @@ static int elf_check(const struct elf64_ehdr *eh) {
       eh->e_phentsize < sizeof(struct elf64_phdr))
     return MOOSK_ENOEXEC;
   return 0;
+}
+
+/* A user image must be a PIE: ET_DYN with its first segment at link base 0.
+ * Anything else names the offending e_type / p_vaddr and fails the load. */
+static int elf_check_pie(const struct elf64_ehdr *eh,
+                         const struct elf64_phdr *phs) {
+  uint64_t first = 0;
+  bool any = false;
+  for (unsigned i = 0; i < eh->e_phnum; i++)
+    if (phs[i].p_type == PT_LOAD && (!any || phs[i].p_vaddr < first)) {
+      first = phs[i].p_vaddr;
+      any = true;
+    }
+  if (!any) {
+    pr_err("elf: no PT_LOAD segment\n");
+    return MOOSK_ENOEXEC;
+  }
+  if (eh->e_type == E_TYPE_DYN && !first)
+    return 0;
+  pr_err("elf: not position independent: e_type=%u first PT_LOAD p_vaddr=%llx"
+         " (user images must be ET_DYN=%u linked at base 0)\n",
+         (unsigned)eh->e_type, (unsigned long long)first, (unsigned)E_TYPE_DYN);
+  return MOOSK_ENOEXEC;
 }
 
 /* Untrusted (vaddr, len) placed at `base`: it must land inside the user VA
@@ -495,31 +520,13 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   /* load_base is added to every image VA (0 = the image's own addresses);
    * win_base is where the image's stack/mmap offsets are measured from */
   uintptr_t load_base = 0, win_base = task_uva_base();
+  uint64_t seg_align = 0; /* largest PT_LOAD p_align: the base must honour it */
 
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
     rc = elf_check(&eh);
   if (rc)
     goto out;
-
-  as = hal::aspace_create();
-  if (!as) {
-    rc = MOOSK_ENOMEM;
-    goto out;
-  }
-
-  if (eh.e_type == E_TYPE_DYN) {
-    win_base = hal::user_pages->reserve_base(as);
-    if (!win_base)
-      win_base = task_uva_base();
-    /* TRIPWIRE (permanent): the platform owes us a page-aligned placement
-     * base whose whole layout fits in the window it advertised */
-    if ((win_base & hal::page_mask) ||
-        win_base + task_mmap_offset() + task_mmap_max() > task_uva_top())
-      panic("elf: load base %p does not fit the user window [%p,%p)\n",
-            (void *)win_base, (void *)task_uva_base(), (void *)task_uva_top());
-    load_base = win_base;
-  }
 
   /* read all phdrs once, then size the page cache to the actual
    * footprint: distinct pages <= sum of PT_LOAD pages + stack pages.
@@ -530,7 +537,36 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
     rc = rd(&f, &phs[i], sizeof(phs[i]),
             eh.e_phoff + (uint64_t)i * eh.e_phentsize);
   if (rc)
-    goto fail;
+    goto out;
+  rc = elf_check_pie(&eh, phs);
+  if (rc)
+    goto out;
+
+  as = hal::aspace_create();
+  if (!as) {
+    rc = MOOSK_ENOMEM;
+    goto out;
+  }
+
+  win_base = hal::user_pages->reserve_base(as);
+  if (!win_base)
+    win_base = task_uva_base(); /* 0 = the platform's static window */
+  /* TRIPWIRE (permanent): the platform owes us a placement base aligned to
+   * every segment and to its own page size, with a layout that fits the
+   * window it advertised (the window check is a security boundary). */
+  seg_align = hal::page_size;
+  for (unsigned i = 0; i < eh.e_phnum; i++)
+    if (phs[i].p_type == PT_LOAD && phs[i].p_align > seg_align)
+      seg_align = phs[i].p_align;
+  if ((win_base & (seg_align - 1)) ||
+      win_base + task_mmap_offset() + task_mmap_max() > task_uva_top())
+    panic("elf: load base %p (align %llx) does not fit the user window "
+          "[%p,%p)\n",
+          (void *)win_base, (unsigned long long)seg_align,
+          (void *)task_uva_base(), (void *)task_uva_top());
+  load_base = win_base;
+  pr_dbg("ld: '%v' ET_DYN base %p entry %p\n", absref.arg(), (void *)win_base,
+         (void *)(load_base + eh.e_entry));
   total = task_ustack_pages();
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++) {
     if (phs[i].p_type != PT_LOAD)

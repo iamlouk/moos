@@ -1,13 +1,20 @@
 # Negative ELF loader tests: malformed binaries from the 9p share must
 # fail cleanly ("failed: -8" = MOOSK_ENOEXEC), never panic the kernel or
-# wedge it. tests/mkbadelf.py writes one file per loader check.
+# wedge it. tests/mkbadelf.py writes one file per loader check. A
+# fixed-address image is rejected by name, not silently mapped.
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && python3 %S/../mkbadelf.py %t.fs/bin/arm64 arm64
-# RUN: printf 'run /bin/arm64/bad-magic\nrun /bin/arm64/bad-machine\nrun /bin/arm64/bad-phnum\nrun /bin/arm64/bad-memsz\nrun /bin/arm64/bad-vaddr\nrun /bin/arm64/bad-vaddr-high\nrun /bin/arm64/bad-filesz\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/bad-magic\nrun /bin/arm64/bad-machine\nrun /bin/arm64/bad-phnum\nrun /bin/arm64/bad-etexec\nrun /bin/arm64/bad-base\nrun /bin/arm64/bad-memsz\nrun /bin/arm64/bad-vaddr-high\nrun /bin/arm64/bad-offset\nrun /bin/arm64/bad-filesz\nrun /bin/arm64/bad-noload\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-magic' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-machine' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-phnum' failed: -8
+# CHECK: elf: not position independent: e_type=2 first PT_LOAD p_vaddr=50000000
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-etexec' failed: -8
+# CHECK: elf: not position independent: e_type=3 first PT_LOAD p_vaddr=1000
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-base' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-memsz' failed: -8
-# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-vaddr' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-vaddr-high' failed: -8
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-offset' failed: -8
 # CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-filesz' failed: -8
+# CHECK: elf: no PT_LOAD segment
+# CHECK: run: '/bin/{{[a-z0-9_]+}}/bad-noload' failed: -8
 # CHECK: moosk: bye
