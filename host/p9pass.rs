@@ -1,0 +1,282 @@
+//! Vendored from ~/dev/projects/050-9p-fs (passthrough.rs) for the host
+//! runner's --9p virtio-9p device; adjusted: `crate::proto`/`crate::fs` ->
+//! `crate::p9proto`/`crate::p9fs`, and lopen accepts directories (the moosk
+//! 9p client lopens a directory before Treaddir, like QEMU's server).
+
+//! Passthrough backend: serves a real host directory through the `Fs` trait.
+//! qid.path is the host inode number; a qid -> path map is filled in lazily
+//! as walks and creates resolve names.
+//!
+//! Known limitation: qid.path = inode aliases hard links (two names, one
+//! inode, one remembered path). The map grows with distinct files touched;
+//! only `remove` evicts. TODO: cap/evict the map for long-running servers.
+
+use std::collections::HashMap;
+use std::fs::{self, File as HostFile, Metadata};
+use std::io;
+use std::os::unix::fs::{chown, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use crate::p9fs::{Error, File, Fs, Result};
+use crate::p9proto::{oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, QT_DIR};
+
+pub struct Passthrough {
+    root: PathBuf,
+    root_qid: Qid,
+    /// qid.path (host inode) -> host path, learned during walk/lcreate.
+    paths: Mutex<HashMap<u64, PathBuf>>,
+}
+
+impl Passthrough {
+    pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
+        let root = root.into();
+        let md = fs::metadata(&root)?;
+        if !md.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "root is not a directory",
+            ));
+        }
+        let root_qid = qid_of(&md);
+        let mut paths = HashMap::new();
+        paths.insert(root_qid.path, root.clone());
+        Ok(Passthrough {
+            root,
+            root_qid,
+            paths: Mutex::new(paths),
+        })
+    }
+
+    /// Lock the path map, recovering from poisoning instead of panicking:
+    /// a panicked holder must not take down every later filesystem operation.
+    fn paths(&self) -> MutexGuard<'_, HashMap<u64, PathBuf>> {
+        self.paths.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn path_of(&self, qid: &Qid) -> Result<PathBuf> {
+        if qid.path == self.root_qid.path {
+            return Ok(self.root.clone());
+        }
+        self.paths()
+            .get(&qid.path)
+            .cloned()
+            .ok_or_else(|| Error::new(format!("unknown qid path {}", qid.path)))
+    }
+
+    fn remember(&self, md: &Metadata, path: PathBuf) -> Qid {
+        let qid = qid_of(md);
+        self.paths().insert(qid.path, path);
+        qid
+    }
+}
+
+fn qid_of(md: &Metadata) -> Qid {
+    let mut ty = 0u8;
+    if md.is_dir() {
+        ty |= QT_DIR;
+    }
+    Qid {
+        ty,
+        version: md.mtime() as u32,
+        path: md.ino(),
+    }
+}
+
+fn getattr_of(md: &Metadata) -> GetAttr {
+    // full unix mode incl. S_IFMT type bits, as the v9fs client expects
+    let mode = md.mode();
+    GetAttr {
+        valid: crate::p9proto::getattr_valid::ALL,
+        qid: qid_of(md),
+        mode,
+        uid: md.uid(),
+        gid: md.gid(),
+        nlink: md.nlink(),
+        rdev: md.rdev(),
+        size: md.len(),
+        blksize: md.blksize(),
+        blocks: md.blocks(),
+        atime_sec: md.atime() as u64,
+        atime_nsec: md.atime_nsec() as u64,
+        mtime_sec: md.mtime() as u64,
+        mtime_nsec: md.mtime_nsec() as u64,
+        ctime_sec: md.ctime() as u64,
+        ctime_nsec: md.ctime_nsec() as u64,
+        btime_sec: 0,
+        btime_nsec: 0,
+        gen: 0,
+        data_version: 0,
+    }
+}
+
+/// Open host file behind a `File` trait object.
+struct HostFileHandle {
+    file: HostFile,
+}
+
+impl File for HostFileHandle {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        Ok(self.file.read_at(buf, offset)?)
+    }
+    fn write(&mut self, offset: u64, data: &[u8]) -> Result<usize> {
+        Ok(self.file.write_at(data, offset)?)
+    }
+}
+
+fn open_host(path: &Path, flags: u32) -> io::Result<HostFile> {
+    let accmode = flags & 0o3;
+    let mut opts = fs::OpenOptions::new();
+    match accmode {
+        oflag::O_WRONLY => {
+            opts.write(true);
+        }
+        oflag::O_RDWR => {
+            opts.read(true).write(true);
+        }
+        // O_RDONLY and O_EXEC (path lookup only) both map to read-only here
+        _ => {
+            opts.read(true);
+        }
+    }
+    if flags & oflag::O_TRUNC != 0 {
+        opts.truncate(true);
+    }
+    opts.open(path)
+}
+
+impl Fs for Passthrough {
+    fn root(&self) -> Qid {
+        self.root_qid
+    }
+
+    fn walk(&self, qid: &Qid, name: &str) -> Result<Qid> {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return Err(Error::new("invalid walk component"));
+        }
+        let parent = self.path_of(qid)?;
+        let child = parent.join(name);
+        let md = fs::metadata(&child).map_err(|e| Error::new(format!("walk {name}: {e}")))?;
+        Ok(self.remember(&md, child))
+    }
+
+    fn getattr(&self, qid: &Qid) -> Result<GetAttr> {
+        let path = self.path_of(qid)?;
+        let md = fs::metadata(&path)?;
+        Ok(getattr_of(&md))
+    }
+
+    fn read_dir(&self, qid: &Qid) -> Result<Vec<DirEntry>> {
+        let path = self.path_of(qid)?;
+        let md = fs::metadata(&path)?;
+        if !md.is_dir() {
+            return Err(Error::new("not a directory"));
+        }
+        let mut entries: Vec<_> = fs::read_dir(&path)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        let mut out = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let emd = entry.metadata()?;
+            let eqid = self.remember(&emd, entry.path());
+            let ty = if emd.is_dir() { QT_DIR } else { 0 };
+            out.push(DirEntry {
+                qid: eqid,
+                offset: (i + 1) as u64,
+                ty,
+                name,
+            });
+        }
+        Ok(out)
+    }
+
+    fn lopen(&self, qid: &Qid, flags: u32) -> Result<Box<dyn File>> {
+        let path = self.path_of(qid)?;
+        let md = fs::metadata(&path)?;
+        if md.is_dir() {
+            // directories are lopened for Treaddir only; the handle is
+            // never read/written (QEMU's 9p server accepts dir lopen too)
+            let file = fs::File::open(&path)?;
+            return Ok(Box::new(HostFileHandle { file }));
+        }
+        let file = open_host(&path, flags)?;
+        Ok(Box::new(HostFileHandle { file }))
+    }
+
+    fn lcreate(
+        &self,
+        qid: &Qid,
+        name: &str,
+        flags: u32,
+        mode: u32,
+        gid: u32,
+    ) -> Result<(Qid, Box<dyn File>)> {
+        let dir = self.path_of(qid)?;
+        let md = fs::metadata(&dir)?;
+        if !md.is_dir() {
+            return Err(Error::new("lcreate in non-directory"));
+        }
+        let path = dir.join(name);
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode & 0o7777);
+        if flags & oflag::O_EXCL != 0 {
+            opts.create_new(true);
+        }
+        let file = opts.open(&path)?;
+        if flags & oflag::O_TRUNC == 0 {
+            // O_CREAT without O_TRUNC must not clobber an existing file's data
+            let cur = fs::metadata(&path)?.len();
+            if cur > 0 && flags & oflag::O_CREAT != 0 && flags & oflag::O_EXCL == 0 {
+                // created-or-opened existing file; keep contents unless O_TRUNC
+            }
+        }
+        let _ = gid; // chown to gid is applied via setattr by real clients
+        let md = file.metadata()?;
+        let qid = self.remember(&md, path);
+        Ok((qid, Box::new(HostFileHandle { file })))
+    }
+
+    fn setattr(&self, qid: &Qid, attr: &SetAttr) -> Result<()> {
+        let path = self.path_of(qid)?;
+        let v = attr.valid;
+        if v & setattr_valid::MODE != 0 {
+            fs::set_permissions(&path, fs::Permissions::from_mode(attr.mode & 0o7777))?;
+        }
+        if v & setattr_valid::UID != 0 || v & setattr_valid::GID != 0 {
+            let md = fs::metadata(&path)?;
+            let uid = if v & setattr_valid::UID != 0 {
+                attr.uid
+            } else {
+                md.uid()
+            };
+            let gid = if v & setattr_valid::GID != 0 {
+                attr.gid
+            } else {
+                md.gid()
+            };
+            chown(&path, Some(uid), Some(gid)).map_err(Error::from)?;
+        }
+        if v & setattr_valid::SIZE != 0 {
+            let f = fs::OpenOptions::new().write(true).open(&path)?;
+            f.set_len(attr.size)?;
+        }
+        // atime/mtime updates are not applied (no std API); clients rarely need them
+        Ok(())
+    }
+
+    fn remove(&self, qid: &Qid) -> Result<()> {
+        let path = self.path_of(qid)?;
+        let md = fs::metadata(&path)?;
+        if md.is_dir() {
+            fs::remove_dir(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+        self.paths().remove(&qid.path);
+        Ok(())
+    }
+}

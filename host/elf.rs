@@ -137,10 +137,7 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
                     },
                     R_AARCH64_ABS32 => unsafe {
                         let cur = std::ptr::read_unaligned(addr as *const u32);
-                        std::ptr::write_unaligned(
-                            addr as *mut u32,
-                            cur.wrapping_add(delta as u32),
-                        );
+                        std::ptr::write_unaligned(addr as *mut u32, cur.wrapping_add(delta as u32));
                     },
                     _ => {
                         let _ = r_addend;

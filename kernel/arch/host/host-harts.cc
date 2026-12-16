@@ -181,7 +181,8 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
                       unsigned ncpus, int threaded, const char *share_dir,
                       size_t share_len, int use_9p) {
   (void)dtb_len;
-  (void)use_9p;
+  if (use_9p)
+    hostbm_virtio_init(); /* the DTB then has the virtio-mmio 9p node */
   if (ncpus > HOSTBM_MAX_HARTS)
     ncpus = HOSTBM_MAX_HARTS;
   if (!threaded)

@@ -30,7 +30,7 @@ struct Cli {
     no_threads: bool,
     /// use the emulated virtio-9p device (kernel's existing 9p driver) for
     /// file access instead of the default direct hostfs device
-    #[arg(long)]
+    #[arg(long = "9p", visible_alias = "p9")]
     p9: bool,
     /// guest bootargs (run as shell input, ';' separated, like QEMU -append)
     #[arg(long)]

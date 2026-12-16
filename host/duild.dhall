@@ -16,6 +16,7 @@ in
            [ "kernel/arch/host/host-harts.cc"
            , "kernel/arch/host/host-trap.cc"
            , "kernel/arch/host/host-devices.cc"
+           , "kernel/arch/host/host-virtio.cc"
            , "kernel/arch/host/host-trapframe.cc"
            ]
      let bmHeaders =

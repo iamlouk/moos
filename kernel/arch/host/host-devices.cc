@@ -451,7 +451,8 @@ bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val) {
   if (addr >= HOSTBM_GICD_BASE && addr < HOSTBM_GICR_BASE + 0x100000)
     return gic_read(hostbm_hart_self(), addr, width, val);
   if (addr >= HOSTBM_VIRTIO_BASE && addr < HOSTBM_VIRTIO_BASE + 0x200)
-    return false; /* virtio-mmio: only with --9p (host-virtio.cc) */
+    return hostbm_virtio_active() &&
+           hostbm_virtio_read(addr - HOSTBM_VIRTIO_BASE, width, val);
   return false;
 }
 
@@ -465,6 +466,7 @@ bool hostbm_mmio_write(uintptr_t addr, unsigned width, uint64_t val) {
   if (addr >= HOSTBM_GICD_BASE && addr < HOSTBM_GICR_BASE + 0x100000)
     return gic_write(hostbm_hart_self(), addr, width, val);
   if (addr >= HOSTBM_VIRTIO_BASE && addr < HOSTBM_VIRTIO_BASE + 0x200)
-    return false;
+    return hostbm_virtio_active() &&
+           hostbm_virtio_write(addr - HOSTBM_VIRTIO_BASE, width, val);
   return false;
 }

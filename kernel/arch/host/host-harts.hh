@@ -69,6 +69,11 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
  * device register (val filled / consumed) */
 bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val);
 bool hostbm_mmio_write(uintptr_t addr, unsigned width, uint64_t val);
+/* emulated virtio-mmio 9p device (host-virtio.cc), active only with --9p */
+void hostbm_virtio_init(void);
+bool hostbm_virtio_active(void);
+bool hostbm_virtio_read(uintptr_t off, unsigned width, uint64_t *val);
+bool hostbm_virtio_write(uintptr_t off, unsigned width, uint64_t val);
 /* PSCI call from an hvc/smc emulation: returns the x0 result */
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3);
 /* arm/disarm the hart's timer signal from the emulated CNTP regs */
