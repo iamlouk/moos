@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "moosk/string.hh"
 
 #include "virtio.hh"
@@ -37,7 +38,7 @@
 #define VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM 2
 #define VIRTIO_GPU_MAX_SCANOUTS 16
 
-#define VGPU_QUEUE_SIZE 32
+#define VGPU_QUEUE_SIZE cfg::virtio_gpu_queue
 #define VGPU_RESOURCE_ID 1
 #define VGPU_BYTES_PER_PIXEL 4
 #define VGPU_FALLBACK_WIDTH 640

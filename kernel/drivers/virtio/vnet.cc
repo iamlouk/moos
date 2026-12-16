@@ -34,8 +34,9 @@ namespace virtio_net {
 /* isr ack mask: rxq completion bit 0 | txq completion bit 1 */
 #define VNET_IRQ_ACK_MASK 3u
 
-#define VNET_RX_BUFS cfg::net_rx_bufs /* rx descriptors permanently posted */
-#define VNET_TX_BUFS cfg::net_tx_bufs /* tx frame buffers, 2 descriptors each */
+/* rx descriptors permanently posted / tx frame buffers (2 descriptors each) */
+#define VNET_RX_BUFS cfg::net_rx_bufs
+#define VNET_TX_BUFS cfg::net_tx_bufs
 
 struct virtio_net_hdr_v1 {
   uint8_t flags;

@@ -129,8 +129,8 @@ static bool g_wasm_preopen_open MOOSK_GUARDED_BY(g_wasm_args_lock);
  * generated with the net driver, so the constant is repeated here).
  * Socket fds carry data through the plain fd-read/fd-write/fd-close ops. */
 #define WASM_FIRST_SOCKET_FD 64u
-#define WASM_MAX_SOCKET_FDS 4u
-#define WASM_SOCK_WAIT_MS 5000u
+#define WASM_MAX_SOCKET_FDS cfg::wasm_max_socket_fds
+#define WASM_SOCK_WAIT_MS cfg::wasm_sock_wait_ms
 struct wasm_sock_fd {
   bool used;
   int handle; /* engine TCP handle, -1 = created but not connected/listening */

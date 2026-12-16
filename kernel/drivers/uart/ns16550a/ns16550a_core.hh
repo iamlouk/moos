@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "drivers/rxring.hh"
 #include "hal.hh"
@@ -34,7 +35,8 @@ enum {
   LSR_THRE = 0x20,
   LSR_DR = 0x01,
 };
-enum { UART_BAUD = 115200, RXRING = 256 };
+enum { UART_BAUD = 115200 };
+enum { RXRING = cfg::con_uart_rx_ring };
 
 /* byte accessors: mmio hal_read8/hal_write8 vs x86 hal_in8/hal_out8 */
 struct io {

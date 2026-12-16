@@ -2,6 +2,7 @@
  * and polls in boot/irq context. */
 #include <stdint.h>
 
+#include "config.hh"
 #include "drivers/rxring.hh"
 #include "hal.hh"
 #include "pl011.hh"
@@ -29,7 +30,7 @@ enum {
 #define IMSC_TXIM 0x20
 #define UART_BAUD 115200
 
-#define RXRING 256
+#define RXRING cfg::con_uart_rx_ring
 
 static uintptr_t rx_base;
 static volatile char rxbuf[RXRING];

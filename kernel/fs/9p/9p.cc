@@ -32,7 +32,7 @@ namespace moos {
 #define P9_TWALK_MAX_NAMES                                                     \
   16 /* 9p protocol: one Twalk carries at most 16 names */
 #define P9_FIRST_FID 2
-#define P9_LAST_FID 255
+#define P9_LAST_FID cfg::fs_p9_last_fid
 
 enum {
   P9_RLERROR = 7,

@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "earlycon.hh"
 #include "hal.hh"
@@ -28,8 +29,8 @@ static void con_emit(void *oarg, char c) {
  * printk from IRQ context buffers the formatted line here; the next
  * task-context printk drains it under the tx lock so lines don't
  * interleave byte-by-byte across harts. */
-#define DEFER_N 8
-#define DEFER_LEN 120
+#define DEFER_N cfg::printk_defer_n
+#define DEFER_LEN cfg::printk_defer_len
 static moosk::spinlock defer_lock;
 static char defer_ring[DEFER_N][DEFER_LEN] MOOSK_GUARDED_BY(defer_lock);
 static unsigned defer_head MOOSK_GUARDED_BY(defer_lock);

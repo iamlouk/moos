@@ -56,22 +56,75 @@ let base : Schema =
         , kbd = False
         , net = False
         }
-      , sched = { tick_hz = 100 }
+      , sched = { tick_hz = 100, stall_ms = 5000 }
+      , net =
+        { tcp_wait_ms = 5000
+        , tcp_timeout_ms = 0
+        , tcp_keepalive_ms = 0
+        , arp_ms = 2000
+        , ping_ms = 2000
+        , udp_ms = 1000
+        , engine_max_wait_ms = 1000
+        , engine_idle_wait_ms = 60000
+        }
       , kernel = { shell2 = False }
       , limits =
         { fs =
           { pipe_size = 4096
           , p9_msize = 524288
           , p9_chunk = 2048
+          , p9_last_fid = 255
           , max_mounts = 4
           , max_fds = 8
+          , sh_name_cap = 256
+          , sh_iobuf = 512
+          , rename_chunk = 4096
           }
-        , sched = { futex_buckets = 64, task_stack_kib = 16, js_task_stack_kib = 512 }
-        , wasm = { max_args = 9, max_arg_len = 128, max_file_fds = 8 }
+        , sched =
+          { futex_buckets = 64
+          , task_stack_kib = 16
+          , js_task_stack_kib = 512
+          , min_task_stack_kib = 4
+          , snap_max = 64
+          , env_min_cap = 4
+          }
+        , elf =
+          { phdr_max = 64
+          , rd_chunk = 1024
+          , ustack_pas_max = 8
+          , lpage_max = 4096
+          , argv_max = 32
+          }
+        , syscall = { kpoll_max_ents = 64, ustack_pages = 4, spawn_argv_max = 32 }
+        , mm = { arena_pages = 1024, max_reserved = 4, heap_top_max = 16 }
+        , dtb = { max_nodes = 128, max_props = 640, max_depth = 16 }
+        , printk = { defer_n = 8, defer_len = 120 }
+        , wasm =
+          { max_args = 9
+          , max_arg_len = 128
+          , max_file_fds = 8
+          , max_socket_fds = 4
+          , sock_wait_ms = 5000
+          }
         , shell = { line_max = 256, max_args = 16 }
-        , net = { rx_bufs = 8, tx_bufs = 4, arp_cache = 8 }
-        , con = { rx_ring = 1024, buf_size = 512 }
-        , rng = { pool = 4096, bufs = 8 }
+        , net =
+          { rx_bufs = 8
+          , tx_bufs = 4
+          , arp_cache = 8
+          , tx_pending = 8
+          , lb_pending = 4
+          , recv_buf = 512
+          }
+        , con =
+          { rx_ring = 1024, buf_size = 512, uart_rx_ring = 256, nconsoles = 2 }
+        , rng = { pool = 4096, bufs = 8, buf_size = 512 }
+        , virtio =
+          { irq_devs = 4
+          , blk_queue = 32
+          , gpu_queue = 32
+          , kbd_events = 64
+          , kbd_keymap = 128
+          }
         }
       , dev =
         { archdts =

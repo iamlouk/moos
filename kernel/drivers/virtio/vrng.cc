@@ -24,9 +24,9 @@ namespace virtio_rng {
 
 #define VIRTIO_DEVID_RNG 4
 
-#define RNG_BUFS cfg::rng_bufs    /* posted buffers max */
-#define RNG_BUFSZ 512             /* bytes per buffer */
-#define RNG_POOL cfg::rng_pool    /* entropy pool ring capacity */
+#define RNG_BUFS cfg::rng_bufs      /* posted buffers max */
+#define RNG_BUFSZ cfg::rng_buf_size /* bytes per buffer */
+#define RNG_POOL cfg::rng_pool      /* entropy pool ring capacity */
 
 #define RNG_SHELL_DEFAULT 16 /* bytes when the `rng` cmd gets no arg */
 #define RNG_SHELL_MAX 256    /* cap on the cmd's n (one line of hex output) */

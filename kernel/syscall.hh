@@ -17,7 +17,7 @@ struct console; /* fwd: console.hh */
 long sys_call(long nr, long a0, long a1, long a2, long a3);
 
 /* cap on entries per kernel-internal poll call (stack copy on callers) */
-#define MOOSK_KPOLL_MAX_ENTS 64
+#define MOOSK_KPOLL_MAX_ENTS cfg::syscall_kpoll_max_ents
 
 enum moosk_kpoll_kind {
   MOOSK_KPOLL_VFS,

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../config.hh"
 #include "../console.hh"
 #include "../printk.hh"
 #include "../shell.hh"
@@ -14,8 +15,8 @@ namespace moos {
 namespace {
 
 /* shell-side I/O buffer caps */
-#define SH_NAME_CAP 256 /* one readdir entry name */
-#define SH_IOBUF 512    /* cat chunk / write text buffer */
+#define SH_NAME_CAP cfg::fs_sh_name_cap /* one readdir entry name */
+#define SH_IOBUF cfg::fs_sh_iobuf       /* cat chunk / write text buffer */
 
 /* resolve argv[i] against the task cwd into out; returns the length or
  * -MOOSK_E* */

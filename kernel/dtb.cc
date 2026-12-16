@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "dtb.hh"
 #include "printk.hh"
 #include "util.hh"
@@ -13,10 +14,10 @@ namespace moos {
 #define FDT_NOP 4
 #define FDT_END 9
 
-/* Pools big enough for QEMU virt blobs with room to spare. */
-#define MAX_NODES 128
-#define MAX_PROPS 640
-#define MAX_DEPTH 16
+/* Pools big enough for QEMU virt blobs with room to spare (limits.dtb). */
+#define MAX_NODES cfg::dtb_max_nodes
+#define MAX_PROPS cfg::dtb_max_props
+#define MAX_DEPTH cfg::dtb_max_depth
 
 struct fdt_header {
   uint32_t magic, totalsize, off_struct, off_strings, off_mem_rsv, version;
