@@ -81,12 +81,14 @@ pub fn boot(
     if ram_base == 0 {
         return Err(Error::Host("mapping emulated RAM failed".into()));
     }
-    // load delta: the kernel is linked at 0x40200000 inside RAM at 0x40000000
-    // (QEMU virt); loaded at ram_base + (link - 0x40000000)
-    let delta = ram_base.wrapping_sub(m.ram_link_base);
-    let entry = elf::load(kernel, ram_base, delta).map_err(Error::Host)?;
+    let image = elf::load(kernel, &m).map_err(Error::Host)?;
     let blob = dtb::DtbBuilder::new().build(&m, cpus, use_9p, bootargs);
-    // the dtb sits at the RAM base (start.S takes it in x0)
+    // start.S takes the DTB in x0 at the RAM base, i.e. below the kernel image
+    if blob.len() as u64 > image.image_start - ram_base {
+        return Err(Error::Host(
+            "device tree does not fit below the kernel".into(),
+        ));
+    }
     unsafe {
         std::ptr::copy_nonoverlapping(blob.as_ptr(), ram_base as *mut u8, blob.len());
     }
@@ -98,7 +100,7 @@ pub fn boot(
     }
     let rc = unsafe {
         moos_host_bm_boot(
-            entry,
+            image.entry,
             ram_base as *const c_void,
             blob.len(),
             cpus,
