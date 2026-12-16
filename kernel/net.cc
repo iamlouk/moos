@@ -52,7 +52,6 @@ namespace net {
 #define NET_ARP_TIMEOUT_MS 2000
 #define NET_PING_TIMEOUT_MS 2000
 #define NET_UDP_TIMEOUT_MS 1000
-#define NET_TCP_TIMEOUT_MS 5000
 #define NET_TASK_MAX_WAIT_MS 1000   /* cap for the engine timer wait */
 #define NET_TASK_IDLE_WAIT_MS 60000 /* when the engine has no timers */
 #define NET_TCP_RECV_BUF 512
@@ -61,6 +60,12 @@ static bool up;
 static uint8_t mac[hal::virtio_net::VNET_MAC_LEN];
 static uint32_t ip_addr, gw_addr; /* host byte order, 0 = unset */
 static struct iface_stats stats;
+
+/* Loopback-only progress generates no device isr, so a helper blocked in
+ * vnet_rx_wait would never be woken by a frame queued to the lb ring —
+ * every task-context pump+flush (tx_flush) kicks the rx waitq to close
+ * that gap. */
+static void net_rx_kick(void) { hal::virtio_net::vnet_rx_kick(); }
 
 /* fixed-capacity ring of frames, shared by the two queues below: the lock
  * is NOT part of the ring (task-context flush pops with irqs on, pred
@@ -116,6 +121,10 @@ static uint8_t lb_pending[NET_LB_PENDING][hal::virtio_net::VNET_FRAME_MAX];
 static uint16_t lb_pending_len[NET_LB_PENDING];
 static frame_ring lb_ring = {lb_pending, lb_pending_len, NET_LB_PENDING, 0, 0};
 static moosk::spinlock lb_lock;
+/* set when a frame is queued to the lb ring (ops_tx_emit runs under
+ * sched_lock and cannot wake there); task-context flushes turn it into
+ * an rx-waitq kick so loopback-only progress wakes blocked helpers */
+static bool lb_queued;
 
 /* the Rust engine's panic shim (kernel.rs) — panics loudly via earlycon */
 extern "C" void moos_net_kpanic(const uint8_t *msg, size_t len) {
@@ -214,6 +223,8 @@ static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
   moosk::guard<moosk::spinlock> g(lk);
   if (!r->push(frame, len))
     stats.drops++;
+  else if (loopback)
+    lb_queued = true;
 }
 
 static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
@@ -238,11 +249,22 @@ static void tx_flush(void) {
       hal::hal_irq_restore(ie);
     }
     if (!len)
-      return;
+      break;
     stats.tx_pkts++;
     stats.tx_bytes += len;
     hal::virtio_net::vnet_send(frame, len);
   }
+  /* task context only (never from a pred): loopback frames queued since
+   * the last flush may have unblocked a helper waiting on the rx waitq
+   * (loopback generates no device isr) */
+  bool lb;
+  {
+    moosk::guard<moosk::spinlock> g(&lb_lock);
+    lb = lb_queued;
+    lb_queued = false;
+  }
+  if (lb)
+    net_rx_kick();
 }
 
 /* pred ctx (sched_lock held, irqs off, must not block): non-blocking flush,
@@ -281,6 +303,8 @@ static void tx_flush_nb(void) {
 void net_pump_locked(void) {
   moos_net_poll();
   tx_flush_nb();
+  net_sock_notify_locked(); /* refresh socket-fd poll caches (sched_lock held)
+                             */
 }
 
 /*
@@ -305,8 +329,11 @@ static void net_task(struct task *t) {
         timeout = delay > NET_TASK_MAX_WAIT_MS ? NET_TASK_MAX_WAIT_MS
                                                : (delay ? delay : 1);
     }
+    /* the net task stays on vnet's rx_wq: the device isr wakes it; it then
+     * pumps and tx_flush() broadcasts net_wq for the helper waiters */
     hal::virtio_net::vnet_rx_wait(net_task_pred, nullptr, timeout);
     tx_flush();
+    net_sock_wake_pollers(); /* task ctx: a pump may have changed readiness */
   }
 }
 
@@ -343,7 +370,14 @@ static bool udp_pred(void *ctx) {
 
 struct tcp_wait_ctx {
   int handle;
-  uint8_t buf[NET_TCP_RECV_BUF];
+};
+
+/* recv waits straight into the caller's buffer (no intermediate copy, so
+ * a short caller buffer can never truncate-and-lose engine data) */
+struct tcp_recv_ctx {
+  int handle;
+  uint8_t *buf;
+  uint32_t cap;
   int n;
 };
 
@@ -358,9 +392,9 @@ static bool tcp_connect_pred(void *ctx) {
 
 /* stop waiting once data arrived (n > 0) or the socket is done (n < 0) */
 static bool tcp_recv_pred(void *ctx) {
-  struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)ctx;
+  struct tcp_recv_ctx *c = (struct tcp_recv_ctx *)ctx;
   net_pump_locked();
-  c->n = moos_net_tcp_recv(c->handle, c->buf, sizeof(c->buf));
+  c->n = moos_net_tcp_recv(c->handle, c->buf, c->cap);
   return c->n != 0;
 }
 
@@ -380,7 +414,9 @@ struct tcp_send_ctx {
   uint32_t len, sent;
 };
 
-/* queue as much of the payload as fits; done when all of it is queued */
+/* queue as much of the payload as fits; done when all of it is queued —
+ * or when the socket died (a dead connection never accepts the rest, so
+ * waiting for the full payload would hang until the timeout) */
 static bool tcp_send_pred(void *ctx) {
   struct tcp_send_ctx *c = (struct tcp_send_ctx *)ctx;
   net_pump_locked();
@@ -389,7 +425,9 @@ static bool tcp_send_pred(void *ctx) {
     if (n > 0)
       c->sent += (uint32_t)n;
   }
-  return c->sent >= c->len;
+  int st = moos_net_tcp_state(c->handle);
+  return c->sent >= c->len || st < 0 || st == NET_TCP_CLOSED ||
+         st == NET_TCP_TIMEWAIT;
 }
 
 /* Blocking TCP helpers for embedders outside the shell (the WASI socket
@@ -457,16 +495,13 @@ int net_tcp_recv_wait(int handle, uint8_t *buf, uint32_t cap,
                       uint32_t timeout_ms) {
   if (!up || (cap && !buf))
     return -1;
-  struct tcp_wait_ctx c = {};
+  struct tcp_recv_ctx c = {};
   c.handle = handle;
+  c.buf = buf;
+  c.cap = cap;
   hal::virtio_net::vnet_rx_wait(tcp_recv_pred, &c, timeout_ms);
   tx_flush();
-  if (c.n <= 0)
-    return c.n < 0 ? -1 : 0;
-  /* the pred received into its own buffer: copy out to the caller's */
-  uint32_t n = (uint32_t)c.n > cap ? cap : (uint32_t)c.n;
-  memcpy(buf, c.buf, n);
-  return c.n;
+  return c.n; /* >0 bytes into buf, 0 = timeout, <0 = closed/bad handle */
 }
 
 int net_tcp_close(int handle) {
