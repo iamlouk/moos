@@ -5,6 +5,7 @@
  * See vfs.hh. */
 #include <stdint.h>
 
+#include "config.hh" /* cfg::fs_max_mounts */
 #include "moosk/alloc.hh" /* malloc/free (rename fallback) */
 #include "moosk/moosk.hh"
 #include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
@@ -14,7 +15,7 @@
 #include "vfs.hh"
 namespace moos {
 
-#define NMOUNTS 4
+static constexpr unsigned NMOUNTS = cfg::fs_max_mounts;
 
 struct mount {
   /* owning, no length cap. Zero-initialized static storage is a valid

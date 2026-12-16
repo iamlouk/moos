@@ -56,8 +56,8 @@ void sh_printf_locked(struct console *con, const char *fmt, ...) {
   va_end(ap);
 }
 
-#define LINE_MAX 256
-#define MAX_ARGS 16
+static constexpr unsigned LINE_MAX = cfg::shell_line_max;
+static constexpr unsigned MAX_ARGS = cfg::shell_max_args;
 
 /* linker-provided symbol table bounds
  * NOLINTBEGIN(bugprone-reserved-identifier) */
