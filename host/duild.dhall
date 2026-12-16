@@ -1,27 +1,62 @@
 -- host/duild.dhall — the moos(k) host runner crate: the `moos-host` CLI, a
 -- host tool like the wasm/ and lib/fs/ CLIs (variant-independent, shared by
 -- every variant's graph, CARGO_TARGET_DIR = build/host/host). The CLI
--- boot-loads the arm64 bare-metal moosk kernel in-process on an arm64 host;
--- the machine emulation (pthread per hart, signal traps, MMIO devices) lives
--- in kernel/arch/host/*.cc and is compiled by the bmLib edge below into a
--- static archive the cargo binary links.
+-- boot-loads the arm64 bare-metal moosk kernel in-process; the machine
+-- emulation (pthread per hart, signal traps, device models) lives in
+-- kernel/arch/host/host-*.cc and is compiled by the bmLib edge below into a
+-- static archive the cargo binary links via RUSTFLAGS.
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let append = C.append
+let join = C.join
+
 in
    λ(ctx : C.Ctx) ->
+     let bmSrcs =
+           [ "kernel/arch/host/host-harts.cc"
+           , "kernel/arch/host/host-trap.cc"
+           , "kernel/arch/host/host-devices.cc"
+           , "kernel/arch/host/host-trapframe.cc"
+           ]
+     let bmHeaders =
+           [ "kernel/arch/host/host-bm.hh"
+           , "kernel/arch/host/host-harts.hh"
+           , "kernel/arch/host/host-trapframe.hh"
+           , "kernel/arch/host/hostfs-proto.hh"
+           , "lib/moosk/moosk/moosk.hh"
+           ]
+     let bmLib =
+           C.defaults //
+             { name = "../host/bm/libmoos_host_bm.a"
+             , inputs = append Text bmSrcs bmHeaders
+             , outputs = ["../host/bm/libmoos_host_bm.a"]
+             , cmd =
+               [ C.sh
+                   ("mkdir -p ../host/bm/obj; for s in " ++ join bmSrcs ++ "; do " ++
+                     C.hostCxx ctx ++
+                     " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
+                     C.src ctx "kernel/arch/host" ++ " -I" ++ C.src ctx "lib/moosk" ++
+                     " -c " ++ C.src ctx "$s" ++ " -o ../host/bm/obj/$(basename $s).o || exit 1; done; " ++
+                     "ar rcs ../host/bm/libmoos_host_bm.a ../host/bm/obj/*.o")
+               ]
+             }
      let inputs =
            C.append Text
              (C.globAll
                [ "host/*.rs"
-               , "host/ninep/*.rs"
                , "host/Cargo.toml"
                , "host/Cargo.lock"
-               , "kernel/arch/host/*.cc"
-               , "kernel/arch/host/*.hh"
-               ]) ([] : List Text)
+               , "host/build.rs"
+               ])
+             (append Text bmSrcs bmHeaders)
      let host = C.hostCargo ctx "host" "../host/host"
      let cliBase =
            C.cargoTarget host (duild.cargoArtifact host "moos-host") inputs
              (duild.cargoArtifact host "moos-host") "moos-host"
-     in { targets = [cliBase], cli = cliBase }
+     let cli =
+           cliBase //
+             { deps = [C.dep bmLib]
+               -- build.rs links the machine-emulation archive (bmLib)
+               , inputs = append Text cliBase.inputs ["build/host/bm/libmoos_host_bm.a"]
+               }
+     in { targets = [bmLib, cli], cli = cli }

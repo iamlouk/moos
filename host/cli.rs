@@ -13,11 +13,12 @@ use moos_host::Error;
 #[derive(Parser)]
 #[command(name = "moos-host", version, about)]
 struct Cli {
-    /// arm64 moosk kernel ELF image to boot-load in-process
-    #[arg(long, default_value = "build/aarch64-host/moosk")]
+    /// aarch64 moosk kernel ELF image to boot-load in-process (the same
+    /// binary QEMU boots; differs only in the synthesized device tree)
+    #[arg(long, default_value = "build/aarch64-qemu/moosk")]
     kernel: PathBuf,
-    /// host directory served to the guest through the emulated virtio-9p
-    /// device (mounted by the guest as its "share")
+    /// host directory served to the guest: through the direct hostfs
+    /// device by default, or the virtio-9p device with --9p
     #[arg(long, default_value = ".")]
     share: PathBuf,
     /// number of emulated harts (one pthread per hart)
@@ -27,10 +28,31 @@ struct Cli {
     /// still arrive via signals) — the single-threaded fallback
     #[arg(long)]
     no_threads: bool,
+    /// use the emulated virtio-9p device (kernel's existing 9p driver) for
+    /// file access instead of the default direct hostfs device
+    #[arg(long)]
+    p9: bool,
+    /// guest bootargs (run as shell input, ';' separated, like QEMU -append)
+    #[arg(long)]
+    bootargs: Option<String>,
+}
+
+fn env_or(name: &str, def: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| def.to_string())
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // env fallbacks (used by tests/debuggers that cannot pass argv easily)
+    if std::env::var("MOOS_HOST_KERNEL").is_ok() {
+        cli.kernel = PathBuf::from(env_or("MOOS_HOST_KERNEL", ""));
+    }
+    if std::env::var("MOOS_HOST_SHARE").is_ok() {
+        cli.share = PathBuf::from(env_or("MOOS_HOST_SHARE", ""));
+    }
+    if let Ok(v) = std::env::var("MOOS_HOST_CPUS") {
+        cli.cpus = v.parse().unwrap_or(cli.cpus);
+    }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Error::Exit(code)) => ExitCode::from(code as u8),
@@ -44,5 +66,12 @@ fn main() -> ExitCode {
 fn run(cli: &Cli) -> Result<(), Error> {
     let kernel = std::fs::read(&cli.kernel)
         .map_err(|e| Error::Host(format!("{}: {}", cli.kernel.display(), e)))?;
-    moos_host::boot(&cli.kernel, &kernel, &cli.share, cli.cpus, cli.no_threads)
+    moos_host::boot(
+        &kernel,
+        &cli.share,
+        cli.cpus,
+        cli.no_threads,
+        cli.p9,
+        cli.bootargs.as_deref(),
+    )
 }
