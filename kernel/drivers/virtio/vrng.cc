@@ -27,6 +27,9 @@ namespace virtio_rng {
 #define RNG_BUFSZ 512 /* bytes per buffer */
 #define RNG_POOL 4096 /* entropy pool ring capacity */
 
+#define RNG_SHELL_DEFAULT 16  /* bytes when the `rng` cmd gets no arg */
+#define RNG_SHELL_MAX 256     /* cap on the cmd's n (one line of hex output) */
+
 static struct virtio::virtio_dev dev;
 static struct virtio::virtqueue q;
 static struct virtio::virtio_loc loc;
@@ -131,14 +134,14 @@ bool vrng_available(void) { return ready; }
 
 SHELL_CMD("rng", "read n random bytes from virtio-rng (hex)",
           [](struct console *con, int argc, const moosk::strref *argv) {
-            uint32_t n = 16;
+            uint32_t n = RNG_SHELL_DEFAULT;
             if (argc > 1)
               u32_parse(argv[1], &n);
             if (!n)
-              n = 16;
-            if (n > 256)
-              n = 256;
-            uint8_t b[256];
+              n = RNG_SHELL_DEFAULT;
+            if (n > RNG_SHELL_MAX)
+              n = RNG_SHELL_MAX;
+            uint8_t b[RNG_SHELL_MAX];
             if (!ready) {
               sh_printf(con, "moosk: rng: no virtio-rng device\n");
               return 0;
