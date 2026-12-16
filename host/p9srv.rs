@@ -142,10 +142,28 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         Msg::TWalk {
             fid, newfid, names, ..
         } => {
-            let Some(start) = st.fids.get(&fid).map(|f| f.qid) else {
+            let Some(src) = st.fids.get(&fid) else {
                 return err_reply(t, "unknown fid");
             };
-            let mut cur = start;
+            if newfid != fid && st.fids.contains_key(&newfid) {
+                return err_reply(t, "fid already in use");
+            }
+            if names.is_empty() {
+                // 0-name walk clones the fid; an open handle cannot be cloned
+                // (the File trait has no try_clone) and nothing in-tree asks
+                if newfid != fid {
+                    if src.file.is_some() {
+                        return err_reply(t, "cannot 0-name walk an open fid");
+                    }
+                    let qid = src.qid;
+                    st.fids.insert(newfid, Fid { qid, file: None });
+                }
+                return Msg::RWalk {
+                    tag: t,
+                    qids: Vec::new(),
+                };
+            }
+            let mut cur = src.qid;
             let mut qids = Vec::new();
             for name in &names {
                 match fs.walk(&cur, name) {
@@ -156,19 +174,17 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                     Err(_) => break, // partial walk: report how far we got
                 }
             }
-            if qids.is_empty() && !names.is_empty() {
+            if qids.is_empty() {
                 // spec: a walk that visits nothing leaves newfid unattached
                 return err_reply(t, "no such file or directory");
             }
-            let entry = Fid {
-                qid: cur,
-                file: None,
-            };
-            if newfid == fid {
-                st.fids.insert(fid, entry);
-            } else {
-                st.fids.insert(newfid, entry);
-            }
+            st.fids.insert(
+                newfid,
+                Fid {
+                    qid: cur,
+                    file: None,
+                },
+            );
             Msg::RWalk { tag: t, qids }
         }
         Msg::TLOpen { fid, flags, .. } => {
@@ -499,5 +515,55 @@ mod tests {
         assert_eq!(st.fs.cached_paths(), 2, "fid 3 still reaches the qid");
         clunk(&mut st, 3);
         assert_eq!(st.fs.cached_paths(), 1);
+    }
+
+    #[test]
+    fn walk_rejects_a_used_newfid() {
+        let share = Share::new(&["a"]);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        assert!(matches!(
+            walk(&mut st, ROOT_FID, 2, &["a"]),
+            proto::Msg::RWalk { .. }
+        ));
+        let err = rerror(walk(&mut st, ROOT_FID, 2, &["a"]));
+        assert!(err.contains("already in use"), "{err}");
+        // moving a fid onto itself is not an "already in use" newfid
+        assert!(matches!(
+            walk(&mut st, ROOT_FID, ROOT_FID, &["a"]),
+            proto::Msg::RWalk { .. }
+        ));
+    }
+
+    #[test]
+    fn zero_name_walk_clones_an_unopened_fid_only() {
+        let share = Share::new(&["a"]);
+        let mut st = state(&share);
+        attach(&mut st, ROOT_FID);
+        let walked = match walk(&mut st, ROOT_FID, 2, &["a"]) {
+            proto::Msg::RWalk { qids, .. } => qids,
+            other => panic!("expected Rwalk, got {other:?}"),
+        };
+        match walk(&mut st, 2, 3, &[]) {
+            proto::Msg::RWalk { qids, .. } => assert!(qids.is_empty(), "clone reports no qids"),
+            other => panic!("expected Rwalk, got {other:?}"),
+        }
+        assert_eq!(st.fids[&3].qid.path, walked[0].path);
+        let opened = rpc(
+            &mut st,
+            proto::Msg::TLOpen {
+                tag: 1,
+                fid: 2,
+                flags: proto::oflag::O_RDONLY,
+            },
+        );
+        assert!(matches!(opened, proto::Msg::RLOpen { .. }), "{opened:?}");
+        // the clone would need File::try_clone (host fd dup), so it is refused
+        let err = rerror(walk(&mut st, 2, 4, &[]));
+        assert!(err.contains("open fid"), "{err}");
+        assert!(!st.fids.contains_key(&4), "a refused walk attaches nothing");
+        // a 0-name walk onto the fid itself is a no-op and keeps the handle
+        walk(&mut st, 2, 2, &[]);
+        assert!(st.fids[&2].file.is_some());
     }
 }
