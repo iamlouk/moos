@@ -1,14 +1,14 @@
 //! nostd user-space runtime (feature `user`), linked into every moosk Rust
 //! user ELF: the `_start` entry (same stack ABI as user/crt0.S: sp points at
 //! argc, then argv[] as 16-byte StrRef pairs terminated by {0,0}), a panic
-//! handler that reports on stderr, and a global allocator over the moosk
-//! mmap syscall. The binary crate provides `moos_rs_main`.
+//! handler that reports on stderr, and the free-list global allocator over
+//! the moosk mmap/munmap syscalls. The binary crate provides `moos_rs_main`.
 
-use alloc::alloc::{GlobalAlloc, Layout};
 use core::arch::global_asm;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 
+use crate::freelist::{FreeList, SYS_BACKEND};
 use crate::syscall::{self, StrRef};
 
 // The guest entry point, called by the kernel with sp at the argv block;
@@ -64,69 +64,8 @@ global_asm!(
     "  jmp 1b",
 );
 
-/// Bump allocator over anonymous mmap chunks (the only heap syscall moosk
-/// has — there is no munmap, so dealloc is a no-op and memory is never
-/// returned to the kernel; fine for short-lived user tasks).
-struct MmapAlloc {
-    head: core::cell::UnsafeCell<*mut u8>,
-    left: core::cell::UnsafeCell<usize>,
-}
-
-unsafe impl Sync for MmapAlloc {}
-
-/// Chunk size for one mmap; allocations larger than this get their own map.
-const CHUNK: usize = 256 * 1024;
-
-impl MmapAlloc {
-    const fn new() -> Self {
-        MmapAlloc {
-            head: core::cell::UnsafeCell::new(core::ptr::null_mut()),
-            left: core::cell::UnsafeCell::new(0),
-        }
-    }
-
-    fn alloc_chunk(&self, size: usize) -> *mut u8 {
-        let len = size.max(CHUNK).max(4096);
-        match syscall::mmap(
-            len,
-            syscall::PROT_READ | syscall::PROT_WRITE,
-            syscall::MAP_ANON,
-        ) {
-            Ok(p) => p,
-            Err(_) => core::ptr::null_mut(),
-        }
-    }
-}
-
-unsafe impl GlobalAlloc for MmapAlloc {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let align = l.align().max(16);
-        let size = l.size().max(1).next_multiple_of(align);
-        let head = unsafe { &mut *self.head.get() };
-        let left = unsafe { &mut *self.left.get() };
-        if *left < size {
-            let chunk = size.max(CHUNK).max(4096);
-            let p = self.alloc_chunk(size);
-            if p.is_null() {
-                return core::ptr::null_mut();
-            }
-            *head = p;
-            *left = chunk;
-        }
-        let p = *head;
-        *head = unsafe { p.add(size) };
-        *left -= size;
-        p
-    }
-
-    unsafe fn dealloc(&self, _p: *mut u8, _l: Layout) {
-        // no munmap syscall exists; the chunk is reclaimed when the task's
-        // address space is torn down
-    }
-}
-
 #[global_allocator]
-static ALLOC: MmapAlloc = MmapAlloc::new();
+static ALLOC: FreeList = FreeList::new(SYS_BACKEND);
 
 struct PanicBuf<'a> {
     buf: &'a mut [u8],
