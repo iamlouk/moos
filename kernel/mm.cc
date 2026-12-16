@@ -274,3 +274,4 @@ void hal::user_pages_install(const struct hal::user_page_ops *ops) {
 bool moosk_arena_provider(struct moosk_arena *out, size_t min_size) {
   return moos::moosk_arena_provider_impl(out, min_size);
 }
+

@@ -145,6 +145,13 @@ static void *alloc_block(int o, unsigned *arena) MOOSK_REQUIRES(&buddy_lock) {
 /* weak no-op default: userspace has no irq/lock contexts to enforce */
 __attribute__((weak)) void moosk_alloc_may_alloc_check(const void *) {}
 
+/* weak default for the container OOM hook: nothing outside the kernel can
+ * report a failed grow, so trap. It lives next to the allocator so the
+ * kernel's override (kernel/util.cc) is the only other definition. */
+__attribute__((weak, noreturn)) void moosk_oom_violation(unsigned long) {
+  __builtin_trap();
+}
+
 /* weak defaults for the spinlock tripwire hooks (moosk.hh): a fixed owner
  * token (single-context default) and a trap on violation — the kernel and
  * the host runner override both to panic with a message */

@@ -533,6 +533,8 @@ struct string {
       heap.size = len | ON_HEAP_MARKER;
       heap.capacity = len;
       heap.ptr = new char[len];
+      if (!heap.ptr)
+        moosk_oom_violation(len); /* noreturn: never memcpy through NULL */
       if (len > 0 && data)
         memcpy(heap.ptr, data, len);
     }
@@ -625,6 +627,8 @@ struct string {
       }
     } else {
       char *newptr = new char[ncap];
+      if (!newptr)
+        moosk_oom_violation(ncap); /* noreturn: never memcpy through NULL */
       memcpy(newptr, data(), csize);
       if (!is_sso())
         delete[] heap.ptr;
@@ -707,17 +711,21 @@ template <typename T> struct buf {
 
   constexpr buf() noexcept : pointer(nullptr), length(0), capacity(0) {}
 
+  /* a failed allocation leaves the buffer EMPTY (data() == nullptr), which
+   * is this type's OOM channel: callers of the size-taking ctor check it */
   explicit buf(unsigned cap) : length(0), capacity(cap) {
-    if (capacity > 0)
-      pointer = new T[capacity];
+    if (capacity > 0 && !(pointer = new T[capacity]))
+      capacity = 0;
   }
 
   buf(const buf &other) : length(other.length), capacity(other.length) {
-    if (capacity > 0) {
-      pointer = new T[capacity];
-      for (unsigned i = 0; i < length; ++i)
-        pointer[i] = other.pointer[i];
+    if (capacity > 0 && !(pointer = new T[capacity])) {
+      length = 0;
+      capacity = 0;
+      return;
     }
+    for (unsigned i = 0; i < length; ++i)
+      pointer[i] = other.pointer[i];
   }
 
   buf(buf &&other) noexcept
@@ -730,15 +738,13 @@ template <typename T> struct buf {
   buf &operator=(const buf &other) {
     if (this != &other) {
       destroy();
+      pointer = nullptr;
       length = other.length;
       capacity = other.length;
-      if (capacity > 0) {
-        pointer = new T[capacity];
-        for (unsigned i = 0; i < length; ++i)
-          pointer[i] = other.pointer[i];
-      } else {
-        pointer = nullptr;
-      }
+      if (capacity > 0 && !(pointer = new T[capacity]))
+        length = 0, capacity = 0; /* OOM: empty, see the size-taking ctor */
+      for (unsigned i = 0; i < length; ++i)
+        pointer[i] = other.pointer[i];
     }
     return *this;
   }
