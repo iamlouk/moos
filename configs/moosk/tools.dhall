@@ -56,14 +56,19 @@ let dhallFiles =
         (append Text
           (append Text (duild.glob "kernel/*.dhall")
             (append Text (duild.glob "lib/fs/*.dhall")
-              (append Text (duild.glob "lib/moosk/*.dhall")
-                (duild.glob "lib/moos-rs/*.dhall"))))
+              (duild.glob "lib/moosk/*.dhall")))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
             (append Text (duild.glob "host/*.dhall")
               (duild.glob "utils/duild/*.dhall"))))
 let fmtDirs = ["kernel", "lib", "user", "utils/clang-tidy-mooskid"]
-let fmtCrates = ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
+-- Rust user apps (user/<app>/Cargo.toml) join the fmt list via glob.
+let fmtCrates =
+      append Text
+        ["dhallx", "wasm", "lib/fs", "lib/moos-rs", "utils/duild", "host"]
+        (List/map Text Text
+          (\p : Text -> Text/replace "/Cargo.toml" "" p)
+          (duild.glob "user/*/Cargo.toml"))
 in
    λ(ctx : C.Ctx) ->
      λ(boots : Boots) ->

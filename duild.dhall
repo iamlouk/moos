@@ -68,7 +68,6 @@ let mkBuild : Args -> duild.Build =
         let dtb = C.phony "dtb" [C.dep dtbFile]
         let wasm = ./wasm/duild.dhall ctx
         let fs = ./lib/fs/duild.dhall ctx
-        let moosRs = ./lib/moos-rs/duild.dhall ctx
         let libmoosk = ./lib/moosk/duild.dhall ctx
         let hostRunner = ./host/duild.dhall ctx
         let shared =
@@ -78,7 +77,6 @@ let mkBuild : Args -> duild.Build =
               , wasmLib = wasm.staticlib
               , fsLib = fs.staticlib
               , libmoosk = libmoosk.archive
-              , rustUser = moosRs.userApp
               }
         let kernel = ./kernel/duild.dhall ctx shared
         let user = ./user/duild.dhall ctx shared
@@ -109,10 +107,9 @@ let mkBuild : Args -> duild.Build =
                  (append Target user.targets
                    (append Target wasm.targets
                      (append Target fs.targets
-                       (append Target moosRs.targets
-                         (append Target hostRunner.targets
-                           (append Target libmoosk.targets
-                             (append Target run.targets tools.targets))))))))
+                       (append Target hostRunner.targets
+                         (append Target libmoosk.targets
+                           (append Target run.targets tools.targets)))))))
            , default = ["all"]
            }
 in { MooskVariant = MooskVariant, Args = Args, mkBuild = mkBuild }

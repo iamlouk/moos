@@ -36,6 +36,7 @@ pub const SYS_CAP_DROP: i64 = 25;
 pub const SYS_PIPE: i64 = 26;
 pub const SYS_SPAWN2: i64 = 27;
 pub const SYS_PPOLL: i64 = 30;
+pub const SYS_MUNMAP: i64 = 31;
 
 // poll(2)-ish event bits (linux values, MOOSK_POLL* in syscall.hh)
 pub const POLLIN: i16 = 0x001;
@@ -206,6 +207,10 @@ pub fn raw_mmap(addr: usize, len: usize, prot: i64, flags: i64) -> i64 {
     unsafe { syscall4(SYS_MMAP, addr as i64, len as i64, prot, flags) }
 }
 
+pub fn raw_munmap(addr: usize, len: usize) -> i64 {
+    unsafe { syscall4(SYS_MUNMAP, addr as i64, len as i64, 0, 0) }
+}
+
 pub fn raw_chdir(path: StrRef) -> i64 {
     unsafe { syscall4(SYS_CHDIR, path.ptr as i64, path.len as i64, 0, 0) }
 }
@@ -371,10 +376,15 @@ pub fn mkdir(path: &str) -> Result<(), Error> {
     lift(raw_mkdir(StrRef::from_str_ref(path))).map(|_| ())
 }
 
-/// Anonymous mmap; the kernel picks the address. There is no munmap
-/// syscall, so mappings are never released.
+/// Anonymous mmap; the kernel picks the address.
 pub fn mmap(len: usize, prot: i64, flags: i64) -> Result<*mut u8, Error> {
     lift(raw_mmap(0, len, prot, flags)).map(|a| a as *mut u8)
+}
+
+/// Release a page-aligned [addr, addr+len) range previously returned by
+/// mmap; unmapped pages inside the range are skipped.
+pub fn munmap(addr: *mut u8, len: usize) -> Result<(), Error> {
+    lift(raw_munmap(addr as usize, len)).map(|_| ())
 }
 
 pub fn chdir(path: &str) -> Result<(), Error> {

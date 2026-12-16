@@ -1,14 +1,15 @@
 //! moos-rs — Rust user-space support for moos(k): `no_std`+`alloc` bindings
 //! to the moosk syscall interface (lib/moosk/moosk/syscall.hh) plus the
-//! nostd runtime glue (feature `user`: `_start`, panic handler, global
-//! allocator over the moosk mmap syscall) that turns a `no_main` bin crate
-//! into a moosk user ELF. hello-rs.rs is the example user binary.
+//! nostd runtime glue (feature `user`: `_start`, panic handler, free-list
+//! global allocator over the moosk mmap/munmap syscalls) that turns a
+//! `no_main` bin crate into a moosk user ELF.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // project style: acronyms fully capitalized, not clippy default
 #![allow(clippy::upper_case_acronyms)]
 extern crate alloc;
 
+pub mod freelist;
 #[cfg(feature = "user")]
 pub mod rt;
 pub mod syscall;
