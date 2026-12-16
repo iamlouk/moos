@@ -167,12 +167,8 @@ pub struct MoosWASMWASIOps {
     pub sock_tcp_create: extern "C" fn(family: u32, out_fd: *mut u32) -> u32,
     /// connect socket `fd` to `addr` (4 raw IPv4 octets or a dotted quad) port
     /// `port`; blocks until established or failed.
-    pub sock_tcp_connect: extern "C" fn(
-        fd: u32,
-        addr: *const u8,
-        addr_len: usize,
-        port: u16,
-    ) -> u32,
+    pub sock_tcp_connect:
+        extern "C" fn(fd: u32, addr: *const u8, addr_len: usize, port: u16) -> u32,
     /// listen on `port` (backlog ignored: one connection per listen socket).
     pub sock_tcp_listen: extern "C" fn(fd: u32, port: u16, backlog: u32) -> u32,
     /// accept on listening socket `fd` (blocks until a connection arrives);

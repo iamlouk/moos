@@ -661,8 +661,8 @@ SHELL_CMD(
       if (argv[1] == "udp" && argc >= 5) {
         uint32_t ip;
         uint32_t port;
-        if (!net_parse_ipv4(argv[2], &ip) || u32_parse(argv[3], &port) || !port ||
-            port > PORT_MAX) {
+        if (!net_parse_ipv4(argv[2], &ip) || u32_parse(argv[3], &port) ||
+            !port || port > PORT_MAX) {
           sh_printf(con, "moosk: net: bad addr/port\n");
           return 0;
         }
@@ -713,8 +713,8 @@ SHELL_CMD(
         if (argv[2] == "connect" && argc >= 5) {
           uint32_t ip;
           uint32_t port;
-          if (!net_parse_ipv4(argv[3], &ip) || u32_parse(argv[4], &port) || !port ||
-              port > PORT_MAX) {
+          if (!net_parse_ipv4(argv[3], &ip) || u32_parse(argv[4], &port) ||
+              !port || port > PORT_MAX) {
             sh_printf(con, "moosk: net: bad addr/port\n");
             return 0;
           }
@@ -752,8 +752,9 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          int n = net_tcp_send_wait(h, (const uint8_t *)argv[4].data(),
-                                   (uint32_t)argv[4].size(), NET_TCP_TIMEOUT_MS);
+          int n =
+              net_tcp_send_wait(h, (const uint8_t *)argv[4].data(),
+                                (uint32_t)argv[4].size(), NET_TCP_TIMEOUT_MS);
           if (n < 0)
             sh_printf(con, "net: tcp %d tx failed\n", h);
           else

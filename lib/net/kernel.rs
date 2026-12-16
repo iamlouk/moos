@@ -305,7 +305,12 @@ pub unsafe extern "C" fn moos_net_udp_open(port: u16, echo: bool) -> i32 {
 
 /// Send one UDP datagram from the client socket to `dst:dst_port`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn moos_net_udp_send(dst: u32, dst_port: u16, data: *const u8, len: u32) -> i32 {
+pub unsafe extern "C" fn moos_net_udp_send(
+    dst: u32,
+    dst_port: u16,
+    data: *const u8,
+    len: u32,
+) -> i32 {
     if len > 0 && data.is_null() {
         return -1;
     }

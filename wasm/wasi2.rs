@@ -1367,7 +1367,12 @@ mod tests {
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(be.socks_listened, vec![(10, 2223, 1)]);
         // accept(fd=10, out=32) -> SUCCESS, fd 11 written to out
-        let (res, _) = run(WASI2Op::SockTcpAccept, &inst, &[i32v(10), i32v(32)], &mut be);
+        let (res, _) = run(
+            WASI2Op::SockTcpAccept,
+            &inst,
+            &[i32v(10), i32v(32)],
+            &mut be,
+        );
         assert_eq!(res, vec![i32v(0)]);
         assert_eq!(wasi::rd_u32(&inst, 32), Some(11));
         // module names: versioned or not; unknown fn -> Enosys

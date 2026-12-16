@@ -817,7 +817,7 @@ uint32_t k_wasi_sock_tcp_create(uint32_t family, uint32_t *out_fd)
 }
 
 uint32_t k_wasi_sock_tcp_connect(uint32_t fd, const uint8_t *addr,
-                                size_t addr_len, uint16_t port)
+                                 size_t addr_len, uint16_t port)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
   if (fd < WASM_FIRST_SOCKET_FD ||
       fd >= WASM_FIRST_SOCKET_FD + WASM_MAX_SOCKET_FDS)

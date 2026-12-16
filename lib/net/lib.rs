@@ -50,7 +50,7 @@ impl fmt::Display for Error {
 
 #[cfg(test)]
 mod tests {
-    use super::stack::{EngineStorage, NetOps, NetStack, TcpState, MAX_TCP_SOCKETS};
+    use super::stack::{EngineStorage, MAX_TCP_SOCKETS, NetOps, NetStack, TcpState};
     use smoltcp::wire::Ipv4Address;
     use std::cell::RefCell;
     use std::collections::VecDeque;
