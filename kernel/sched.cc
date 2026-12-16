@@ -59,9 +59,14 @@ sched_lock_t sched_lock;
  * the buddy lock (the -smp wedge). alloc/free happen BEFORE taking
  * sched_lock, never inside. */
 static unsigned sched_lock_depths[SMP_MAX_CPUS];
-/* Where the open section on each cpu was entered, so the alloc tripwire can
- * name the holder as well as the allocating site. */
-static const void *sched_lock_sites[SMP_MAX_CPUS];
+/* Where the open section on each cpu was entered (filled in by sched_guard),
+ * so the tripwires can name the holder as well as the allocating site. */
+static const char *sched_lock_where[SMP_MAX_CPUS];
+static unsigned sched_lock_line[SMP_MAX_CPUS];
+/* section site as a printable file name; never null */
+static const char *sched_lock_site(unsigned slot) {
+  return sched_lock_where[slot] ? sched_lock_where[slot] : "?";
+}
 
 /* Permanent tripwires (they CAN fire from inside the lock, so they must not
  * deadlock — see the panic() note in printk.cc): per-cpu sanity (a poisoned
@@ -80,17 +85,20 @@ void sched_lock_t::lock() MOOSK_ACQUIRE() {
           slot, __builtin_return_address(0));
   if (sched_lock_depths[slot])
     panic("sched: RECURSIVE sched_lock acquisition (cpu %u, depth %u, held "
-          "by %p, caller %p)\n",
-          slot, sched_lock_depths[slot], sched_lock_sites[slot],
-          __builtin_return_address(0));
+          "by %s:%u, caller %p)\n",
+          slot, sched_lock_depths[slot], sched_lock_site(slot),
+          sched_lock_line[slot], __builtin_return_address(0));
   sched_lock_depths[slot]++;
-  sched_lock_sites[slot] = __builtin_return_address(0);
+  sched_lock_where[slot] = "?";
+  sched_lock_line[slot] = 0;
 }
 
 void sched_lock_t::unlock() MOOSK_RELEASE() {
   const unsigned slot = this_cpu()->id; /* irqs still off: the section's cpu */
   if (slot >= SMP_MAX_CPUS || !sched_lock_depths[slot])
-    panic("sched: sched_lock release without an open section (cpu %u)\n", slot);
+    panic("sched: sched_lock release without an open section (cpu %u, caller "
+          "%p)\n",
+          slot, __builtin_return_address(0));
   sched_lock_depths[slot]--;
   raw.unlock();
 }
@@ -102,8 +110,13 @@ bool sched_lock_held(void) {
 
 sched_irq_state::~sched_irq_state() { hal::hal_irq_restore(ie); }
 
-sched_guard::sched_guard() MOOSK_ACQUIRE(&sched_lock)
-    : irq{hal::hal_irq_save()}, g(&sched_lock) {}
+sched_guard::sched_guard(const char *file, unsigned line)
+    MOOSK_ACQUIRE(&sched_lock)
+    : irq{hal::hal_irq_save()}, g(&sched_lock) {
+  const unsigned slot = this_cpu()->id;
+  sched_lock_where[slot] = file;
+  sched_lock_line[slot] = line;
+}
 
 sched_guard::~sched_guard() MOOSK_RELEASE() {}
 /* BIG KERNEL LOCK (SMP stopgap): with >1 cpu online only ONE hart runs
@@ -1871,8 +1884,9 @@ void moosk_alloc_may_alloc_check(const void *caller) {
     return;
   struct moos::task *cur = moos::this_cpu()->current;
   moos::panic("alloc: malloc/free under sched_lock (cpu %u, allocator "
-              "caller %p, section held by %p, task %v)\n",
-              slot, caller, moos::sched_lock_sites[slot],
+              "caller %p, section %s:%u, task %v)\n",
+              slot, caller, moos::sched_lock_site(slot),
+              moos::sched_lock_line[slot],
               cur ? cur->name->arg() : moosk::strarg{"none", 4});
 }
 

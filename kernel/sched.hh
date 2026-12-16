@@ -43,11 +43,14 @@ struct sched_irq_state {
 
 /* RAII around sched_lock. Member order IS the irq discipline: `irq` is
  * declared first, so it is destroyed LAST and the section is released while
- * irqs are still off. */
+ * irqs are still off. The defaulted arguments are captured at the CALL site
+ * (clang evaluates __builtin_FILE/LINE there), so the tripwires can name the
+ * section that holds the lock. */
 struct MOOSK_SCOPED_LOCKABLE sched_guard {
   sched_irq_state irq;
   moosk::guard<sched_lock_t> g;
-  sched_guard() MOOSK_ACQUIRE(&sched_lock);
+  sched_guard(const char *file = __builtin_FILE(),
+              unsigned line = __builtin_LINE()) MOOSK_ACQUIRE(&sched_lock);
   ~sched_guard() MOOSK_RELEASE();
 };
 
