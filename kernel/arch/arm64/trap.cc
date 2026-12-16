@@ -32,7 +32,7 @@ extern "C" void trap_sync_dispatch(struct trapframe *tf) {
    * hold it (or are BKL-free sched/irq code). SPSR_EL1 M[3:0] == 0 is
    * EL0t, i.e. the trap came from user mode. */
   bool from_user = (tf->spsr & 0xf) == 0;
-  moos::bkl_trap_begin(from_user);
+  moos::bkl_trap_begin(from_user, "sync");
   uint64_t esr = hal_sysreg_read(ESR_EL1);
   uint32_t ec = (uint32_t)(esr >> 26);
 
@@ -71,7 +71,7 @@ extern "C" void trap_irq_dispatch(struct trapframe *tf) {
    * task does not hold it); an irq nested in EL1 kernel code must not
    * (that context already holds it, or is BKL-free sched/irq code) */
   bool from_user = (tf->spsr & 0xf) == 0;
-  moos::bkl_trap_begin(from_user);
+  moos::bkl_trap_begin(from_user, "irq");
   /* routine irqs are not logged: tick D: lines interleave with shell
    * output and break tests; unhandled irqs log via pr_err */
   moos::trap_irq_handle();

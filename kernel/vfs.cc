@@ -420,14 +420,14 @@ void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
 /* shared poller-list ops for backends that keep a `vfs_poll_link *` head
  * (pipe, console): both take sched_lock, matching the waitq discipline */
 void vfs_poll_link_push(struct vfs_poll_link **head, struct vfs_poll_link *l) {
-  moosk::guard<moosk::spinlock> g(&sched_lock);
+  sched_guard g;
   l->next = *head;
   *head = l;
 }
 
 void vfs_poll_link_remove(struct vfs_poll_link **head,
                           struct vfs_poll_link *l) {
-  moosk::guard<moosk::spinlock> g(&sched_lock);
+  sched_guard g;
   struct vfs_poll_link **pp = head;
   while (*pp && *pp != l)
     pp = &(*pp)->next;

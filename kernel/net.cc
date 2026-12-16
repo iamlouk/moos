@@ -4,7 +4,7 @@
  * (kernel/drivers/virtio/vnet.cc): frame rx/tx ops + stats + loopback, a
  * background net task, and the `net` shell command.
  *
- * Locking: every moos_net_* call happens under a net_lock (sched_lock held,
+ * Locking: every moos_net_* call happens under a sched_guard (sched_lock,
  * irqs off, non-blocking — frames move through the ops below, never directly
  * to the device). Outgoing frames are queued (tx_pending); shell commands
  * and the net task flush them in task context (vnet_send may block for a tx
@@ -137,24 +137,6 @@ extern "C" void moos_net_kpanic(const uint8_t *msg, size_t len) {
   moos::panic("moos-net: %v", moosk::strarg{(const char *)msg, (unsigned)len});
 }
 
-/* sched_lock with the irq discipline (sched_lock is never held with irqs
- * enabled — lib/moosk/moosk.hh): irqs off while the lock is held. Member
- * destruction order is reverse declaration order, so the guard must be
- * declared AFTER the irq-restore member: g is released (irqs still off)
- * before irqs are restored. A ~net_lock() body restoring irqs would run
- * BEFORE ~guard() and re-enable irqs while sched_lock is still held — an
- * ISR on this hart (vnet_isr -> sched_wake_all -> sched_guard) would then
- * spin on a lock held by its own preempted context: silent self-deadlock. */
-struct net_irq_restore {
-  unsigned long ie;
-  ~net_irq_restore() { hal::hal_irq_restore(ie); }
-};
-struct net_lock {
-  net_irq_restore irq;
-  moosk::guard<moosk::spinlock> g;
-  net_lock() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
-};
-
 static uint16_t get_be16(const void *p) {
   const uint8_t *b = (const uint8_t *)p;
   return (uint16_t)((b[0] << 8) | b[1]);
@@ -236,7 +218,7 @@ static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
 static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
 
 /* task ctx: may block in vnet_send until a tx buffer frees up. Runs with
- * irqs ENABLED (called outside net_lock), so the ring pop must be irq-safe:
+ * irqs ENABLED (called outside the net section), so the ring pop is irq-safe:
  * moosk::spinlock does not mask interrupts, and the vnet ISR calls
  * sched_wake_all -> sched_lock — an ISR firing on this hart while we hold
  * txp_lock while another hart holds sched_lock and wants txp_lock is an
@@ -329,7 +311,7 @@ static void net_task(struct task *t) {
   for (;;) {
     uint32_t timeout = (uint32_t)engine_idle_wait_ms;
     {
-      net_lock nl;
+      sched_guard nl;
       uint32_t delay = moos_net_poll_delay_ms();
       uint32_t cap = (uint32_t)engine_max_wait_ms;
       if (delay != UINT32_MAX)
@@ -438,14 +420,14 @@ static bool tcp_send_pred(void *ctx) {
 
 /* Blocking TCP helpers for embedders outside the shell (the WASI socket
  * ops in kernel/wasm.cc). Same discipline as the shell ops: engine ops under
- * net_lock, waits via vnet_rx_wait (preds pump + flush), task-context
+ * sched_guard, waits via vnet_rx_wait (preds pump + flush), task-context
  * flush after. */
 int net_tcp_connect_wait(uint32_t ip, uint16_t port, uint32_t timeout_ms) {
   if (!up)
     return -1;
   int h;
   {
-    net_lock nl;
+    sched_guard nl;
     h = moos_net_tcp_open(ip, port);
     moos_net_poll(); /* emit the SYN (or the ARP request for it) */
   }
@@ -458,7 +440,7 @@ int net_tcp_connect_wait(uint32_t ip, uint16_t port, uint32_t timeout_ms) {
   tx_flush();
   int st;
   {
-    net_lock nl;
+    sched_guard nl;
     st = moos_net_tcp_state(h);
   }
   return st == NET_TCP_ESTABLISHED ? h : -1;
@@ -467,7 +449,7 @@ int net_tcp_connect_wait(uint32_t ip, uint16_t port, uint32_t timeout_ms) {
 int net_tcp_listen(uint16_t port, bool echo) {
   if (!up)
     return -1;
-  net_lock nl;
+  sched_guard nl;
   return moos_net_tcp_listen(port, echo);
 }
 
@@ -478,7 +460,7 @@ int net_tcp_accept_wait(int listen_handle, uint32_t timeout_ms) {
   c.handle = listen_handle;
   hal::virtio_net::vnet_rx_wait(tcp_accept_pred, &c, timeout_ms);
   tx_flush();
-  net_lock nl;
+  sched_guard nl;
   return moos_net_tcp_accept(listen_handle);
 }
 
@@ -515,7 +497,7 @@ int net_tcp_close(int handle) {
     return -1;
   int rc;
   {
-    net_lock nl;
+    sched_guard nl;
     rc = moos_net_tcp_close(handle);
     moos_net_poll();
   }
@@ -526,7 +508,7 @@ int net_tcp_close(int handle) {
 int net_tcp_state(int handle) {
   if (!up)
     return -1;
-  net_lock nl;
+  sched_guard nl;
   return moos_net_tcp_state(handle);
 }
 
@@ -613,7 +595,7 @@ SHELL_CMD(
         ip_addr = ip;
         gw_addr = gw;
         {
-          net_lock nl;
+          sched_guard nl;
           int rc = moos_net_set_addr(ip, gw, 24);
           (void)rc;
           moos_net_poll(); /* consume the self-ARP seed */
@@ -633,7 +615,7 @@ SHELL_CMD(
           return 0;
         }
         {
-          net_lock nl;
+          sched_guard nl;
           moos_net_arp_request(ip);
           moos_net_poll();
         }
@@ -666,7 +648,7 @@ SHELL_CMD(
           count = 1;
         for (unsigned s = 1; s <= count; s++) {
           {
-            net_lock nl;
+            sched_guard nl;
             moos_net_ping_clear();
             moos_net_ping(ip, (uint16_t)s);
             moos_net_poll();
@@ -689,7 +671,7 @@ SHELL_CMD(
         }
         int h;
         {
-          net_lock nl;
+          sched_guard nl;
           h = moos_net_udp_open((uint16_t)port, true);
         }
         if (h < 0)
@@ -712,7 +694,7 @@ SHELL_CMD(
         struct udp_wait_ctx c = {};
         int rc;
         {
-          net_lock nl;
+          sched_guard nl;
           rc = moos_net_udp_send(ip, (uint16_t)port,
                                  (const uint8_t *)argv[4].data(), tlen);
           moos_net_poll();
@@ -739,7 +721,7 @@ SHELL_CMD(
            * the shell passes no sentinel entry) */
           uint32_t n;
           {
-            net_lock nl;
+            sched_guard nl;
             n = moos_net_tcp_count();
           }
           sh_printf(con, "net: tcp sockets %u\n", n);

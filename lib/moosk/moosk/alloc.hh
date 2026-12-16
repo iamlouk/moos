@@ -56,14 +56,15 @@ void *moosk_alloc_aligned(size_t n, size_t align) MOOSK_MALLOC;
 /* zeroing malloc: n*m bytes, NULL on overflow or OOM */
 void *calloc(size_t n, size_t m) MOOSK_MALLOC;
 
-/* alloc-context guard hook, called on EVERY malloc/calloc/free entry.
- * Weak no-op default (userspace). The kernel overrides it with a strong
- * definition that panics on forbidden contexts — allocation inside an
- * irq (self-deadlock on the buddy lock against the interrupted task) or
- * under the scheduler lock (lock-order inversion against task-context
- * allocators: the -smp 2/4 wedge). Kernel-side rules enforced elsewhere:
- * alloc/free BEFORE taking sched_lock, never inside. */
-void moosk_alloc_may_alloc_check(void);
+/* alloc-context guard hook, called on EVERY malloc/calloc/free entry with
+ * the caller's return address (for the panic message). Weak no-op default
+ * (userspace). The kernel overrides it with a strong definition that panics
+ * when the allocator is entered under the scheduler lock (lock-order
+ * inversion against task-context allocators: the -smp 2/4 wedge).
+ * Alloc/free take sched_lock BEFORE entering here, never inside. IRQ
+ * context is fine: spinlocks hold irqs off, so a buddy holder can never be
+ * preempted mid-hold (see kernel/trap.hh). */
+void moosk_alloc_may_alloc_check(const void *caller);
 
 #if MOOSK_DEBUG
 /* Debug heap-leak tracking: registry of live allocations at the malloc

@@ -289,15 +289,18 @@ impl FreeList {
             }
             return unsafe { (b as *mut u8).add(HEADER) };
         }
-        // Over-allocate so the data pointer can be aligned up; the front gap
-        // becomes a free block (bumped one align if too small for one).
-        let b = Self::take(inner, backend, HEADER + data + align);
+        // Over-allocate so the data pointer can be aligned up. Two align
+        // steps of slack: one for the gap in front of the aligned pointer,
+        // one more when that gap is too small to hold a block of its own.
+        // Anything not handed out goes back on the free list (or is absorbed
+        // into the block), so a freed aligned allocation always takes its
+        // chunk back to free == size and the chunk is released.
+        let b = Self::take(inner, backend, HEADER + data + 2 * align);
         if b.is_null() {
             return ptr::null_mut();
         }
         unsafe {
             let taken = (*b).size;
-            let end = (b as *mut u8).add(taken);
             let mut p = ((b as usize) + HEADER).next_multiple_of(align);
             let mut front = p - HEADER - (b as usize);
             if front != 0 && front < MIN_BLOCK {
@@ -306,10 +309,12 @@ impl FreeList {
             }
             let hdr = (p - HEADER) as *mut Block;
             let ci = Self::chunk_of(inner, b as *const u8).expect("alloc outside any chunk");
-            let tail = (hdr as *mut u8).add(HEADER + data) as *mut Block;
-            let tail_space = end as usize - tail as usize;
+            let tail_off = (hdr as *mut u8).add(HEADER + data) as usize - (b as usize);
+            assert!(tail_off <= taken, "aligned block overran the chunk");
+            let tail_space = taken - tail_off;
             let mut alloc_size = taken - front;
             if tail_space >= MIN_BLOCK {
+                let tail = (hdr as *mut u8).add(HEADER + data) as *mut Block;
                 (*tail).size = tail_space;
                 Self::insert_free(inner, tail, tail_space);
                 inner.chunks[ci].free += tail_space;
@@ -454,7 +459,7 @@ mod tests {
             let size = 1 + (rng.next() as usize) % 5000;
             let p = unsafe { a.alloc(layout(size, 16)) };
             assert!(!p.is_null(), "alloc of {} failed", size);
-            assert!((p as usize).is_multiple_of(16));
+            assert!((p as usize) % 16 == 0);
             unsafe { ptr::write_bytes(p, 0xAB, size) };
             // live ranges must stay disjoint (no overlap corruption)
             for &(q, qs) in &live {
@@ -464,7 +469,7 @@ mod tests {
                 );
             }
             live.push((p, size));
-            if live.len() > 25 && rng.next().is_multiple_of(2) {
+            if live.len() > 25 && rng.next() % 2 == 0 {
                 let i = (rng.next() as usize) % live.len();
                 let (q, qs) = live.swap_remove(i);
                 assert!(unsafe { ptr::read_volatile(q as *const u8) } == 0xAB);
@@ -508,15 +513,38 @@ mod tests {
         assert_eq!(a.chunk_count(), 0, "fully-free chunk not released");
     }
 
+    /// A large-aligned allocation must be returned to the OS in full: the
+    /// front gap and the tail remainder both go back on the free list, so the
+    /// chunk hits free == size and is munmap'd.
+    #[test]
+    fn large_align_chunk_is_released() {
+        for (size, align) in [(1, 32), (100, 32), (17, 64), (100, 4096), (5000, 64)] {
+            let a = FreeList::new(TEST_BACKEND);
+            let l = layout(size, align);
+            let p = unsafe { a.alloc(l) };
+            assert!(!p.is_null(), "alloc({}, {}) failed", size, align);
+            assert!((p as usize) % align == 0, "align {} not honored", align);
+            assert_eq!(a.chunk_count(), 1);
+            unsafe {
+                ptr::write_bytes(p, 0x5A, size);
+                a.dealloc(p, l);
+            }
+            assert_eq!(
+                a.chunk_count(),
+                0,
+                "align {} size {}: fully-free chunk not released",
+                align,
+                size
+            );
+        }
+    }
+
     #[test]
     fn large_align_and_big_alloc() {
         let a = FreeList::new(TEST_BACKEND);
         let p = unsafe { a.alloc(layout(100, 4096)) };
         assert!(!p.is_null());
-        assert!(
-            (p as usize).is_multiple_of(4096),
-            "4096-alignment not honored"
-        );
+        assert!((p as usize) % 4096 == 0, "4096-alignment not honored");
         unsafe {
             ptr::write_bytes(p, 1, 100);
             a.dealloc(p, layout(100, 4096));

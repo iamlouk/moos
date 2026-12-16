@@ -143,7 +143,14 @@ static void *alloc_block(int o, unsigned *arena) MOOSK_REQUIRES(&buddy_lock) {
 }
 
 /* weak no-op default: userspace has no irq/lock contexts to enforce */
-__attribute__((weak)) void moosk_alloc_may_alloc_check(void) {}
+__attribute__((weak)) void moosk_alloc_may_alloc_check(const void *) {}
+
+/* weak default for the container OOM hook: nothing outside the kernel can
+ * report a failed grow, so trap. It lives next to the allocator so the
+ * kernel's override (kernel/util.cc) is the only other definition. */
+__attribute__((weak, noreturn)) void moosk_oom_violation(unsigned long) {
+  __builtin_trap();
+}
 
 /* weak defaults for the spinlock tripwire hooks (moosk.hh): a fixed owner
  * token (single-context default) and a trap on violation — the kernel and
@@ -283,8 +290,7 @@ unsigned moosk_heap_top(void **callers, size_t *bytes, unsigned *counts,
 #endif /* MOOSK_DEBUG */
 
 static void *alloc_aligned_impl(size_t n, size_t align, void *caller) {
-  (void)caller; /* only used by track_add under MOOSK_DEBUG */
-  moosk_alloc_may_alloc_check();
+  moosk_alloc_may_alloc_check(caller);
   moosk::guard<moosk::spinlock> g(&buddy_lock);
 
   unsigned ai = 0;
@@ -338,10 +344,10 @@ void *malloc(size_t n) {
   return alloc_aligned_impl(n, 1, __builtin_return_address(0));
 }
 
-static void free_impl(void *p) {
+static void free_impl(void *p, void *caller) {
   if (!p)
     return;
-  moosk_alloc_may_alloc_check();
+  moosk_alloc_may_alloc_check(caller);
   moosk::guard<moosk::spinlock> g(&buddy_lock);
   if (!buddy.narenas)
     return;
@@ -370,7 +376,7 @@ static void free_impl(void *p) {
   a->free[o] = b;
 }
 
-void free(void *p) { free_impl(p); }
+void free(void *p) { free_impl(p, __builtin_return_address(0)); }
 
 void *calloc(size_t n, size_t m) {
   if (m && n > (size_t)-1 / m)
