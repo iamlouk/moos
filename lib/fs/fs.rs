@@ -1,6 +1,6 @@
-//! Generic FS ops: every FS driver in this crate (fat32, fat16, ext2) implements
-//! this trait over a [`crate::block::BlockDevice`], so the kernel bridge and
-//! the FUSE CLI are FS-agnostic. 9p stays C/C++ outside this crate.
+//! Generic FS ops: every FS driver in this crate (fat32, fat16, ext2, iso9660)
+//! implements this trait over a [`crate::block::BlockDevice`], so the kernel
+//! bridge and the FUSE CLI are FS-agnostic. 9p stays C/C++ outside this crate.
 
 use crate::block::BlockDevice;
 use crate::Error;
@@ -99,6 +99,7 @@ pub enum FsKind {
     Fat32,
     Fat16,
     Ext2,
+    Iso9660,
 }
 
 /// Byte offset of the ext2 superblock magic within the volume (superblock at
@@ -108,7 +109,8 @@ pub const EXT2_SUPER_MAGIC: u16 = 0xEF53;
 
 /// Detect the FS from the first sectors (FAT32: 0x55AA at 510 + "FAT32   ";
 /// FAT16: 0x55AA + 16-bit FAT size + cluster count in the FAT16 range;
-/// ext2: magic 0xEF53 at byte offset 1080).
+/// ISO9660: PVD at byte 32768 with type 1 + "CD001"; ext2: magic 0xEF53 at
+/// byte offset 1080).
 pub fn detect<B: BlockDevice>(dev: &mut B) -> Result<FsKind, Error> {
     let ss = dev.sector_size() as usize;
     let mut s0 = alloc::vec![0u8; ss];
@@ -146,6 +148,21 @@ pub fn detect<B: BlockDevice>(dev: &mut B) -> Result<FsKind, Error> {
             }
         }
     }
+    // ISO9660: volume descriptors start at byte 32768; the first must be
+    // the primary volume descriptor (type 1, "CD001")
+    let pvd_off = crate::iso9660::PVD_BYTE_OFFSET;
+    if ss != 0 && pvd_off % ss == 0 {
+        let pvd_lba = (pvd_off / ss) as u64;
+        let mut vd = alloc::vec![0u8; ss];
+        if pvd_lba < dev.num_sectors()
+            && dev.read_sectors(pvd_lba, &mut vd).is_ok()
+            && vd[pvd_off - pvd_lba as usize * ss] == 1
+            && &vd[pvd_off - pvd_lba as usize * ss + 1..pvd_off - pvd_lba as usize * ss + 6]
+                == b"CD001"
+        {
+            return Ok(FsKind::Iso9660);
+        }
+    }
     // ext2/3/4 superblock starts at byte 1024
     let sb_sector = (EXT2_MAGIC_BYTE_OFFSET / ss) as u64;
     let mut sb = alloc::vec![0u8; ss];
@@ -163,5 +180,6 @@ pub fn mount<B: BlockDevice + 'static>(mut dev: B) -> Result<Box<dyn FileSystem>
         FsKind::Fat32 => Ok(Box::new(crate::fat32::Fat32::mount(dev)?)),
         FsKind::Fat16 => Ok(Box::new(crate::fat16::Fat16::mount(dev)?)),
         FsKind::Ext2 => Ok(Box::new(crate::ext2::Ext2::mount(dev)?)),
+        FsKind::Iso9660 => Ok(Box::new(crate::iso9660::Iso9660::mount(dev)?)),
     }
 }

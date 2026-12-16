@@ -143,6 +143,7 @@ fn err_code(e: Error) -> i32 {
         Error::NotFat32 => MOOS_FS_ENOTFS,
         Error::NotFat16 => MOOS_FS_ENOTFS,
         Error::NotExt2 => MOOS_FS_ENOTFS,
+        Error::NotIso9660 => MOOS_FS_ENOTFS,
         Error::NotFound => MOOS_FS_ENOENT,
         Error::NotADirectory => MOOS_FS_ENOTDIR,
         Error::IsADirectory => MOOS_FS_EISDIR,
