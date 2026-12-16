@@ -43,8 +43,8 @@ typedef int64_t s64;
 #define MOOSK_ENODEV (-19)
 #define MOOSK_EINVAL (-22)
 #define MOOSK_EMFILE (-24)
-#define MOOSK_ERANGE (-36)
-#define MOOSK_ENAMETOOLONG (-36)
+#define MOOSK_ERANGE (-34)       /* a value/buffer is out of range */
+#define MOOSK_ENAMETOOLONG (-36) /* a name/label does not fit */
 #define MOOSK_ENOSPC (-28)
 #define MOOSK_EROFS (-30)
 #define MOOSK_ENOSYS (-38)

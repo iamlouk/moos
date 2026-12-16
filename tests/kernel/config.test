@@ -29,7 +29,7 @@
 # CFG: sched.tick_ms = 10
 # CFG: sched.stall_ms = 100
 # CFG: net.tcp_keepalive_ms = 0
-# CFG: rc=-36
+# CFG: rc=-34
 # CFG: rc=-2
 # CFG: fs.pipe_size = 4096
 # CFG: rc=-1

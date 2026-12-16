@@ -641,7 +641,7 @@ static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
     /* the caller's buffer must hold the whole name: a truncated name would
      * be silently wrong, and the record is not consumed by an error */
     if (nl > cap)
-      return MOOSK_ERANGE;
+      return MOOSK_ENAMETOOLONG;
     /* advance by the ON-WIRE name length, never by what was copied, else the
      * next call parses mid-record */
     f->rdpos = i + 24 + nl;

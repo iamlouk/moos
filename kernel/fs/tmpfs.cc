@@ -368,7 +368,7 @@ static long tmpfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
     return 0;
   struct tnode *kid = n->kids[(unsigned)*cookie];
   if (kid->name.size() > cap)
-    return MOOSK_ERANGE;
+    return MOOSK_ENAMETOOLONG;
   memcpy(name, kid->name.data(), kid->name.size());
   (*cookie)++;
   return (long)kid->name.size();

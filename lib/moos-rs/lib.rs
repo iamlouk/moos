@@ -35,6 +35,7 @@ pub enum Error {
     NoDev,
     Inval,
     MFile,
+    NameTooLong,
     Range,
     NoSpc,
     Rofs,
@@ -71,7 +72,8 @@ impl Error {
             32 => Error::Pipe,
             28 => Error::NoSpc,
             30 => Error::Rofs,
-            36 => Error::Range,
+            34 => Error::Range,
+            36 => Error::NameTooLong,
             38 => Error::NoSys,
             39 => Error::NotEmpty,
             110 => Error::TimedOut,
@@ -104,7 +106,8 @@ impl Error {
             Error::NoSpc => -28,
             Error::Rofs => -30,
             Error::Pipe => -32,
-            Error::Range => -36,
+            Error::NameTooLong => -36,
+            Error::Range => -34,
             Error::NoSys => -38,
             Error::NotEmpty => -39,
             Error::TimedOut => -110,
@@ -135,6 +138,7 @@ impl fmt::Display for Error {
             Error::NoDev => "ENODEV",
             Error::Inval => "EINVAL",
             Error::MFile => "EMFILE",
+            Error::NameTooLong => "ENAMETOOLONG",
             Error::Range => "ERANGE",
             Error::NoSpc => "ENOSPC",
             Error::Rofs => "EROFS",
@@ -176,13 +180,15 @@ mod tests {
     #[test]
     fn error_roundtrip() {
         for rc in [
-            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -30, -32, -36, -38, -39,
-            -88, -97, -99, -107, -110, -999,
+            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -30, -32, -34, -36, -38,
+            -39, -88, -97, -99, -107, -110, -999,
         ] {
             let e = Error::from_raw(rc);
             assert_eq!(e.code(), rc, "roundtrip of {}", rc);
         }
         assert_eq!(Error::from_raw(-2), Error::NoEnt);
+        assert_eq!(Error::from_raw(-36), Error::NameTooLong);
+        assert_eq!(format!("{}", Error::NameTooLong), "ENAMETOOLONG");
         assert_eq!(format!("{}", Error::TimedOut), "ETIMEDOUT");
         assert_eq!(format!("{}", Error::Unknown(999)), "E999");
     }

@@ -163,6 +163,7 @@ static constexpr uint32_t WASI_ENOSPC = 51;
 static constexpr uint32_t WASI_ENOSYS = 52;
 static constexpr uint32_t WASI_ENOTDIR = 54;
 static constexpr uint32_t WASI_ENOTEMPTY = 55;
+static constexpr uint32_t WASI_ERANGE = 68;
 
 /* map a VFS error (negative MOOSK_E*) to a WASI errno */
 static uint32_t wasi_err_from_vfs(int e) {
@@ -186,8 +187,10 @@ static uint32_t wasi_err_from_vfs(int e) {
     return WASI_EINVAL;
   case MOOSK_EIO:
     return WASI_EIO;
-  case MOOSK_ERANGE: /* == MOOSK_ENAMETOOLONG */
+  case MOOSK_ENAMETOOLONG:
     return WASI_ENAMETOOLONG;
+  case MOOSK_ERANGE:
+    return WASI_ERANGE;
   case MOOSK_ENOMEM:
     return WASI_ENOMEM;
   case MOOSK_ENOSPC:
