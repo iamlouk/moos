@@ -8,7 +8,13 @@ in { toolchain :
      , clang_format_version : Text
      , dhallx_format : Text
      , host_cxx : Text
-     , rust : { cargo : Text, rustc : Text, target : Text, fmt_version : Text }
+     , rust :
+       { cargo : Text
+       , rustc : Text
+       , target : Text
+       , fmt_version : Text
+       , fmt_toolchain : Text
+       }
      }
    , build : { opt : Text, debug : Bool }
    , arch : Text

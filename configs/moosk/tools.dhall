@@ -49,7 +49,8 @@ let dhallFiles =
         (append Text
           (append Text (duild.glob "kernel/*.dhall")
             (append Text (duild.glob "lib/fs/*.dhall")
-              (duild.glob "lib/moosk/*.dhall")))
+              (append Text (duild.glob "lib/moosk/*.dhall")
+                (duild.glob "lib/net/*.dhall"))))
           (append Text
             (append Text (duild.glob "user/*.dhall") (duild.glob "wasm/*.dhall"))
             (append Text (duild.glob "host/*.dhall")
@@ -125,19 +126,29 @@ in λ(ctx : C.Ctx) ->
                ]
        let fmtBin = ctx.cfg.toolchain.clang_format
        let fmtVer = ctx.cfg.toolchain.clang_format_version
+       -- the pinned clang-format is a separate install, so probe the usual
+       -- places; none reporting the pinned version is a failure, not a skip
+       let fmtCandidates =
+             [ fmtBin
+             , env:HOME as Text ++ "/Library/Python/3.9/bin/clang-format"
+             ]
+       let pickFmt =
+             "CF=''; for c in " ++ C.join fmtCandidates ++
+               "; do v=\$(\"\$c\" --version 2>/dev/null) || continue; case \"\$v\" in *\"version " ++
+               fmtVer ++
+               "\"*) echo \"fmt: using \$c (\$v)\"; CF=\$c; break;; esac; done; " ++
+               "[ -n \"\$CF\" ] || { echo \"fmt: " ++ C.join fmtCandidates ++
+               " still is not clang-format " ++ fmtVer ++
+               " (pinned in configs/base.dhall); pip install clang-format==" ++
+               fmtVer ++ "\" >&2; exit 1; }; "
        let fmtCxx =
              λ(check : Bool) ->
                runIn "../.." (if check then "fmt-check-cxx" else "fmt-cxx")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- pinned version or skip with a message (user decision)
-                 , "\"" ++ fmtBin ++ "\" --version 2>/dev/null | grep -q \"version " ++
-                     fmtVer ++ "\"" ++ " || { echo \"fmt: " ++ fmtBin ++
-                     " is not the pinned clang-format " ++ fmtVer ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "find " ++
-                     C.join fmtDirs ++
+                 , pickFmt ++ "find " ++ C.join fmtDirs ++
                      " \\( -name '*.cc' -o -name '*.hh' -o -name '*.h' \\) -print0" ++
-                     " | xargs -0 \"" ++ fmtBin ++ "\"" ++
+                     " | xargs -0 \"\$CF\"" ++
                      (if check then " --dry-run --Werror" else " -i")
                  ]
        let fmtRust =
@@ -145,13 +156,17 @@ in λ(ctx : C.Ctx) ->
                runIn "../.." (if check then "fmt-check-rust" else "fmt-rust")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- same pin rule as fmt-cxx
-                 , C.cargo ctx ++ " fmt --version 2>/dev/null | grep -q \"rustfmt " ++
-                     ctx.cfg.toolchain.rust.fmt_version ++ "\"" ++
-                     " || { echo \"fmt: cargo fmt is not the pinned rustfmt " ++
+                 -- the pinned rustfmt lives in its own toolchain
+                 , "rc=\"rustup run " ++ ctx.cfg.toolchain.rust.fmt_toolchain ++
+                     " cargo\"; " ++
+                     "v=\$(\$rc fmt --version 2>&1) || { echo \"fmt: \$rc is unavailable" ++
+                     " (rustup toolchain " ++ ctx.cfg.toolchain.rust.fmt_toolchain ++
+                     ")\" >&2; exit 1; }; case \"\$v\" in *\"rustfmt " ++
                      ctx.cfg.toolchain.rust.fmt_version ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "for c in " ++
-                     C.join fmtCrates ++ "; do (cd \$c && " ++ C.cargo ctx ++ " fmt" ++
+                     "\"*) echo \"fmt: using \$v\";; *) echo \"fmt: \$v is not the pinned rustfmt " ++
+                     ctx.cfg.toolchain.rust.fmt_version ++
+                     " (configs/base.dhall)\" >&2; exit 1;; esac; for c in " ++
+                     C.join fmtCrates ++ "; do (cd \$c && \$rc fmt" ++
                      (if check then " --check" else "") ++ ") || exit 1; done"
                  ]
        let fmtDhall =
@@ -159,12 +174,13 @@ in λ(ctx : C.Ctx) ->
                runIn "../.." (if check then "fmt-check-dhall" else "fmt-dhall")
                  ([] : List Dep) "/bin/sh"
                  [ "-c"
-                 -- same pin rule, keyed on the dhallx commit
-                 , "git log -1 --format=%h -- dhallx | grep -qx \"" ++
-                     ctx.cfg.toolchain.dhallx_format ++ "\"" ++
-                     " || { echo \"fmt: dhallx moved past pinned " ++
+                 -- the pin is the dhallx commit whose --format output is canonical
+                 , "c=\$(git log -1 --format=%h -- dhallx); [ \"\$c\" = \"" ++
                      ctx.cfg.toolchain.dhallx_format ++
-                     " (configs/base.dhall), skipping\"; exit 0; };" ++ "for f in " ++
+                     "\" ] || { echo \"fmt: in-tree dhallx is \$c, pinned " ++
+                     ctx.cfg.toolchain.dhallx_format ++
+                     " (configs/base.dhall); run fmt-dhall and re-pin\" >&2; exit 1; }; " ++
+                     "echo \"fmt: using " ++ dhallFmt ++ " at \$c\"; for f in " ++
                      C.join dhallFiles ++ "; do " ++ dhallFmt ++
                      (if check
                      then " --format --format-check"
@@ -309,7 +325,7 @@ in λ(ctx : C.Ctx) ->
                , deps = [boots.fsCli]
                , implicitInputs =
                  C.globAll
-                   [ "tests/iso9660/fixture/*", "tests/iso9660/fixture/docs/*" ]
+                   ["tests/iso9660/fixture/*", "tests/iso9660/fixture/docs/*"]
                , outputs = [iso9660Img]
                , cmd =
                  [ C.step "mkdir" ["-p", "../../tests/iso9660/fixtures"]
@@ -335,25 +351,18 @@ in λ(ctx : C.Ctx) ->
                    " --root . render \"\$v\" > /dev/null || exit 1; done"
                ]
        let checkLit =
+             -- the quick subset: everything except the QEMU boot suites
              C.defaults //
                { name = "check-lit"
                , deps = [boots.wasmCli, boots.fsCli, boots.hostCli]
                , interactive = True
-               , env = litEnv
+               , env =
+                 Map/fromList Text Text
+                   (C.append { mapKey : Text, mapValue : Text }
+                     (Map/toList Text Text litEnv)
+                     [{ mapKey = "MOOS_LIT_EXCLUDE", mapValue = "kernel" }])
                , cmd =
-                 [ C.stepIn "../.." (C.llvmTool ctx "llvm-lit")
-                     [ "-v"
-                     , "tests/duild"
-                     , "tests/dhallx"
-                     , "tests/wasm"
-                     , "tests/fat32"
-                     , "tests/fat16"
-                     , "tests/ext2"
-                     , "tests/iso9660"
-                     , "tests/moosk"
-                     , "tests/host"
-                     ]
-                 ]
+                 [C.stepIn "../.." (C.llvmTool ctx "llvm-lit") ["-v", "tests/"]]
                }
        let check =
              C.phony "check"

@@ -4,17 +4,17 @@ let ArchDts = (./dts-types.dhall).ArchDts
 let base : Schema =
       { toolchain =
         { linux = "../linux"
-        -- every fmt leg runs only when its formatter reports exactly the
-        -- version pinned here, and skips with a message otherwise
+        -- every fmt leg fails unless it finds exactly these versions
         , clang_format = "/opt/homebrew/opt/llvm/bin/clang-format"
         , clang_format_version = "21.1.0"
-        , dhallx_format = "e0d3755"
+        , dhallx_format = "e213654"
         , host_cxx = "/opt/homebrew/opt/llvm/bin/clang++"
         , rust =
           { cargo = "cargo"
           , rustc = "rustc"
           , target = ""
-          , fmt_version = "1.8.0"
+          , fmt_version = "1.9.0"
+          , fmt_toolchain = "stable"
           }
         }
       , build = { opt = "O2", debug = True }
