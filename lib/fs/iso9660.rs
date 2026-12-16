@@ -153,9 +153,7 @@ impl Pvd {
             return Err(Error::NotIso9660);
         }
         let block_size = le_u32(b, PVD_LOGICAL_BLOCK_SIZE);
-        if block_size == 0
-            || !block_size.is_power_of_two()
-            || block_size as usize > MAX_BLOCK_SIZE
+        if block_size == 0 || !block_size.is_power_of_two() || block_size as usize > MAX_BLOCK_SIZE
         {
             return Err(Error::NotIso9660);
         }
@@ -189,7 +187,7 @@ pub struct Iso9660<B: BlockDevice> {
 impl<B: BlockDevice> Iso9660<B> {
     pub fn mount(mut dev: B) -> Result<Self, Error> {
         let ss = dev.sector_size() as usize;
-        if ss == 0 || !ss.is_power_of_two() || PVD_BYTE_OFFSET % ss != 0 {
+        if ss == 0 || !ss.is_power_of_two() || !PVD_BYTE_OFFSET.is_multiple_of(ss) {
             return Err(Error::UnsupportedSectorSize);
         }
         let lba = (PVD_BYTE_OFFSET / ss) as u64;
@@ -197,7 +195,7 @@ impl<B: BlockDevice> Iso9660<B> {
         dev.read_sectors(lba, &mut buf)?;
         let pvd = Pvd::parse(&buf[PVD_BYTE_OFFSET - lba as usize * ss..])?;
         let block_size = pvd.block_size as usize;
-        if block_size % ss != 0 || pvd.volume_blocks == 0 {
+        if !block_size.is_multiple_of(ss) || pvd.volume_blocks == 0 {
             return Err(Error::UnsupportedSectorSize);
         }
         if !pvd.root.is_dir() {
@@ -311,7 +309,10 @@ impl<B: BlockDevice> Iso9660<B> {
         }
         self.check_extent(r)?;
         let n = (buf.len() as u64).min(size - offset) as usize;
-        self.read_bytes(r.extent as u64 * self.block_size as u64 + offset, &mut buf[..n])?;
+        self.read_bytes(
+            r.extent as u64 * self.block_size as u64 + offset,
+            &mut buf[..n],
+        )?;
         Ok(n)
     }
 }
@@ -482,7 +483,11 @@ fn insert_rec(node: &mut Node, comps: &[String], data: &[u8]) -> Result<(), Erro
         });
         return Ok(());
     }
-    let idx = match node.children.iter().position(|c| c.is_dir && &c.name == name) {
+    let idx = match node
+        .children
+        .iter()
+        .position(|c| c.is_dir && &c.name == name)
+    {
         Some(i) => i,
         None => {
             node.children.push(Node {
@@ -503,7 +508,7 @@ fn insert_rec(node: &mut Node, comps: &[String], data: &[u8]) -> Result<(), Erro
 /// Record length for an identifier of `len_fi` bytes (padded to even).
 fn rec_len(len_fi: usize) -> usize {
     let len = DR_FIXED + len_fi;
-    if len % 2 == 0 {
+    if len.is_multiple_of(2) {
         len
     } else {
         len + 1
@@ -610,7 +615,7 @@ fn path_table(node: &Node, big_endian: bool) -> Vec<u8> {
             out.extend_from_slice(&parent_no.to_le_bytes());
         }
         out.extend_from_slice(ident);
-        if (8 + len_di) % 2 != 0 {
+        if !(8 + len_di).is_multiple_of(2) {
             out.push(0);
         }
         for c in &node.children {
@@ -623,18 +628,28 @@ fn path_table(node: &Node, big_endian: bool) -> Vec<u8> {
     out
 }
 
-fn write_dir_extent<B: BlockDevice>(
-    dev: &mut B,
-    node: &Node,
-    parent: &Node,
-) -> Result<(), Error> {
+fn write_dir_extent<B: BlockDevice>(dev: &mut B, node: &Node, parent: &Node) -> Result<(), Error> {
     let bs = LOGICAL_BLOCK_SIZE;
     let mut buf = alloc::vec![0u8; node.size as usize];
     let mut off = 0usize;
     let start = place_record(&mut off, rec_len(1));
-    put_record(&mut buf, start, node.extent, node.size, FLAG_DIRECTORY, &[ID_SELF]);
+    put_record(
+        &mut buf,
+        start,
+        node.extent,
+        node.size,
+        FLAG_DIRECTORY,
+        &[ID_SELF],
+    );
     let start = place_record(&mut off, rec_len(1));
-    put_record(&mut buf, start, parent.extent, parent.size, FLAG_DIRECTORY, &[ID_PARENT]);
+    put_record(
+        &mut buf,
+        start,
+        parent.extent,
+        parent.size,
+        FLAG_DIRECTORY,
+        &[ID_PARENT],
+    );
     for c in &node.children {
         let ident: Vec<u8> = if c.is_dir {
             c.name.as_bytes().to_vec()
@@ -663,13 +678,9 @@ fn write_file_extent<B: BlockDevice>(dev: &mut B, node: &Node) -> Result<(), Err
 
 /// Build a minimal ISO9660 image on `dev` (volume id space-padded to 32
 /// chars). The image size is the device size; the content must fit.
-pub fn mkfs<B: BlockDevice>(
-    dev: &mut B,
-    volume_id: &str,
-    files: &[MkEntry],
-) -> Result<(), Error> {
+pub fn mkfs<B: BlockDevice>(dev: &mut B, volume_id: &str, files: &[MkEntry]) -> Result<(), Error> {
     let ss = dev.sector_size() as usize;
-    if ss == 0 || LOGICAL_BLOCK_SIZE % ss != 0 {
+    if ss == 0 || !LOGICAL_BLOCK_SIZE.is_multiple_of(ss) {
         return Err(Error::UnsupportedSectorSize);
     }
     let volume_blocks = (dev.num_sectors() * ss as u64 / LOGICAL_BLOCK_SIZE as u64) as u32;
@@ -693,15 +704,11 @@ pub fn mkfs<B: BlockDevice>(
     pvd[6] = VD_VERSION;
     let sys_id = b"MOOSK";
     pvd[PVD_SYSTEM_ID..PVD_SYSTEM_ID + sys_id.len()].copy_from_slice(sys_id);
-    for i in PVD_SYSTEM_ID + sys_id.len()..PVD_VOLUME_ID {
-        pvd[i] = b' ';
-    }
+    pvd[PVD_SYSTEM_ID + sys_id.len()..PVD_VOLUME_ID].fill(b' ');
     let vid = volume_id.as_bytes();
     let vid_len = vid.len().min(32);
     pvd[PVD_VOLUME_ID..PVD_VOLUME_ID + vid_len].copy_from_slice(&vid[..vid_len]);
-    for i in PVD_VOLUME_ID + vid_len..PVD_VOLUME_ID + 32 {
-        pvd[i] = b' ';
-    }
+    pvd[PVD_VOLUME_ID + vid_len..PVD_VOLUME_ID + 32].fill(b' ');
     put_both_u32(&mut pvd, PVD_VOLUME_SPACE_SIZE, volume_blocks);
     put_both_u16(&mut pvd, PVD_VOLUME_SET_SIZE, 1);
     put_both_u16(&mut pvd, PVD_VOLUME_SEQ, 1);
@@ -742,10 +749,7 @@ pub fn mkfs<B: BlockDevice>(
     dev.write_sectors(to_lba(PVD_BLOCK + 1), &term)?;
 
     // L + M path tables
-    for (block, pt) in [
-        (PVD_BLOCK + 2, &pt_l),
-        (PVD_BLOCK + 2 + pt_blocks, &pt_m),
-    ] {
+    for (block, pt) in [(PVD_BLOCK + 2, &pt_l), (PVD_BLOCK + 2 + pt_blocks, &pt_m)] {
         let mut buf = alloc::vec![0u8; pt_blocks as usize * bs];
         buf[..pt.len()].copy_from_slice(pt);
         dev.write_sectors(to_lba(block), &buf)?;

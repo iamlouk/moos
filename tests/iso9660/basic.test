@@ -14,8 +14,8 @@
 # RUN: %fs cat %t.img /docs/a.txt | %{FileCheck} %s --check-prefix=LOWER
 # LOWER: aaaa
 # RUN: sh -c '! %fs cat %t.img /NOPE.TXT 2>%t.err'
-# RUN: %{FileCheck} %s --check-prefix=ERR %t.err
+# RUN: cat %t.err | %{FileCheck} %s --check-prefix=ERR
 # ERR: not found
 # RUN: sh -c '! %fs write %t.img /X.TXT nope 2>%t.werr'
-# RUN: %{FileCheck} %s --check-prefix=WERR %t.werr
+# RUN: cat %t.werr | %{FileCheck} %s --check-prefix=WERR
 # WERR: unsupported file system

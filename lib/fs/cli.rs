@@ -552,11 +552,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             };
             ext2::mkfs(&mut dev).map_err(|e| format!("{e}"))
         }
-        Cmd::MkfsIso9660 {
-            img,
-            src,
-            size_mib,
-        } => {
+        Cmd::MkfsIso9660 { img, src, size_mib } => {
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)

@@ -151,7 +151,7 @@ pub fn detect<B: BlockDevice>(dev: &mut B) -> Result<FsKind, Error> {
     // ISO9660: volume descriptors start at byte 32768; the first must be
     // the primary volume descriptor (type 1, "CD001")
     let pvd_off = crate::iso9660::PVD_BYTE_OFFSET;
-    if ss != 0 && pvd_off % ss == 0 {
+    if ss != 0 && pvd_off.is_multiple_of(ss) {
         let pvd_lba = (pvd_off / ss) as u64;
         let mut vd = alloc::vec![0u8; ss];
         if pvd_lba < dev.num_sectors()
