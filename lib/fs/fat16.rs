@@ -438,26 +438,22 @@ impl<B: BlockDevice> Fat16<B> {
 
     /// Locate a writable dir slot: existing entry with `name`, else first free.
     /// The root region is fixed-size (full => NoSpace); cluster dirs grow by
-    /// one cluster when no slot is free.
+    /// one cluster when no slot is free. A free slot is only a CANDIDATE: a
+    /// deleted entry before `name` must not hide it, so the whole directory is
+    /// scanned before falling back to it.
     fn dir_slot(&mut self, dir: DirLoc, name: &[u8; 11]) -> Result<Slot, Error> {
         let ss = self.dev.sector_size() as usize;
         match dir {
             DirLoc::Root => {
                 let start = self.bpb.root_dir_start_sector() as u64;
                 let mut buf = alloc::vec![0u8; ss];
+                let mut free: Option<Slot> = None;
                 for i in 0..self.bpb.root_entries as u64 {
                     let byte = i * DIR_ENTRY_SIZE as u64;
                     let sector = start + byte / ss as u64;
                     let off = (byte % ss as u64) as usize;
                     self.read_at(sector, &mut buf)?;
                     let chunk = &buf[off..off + DIR_ENTRY_SIZE];
-                    if chunk[0] == DIR_END || chunk[0] == DIR_DELETED {
-                        return Ok(Slot {
-                            sector,
-                            off,
-                            exists: false,
-                        });
-                    }
                     if &chunk[0..11] == name {
                         return Ok(Slot {
                             sector,
@@ -465,34 +461,44 @@ impl<B: BlockDevice> Fat16<B> {
                             exists: true,
                         });
                     }
+                    if free.is_none() && (chunk[0] == DIR_END || chunk[0] == DIR_DELETED) {
+                        free = Some(Slot {
+                            sector,
+                            off,
+                            exists: false,
+                        });
+                    }
                 }
-                Err(Error::NoSpace) // root directory is full and cannot grow
+                free.ok_or(Error::NoSpace) // root directory is full and cannot grow
             }
             DirLoc::Cluster(dir_cluster) => {
                 let spc = self.bpb.sectors_per_cluster as usize;
                 let cb = ss * spc;
                 let chain = self.chain(dir_cluster)?;
+                let mut free: Option<Slot> = None;
                 for &c in &chain {
                     let mut buf = alloc::vec![0u8; cb];
                     self.read_cluster(c, &mut buf)?;
                     for (i, chunk) in buf.chunks(DIR_ENTRY_SIZE).enumerate() {
-                        if chunk[0] == DIR_END || chunk[0] == DIR_DELETED {
-                            return Ok(Slot {
-                                sector: self.bpb.cluster_to_sector(c)
-                                    + (i * DIR_ENTRY_SIZE / ss) as u64,
-                                off: (i * DIR_ENTRY_SIZE) % ss,
-                                exists: false,
-                            });
-                        }
+                        let slot = Slot {
+                            sector: self.bpb.cluster_to_sector(c)
+                                + (i * DIR_ENTRY_SIZE / ss) as u64,
+                            off: (i * DIR_ENTRY_SIZE) % ss,
+                            exists: true,
+                        };
                         if &chunk[0..11] == name {
-                            return Ok(Slot {
-                                sector: self.bpb.cluster_to_sector(c)
-                                    + (i * DIR_ENTRY_SIZE / ss) as u64,
-                                off: (i * DIR_ENTRY_SIZE) % ss,
-                                exists: true,
+                            return Ok(slot);
+                        }
+                        if free.is_none() && (chunk[0] == DIR_END || chunk[0] == DIR_DELETED) {
+                            free = Some(Slot {
+                                exists: false,
+                                ..slot
                             });
                         }
                     }
+                }
+                if let Some(slot) = free {
+                    return Ok(slot);
                 }
                 // no free slot: extend the directory by one cluster
                 let c = self.alloc_cluster()?;
@@ -968,6 +974,24 @@ mod tests {
     fn parse_rejects_garbage() {
         let s = [0u8; 512];
         assert_eq!(Bpb::parse(&s), Err(Error::BadBootSignature));
+    }
+
+    /// A deleted entry must not hide a live one later in the same directory
+    /// (both the fixed root region and cluster directories are scanned the
+    /// same way), so the slot scan keeps the first free slot as a candidate.
+    #[test]
+    fn write_after_delete_in_same_dir() {
+        let mut fs = mounted();
+        fs.create("/A.TXT", crate::fs::ATTR_ARCHIVE).unwrap();
+        fs.create("/B.TXT", crate::fs::ATTR_ARCHIVE).unwrap();
+        fs.write_at("/A.TXT", 0, b"aa").unwrap();
+        fs.write_at("/B.TXT", 0, b"bb").unwrap();
+        fs.unlink("/A.TXT").unwrap();
+        assert_eq!(fs.write_at("/B.TXT", 2, b"!").unwrap(), 1);
+        let e = fs.lookup("/B.TXT").unwrap();
+        assert_eq!(e.size, 3);
+        fs.unlink("/B.TXT").unwrap();
+        assert_eq!(fs.lookup("/B.TXT"), Err(Error::NotFound));
     }
 
     #[test]
