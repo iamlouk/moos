@@ -1,8 +1,8 @@
 /* kernel/quickjs/quickjs.cc — run-js: run a JavaScript file in KERNEL space
  * through the vendored QuickJS engine (deps/quickjs, quickjs-ng core only —
- * quickjs-libc.c is not used; kernel/quickjs/libc-shim.cc provides the libc
- * surface instead). The vendored objects are built by kernel/duild.dhall on
- * rv64/arm64 (x86_64 is -mno-sse/-msoft-float and quickjs needs SSE regs for
+ * quickjs-libc.c is not used; the shared C shim kernel/c-shim/ provides the
+ * libc surface instead). The vendored objects are built by kernel/duild.dhall
+ * on rv64/arm64 (x86_64 is -mno-sse/-msoft-float and quickjs needs SSE regs for
  * double returns).
  *
  * Runtime model: JS runs synchronously in the invoking kernel task (the
@@ -14,9 +14,9 @@
  */
 #include "quickjs.h"
 
-/* C-linkage allocator symbols, defined in libc-shim.cc (they forward to the
- * moosk buddy allocator's C++-linkage entry points; including alloc.hh here
- * would clash with these) */
+/* C-linkage allocator symbols, defined in kernel/c-shim/libc.cc (they
+ * forward to the moosk buddy allocator's C++-linkage entry points; including
+ * alloc.hh here would clash with these) */
 extern "C" {
 void *malloc(size_t);
 void free(void *);

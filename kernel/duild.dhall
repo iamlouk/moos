@@ -76,7 +76,9 @@ in
                , "-DQUICKJS_NG_BUILD"
                , "-DNO_TM_GMTOFF"
                , "-Dalloca(n)=__builtin_alloca(n)"
-               , "-I" ++ C.src ctx "kernel/quickjs/libc-shim"
+               , -- the shared C shim headers + the quickjs leg's config
+                 "-I" ++ C.src ctx "kernel/c-shim/include"
+               , "-I" ++ C.src ctx "kernel/c-shim/quickjs"
                , "-I" ++ C.src ctx qjsDir
                , "-MMD"
                , "-MP"
@@ -93,18 +95,33 @@ in
              append Text (C.kernelFlags ctx)
                [ "-fno-math-errno"
                , "-I" ++ C.src ctx qjsDir
-               , "-I" ++ C.src ctx "kernel/quickjs/libc-shim"
+               , "-I" ++ C.src ctx "kernel/c-shim/include"
+               , "-I" ++ C.src ctx "kernel/c-shim/quickjs"
                ]
+       let cShimQjsSrcs =
+             -- the shared C shim's quickjs leg: generic libc + libm (strong
+             -- symbols; the sshd leg's copies are weak, see kernel/c-shim)
+             ["kernel/c-shim/libc.cc", "kernel/c-shim/libm.cc"]
+       let cShimQjsObjs =
+             map Text Target
+               (λ(s : Text) ->
+                 C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef] s
+                   ("obj/c-shim-qjs/" ++
+                     Text/replace ".cc" ".o"
+                       (Text/replace "kernel/c-shim/" "" s))
+                   (Some (C.src ctx s))) cShimQjsSrcs
        let qjsGlueObjs =
              if qjsOn
-             then map Text Target
-                    (λ(s : Text) ->
-                      C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
-                        s
-                        ("obj/quickjs-glue/" ++
-                          Text/replace ".cc" ".o"
-                            (Text/replace "kernel/quickjs/" "" s))
-                        (Some (C.src ctx s))) (C.glob "kernel/quickjs/*.cc")
+             then C.append Target
+                    (map Text Target
+                      (λ(s : Text) ->
+                        C.obj ctx (C.cxx ctx) qjsGlueFlags [C.dep shared.configDef]
+                          s
+                          ("obj/quickjs-glue/" ++
+                            Text/replace ".cc" ".o"
+                              (Text/replace "kernel/quickjs/" "" s))
+                          (Some (C.src ctx s))) (C.glob "kernel/quickjs/*.cc"))
+                    cShimQjsObjs
              else [] : List Target
        let netRs = ../lib/net/duild.dhall ctx
        let netObj =
@@ -120,8 +137,9 @@ in
              -- sshd: the dropbear port (kernel/sshd/*). The vendored tree
              -- (deps/dropbear) is copied into the build dir, the moosk patch is
              -- applied and default_options_guard.h is generated, then the server
-             -- file set + vendored crypto libs are compiled against the shim
-             -- headers in kernel/sshd/shim. In a git worktree the submodule
+             -- file set + vendored crypto libs are compiled against the shared
+             -- C shim headers in kernel/c-shim/include (+ the sshd leg config in
+             -- kernel/c-shim/sshd). In a git worktree the submodule
              -- content may sit one level deeper — probe which spelling exists.
              if C.exists "deps/dropbear/src/svr-session.c"
              then "deps/dropbear"
@@ -227,7 +245,8 @@ in
                , "-DLOCALOPTIONS_H_EXISTS"
                , -- use the vendored libtomcrypt/libtommath
                  "-DBUNDLED_LIBTOM"
-               , "-I" ++ C.src ctx "kernel/sshd/shim"
+               , "-I" ++ C.src ctx "kernel/c-shim/include"
+               , "-I" ++ C.src ctx "kernel/c-shim/sshd"
                , "-I" ++ C.src ctx "kernel/sshd"
                , "-Idropbear/src"
                , "-Idropbear/libtomcrypt/src/headers"
@@ -379,15 +398,25 @@ in
                     }
        let ltmObjs = map Text Target ltmObj (C.glob (dbDir ++ "/libtommath/*.c"))
        let sshdGlueFlags =
-             -- our glue: compiled with the kernel flags + the shim include dir
+             -- our glue: compiled with the kernel flags + the shared C shim
+             -- headers + the sshd leg's per-dep config
              C.append Text (C.kernelFlags ctx)
                [ "-I" ++ C.src ctx "kernel/sshd"
-               , "-I" ++ C.src ctx "kernel/sshd/shim"
+               , "-I" ++ C.src ctx "kernel/c-shim/include"
+               , "-I" ++ C.src ctx "kernel/c-shim/sshd"
                ]
-       let shimObj =
-             C.obj ctx (C.cxx ctx) sshdGlueFlags
-               [C.dep shared.configDef, C.dep netRs.header] "kernel/sshd/shim.cc"
-               "obj/sshd-shim.o" (Some (C.src ctx "kernel/sshd/shim.cc"))
+       let cShimSshdObjs =
+             -- the shared C shim's sshd leg: generic libc (weak duplicates of
+             -- the quickjs leg's strong set) + the POSIX/fd layer
+             map Text Target
+               (λ(s : Text) ->
+                 C.obj ctx (C.cxx ctx) sshdGlueFlags
+                   [C.dep shared.configDef, C.dep netRs.header] s
+                   ("obj/c-shim-sshd/" ++
+                     Text/replace ".cc" ".o"
+                       (Text/replace "kernel/c-shim/" "" s))
+                   (Some (C.src ctx s)))
+               ["kernel/c-shim/libc.cc", "kernel/c-shim/posix.cc"]
        let sshdObj =
              C.obj ctx (C.cxx ctx) (C.kernelFlags ctx)
                [ C.dep shared.configDef
@@ -398,7 +427,7 @@ in
                (Some (C.src ctx "kernel/sshd/sshd.cc"))
        let sshdObjs =
              if d.net
-             then C.append Target [shimObj, sshdObj]
+             then C.append Target (C.append Target cShimSshdObjs [sshdObj])
                     (C.append Target dbSrcObjs (C.append Target ltcObjs ltmObjs))
              else [] : List Target
        let ccSrcsNoNet = C.filterOn ccSrcs (\s : Text -> s != "kernel/net.cc")
