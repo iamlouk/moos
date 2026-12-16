@@ -1071,12 +1071,7 @@ impl<B: BlockDevice> crate::fs::FileSystem for Ext2<B> {
     fn flush(&mut self) -> Result<(), Error> {
         self.flush()
     }
-    fn open(
-        &mut self,
-        path: &str,
-        create: bool,
-        attr: u8,
-    ) -> Result<crate::fs::FileHandle, Error> {
+    fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<crate::fs::FileHandle, Error> {
         let ino = if create {
             self.create(path, attr)?
         } else {

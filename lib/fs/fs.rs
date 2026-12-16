@@ -70,8 +70,7 @@ pub trait FileSystem {
     /// handle whose identity survives a later unlink of the path.
     fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<FileHandle, Error>;
     /// Read through a handle (no path re-resolution).
-    fn read_handle(&mut self, h: &FileHandle, offset: u64, buf: &mut [u8])
-        -> Result<usize, Error>;
+    fn read_handle(&mut self, h: &FileHandle, offset: u64, buf: &mut [u8]) -> Result<usize, Error>;
     /// Write through a handle, updating the handle's entry snapshot.
     fn write_handle(
         &mut self,
