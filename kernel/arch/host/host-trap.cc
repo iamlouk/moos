@@ -123,21 +123,29 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
   abort();
 }
 
-/* Darwin zeroes x18 when it resumes a thread from a signal. The guest's trap
- * entry keeps kva_lo in x18 while the restartable sp guard runs
- * (trap_entry.S, trap_sp_guard_begin/end): resuming inside that window would
- * continue with x18 == 0 and fault at address 0. Re-enter the guard instead —
- * it only compares sp, so re-running it is exact. */
+/* Darwin zeroes x18 (the platform register) when it resumes a thread from a
+ * signal, and the guest's trap entry keeps the guard bound in x18 while its
+ * restartable sp guard runs (trap_entry.S, trap_sp_guard_begin/end). The guard
+ * only reads x18 and only compares sp, so re-entering it from its start is
+ * exact — and mandatory for every pc inside it, whether that pc is resumed
+ * directly or saved as an exception's elr: a nested exception taken inside the
+ * guard enters through the interrupt vector, whose prologue saves the (zeroed)
+ * x18 and never reloads it, so its eret back to the guard's second instruction
+ * would fault at address 0. */
+static uint64_t guard_restart(uint64_t pc) {
+  if (pc - hostbm_guard_lo >= hostbm_guard_hi - hostbm_guard_lo)
+    return pc;
+  fprintf(stderr,
+          "moos-host: trap entry guard restart: pc %#llx was inside "
+          "[%#lx, %#lx)\n",
+          (unsigned long long)pc, (unsigned long)hostbm_guard_lo,
+          (unsigned long)hostbm_guard_hi);
+  return hostbm_guard_lo;
+}
+
+/* a trap handler's last act: see guard_restart */
 static void trap_guard_fixup(ucontext_t *uc) {
-  uint64_t pc = get_pc(uc);
-  if (pc - hostbm_guard_lo < hostbm_guard_hi - hostbm_guard_lo) {
-    fprintf(stderr,
-            "moos-host: trap entry guard restart: resume pc %#llx was inside "
-            "[%#lx, %#lx)\n",
-            (unsigned long long)pc, (unsigned long)hostbm_guard_lo,
-            (unsigned long)hostbm_guard_hi);
-    set_pc(uc, hostbm_guard_lo);
-  }
+  set_pc(uc, guard_restart(get_pc(uc)));
 }
 
 /* A nested trap signal would run two handlers on one ucontext and corrupt the
@@ -179,6 +187,7 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
    * refusing to nest deadlocks a handler that idles with a pending irq */
   if (h->in_exception >= HOSTBM_EXC_DEPTH)
     dump_and_die(h, uc, "exception nesting exceeds HOSTBM_EXC_DEPTH", 0);
+  elr = guard_restart(elr); /* the eret must re-enter the guard, not mid-way */
   unsigned i = (unsigned)h->in_exception;
   h->elr_stack[i] = elr;
   h->spsr_stack[i] = spsr;
