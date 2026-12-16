@@ -62,7 +62,6 @@ uintptr_t moos_host_bm_map_ram(void) {
   return hostbm_ram_base;
 }
 
-/* ---- host-console: PL011-like register file over stdin/stdout ---- */
 enum {
   CON_DR = 0x00,
   CON_FR = 0x18,
@@ -151,7 +150,6 @@ static bool console_write(uintptr_t off, unsigned width, uint64_t val) {
   }
 }
 
-/* ---- GIC-lite MMIO (GICD + per-hart GICR frames) ---- */
 #define GICD_CTLR 0x000
 #define GICD_IGROUPR 0x080
 #define GICD_ISENABLER 0x100
@@ -219,7 +217,6 @@ static bool gic_write(struct hostbm_hart *h, uintptr_t addr, unsigned width,
   return true; /* CTLR/IGROUPR: no-op */
 }
 
-/* ---- hostfs device: execute hostfs_req with POSIX on the share dir ---- */
 static uint64_t g_hfs_status;
 static uint64_t g_hfs_ret0, g_hfs_ret1;
 static uint64_t g_hfs_req_addr;
@@ -428,7 +425,6 @@ static bool hostfs_write(uintptr_t off, unsigned width, uint64_t val) {
   }
 }
 
-/* ---- MMIO dispatch (called from the SIGSEGV handler) ---- */
 bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val) {
   if (addr >= 0x4000000000ull && addr < 0x4100000000ull) {
     *val = 0; /* PCIe ECAM: no devices behind it in host mode */

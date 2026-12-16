@@ -106,7 +106,6 @@ void hostbm_wake_all(void) {
   }
 }
 
-/* ---- timer thread: fire SIGPROF at each hart's CNTP deadline ---- */
 void hostbm_timer_rearm(struct hostbm_hart *h) {
   if ((h->cntp_ctl & 1) && h->cntp_tval)
     h->timer_deadline_ns = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
@@ -153,7 +152,6 @@ static void *timer_main(void *arg) {
   return NULL;
 }
 
-/* ---- x18 trampoline (Darwin zeroes x18 on signal resume) ---- */
 uintptr_t hostbm_tramp_base;
 void hostbm_tramp_init(void) {
   /* macOS arm64 enforces W^X: executable+writeable memory must be mapped
@@ -181,7 +179,6 @@ uintptr_t hostbm_tramp_set(struct hostbm_hart *h, uint64_t val, uint64_t ret) {
   return t;
 }
 
-/* ---- stdin thread: feed the host-console rx fifo ---- */
 extern void hostbm_console_rx_push(const char *buf, size_t n);
 
 static void *stdin_main(void *arg) {
@@ -207,7 +204,6 @@ static void *stdin_main(void *arg) {
   return NULL;
 }
 
-/* ---- boot ---- */
 int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
                       unsigned ncpus, int threaded, const char *share_dir,
                       size_t share_len, int use_9p) {
