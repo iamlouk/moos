@@ -7,7 +7,11 @@ use crate::interp::layout as L;
 use crate::jit::{AluOp, Cond, FRel, JITBackend, ShiftKind};
 use crate::Error;
 
-/// arm64 registers (named, no raw numbers).
+/// arm64 registers (named, no raw numbers). X18 is deliberately ABSENT:
+/// it is reserved on all aarch64 moosk builds (clang `-ffixed-x18`, rustc
+/// `+reserve-x18`) because an arm64 macOS host zeroes x18 on
+/// preemption/signal resume, so JIT-compiled guest code must never
+/// allocate it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reg {
     X0,
