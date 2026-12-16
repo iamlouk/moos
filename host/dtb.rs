@@ -37,6 +37,16 @@ const FDT_BEGIN_NODE: u32 = 1;
 const FDT_END_NODE: u32 = 2;
 const FDT_PROP: u32 = 3;
 const FDT_END: u32 = 9;
+const FDT_VERSION: u32 = 17;
+const FDT_LAST_COMP_VERSION: u32 = 16;
+/// Fixed header size then one 16-byte empty memory-reservation entry.
+const FDT_HEADER_LEN: u32 = 40;
+const FDT_MEM_RSV_ENTRY_LEN: u32 = 16;
+
+/// GIC interrupt specifier: <type, number, flags> with SPI numbers after the
+/// 32 PPIs and level-high triggering.
+const GIC_SPI_BASE: u32 = 32;
+const GIC_LEVEL_HIGH: u32 = 4;
 
 /// Emulated device MMIO window sizes (kernel/arch/host dispatches on these).
 const GICD_SIZE: u64 = 0x10000;
@@ -44,6 +54,11 @@ const GICR_SIZE: u64 = 0x80000;
 const HOSTDEV_REG_SIZE: u64 = 0x1000; // host-console / hostfs
 const VIRTIO_MMIO_REG_SIZE: u64 = 0x200;
 const CONSOLE_CLOCK_HZ: u32 = 24_000_000;
+
+/// One `interrupts` specifier for an SPI line.
+fn gic_spi(irq: u32) -> [u32; 3] {
+    [0, irq - GIC_SPI_BASE, GIC_LEVEL_HIGH]
+}
 
 /// Minimal FDT builder (big-endian), same shape the hosted runner used.
 pub struct DtbBuilder {
@@ -182,7 +197,7 @@ impl DtbBuilder {
             self.end_node();
         }
         self.end_node();
-        self.begin_node(&format!("interrupt-controller@{:x}", m.gicd_base));
+        self.begin_node(&format!("interrupt-controller@{}", hex(m.gicd_base)));
         self.prop_str("compatible", "arm,gic-v3");
         self.prop_u32("#interrupt-cells", 3);
         self.prop_reg("reg", &[m.gicd_base, GICD_SIZE, m.gicr_base, GICR_SIZE]);
@@ -191,7 +206,7 @@ impl DtbBuilder {
         self.begin_node(&format!("host-console@{}", hex(m.console_base)));
         self.prop_str("compatible", "moos,host-console");
         self.prop_reg("reg", &[m.console_base, HOSTDEV_REG_SIZE]);
-        self.prop_cells("interrupts", &[0, m.console_irq - 32, 4]);
+        self.prop_cells("interrupts", &gic_spi(m.console_irq));
         self.prop_u32("clock-frequency", CONSOLE_CLOCK_HZ);
         self.end_node();
         if use_9p {
@@ -200,7 +215,7 @@ impl DtbBuilder {
             self.begin_node(&format!("virtio_mmio@{}", hex(m.virtio_base)));
             self.prop_str("compatible", "virtio,mmio");
             self.prop_reg("reg", &[m.virtio_base, VIRTIO_MMIO_REG_SIZE]);
-            self.prop_cells("interrupts", &[0, m.virtio_irq - 32, 4]);
+            self.prop_cells("interrupts", &gic_spi(m.virtio_irq));
             self.end_node();
         } else {
             // default: the direct hosted vfs backend
@@ -212,9 +227,8 @@ impl DtbBuilder {
         self.end_node();
         self.tok(FDT_END);
 
-        let header_len = 40u32;
-        let off_mem_rsv = header_len;
-        let off_struct = off_mem_rsv + 16;
+        let off_mem_rsv = FDT_HEADER_LEN;
+        let off_struct = off_mem_rsv + FDT_MEM_RSV_ENTRY_LEN;
         let off_strings = off_struct + self.strukt.len() as u32;
         let totalsize = off_strings + self.strings.len() as u32;
 
@@ -225,8 +239,8 @@ impl DtbBuilder {
             off_struct,
             off_strings,
             off_mem_rsv,
-            17,
-            16,
+            FDT_VERSION,
+            FDT_LAST_COMP_VERSION,
             0,
             self.strings.len() as u32,
             self.strukt.len() as u32,
@@ -234,7 +248,7 @@ impl DtbBuilder {
         for f in hdr {
             blob.extend_from_slice(&f.to_be_bytes());
         }
-        blob.extend_from_slice(&[0u8; 16]);
+        blob.extend_from_slice(&[0u8; FDT_MEM_RSV_ENTRY_LEN as usize]);
         blob.extend_from_slice(&self.strukt);
         blob.extend_from_slice(&self.strings);
         blob

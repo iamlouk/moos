@@ -724,7 +724,7 @@ pub unsafe extern "C" fn moos_wasm_invoke(
     match ctx.store.invoke_export(&(*inst).0, name, &args) {
         Ok(results) => {
             for (i, r) in results.iter().enumerate() {
-                if i < rets_cap {
+                if i < rets_cap && !rets.is_null() {
                     *rets.add(i) = MoosWASMVal::from(*r);
                 }
             }
@@ -751,9 +751,13 @@ pub unsafe extern "C" fn moos_wasm_global_get(
     let ctx = &mut *ctx;
     let name = unsafe { name_str(name, name_len) };
     match ctx.store.get_global_export(&(*inst).0, name) {
-        Ok(v) => {
+        Ok(v) if !out.is_null() => {
             *out = MoosWASMVal::from(v);
             0
+        }
+        Ok(_) => {
+            set_last_error(ctx, "global_get: null out pointer");
+            -1
         }
         Err(e) => {
             set_last_error(ctx, &alloc::format!("{}", e));

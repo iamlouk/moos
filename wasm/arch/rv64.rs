@@ -49,7 +49,6 @@ const BRANCH: u32 = 0x63;
 const JAL: u32 = 0x6F;
 const JALR: u32 = 0x67;
 const LUI: u32 = 0x37;
-const SYSTEM: u32 = 0x73;
 
 /// Canonical NaN bit patterns (spec constants; same as interp's).
 const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
@@ -445,9 +444,8 @@ impl JITBackend for Rv64JIT {
     fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         self.alu(1, 5, rd, rn, rm, w)
     }
-    fn msub(&mut self, rd: Reg, rn: Reg, rm: Reg, ra: Reg, w: bool) {
-        // rd = ra - rn*rm = rem(ra, rn)
-        let _ = rm;
+    /// drv = ra - rn*rm, but wasm's rem only needs rem(ra, rn) — rm unused.
+    fn msub(&mut self, rd: Reg, rn: Reg, _rm: Reg, ra: Reg, w: bool) {
         self.r_type(1, rn, ra, 6, rd, if w { OP32 } else { OP }); // rem/remw
     }
     fn cmp(&mut self, rn: Reg, rm: Reg, w: bool) {

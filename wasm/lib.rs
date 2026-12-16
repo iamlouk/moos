@@ -1,7 +1,6 @@
 //! moos-wasm — the moos(k) WebAssembly engine: `no_std`+`alloc` lib (flat crate
 //! root, no src/) plus a std host CLI; the kernel links the staticlib.
 
-#![allow(dead_code)]
 // project style: acronyms fully capitalized (JIT, WASM, WASI), not clippy default
 #![allow(clippy::upper_case_acronyms)]
 #![cfg_attr(not(feature = "std"), no_std)]

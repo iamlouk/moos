@@ -300,7 +300,6 @@ impl Drop for Stack {
 /// Byte offsets JIT code relies on; Val's internals aren't nameable via
 /// offset_of! (enum), so payload-off + tag values are pinned by the layout test.
 pub(crate) mod layout {
-    pub const VAL_SIZE: usize = core::mem::size_of::<super::Val>();
     pub const VAL_TAG_OFF: usize = 0;
     pub const VAL_PAYLOAD_OFF: usize = 8;
     pub const VM_STACK: usize = core::mem::offset_of!(super::Vm, stack);
@@ -329,164 +328,116 @@ const F64_QUIET: u64 = 0x0008_0000_0000_0000;
 const F64_PAYLOAD: u64 = 0x0007_FFFF_FFFF_FFFF;
 const F64_CANONICAL: u64 = 0x7FF8_0000_0000_0000;
 
-/// Arithmetic float result NaN rule: arithmetic-NaN input -> its payload
-/// quieted, else canonical NaN. Bit-ops (abs/neg/copysign) bypass this.
-fn nan_f32(inputs: &[u32], out: f32) -> u32 {
-    if out.is_nan() {
-        for &b in inputs {
-            if f32::from_bits(b).is_nan() && b & F32_PAYLOAD != 0 {
-                return b | F32_QUIET;
+macro_rules! float_width {
+    ($f:ty, $u:ty, $nan:ident, $min:ident, $max:ident, $quiet:expr, $payload:expr, $canonical:expr) => {
+        /// Arithmetic float result NaN rule: an arithmetic-NaN input donates its
+        /// quieted payload, else canonical NaN (bit-ops abs/neg/copysign skip this).
+        fn $nan(inputs: &[$u], out: $f) -> $u {
+            if !out.is_nan() {
+                return out.to_bits();
             }
-        }
-        F32_CANONICAL
-    } else {
-        out.to_bits()
-    }
-}
-
-fn nan_f64(inputs: &[u64], out: f64) -> u64 {
-    if out.is_nan() {
-        for &b in inputs {
-            if f64::from_bits(b).is_nan() && b & F64_PAYLOAD != 0 {
-                return b | F64_QUIET;
+            for &b in inputs {
+                if <$f>::from_bits(b).is_nan() && b & ($payload as $u) != 0 {
+                    return b | ($quiet as $u);
+                }
             }
+            $canonical as $u
         }
-        F64_CANONICAL
-    } else {
-        out.to_bits()
-    }
-}
 
-/// Wasm min/max differ from Rust's `f32::min`/`max`: a NaN operand must
-/// produce NaN (Rust returns the other operand), and min(+0,-0) = -0.
-fn f32_min(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        return f32::from_bits(F32_CANONICAL); // nan_f32 re-derives from inputs
-    }
-    if a == b {
-        return if a.is_sign_negative() { a } else { b };
-    }
-    a.min(b)
-}
-
-fn f32_max(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        return f32::from_bits(F32_CANONICAL);
-    }
-    if a == b {
-        return if a.is_sign_negative() { b } else { a };
-    }
-    a.max(b)
-}
-
-fn f64_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        return f64::from_bits(F64_CANONICAL);
-    }
-    if a == b {
-        return if a.is_sign_negative() { a } else { b };
-    }
-    a.min(b)
-}
-
-fn f64_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        return f64::from_bits(F64_CANONICAL);
-    }
-    if a == b {
-        return if a.is_sign_negative() { b } else { a };
-    }
-    a.max(b)
-}
-
-/// trunc: NaN -> "invalid conversion to integer"; out-of-range -> "integer
-/// overflow" (toward zero, so -0.9 -> 0 is in range for unsigned).
-fn trunc_to_i32(t: f64, signed: bool) -> Result<i32, Trap> {
-    if signed {
-        if (-2147483648.0..2147483648.0).contains(&t) {
-            Ok(t as i32)
-        } else {
-            Err(Trap::IntegerOverflow)
+        /// Wasm min/max: a NaN operand yields NaN (Rust returns the other
+        /// operand), min(+0,-0) = -0 and max(+0,-0) = +0.
+        fn $min(a: $f, b: $f) -> $f {
+            if a.is_nan() || b.is_nan() {
+                return <$f>::from_bits($canonical as $u);
+            }
+            if a == b {
+                return if a.is_sign_negative() { a } else { b };
+            }
+            a.min(b)
         }
-    } else if t > -1.0 && t < 4294967296.0 {
-        Ok(t as u32 as i32)
-    } else {
-        Err(Trap::IntegerOverflow)
-    }
-}
 
-fn trunc_to_i64(t: f64, signed: bool) -> Result<i64, Trap> {
-    if signed {
-        if (-9223372036854775808.0..9223372036854775808.0).contains(&t) {
-            Ok(t as i64)
-        } else {
-            Err(Trap::IntegerOverflow)
+        fn $max(a: $f, b: $f) -> $f {
+            if a.is_nan() || b.is_nan() {
+                return <$f>::from_bits($canonical as $u);
+            }
+            if a == b {
+                return if a.is_sign_negative() { b } else { a };
+            }
+            a.max(b)
         }
-    } else if t > -1.0 && t < 18446744073709551616.0 {
-        Ok(t as u64 as i64)
-    } else {
-        Err(Trap::IntegerOverflow)
-    }
+    };
 }
 
-fn trunc_f32(x: f32, signed: bool, wide: bool) -> Result<i64, Trap> {
-    if x.is_nan() {
-        return Err(Trap::InvalidConversionToInteger);
-    }
-    let t = crate::math::f32_trunc(x) as f64;
-    if wide {
-        trunc_to_i64(t, signed)
-    } else {
-        trunc_to_i32(t, signed).map(|v| v as i64)
-    }
-}
+float_width!(
+    f32,
+    u32,
+    nan_f32,
+    f32_min,
+    f32_max,
+    F32_QUIET,
+    F32_PAYLOAD,
+    F32_CANONICAL
+);
+float_width!(
+    f64,
+    u64,
+    nan_f64,
+    f64_min,
+    f64_max,
+    F64_QUIET,
+    F64_PAYLOAD,
+    F64_CANONICAL
+);
 
-fn trunc_f64(x: f64, signed: bool, wide: bool) -> Result<i64, Trap> {
+/// Non-saturating float->int conversion bounds as f64 (2^31, 2^32, 2^63,
+/// 2^64); trunc is toward zero, so -0.9 is in range for the unsigned forms.
+const I32_MIN_F: f64 = -2147483648.0;
+const I32_LIMIT_F: f64 = 2147483648.0;
+const U32_LIMIT_F: f64 = 4294967296.0;
+const I64_MIN_F: f64 = -9223372036854775808.0;
+const I64_LIMIT_F: f64 = 9223372036854775808.0;
+const U64_LIMIT_F: f64 = 18446744073709551616.0;
+
+/// Wasm float->int truncation of `x` to i32 or i64 (zero-extended into the
+/// i64 result for the unsigned forms); `wide` selects i64, `signed` the sign.
+fn trunc_to_int(x: f64, signed: bool, wide: bool) -> Result<i64, Trap> {
     if x.is_nan() {
         return Err(Trap::InvalidConversionToInteger);
     }
     let t = crate::math::f64_trunc(x);
-    if wide {
-        trunc_to_i64(t, signed)
-    } else {
-        trunc_to_i32(t, signed).map(|v| v as i64)
+    let (lo, hi) = match (wide, signed) {
+        (false, true) => (I32_MIN_F, I32_LIMIT_F),
+        (false, false) => (0.0, U32_LIMIT_F),
+        (true, true) => (I64_MIN_F, I64_LIMIT_F),
+        (true, false) => (0.0, U64_LIMIT_F),
+    };
+    if t < lo || t >= hi {
+        return Err(Trap::IntegerOverflow);
     }
+    Ok(match (wide, signed) {
+        (false, true) => t as i32 as i64,
+        (false, false) => t as u32 as i32 as i64,
+        (true, true) => t as i64,
+        (true, false) => t as u64 as i64,
+    })
 }
 
-/// Saturating variants: NaN -> 0, out-of-range clamps (no trap).
-fn trunc_sat_i32(t: f64, signed: bool) -> i32 {
-    if signed {
-        if t < -2147483648.0 {
-            i32::MIN
-        } else if t >= 2147483648.0 {
-            i32::MAX
-        } else {
-            t as i32
-        }
-    } else if t <= -1.0 {
-        0
-    } else if t >= 4294967296.0 {
-        u32::MAX as i32
-    } else {
-        t as u32 as i32
-    }
-}
-
-fn trunc_sat_i64(t: f64, signed: bool) -> i64 {
-    if signed {
-        if t < -9223372036854775808.0 {
-            i64::MIN
-        } else if t >= 9223372036854775808.0 {
-            i64::MAX
-        } else {
-            t as i64
-        }
-    } else if t <= -1.0 {
-        0
-    } else if t >= 18446744073709551616.0 {
-        u64::MAX as i64
-    } else {
-        t as u64 as i64
+/// Saturating (nontrapping) variants: NaN -> 0, out-of-range clamps.
+fn trunc_sat_to_int(x: f64, signed: bool, wide: bool) -> i64 {
+    let t = crate::math::f64_trunc(x);
+    match (wide, signed) {
+        (false, true) if t < I32_MIN_F => i32::MIN as i64,
+        (false, true) if t >= I32_LIMIT_F => i32::MAX as i64,
+        (false, true) => t as i32 as i64,
+        (false, false) if t < 0.0 => 0,
+        (false, false) if t >= U32_LIMIT_F => u32::MAX as i32 as i64,
+        (false, false) => t as u32 as i32 as i64,
+        (true, true) if t < I64_MIN_F => i64::MIN,
+        (true, true) if t >= I64_LIMIT_F => i64::MAX,
+        (true, true) => t as i64,
+        (true, false) if t < 0.0 => 0,
+        (true, false) if t >= U64_LIMIT_F => u64::MAX as i64,
+        (true, false) => t as u64 as i64,
     }
 }
 
@@ -1354,21 +1305,6 @@ fn module_table_type(m: &Module, idx: u32) -> Option<(RefType, Limits)> {
     }
 }
 
-fn module_mem_type(m: &Module, idx: u32) -> Option<MemType> {
-    let n_im = m.import_counts().2;
-    if idx < n_im {
-        m.imports
-            .iter()
-            .filter_map(|i| match &i.desc {
-                ImportDesc::Mem(t) => Some(*t),
-                _ => None,
-            })
-            .nth(idx as usize)
-    } else {
-        m.mems.get((idx - n_im) as usize).copied()
-    }
-}
-
 fn module_global_type(m: &Module, idx: u32) -> Option<GlobalType> {
     let n_ig = m.import_counts().3;
     if idx < n_ig {
@@ -1569,14 +1505,6 @@ impl Vm {
 
     pub(crate) fn ret_pub(&mut self) {
         self.ret()
-    }
-
-    pub(crate) fn branch_pub(&mut self, depth: u32) {
-        self.branch(depth)
-    }
-
-    pub(crate) fn exec_num_pub(&mut self, op: NumOp) -> Result<(), Error> {
-        self.exec_num(op)
     }
 
     pub(crate) fn exec_pub(&mut self, _inst: &Rc<Instance>, instr: Instr) -> Result<(), Error> {
@@ -2650,20 +2578,20 @@ impl Vm {
                 self.push_i32(a as i32);
             }
             I32TruncF32S => {
-                let a = self.pop_f32();
-                self.push_i32(trunc_f32(a, true, false)? as i32);
+                let a = self.pop_f32() as f64;
+                self.push_i32(trunc_to_int(a, true, false)? as i32);
             }
             I32TruncF32U => {
-                let a = self.pop_f32();
-                self.push_i32(trunc_f32(a, false, false)? as i32);
+                let a = self.pop_f32() as f64;
+                self.push_i32(trunc_to_int(a, false, false)? as i32);
             }
             I32TruncF64S => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_f64(a, true, false)? as i32);
+                self.push_i32(trunc_to_int(a, true, false)? as i32);
             }
             I32TruncF64U => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_f64(a, false, false)? as i32);
+                self.push_i32(trunc_to_int(a, false, false)? as i32);
             }
             I64ExtendI32S => {
                 let a = self.pop_i32();
@@ -2674,20 +2602,20 @@ impl Vm {
                 self.push_i64(a as u32 as i64);
             }
             I64TruncF32S => {
-                let a = self.pop_f32();
-                self.push_i64(trunc_f32(a, true, true)?);
+                let a = self.pop_f32() as f64;
+                self.push_i64(trunc_to_int(a, true, true)?);
             }
             I64TruncF32U => {
-                let a = self.pop_f32();
-                self.push_i64(trunc_f32(a, false, true)?);
+                let a = self.pop_f32() as f64;
+                self.push_i64(trunc_to_int(a, false, true)?);
             }
             I64TruncF64S => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_f64(a, true, true)?);
+                self.push_i64(trunc_to_int(a, true, true)?);
             }
             I64TruncF64U => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_f64(a, false, true)?);
+                self.push_i64(trunc_to_int(a, false, true)?);
             }
             F32ConvertI32S => {
                 let a = self.pop_i32();
@@ -2793,36 +2721,36 @@ impl Vm {
             }
             // nontrapping saturating truncation
             I32TruncSatF32S => {
-                let a = self.pop_f32();
-                self.push_i32(trunc_sat_i32(crate::math::f32_trunc(a) as f64, true));
+                let a = self.pop_f32() as f64;
+                self.push_i32(trunc_sat_to_int(a, true, false) as i32);
             }
             I32TruncSatF32U => {
-                let a = self.pop_f32();
-                self.push_i32(trunc_sat_i32(crate::math::f32_trunc(a) as f64, false));
+                let a = self.pop_f32() as f64;
+                self.push_i32(trunc_sat_to_int(a, false, false) as i32);
             }
             I32TruncSatF64S => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_sat_i32(crate::math::f64_trunc(a), true));
+                self.push_i32(trunc_sat_to_int(a, true, false) as i32);
             }
             I32TruncSatF64U => {
                 let a = self.pop_f64();
-                self.push_i32(trunc_sat_i32(crate::math::f64_trunc(a), false));
+                self.push_i32(trunc_sat_to_int(a, false, false) as i32);
             }
             I64TruncSatF32S => {
-                let a = self.pop_f32();
-                self.push_i64(trunc_sat_i64(crate::math::f32_trunc(a) as f64, true));
+                let a = self.pop_f32() as f64;
+                self.push_i64(trunc_sat_to_int(a, true, true));
             }
             I64TruncSatF32U => {
-                let a = self.pop_f32();
-                self.push_i64(trunc_sat_i64(crate::math::f32_trunc(a) as f64, false));
+                let a = self.pop_f32() as f64;
+                self.push_i64(trunc_sat_to_int(a, false, true));
             }
             I64TruncSatF64S => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_sat_i64(crate::math::f64_trunc(a), true));
+                self.push_i64(trunc_sat_to_int(a, true, true));
             }
             I64TruncSatF64U => {
                 let a = self.pop_f64();
-                self.push_i64(trunc_sat_i64(crate::math::f64_trunc(a), false));
+                self.push_i64(trunc_sat_to_int(a, false, true));
             }
         }
         Ok(())
@@ -2862,7 +2790,7 @@ mod layout_tests {
             let w: [u64; 2] = unsafe { core::mem::transmute(v) };
             assert_eq!(w[0] & 0xFFFF_FFFF, tag);
         }
-        assert_eq!(layout::VAL_SIZE, 16);
+        assert_eq!(core::mem::size_of::<Val>(), 16);
         assert_eq!(layout::VAL_PAYLOAD_OFF, 8);
         // JIT code only relies on `val` being the first field of Global
         assert_eq!(layout::GLOBAL_VAL, 0);

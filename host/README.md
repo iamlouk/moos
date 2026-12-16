@@ -7,7 +7,7 @@ synthesized DTB, an emulated virtio-9p device backed by a 9p server, and
 the PL011 console on host stdin/stdout.
 
 ```
-moos-host [--kernel build/aarch64-host/moosk] [--share DIR] [--cpus N] [--no-threads]
+moos-host [--kernel build/aarch64-qemu/moosk] [--share DIR] [--cpus N] [--no-threads] [--9p]
 ```
 
 The process exit code is the guest kernel's exit code (poweroff).
@@ -18,8 +18,9 @@ The process exit code is the guest kernel's exit code (poweroff).
 - `dtb.rs` — the synthesized FDT blob for the emulated QEMU-virt-style
   machine (cpus, memory, GIC, PL011 UART, virtio-mmio transports).
 - `elf.rs` — kernel ELF loader (segments + symtab) feeding the C++ side.
-- `ninep/` — vendored minimal 9P2000.L server (from ~/dev/projects/050-9p-fs)
-  serving the `--share` directory; called from the emulated virtio-9p device.
+- `p9proto.rs`, `p9fs.rs`, `p9pass.rs`, `p9srv.rs` — the vendored 9P2000.L
+  codec, the `Fs` trait, its passthrough backend and the in-process server
+  serving `--share`; called from the emulated virtio-9p device.
 - `duild.dhall` — the `moos-host` cargo CLI (shared `build/host/host/`) plus
   the `bmLib` edge compiling the machine emulation below.
 - `../kernel/arch/host/` — the host machine emulation the kernel runs on:

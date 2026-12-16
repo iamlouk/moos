@@ -7,8 +7,10 @@ use alloc::vec::Vec;
 use crate::binary::*;
 use crate::Error;
 
-const MAX_MEM_PAGES: u64 = 65536;
-const MAX_TABLE_ENTRIES: u64 = 1 << 32;
+// Spec limits (interp::MAX_PAGES/MAX_TABLE_ENTRIES are the runtime resource
+// caps, which are the smaller numbers in a kernel build).
+const SPEC_MAX_MEM_PAGES: u64 = 65536;
+const SPEC_MAX_TABLE_ENTRIES: u64 = 1 << 32;
 const MAX_LOCALS: usize = 1_000_000;
 
 /// Validate a decoded module.
@@ -38,20 +40,20 @@ pub fn validate(m: &Module) -> Result<(), Error> {
     for imp in &m.imports {
         match &imp.desc {
             ImportDesc::Table(t) => {
-                check_limits(&t.limits, MAX_TABLE_ENTRIES)?;
+                check_limits(&t.limits, SPEC_MAX_TABLE_ENTRIES)?;
                 table_types.push(t.elem);
             }
-            ImportDesc::Mem(mm) => check_limits(&mm.limits, MAX_MEM_PAGES)?,
+            ImportDesc::Mem(mm) => check_limits(&mm.limits, SPEC_MAX_MEM_PAGES)?,
             ImportDesc::Global(_) => {}
             ImportDesc::Func(_) => {}
         }
     }
     for t in &m.tables {
-        check_limits(&t.limits, MAX_TABLE_ENTRIES)?;
+        check_limits(&t.limits, SPEC_MAX_TABLE_ENTRIES)?;
         table_types.push(t.elem);
     }
     for mm in &m.mems {
-        check_limits(&mm.limits, MAX_MEM_PAGES)?;
+        check_limits(&mm.limits, SPEC_MAX_MEM_PAGES)?;
     }
 
     // ref.func declared set (elem entries, func exports, global init exprs)
@@ -505,10 +507,6 @@ impl<'a> FuncValidator<'a> {
 
     fn push(&mut self, t: ValType) {
         self.stack.push(VType::Known(t));
-    }
-
-    fn push_unknown(&mut self) {
-        self.stack.push(VType::Unknown);
     }
 
     fn push_vt(&mut self, v: VType) {

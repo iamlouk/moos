@@ -85,38 +85,40 @@ pub mod poll {
     pub const MAX_SUBS: u32 = 64;
 }
 
-/// Read a little-endian u64 at `off` inside one subscription/event blob.
+/// Read a little-endian `N`-byte int at `off` inside a poll subscription/event
+/// blob (test helpers).
+#[cfg(test)]
 pub(crate) fn poll_rd_u64(b: &[u8], off: usize) -> u64 {
     let mut a = [0u8; 8];
     a.copy_from_slice(&b[off..off + 8]);
     u64::from_le_bytes(a)
 }
 
-/// Read a little-endian u32 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_rd_u32(b: &[u8], off: usize) -> u32 {
     let mut a = [0u8; 4];
     a.copy_from_slice(&b[off..off + 4]);
     u32::from_le_bytes(a)
 }
 
-/// Read a little-endian u16 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_rd_u16(b: &[u8], off: usize) -> u16 {
     let mut a = [0u8; 2];
     a.copy_from_slice(&b[off..off + 2]);
     u16::from_le_bytes(a)
 }
 
-/// Write a little-endian u64 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u64(b: &mut [u8], off: usize, v: u64) {
     b[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Write a little-endian u32 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u32(b: &mut [u8], off: usize, v: u32) {
     b[off..off + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Write a little-endian u16 at `off` inside one subscription/event blob.
+#[cfg(test)]
 pub(crate) fn poll_wr_u16(b: &mut [u8], off: usize, v: u16) {
     b[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
@@ -268,64 +270,60 @@ pub trait WASIBackend {
     /// Default: ENOSYS.
     fn path_open(
         &mut self,
-        dir_fd: u32,
-        path: &[u8],
-        oflags: u32,
-        rights_base: u64,
-        fdflags: u32,
+        _dir_fd: u32,
+        _path: &[u8],
+        _oflags: u32,
+        _rights_base: u64,
+        _fdflags: u32,
     ) -> Result<u32, u32> {
-        let _ = (dir_fd, path, oflags, rights_base, fdflags);
         Err(errno::NOSYS)
     }
     /// preview2 fd-readdir: one entry at `cookie` on the directory `fd`.
     /// `Ok(Some((next_cookie, filetype, name)))`, `Ok(None)` = end of
     /// directory, `Err(errno)`. Default: ENOSYS.
-    fn readdir(&mut self, fd: u32, cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
-        let _ = (fd, cookie);
+    fn readdir(&mut self, _fd: u32, _cookie: u64) -> Result<Option<(u64, u8, Vec<u8>)>, u32> {
         Err(errno::NOSYS)
     }
     /// preview2 fd-filestat-get. Default: ENOSYS.
-    fn fd_filestat_get(&mut self, fd: u32) -> Result<Filestat, u32> {
-        let _ = fd;
+    fn fd_filestat_get(&mut self, _fd: u32) -> Result<Filestat, u32> {
         Err(errno::NOSYS)
     }
     /// preview2 path-filestat-get (`flags` bit 0 = symlink-follow; there are
     /// no symlinks in this surface, so it is ignored). Default: ENOSYS.
-    fn path_filestat_get(&mut self, dir_fd: u32, flags: u32, path: &[u8]) -> Result<Filestat, u32> {
-        let _ = (dir_fd, flags, path);
+    fn path_filestat_get(
+        &mut self,
+        _dir_fd: u32,
+        _flags: u32,
+        _path: &[u8],
+    ) -> Result<Filestat, u32> {
         Err(errno::NOSYS)
     }
     /// preview2 path-create-directory. Default: ENOSYS.
-    fn path_create_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
-        let _ = (dir_fd, path);
+    fn path_create_directory(&mut self, _dir_fd: u32, _path: &[u8]) -> Result<(), u32> {
         Err(errno::NOSYS)
     }
     /// preview2 path-unlink-file. Default: ENOSYS.
-    fn path_unlink_file(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
-        let _ = (dir_fd, path);
+    fn path_unlink_file(&mut self, _dir_fd: u32, _path: &[u8]) -> Result<(), u32> {
         Err(errno::NOSYS)
     }
     /// preview2 path-remove-directory. Default: ENOSYS.
-    fn path_remove_directory(&mut self, dir_fd: u32, path: &[u8]) -> Result<(), u32> {
-        let _ = (dir_fd, path);
+    fn path_remove_directory(&mut self, _dir_fd: u32, _path: &[u8]) -> Result<(), u32> {
         Err(errno::NOSYS)
     }
     /// preview2 path-rename. Default: ENOSYS.
     fn path_rename(
         &mut self,
-        old_dir_fd: u32,
-        old_path: &[u8],
-        new_dir_fd: u32,
-        new_path: &[u8],
+        _old_dir_fd: u32,
+        _old_path: &[u8],
+        _new_dir_fd: u32,
+        _new_path: &[u8],
     ) -> Result<(), u32> {
-        let _ = (old_dir_fd, old_path, new_dir_fd, new_path);
         Err(errno::NOSYS)
     }
     /// wasip2 `wasi:io/poll` poll-oneoff: `subs` holds `n * poll::SUB_SIZE`
     /// canonical subscription bytes (see [`poll`]); returns the ready events
     /// as `m * poll::EVENT_SIZE` bytes (m >= 1, at most n). Default: ENOSYS.
-    fn poll_oneoff(&mut self, subs: &[u8]) -> Result<Vec<u8>, u32> {
-        let _ = subs;
+    fn poll_oneoff(&mut self, _subs: &[u8]) -> Result<Vec<u8>, u32> {
         Err(errno::NOSYS)
     }
     /// wasip2 `wasi:sockets` TCP surface (pragmatic fd-based; the ops live
@@ -334,25 +332,21 @@ pub trait WASIBackend {
     /// Create an unconnected TCP socket; `family` is the wasip2 address-family
     /// (0 = unspecified, 1 = ipv4, 2 = ipv6 — only ipv4 exists here).
     /// `Ok(new fd)`.
-    fn sock_tcp_create(&mut self, family: u32) -> Result<u32, u32> {
-        let _ = family;
+    fn sock_tcp_create(&mut self, _family: u32) -> Result<u32, u32> {
         Err(errno::NOSYS)
     }
     /// Connect socket `fd` to `addr` (4 raw IPv4 octets or a dotted quad)
     /// port `port`; blocks until established or failed.
-    fn sock_tcp_connect(&mut self, fd: u32, addr: &[u8], port: u16) -> Result<(), u32> {
-        let _ = (fd, addr, port);
+    fn sock_tcp_connect(&mut self, _fd: u32, _addr: &[u8], _port: u16) -> Result<(), u32> {
         Err(errno::NOSYS)
     }
     /// Listen on `port` (backlog ignored: one connection per listen socket).
-    fn sock_tcp_listen(&mut self, fd: u32, port: u16, backlog: u32) -> Result<(), u32> {
-        let _ = (fd, port, backlog);
+    fn sock_tcp_listen(&mut self, _fd: u32, _port: u16, _backlog: u32) -> Result<(), u32> {
         Err(errno::NOSYS)
     }
     /// Accept on listening socket `fd`; blocks until a connection arrives.
     /// `Ok(new fd)`.
-    fn sock_tcp_accept(&mut self, fd: u32) -> Result<u32, u32> {
-        let _ = fd;
+    fn sock_tcp_accept(&mut self, _fd: u32) -> Result<u32, u32> {
         Err(errno::NOSYS)
     }
     /// Framebuffer size in bytes (0 = no framebuffer). Default: none.

@@ -249,10 +249,6 @@ const WINDOW: usize = 7;
 /// largest load/store offset encodable on both backends (rv64 imm12).
 const LDST_IMM_MAX: u32 = 2040;
 
-/// Canonical NaN bit patterns (spec constants; same as interp's).
-const F32_CANONICAL_NAN: u32 = 0x7FC0_0000;
-const F64_CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
-
 /// Trapping float->int trunc bounds (hi, lo, lo_rel) as source-width bit
 /// patterns; the caller range-checks with fcmp before converting.
 fn trunc_bounds(src_d: bool, dst_x: bool, unsigned: bool) -> (u64, u64, FRel) {
@@ -1850,8 +1846,15 @@ impl<'a, B: JITBackend> Cx<'a, B> {
 /// data (kept alive for jh_br_table_static's entry pointer).
 pub struct CompiledCode {
     entries: Vec<*const u8>,
-    bte: Vec<BrTableEntry>,
-    _code: Vec<u8>, // keeps the allocation alive
+    _bte: Vec<BrTableEntry>,
+    /// `alloc_code` buffer; released on drop.
+    code: (*mut u8, usize),
+}
+
+impl Drop for CompiledCode {
+    fn drop(&mut self) {
+        unsafe { free_code(self.code.0, self.code.1) };
+    }
 }
 
 impl CompiledFunc for CompiledCode {
@@ -1955,8 +1958,8 @@ pub fn compile_func<B: JITBackend>(
     }
     Ok(Box::new(CompiledCode {
         entries,
-        bte,
-        _code: code,
+        _bte: bte,
+        code: (base, size),
     }))
 }
 
@@ -2517,6 +2520,7 @@ fn trap_from_ordinal(o: u8) -> Trap {
 extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
     #[cfg(target_os = "macos")]
     fn pthread_jit_write_protect_np(enabled: i32);
 }
@@ -2578,6 +2582,28 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
         Err(Error::Host(
             "alloc_code needs the std host or a kernel embedder".into(),
         ))
+    }
+}
+
+/// Release a code buffer from [`alloc_code`] (the mirror of the embedder's
+/// `code_free` / `munmap`).
+///
+/// # Safety
+/// `base`/`size` must come from [`alloc_code`] and not be used afterwards.
+pub unsafe fn free_code(base: *mut u8, size: usize) {
+    #[cfg(feature = "std")]
+    unsafe {
+        munmap(base, size);
+    }
+    #[cfg(all(not(feature = "std"), feature = "kernel"))]
+    unsafe {
+        if let Some(ops) = crate::kernel::current_ops() {
+            (ops.code_free)(base, size);
+        }
+    }
+    #[cfg(not(any(feature = "std", feature = "kernel")))]
+    {
+        let _ = (base, size);
     }
 }
 
