@@ -11,12 +11,14 @@
  * ticks).
  *
  * Freestanding wasm32 (clang --target=wasm32-unknown-unknown -nostdlib, no
- * crt/libc); WASI preview1 imports for stdout/args/clock. */
+ * crt/libc); WASI preview1 imports for stdout/args/clock plus wasi:io/poll
+ * poll-oneoff for key/tick pacing. */
 
 typedef int i32;
 typedef long long i64;
 typedef unsigned int u32;
 typedef unsigned long long u64;
+typedef unsigned short u16;
 typedef unsigned char u8;
 
 __attribute__((import_module("moos"), import_name("fb_map"))) extern i32
@@ -44,6 +46,63 @@ wasi_args_get(i32 argv_ptr, i32 argv_buf);
 __attribute__((import_module("wasi_snapshot_preview1"),
                import_name("proc_exit"))) extern void
 wasi_proc_exit(i32 code) __attribute__((noreturn));
+__attribute__((import_module("wasi:io/poll@0.2.0"),
+               import_name("poll-oneoff"))) extern i32
+wasi2_poll_oneoff(i32 in, i32 out, i32 nsubs, i32 nevents);
+
+/* wasip2 poll subscription/event wire layout (48/32 bytes, little-endian) */
+struct poll_sub {
+  u64 userdata;
+  u8 kind; /* 0 = clock, 1 = fd_read, 2 = fd_write */
+  u8 pad0[7];
+  union {
+    u32 clock_id;
+    u32 fd;
+  } u;
+  u64 timeout; /* clock, ns */
+  u64 precision;
+  u16 flags; /* clock: bit0 = abstime */
+  u8 pad1[6];
+};
+struct poll_event {
+  u64 userdata;
+  u16 error;
+  u8 kind;
+  u8 pad0[5];
+  u64 nbytes;
+  u16 flags; /* fd event: bit0 = hangup */
+  u8 pad1[6];
+};
+static_assert(sizeof(struct poll_sub) == 48, "wasip2 subscription size");
+static_assert(sizeof(struct poll_event) == 32, "wasip2 event size");
+#define POLL_KIND_CLOCK 0
+#define POLL_KIND_FD_READ 1
+#define POLL_CLOCK_MONOTONIC 1
+#define POLL_SUB_FD 1          /* userdata tag of the stdin subscription */
+#define POLL_SUB_CLOCK 2       /* userdata tag of the clock subscription */
+#define PAUSED_WAIT_MS 3600000 /* 1 h: while paused only keys are awaited */
+
+static struct poll_sub g_subs[2];
+static struct poll_event g_events[2];
+
+/* block in wasi:io/poll poll-oneoff until stdin is readable or timeout_ms
+ * elapses; returns the event count (>= 1) with g_events[] filled, or -1 on
+ * a host-call error */
+static i32 poll_wait(i64 timeout_ms) {
+  g_subs[0].userdata = POLL_SUB_FD;
+  g_subs[0].kind = POLL_KIND_FD_READ;
+  g_subs[0].u.fd = 0;
+  g_subs[1].userdata = POLL_SUB_CLOCK;
+  g_subs[1].kind = POLL_KIND_CLOCK;
+  g_subs[1].u.clock_id = POLL_CLOCK_MONOTONIC;
+  g_subs[1].timeout = (u64)timeout_ms * 1000000ull;
+  i32 nev = 0;
+  if (wasi2_poll_oneoff((i32)(unsigned long)&g_subs,
+                        (i32)(unsigned long)&g_events, 2,
+                        (i32)(unsigned long)&nev) != 0)
+    return -1;
+  return nev;
+}
 
 /* clang may emit calls to these even with -nostdlib (zero-init etc.) */
 void *memset(void *dst, int c, unsigned long n) {
@@ -260,33 +319,45 @@ extern "C" int _start(void) {
   print("gol-wasm: playing (q quits, space pauses, r resets)\n");
   int paused = 0;
   i64 last = now_ms();
+  /* pace by poll-oneoff: block until a key arrives (fd event) or the tick
+   * clock fires (clock event) — no clock spin */
   for (;;) {
-    int c = key_read();
-    while (c >= 0) {
-      if (c == 'q') {
-        print("gol-wasm: quit at gen ");
-        print_num(gen);
-        print(" alive ");
-        print_num(alive_count());
-        print("\n");
-        wasi_proc_exit(0);
-      } else if (c == ' ')
-        paused = !paused;
-      else if (c == 'r') {
-        init_pattern();
-        draw();
+    i64 now = now_ms();
+    i64 remaining = paused ? PAUSED_WAIT_MS : last + TICK_MS - now;
+    if (remaining < 0)
+      remaining = 0;
+    i32 nev = poll_wait(remaining);
+    if (nev <= 0)
+      break; /* host-call error: bail out */
+    for (i32 i = 0; i < nev; i++) {
+      if (g_events[i].userdata != POLL_SUB_FD)
+        continue;
+      int c = key_read();
+      while (c >= 0) {
+        if (c == 'q') {
+          print("gol-wasm: quit at gen ");
+          print_num(gen);
+          print(" alive ");
+          print_num(alive_count());
+          print("\n");
+          wasi_proc_exit(0);
+        } else if (c == ' ')
+          paused = !paused;
+        else if (c == 'r') {
+          init_pattern();
+          draw();
+        }
+        c = key_read();
       }
-      c = key_read();
     }
     if (!paused) {
-      i64 now = now_ms();
+      now = now_ms();
       if (now - last >= TICK_MS) {
         last = now;
         generation();
         draw();
       }
     }
-    /* HACK: no WASI poll_oneoff in the engine yet, pace by clock spin */
   }
   return 0;
 }
