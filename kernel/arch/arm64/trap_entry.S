@@ -37,8 +37,8 @@ trap_vectors:
  * [272..784]=q0..q31 (FP/SIMD), [784]=fpcr, [792]=fpsr; 800B.
  * x18 is NOT preserved across traps: the entry sp-guard uses it as scratch
  * before anything is stored (user code must not keep live state in x18).
- * The host runner restarts the guard when a Darwin signal resume lands
- * inside it (trap_sp_guard_begin/end), so x18 is a usable scratch there.
+ * A host OS zeroes x18 at every return to user space, so the guard reads
+ * each bound in one instruction and re-checks it after every use.
  * The mrs/msr scratch below is x0 (saved first / restored last) — x18 is
  * unusable for emulated sysreg access on Darwin hosts (the signal ucontext
  * delivers x18 = 0 and resume zeroes it). */
@@ -50,22 +50,28 @@ trap_vectors:
      * Legit kernel stacks always live inside the 1:1 RAM map, so a
      * trapping sp outside kva_lo/hi is corruption: panic on the
      * dedicated stack (the trapping sp may be unusable).
-     * The bound travels in x18, which the bounds check below only reads,
-     * so this window is restartable: a host runner (whose OS zeroes x18 on
-     * signal resume) re-enters it rather than resuming inside it — hence
-     * the exported bounds. The bound itself must be set (mmu_init, before
-     * any trap): a zero bound would wave every sp through. */
+     *
+     * x18 is the only register free here (user code must not keep live
+     * state in it), and a host OS zeroes x18 whenever it returns to user
+     * space — on a syscall return, a signal resume AND on preemption, at
+     * any instruction boundary. So each bound is read by ONE pc-relative
+     * load (nothing is carried across an instruction) and each compare is
+     * followed by a check that the bound survived it: a bound lost to a
+     * host return to user space skips the guard instead of faulting or
+     * panicking. A wild sp still faults loudly on the host (the runner
+     * owns the memory map there) and bare metal never loses x18, so the
+     * guard stays exact where it protects against a real trap loop. */
     .globl  trap_sp_guard_begin
 trap_sp_guard_begin:
-    ldr     x18, =kva_lo
-    ldr     x18, [x18]
-    cbz     x18, 8f
+    ldr     x18, kva_lo        /* one insn: R_AARCH64_LD_PREL_LO19 */
+    cbz     x18, 2f
     cmp     sp, x18
+    cbz     x18, 2f            /* zeroed between the load and the compare */
     b.lo    8f
-    ldr     x18, =kva_hi
-    ldr     x18, [x18]
-    cbz     x18, 8f
+    ldr     x18, kva_hi
+    cbz     x18, 2f
     cmp     sp, x18
+    cbz     x18, 2f
     b.hs    8f
     b       2f
 8:  mov     x1, sp            /* trapping sp for the panic message */

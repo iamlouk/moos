@@ -70,9 +70,9 @@ static inline void set_cpsr(ucontext_t *uc, uint32_t cpsr) {
 
 /* Darwin arm64 zeroes x18 (the platform register) on signal resume, so an
  * emulated write to x18 via the ucontext is lost. The guest kernel never
- * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch, and its
- * sp guard is restarted across a resume — trap_guard_fixup), so a plain raw
- * write suffices; readback of x18 in the same handler is best effort. */
+ * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch, and its sp
+ * guard tolerates a zeroed bound), so a plain raw write suffices; readback of
+ * x18 in the same handler is best effort. */
 static inline void set_reg(struct hostbm_hart *h, ucontext_t *uc, unsigned i,
                            uint64_t v) {
   (void)h;
@@ -593,15 +593,25 @@ static void sigusr1_handler_impl(int sig, siginfo_t *si, void *vuc) {
    * stays until deliverable */
 }
 
-/* TEST HOOK (tests/host/kernel-x18-guard.test): resume the guest inside the
- * trap entry sp guard instead of at its vector, i.e. in the state a signal
- * landing there leaves behind. That makes the one-in-a-thousand real abort a
- * deterministic check that trap_guard_fixup re-enters the guard. */
+/* TEST HOOK (tests/host/kernel-x18-guard.test): resume the guest at a chosen
+ * byte offset inside the trap entry sp guard with x18 zeroed by the OS — the
+ * state a Darwin return to user space leaves behind mid-guard, whatever caused
+ * it (signal, syscall return, preemption). The guard must survive every offset,
+ * because there is no offset a host return cannot land on. */
 #define GUARD_INJECT_ENV "MOOS_HOST_TRAP_GUARD_INJECT"
-static bool guard_inject(void) {
+static bool guard_inject(uint64_t *off) {
   static int armed = -1;
-  if (armed < 0)
-    armed = getenv(GUARD_INJECT_ENV) != nullptr;
+  if (armed < 0) {
+    const char *v = getenv(GUARD_INJECT_ENV);
+    armed = v != nullptr;
+    *off = v ? strtoul(v, nullptr, 0) : 0;
+    if (armed && *off >= hostbm_guard_hi - hostbm_guard_lo) {
+      fprintf(stderr, "moos-host: %s wants guard+%lu, window is %lu bytes\n",
+              GUARD_INJECT_ENV, (unsigned long)*off,
+              (unsigned long)(hostbm_guard_hi - hostbm_guard_lo));
+      abort();
+    }
+  }
   if (!armed)
     return false;
   armed = 0; /* one shot */
@@ -623,13 +633,12 @@ static void sigtrap_handler_impl(int sig, siginfo_t *si, void *vuc) {
   uint32_t insn = *(uint32_t *)get_pc(uc);
   uint64_t esr = ((uint64_t)0x3c << 26) | ((insn >> 5) & 0xffffu);
   hostbm_enter_exception(h, uc, 0x600, get_pc(uc), 0, esr);
-  if (guard_inject()) {
-    /* the guard's second instruction needs x18 from the first: the exact
-     * spot a Darwin resume zeroes it in */
-    set_pc(uc, hostbm_guard_lo + 4);
+  uint64_t off = 0;
+  if (guard_inject(&off)) {
+    set_pc(uc, hostbm_guard_lo + off);
     fprintf(stderr,
             "moos-host: trap entry guard injection: resuming at %#llx\n",
-            (unsigned long long)(hostbm_guard_lo + 4));
+            (unsigned long long)(hostbm_guard_lo + off));
   }
 }
 

@@ -109,6 +109,8 @@ void hostbm_secondary_start(struct hostbm_hart *h, uintptr_t entry,
 void hostbm_wake_all(void);
 extern int hostbm_guest_idled;
 int hostbm_console_rx_pending(void); /* set once any hart first wfi's */
+/* release a stdin thread blocked on a full console rx fifo (poweroff) */
+void hostbm_console_rx_wake(void);
 /* set the calling thread's hart (tl_hart in host-trap.cc) */
 void hostbm_set_tl(struct hostbm_hart *h);
 

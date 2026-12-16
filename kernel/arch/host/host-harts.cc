@@ -138,6 +138,7 @@ void hostbm_wake_all(void) {
     pthread_cond_broadcast(&hostbm_harts[i].cv);
     pthread_mutex_unlock(&hostbm_harts[i].mu);
   }
+  hostbm_console_rx_wake();
 }
 
 void hostbm_timer_rearm(struct hostbm_hart *h) {
