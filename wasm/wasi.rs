@@ -328,6 +328,33 @@ pub trait WASIBackend {
         let _ = subs;
         Err(errno::NOSYS)
     }
+    /// wasip2 `wasi:sockets` TCP surface (pragmatic fd-based; the ops live
+    /// in wasi2.rs, the kernel routes socket fds through fd-read/fd-write/
+    /// fd-close). Defaults: ENOSYS.
+    /// Create an unconnected TCP socket; `family` is the wasip2 address-family
+    /// (0 = unspecified, 1 = ipv4, 2 = ipv6 — only ipv4 exists here).
+    /// `Ok(new fd)`.
+    fn sock_tcp_create(&mut self, family: u32) -> Result<u32, u32> {
+        let _ = family;
+        Err(errno::NOSYS)
+    }
+    /// Connect socket `fd` to `addr` (4 raw IPv4 octets or a dotted quad)
+    /// port `port`; blocks until established or failed.
+    fn sock_tcp_connect(&mut self, fd: u32, addr: &[u8], port: u16) -> Result<(), u32> {
+        let _ = (fd, addr, port);
+        Err(errno::NOSYS)
+    }
+    /// Listen on `port` (backlog ignored: one connection per listen socket).
+    fn sock_tcp_listen(&mut self, fd: u32, port: u16, backlog: u32) -> Result<(), u32> {
+        let _ = (fd, port, backlog);
+        Err(errno::NOSYS)
+    }
+    /// Accept on listening socket `fd`; blocks until a connection arrives.
+    /// `Ok(new fd)`.
+    fn sock_tcp_accept(&mut self, fd: u32) -> Result<u32, u32> {
+        let _ = fd;
+        Err(errno::NOSYS)
+    }
     /// Framebuffer size in bytes (0 = no framebuffer). Default: none.
     fn fb_size(&self) -> u32 {
         0

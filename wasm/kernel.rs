@@ -31,8 +31,9 @@ pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
 /// Version of the [`MoosWASMWASIOps`] table layout. 2 added `path_open`
 /// (WASI preview2 `wasi:filesystem` surface); 3 added the rest of the
 /// preview2 filesystem surface (readdir, filestat, mkdir, unlink, rename);
-/// 4 added `poll_oneoff` (WASI preview2 `wasi:io/poll`).
-pub const WASI_OPS_VERSION: u32 = 4;
+/// 4 added `poll_oneoff` (WASI preview2 `wasi:io/poll`); 5 added the
+/// `wasi:sockets` TCP ops (sock_tcp_create/connect/listen/accept).
+pub const WASI_OPS_VERSION: u32 = 5;
 pub const MOOS_OPS_VERSION: u32 = 1;
 
 /// wasip2 `filestat` as the C side fills it — exactly the 64-byte
@@ -159,6 +160,24 @@ pub struct MoosWASMWASIOps {
         events_cap: usize,
         nevents: *mut usize,
     ) -> u32,
+    /// wasip2 `wasi:sockets` TCP ops (pragmatic fd-based surface; socket
+    /// fds are also readable/writable/closable through fd-read/fd-write/
+    /// fd-close). `family` is the wasip2 address-family (0 = unspecified,
+    /// 1 = ipv4; only ipv4 exists in-kernel). All return a WASI errno.
+    pub sock_tcp_create: extern "C" fn(family: u32, out_fd: *mut u32) -> u32,
+    /// connect socket `fd` to `addr` (4 raw IPv4 octets or a dotted quad) port
+    /// `port`; blocks until established or failed.
+    pub sock_tcp_connect: extern "C" fn(
+        fd: u32,
+        addr: *const u8,
+        addr_len: usize,
+        port: u16,
+    ) -> u32,
+    /// listen on `port` (backlog ignored: one connection per listen socket).
+    pub sock_tcp_listen: extern "C" fn(fd: u32, port: u16, backlog: u32) -> u32,
+    /// accept on listening socket `fd` (blocks until a connection arrives);
+    /// the new fd is stored to `out_fd`.
+    pub sock_tcp_accept: extern "C" fn(fd: u32, out_fd: *mut u32) -> u32,
 }
 
 /// WASI backend that forwards every host call to the kernel's ops table.
@@ -374,6 +393,40 @@ impl WASIBackend for KernelWASI {
         }
         events.truncate(n * ev_size);
         Ok(events)
+    }
+    fn sock_tcp_create(&mut self, family: u32) -> Result<u32, u32> {
+        let mut fd = u32::MAX;
+        let e = unsafe { ((*self.ops).sock_tcp_create)(family, &mut fd) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(fd)
+        } else {
+            Err(e)
+        }
+    }
+    fn sock_tcp_connect(&mut self, fd: u32, addr: &[u8], port: u16) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).sock_tcp_connect)(fd, addr.as_ptr(), addr.len(), port) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+    fn sock_tcp_listen(&mut self, fd: u32, port: u16, backlog: u32) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).sock_tcp_listen)(fd, port, backlog) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    }
+    fn sock_tcp_accept(&mut self, fd: u32) -> Result<u32, u32> {
+        let mut out = u32::MAX;
+        let e = unsafe { ((*self.ops).sock_tcp_accept)(fd, &mut out) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(out)
+        } else {
+            Err(e)
+        }
     }
     #[cfg(feature = "kernel")]
     fn fb_dims(&self) -> u64 {
@@ -958,6 +1011,43 @@ mod tests {
             8 // EBADF
         }
     }
+    extern "C" fn mock_sock_tcp_create(family: u32, out_fd: *mut u32) -> u32 {
+        if family > 1 {
+            return 28; // EINVAL: only unspecified/ipv4
+        }
+        unsafe { *out_fd = 64 };
+        0
+    }
+    extern "C" fn mock_sock_tcp_connect(
+        fd: u32,
+        addr: *const u8,
+        addr_len: usize,
+        port: u16,
+    ) -> u32 {
+        if fd != 64 || port != 18084 {
+            return 8; // EBADF
+        }
+        let a = unsafe { core::slice::from_raw_parts(addr, addr_len) };
+        if a == [10, 0, 2, 2] {
+            0
+        } else {
+            28 // EINVAL
+        }
+    }
+    extern "C" fn mock_sock_tcp_listen(fd: u32, port: u16, _backlog: u32) -> u32 {
+        if fd == 64 && port == 2223 {
+            0
+        } else {
+            8 // EBADF
+        }
+    }
+    extern "C" fn mock_sock_tcp_accept(fd: u32, out_fd: *mut u32) -> u32 {
+        if fd != 64 {
+            return 8; // EBADF
+        }
+        unsafe { *out_fd = 65 };
+        0
+    }
     extern "C" fn mock_poll_oneoff(
         subs: *const u8,
         subs_len: usize,
@@ -1018,6 +1108,10 @@ mod tests {
             path_remove_directory: mock_path_leaf,
             path_rename: mock_path_rename,
             poll_oneoff: mock_poll_oneoff,
+            sock_tcp_create: mock_sock_tcp_create,
+            sock_tcp_connect: mock_sock_tcp_connect,
+            sock_tcp_listen: mock_sock_tcp_listen,
+            sock_tcp_accept: mock_sock_tcp_accept,
         }
     }
 
@@ -1070,6 +1164,16 @@ mod tests {
         assert_eq!(events.len(), poll::EVENT_SIZE); // only the fd sub fired
         assert_eq!(events[poll::EVENT_KIND], poll::KIND_FD_WRITE);
         assert_eq!(be.poll_oneoff(&subs[..poll::SUB_SIZE / 2]), Err(28));
+        // the wasi:sockets TCP ops forward to the new table entries
+        assert_eq!(be.sock_tcp_create(1), Ok(64));
+        assert_eq!(be.sock_tcp_create(2), Err(28));
+        assert_eq!(be.sock_tcp_connect(64, &[10, 0, 2, 2], 18084), Ok(()));
+        assert_eq!(be.sock_tcp_connect(64, &[10, 0, 2, 3], 18084), Err(28));
+        assert_eq!(be.sock_tcp_connect(9, &[10, 0, 2, 2], 18084), Err(8));
+        assert_eq!(be.sock_tcp_listen(64, 2223, 1), Ok(()));
+        assert_eq!(be.sock_tcp_listen(64, 2224, 1), Err(8));
+        assert_eq!(be.sock_tcp_accept(64), Ok(65));
+        assert_eq!(be.sock_tcp_accept(9), Err(8));
     }
 
     extern "C" fn mock_alloc(size: usize, align: usize) -> *mut c_void {
