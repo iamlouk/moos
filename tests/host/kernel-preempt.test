@@ -1,0 +1,38 @@
+# Timer ticks must preempt the guest at ANY instruction boundary, exactly like
+# the CNTP PPI on qemu/virt: the runner used to deliver the tick only at the
+# wfi idle boundary, so a task that never yields (no syscall, no wait, no irq
+# change) kept its hart until it finished. The kernel's `spin` self-test
+# creates a sibling task and then burns cpu in a bare loop: the sibling can
+# only run if a tick interrupts the spinner. Without mid-run delivery the
+# result is deterministic too ("NO PREEMPTION, sibling ran in 0/3 rounds"), so
+# this is a real check, not a timeout.
+#
+# --cpus 1 (one hart, threaded) is the strict leg: the sibling has nowhere
+# else to run. --cpus 4 additionally pins that SMP runs are unaffected.
+# RUN: printf 'spin\nspin\nbye\n' | timeout 60 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 > %t.c1.out 2>%t.c1.err; true
+# RUN: %{FileCheck} --check-prefix=C1 %s < %t.c1.out
+# C1: moosk: shell, 'help' lists commands
+# C1: moosk:/> spin
+# C1-NOT: E:
+# C1-NOT: panic
+# C1: spin: sibling task ran in 3/3 rounds
+# C1: moosk:/> spin
+# C1-NOT: E:
+# C1-NOT: panic
+# C1: spin: sibling task ran in 3/3 rounds
+# C1: moosk:/> bye
+# C1: moosk: bye
+#
+# RUN: printf 'spin\nspin\nbye\n' | timeout 60 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 4 > %t.c4.out 2>%t.c4.err; true
+# RUN: %{FileCheck} --check-prefix=C4 %s < %t.c4.out
+# C4: moosk: shell, 'help' lists commands
+# C4: moosk:/> spin
+# C4-NOT: E:
+# C4-NOT: panic
+# C4: spin: sibling task ran in 3/3 rounds
+# C4: moosk:/> spin
+# C4-NOT: E:
+# C4-NOT: panic
+# C4: spin: sibling task ran in 3/3 rounds
+# C4: moosk:/> bye
+# C4: moosk: bye
