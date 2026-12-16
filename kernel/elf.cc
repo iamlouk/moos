@@ -370,8 +370,8 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true,
-                       dup_fd, dup_file);
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true, dup_fd,
+                       dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;

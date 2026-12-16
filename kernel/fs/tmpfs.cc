@@ -52,15 +52,13 @@ static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st);
 static int tmpfs_close(struct vfs_file *f);
 
 static const struct vfs_ops tmpfs_ops = {
-    "tmpfs",
-    tmpfs_root,       tmpfs_lookup_at, tmpfs_open,
-    tmpfs_create,     tmpfs_mkdir_at,  tmpfs_unlink_at,
-    tmpfs_rmdir_at,   tmpfs_rename_at, tmpfs_stat,
-    tmpfs_release,    tmpfs_read,      tmpfs_write,
-    tmpfs_readdir,    tmpfs_fstat,     tmpfs_close,
+    "tmpfs",         tmpfs_root,     tmpfs_lookup_at, tmpfs_open,
+    tmpfs_create,    tmpfs_mkdir_at, tmpfs_unlink_at, tmpfs_rmdir_at,
+    tmpfs_rename_at, tmpfs_stat,     tmpfs_release,   tmpfs_read,
+    tmpfs_write,     tmpfs_readdir,  tmpfs_fstat,     tmpfs_close,
     nullptr, /* dup: tmpfs files are not shareable across tasks */
-    nullptr, nullptr, nullptr, /* poll/poll_arm/poll_disarm: regular
-            files are always ready (the vfs default) */
+    nullptr,         nullptr,        nullptr, /* poll/poll_arm/poll_disarm:
+                           regular files are always ready (the vfs default) */
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */
@@ -276,7 +274,8 @@ static int tmpfs_rmdir_at(struct vfs_node *dir_node, moosk::strref leaf) {
  * like POSIX (file onto dir = EISDIR, dir onto file = ENOTDIR->EINVAL,
  * dir onto non-empty dir = ENOTEMPTY). */
 static int tmpfs_rename_at(struct vfs_node *old_dir_node,
-                           moosk::strref old_leaf, struct vfs_node *new_dir_node,
+                           moosk::strref old_leaf,
+                           struct vfs_node *new_dir_node,
                            moosk::strref new_leaf) {
   moosk::guard<sleep_lock> g(&tmpfs_lock);
   struct tnode *old_dir = (struct tnode *)old_dir_node->priv;

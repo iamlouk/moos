@@ -5,7 +5,7 @@
  * See vfs.hh. */
 #include <stdint.h>
 
-#include "config.hh" /* cfg::fs_max_mounts */
+#include "config.hh"      /* cfg::fs_max_mounts */
 #include "moosk/alloc.hh" /* malloc/free (rename fallback) */
 #include "moosk/moosk.hh"
 #include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
