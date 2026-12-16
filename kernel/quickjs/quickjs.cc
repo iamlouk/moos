@@ -7,9 +7,10 @@
  *
  * Runtime model: JS runs synchronously in the invoking kernel task (the
  * shell), holding the BKL — QuickJS is single-threaded, so two run-js calls
- * can never overlap. The 16 KiB kernel task stack caps JS recursion via
- * JS_SetMaxStackSize (deep recursion throws RangeError instead of smashing
- * the stack).
+ * can never overlap. The JS task's stack is sized by the dhall
+ * limits.sched.js_task_stack_kib knob (bigger than the default task stack)
+ * and caps recursion via JS_SetMaxStackSize (deep recursion throws
+ * RangeError instead of smashing the stack).
  */
 #include "quickjs.h"
 
@@ -23,6 +24,7 @@ void *calloc(size_t, size_t);
 void *realloc(void *, size_t);
 }
 
+#include "config.hh"
 #include "console.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
@@ -34,14 +36,16 @@ void *realloc(void *, size_t);
 namespace moos {
 namespace {
 
-/* the JS runs in its OWN kernel task (fresh 16 KiB stack, sched.cc
- * STACK_SIZE) rather than in the shell's task, so the whole stack is
- * available to the interpreter; JS recursion is still capped well below the
- * real stack end (deep recursion throws RangeError instead of smashing it) */
-/* must stay below the physical stack remaining when JS_SetMaxStackSize
- * captures stack_top in js_task (~15 KiB of the 16 KiB task stack) — the
- * RangeError has to trip before the real stack end */
-#define JS_STACK_LIMIT (12 * 1024)
+/* the JS runs in its OWN kernel task (fresh stack of
+ * cfg::sched_js_task_stack_kib bytes, spawned via task_create_sized) rather
+ * than in the shell's task, so the whole stack is available to the
+ * interpreter; JS recursion is still capped below the real stack end
+ * (deep recursion throws RangeError instead of smashing it) */
+/* margin between the js task's stack size and the JS_SetMaxStackSize limit:
+ * covers the buddy header below the block plus the frames already on the
+ * stack when JS_SetMaxStackSize captures stack_top — the RangeError has to
+ * trip before the real stack end */
+#define JS_STACK_MARGIN (8 * 1024)
 #define JS_MAX_FILE (256 * 1024)
 #define JS_READ_CHUNK 1024 /* 9p caps reads at P9_CHUNK */
 
@@ -121,7 +125,7 @@ void report_exception(JSContext *ctx, struct console *con, moosk::strref path) {
 
 bool js_done(void *ctx) { return ((struct js_run *)ctx)->done; }
 
-/* the JS task body: fresh 16 KiB stack, BKL held (kernel task) */
+/* the JS task body: fresh knob-sized stack, BKL held (kernel task) */
 void js_task(struct task *) {
   struct js_run *r = g_js_run;
   JSRuntime *rt = JS_NewRuntime2(&g_qjs_mf, NULL);
@@ -129,7 +133,12 @@ void js_task(struct task *) {
     sh_printf(r->con, "run-js: cannot create runtime\n");
     goto out;
   }
-  JS_SetMaxStackSize(rt, JS_STACK_LIMIT);
+  /* cap JS recursion just below this task's own (knob-sized) stack */
+  size_t stack_bytes = sched_current()->stack_size;
+  if (stack_bytes <= JS_STACK_MARGIN)
+    panic("run-js: js task stack %zu bytes <= JS_STACK_MARGIN %d\n",
+          stack_bytes, (int)JS_STACK_MARGIN);
+  JS_SetMaxStackSize(rt, stack_bytes - JS_STACK_MARGIN);
   {
     JSContext *ctx = JS_NewContext(rt);
     if (!ctx) {
@@ -249,7 +258,9 @@ SHELL_CMD("run-js", "run a JS file in kernel space (QuickJS)",
             {
               moosk::guard<sleep_lock> g(&g_js_lock);
               g_js_run = &run;
-              if (task_create("js", js_task) != 0) {
+              if (task_create_sized("js", js_task,
+                                   (size_t)cfg::sched_js_task_stack_kib *
+                                       1024) != 0) {
                 g_js_run = NULL;
                 sh_printf(con, "run-js: cannot spawn task\n");
                 goto out;
