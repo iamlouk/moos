@@ -84,15 +84,13 @@ fn err_reply(req_tag: u16, msg: impl Into<String>) -> Msg {
 fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
     let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
     // the declared size is untrusted: it must fit the descriptor we were given
-    let body = match proto::check_msg_size(size as u32) {
-        Ok(()) if size <= raw.len() => &raw[proto::SIZE_LEN..size],
-        _ => {
-            return proto::encode(&err_reply(
-                request_tag(raw),
-                format!("bad frame size {size}"),
-            ))
-        }
-    };
+    if proto::check_msg_size(size as u32).is_err() || size > raw.len() {
+        return proto::encode(&err_reply(
+            request_tag(raw),
+            format!("bad frame size {size}"),
+        ));
+    }
+    let body = &raw[proto::SIZE_LEN..size];
     match proto::decode(body) {
         Ok(req) => proto::encode(&dispatch(st, req)),
         Err(e) => proto::encode(&err_reply(request_tag(raw), e.to_string())),
@@ -101,7 +99,9 @@ fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
 
 /// The tag of a request frame, for error replies (best effort).
 fn request_tag(raw: &[u8]) -> u16 {
-    match raw.get(5..7) {
+    // frame layout: size[4] type[1] tag[2]
+    const TAG_OFF: usize = proto::SIZE_LEN + 1;
+    match raw.get(TAG_OFF..TAG_OFF + 2) {
         Some(t) => u16::from_le_bytes([t[0], t[1]]),
         None => proto::NOTAG,
     }

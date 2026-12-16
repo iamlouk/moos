@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::p9fs::{Error, File, Fs, Result};
-use crate::p9proto::{oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, MODE_MASK, QT_DIR};
+use crate::p9proto::{
+    getattr_valid, oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, MODE_MASK, QT_DIR,
+};
 
 pub struct Passthrough {
     root: PathBuf,
@@ -101,7 +103,7 @@ fn getattr_of(md: &Metadata) -> GetAttr {
     // full unix mode incl. S_IFMT type bits, as the v9fs client expects
     let mode = md.mode();
     GetAttr {
-        valid: crate::p9proto::getattr_valid::ALL,
+        valid: getattr_valid::ALL,
         qid: qid_of(md),
         mode,
         uid: md.uid(),
@@ -189,12 +191,11 @@ impl Fs for Passthrough {
         for (i, entry) in entries.iter().enumerate() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let emd = entry.metadata()?;
-            let eqid = self.remember(&emd, entry.path());
-            let ty = if emd.is_dir() { QT_DIR } else { 0 };
+            let qid = self.remember(&emd, entry.path());
             out.push(DirEntry {
-                qid: eqid,
+                qid,
                 offset: (i + 1) as u64,
-                ty,
+                ty: qid.ty,
                 name,
             });
         }
