@@ -1551,6 +1551,8 @@ impl Expr {
         match self {
             // Literals
             Expr::Natural { value: n, .. } => write!(f, "{}", n),
+            // an Integer must keep its sign: `0` re-parses as a Natural
+            Expr::Integer { value: n, .. } if *n >= 0 => write!(f, "+{}", n),
             Expr::Integer { value: n, .. } => write!(f, "{}", n),
             Expr::Double { value: n, .. } => {
                 // Infinities print as the re-parseable Dhall literals

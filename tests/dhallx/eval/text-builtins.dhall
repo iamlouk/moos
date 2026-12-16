@@ -13,7 +13,7 @@
 -- CHECK: stuck = \x : Text -> Text/trim x
 -- CHECK: toInt = Some -42
 -- CHECK: toIntBad = None Integer
--- CHECK: toIntPlus = Some 42
+-- CHECK: toIntPlus = Some +42
 -- CHECK: toNat = Some 42
 -- CHECK: toNatBad = None Natural
 -- CHECK: toNatPlus = None Natural

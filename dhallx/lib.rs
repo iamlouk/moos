@@ -2489,7 +2489,7 @@ mod tests {
             norm("Text/toNatural \"18446744073709551616\""),
             "None Natural"
         );
-        assert_eq!(norm("Text/toInteger \"+42\""), "Some 42");
+        assert_eq!(norm("Text/toInteger \"+42\""), "Some +42");
         assert_eq!(norm("Text/toInteger \"-42\""), "Some -42");
         assert_eq!(norm("Text/toInteger \"-\""), "None Integer");
         assert_eq!(

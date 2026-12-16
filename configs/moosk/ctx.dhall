@@ -154,11 +154,11 @@ let libFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
           (append Text picFlags
-             [ "-Og"
-             , "-Wthread-safety"
-             , "-I" ++ src ctx "lib"
-             , "-I" ++ src ctx "lib/moosk"
-             ])
+            [ "-Og"
+            , "-Wthread-safety"
+            , "-I" ++ src ctx "lib"
+            , "-I" ++ src ctx "lib/moosk"
+            ])
 let userFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
