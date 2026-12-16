@@ -39,27 +39,26 @@ in
              C.filterOn
                (map Text Text (\x : Text -> Text/replace "user/" "" x) appDirs)
                (\x : Text -> x != "snake-wasm" && x != "gol-wasm")
+       let appObj =
+             λ(app : Text) ->
+               let src = "user/" ++ app ++ "/" ++ app ++ ".cc"
+               in
+                  C.obj ctx (C.cxx ctx)
+                    (C.append Text (C.userFlags ctx) ["-MMD", "-MP"])
+                    ([] : List Dep) src ("user/" ++ app ++ ".o")
+                    (Some (C.src ctx src))
        let appElf =
              λ(app : Text) ->
-               let src = app ++ "/" ++ app ++ ".cc"
                let outRel = "user/" ++ app ++ ".elf"
+               let obj = appObj app
                in
                   C.defaults //
                     { name = outRel
-                    , deps = [C.dep shared.libmoosk, C.dep crt0]
-                    , inputs = ["user/" ++ src, "user/user.ld"]
+                    , deps = [C.dep shared.libmoosk, C.dep crt0, C.dep obj]
+                    , inputs = ["user/user.ld"]
                     , outputs = [outRel]
                     , cmd =
-                      [ C.step (C.cxx ctx)
-                          (C.append Text (C.userFlags ctx)
-                            [ "-MMD"
-                            , "-MP"
-                            , "-c"
-                            , C.src ctx ("user/" ++ src)
-                            , "-o"
-                            , "user/" ++ app ++ ".o"
-                            ])
-                      , C.step (C.ld ctx)
+                      [ C.step (C.ld ctx)
                           (C.append Text ctx.cfg.ldarchflags
                             [ "-T" ++ C.src ctx "user/user.ld"
                             , "--pie"
@@ -70,8 +69,6 @@ in
                             , "lib/libmoosk.a"
                             ])
                       ]
-                    , depfile = Some ("user/" ++ app ++ ".d")
-                    , compileFile = Some (C.src ctx ("user/" ++ src))
                     }
        let appElves =
              map Text { app : Text, elf : Target }
@@ -221,15 +218,16 @@ in
        in
           { targets =
             append Target [crt0]
-              (append Target (map Text Target appElf apps)
-                (append Target links
-                  (append Target rustElves
-                    (append Target rustLinks
-                      [ snakeWasm
-                      , snakeWasmLink
-                      , golWasm
-                      , golWasmLink
-                      , userPhony
-                      ]))))
+              (append Target (map Text Target appObj apps)
+                (append Target (map Text Target appElf apps)
+                  (append Target links
+                    (append Target rustElves
+                      (append Target rustLinks
+                        [ snakeWasm
+                        , snakeWasmLink
+                        , golWasm
+                        , golWasmLink
+                        , userPhony
+                        ])))))
           , user = userPhony
           }
