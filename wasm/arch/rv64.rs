@@ -444,9 +444,8 @@ impl JITBackend for Rv64JIT {
     fn udiv(&mut self, rd: Reg, rn: Reg, rm: Reg, w: bool) {
         self.alu(1, 5, rd, rn, rm, w)
     }
-    fn msub(&mut self, rd: Reg, rn: Reg, rm: Reg, ra: Reg, w: bool) {
-        // rd = ra - rn*rm = rem(ra, rn)
-        let _ = rm;
+    /// drv = ra - rn*rm, but wasm's rem only needs rem(ra, rn) — rm unused.
+    fn msub(&mut self, rd: Reg, rn: Reg, _rm: Reg, ra: Reg, w: bool) {
         self.r_type(1, rn, ra, 6, rd, if w { OP32 } else { OP }); // rem/remw
     }
     fn cmp(&mut self, rn: Reg, rm: Reg, w: bool) {

@@ -1847,7 +1847,14 @@ impl<'a, B: JITBackend> Cx<'a, B> {
 pub struct CompiledCode {
     entries: Vec<*const u8>,
     _bte: Vec<BrTableEntry>,
-    _code: Vec<u8>, // keeps the allocation alive
+    /// `alloc_code` buffer; released on drop.
+    code: (*mut u8, usize),
+}
+
+impl Drop for CompiledCode {
+    fn drop(&mut self) {
+        unsafe { free_code(self.code.0, self.code.1) };
+    }
 }
 
 impl CompiledFunc for CompiledCode {
@@ -1952,7 +1959,7 @@ pub fn compile_func<B: JITBackend>(
     Ok(Box::new(CompiledCode {
         entries,
         _bte: bte,
-        _code: code,
+        code: (base, size),
     }))
 }
 
@@ -2513,6 +2520,7 @@ fn trap_from_ordinal(o: u8) -> Trap {
 extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
     #[cfg(target_os = "macos")]
     fn pthread_jit_write_protect_np(enabled: i32);
 }
@@ -2574,6 +2582,28 @@ pub fn alloc_code(size: usize) -> Result<*mut u8, Error> {
         Err(Error::Host(
             "alloc_code needs the std host or a kernel embedder".into(),
         ))
+    }
+}
+
+/// Release a code buffer from [`alloc_code`] (the mirror of the embedder's
+/// `code_free` / `munmap`).
+///
+/// # Safety
+/// `base`/`size` must come from [`alloc_code`] and not be used afterwards.
+pub unsafe fn free_code(base: *mut u8, size: usize) {
+    #[cfg(feature = "std")]
+    unsafe {
+        munmap(base, size);
+    }
+    #[cfg(all(not(feature = "std"), feature = "kernel"))]
+    unsafe {
+        if let Some(ops) = crate::kernel::current_ops() {
+            (ops.code_free)(base, size);
+        }
+    }
+    #[cfg(not(any(feature = "std", feature = "kernel")))]
+    {
+        let _ = (base, size);
     }
 }
 
