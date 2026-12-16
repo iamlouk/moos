@@ -129,16 +129,16 @@ bool js_done(void *ctx) { return ((struct js_run *)ctx)->done; }
 /* the JS task body: fresh knob-sized stack, BKL held (kernel task) */
 void js_task(struct task *) {
   struct js_run *r = g_js_run;
-  JSRuntime *rt = JS_NewRuntime2(&g_qjs_mf, NULL);
-  if (!rt) {
-    sh_printf(r->con, "run-js: cannot create runtime\n");
-    goto out;
-  }
   /* cap JS recursion just below this task's own (knob-sized) stack */
   size_t stack_bytes = sched_current()->stack_size;
   if (stack_bytes <= JS_STACK_MARGIN)
     panic("run-js: js task stack %zu bytes <= JS_STACK_MARGIN %d\n",
           stack_bytes, (int)JS_STACK_MARGIN);
+  JSRuntime *rt = JS_NewRuntime2(&g_qjs_mf, NULL);
+  if (!rt) {
+    sh_printf(r->con, "run-js: cannot create runtime\n");
+    goto out;
+  }
   JS_SetMaxStackSize(rt, stack_bytes - JS_STACK_MARGIN);
   {
     JSContext *ctx = JS_NewContext(rt);
