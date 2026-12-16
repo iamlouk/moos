@@ -9,6 +9,15 @@ pub const FS_TYPE_FAT32: &[u8; 8] = b"FAT32   ";
 pub const FAT32_MIN_CLUSTERS: u32 = 65525;
 /// Cluster values >= this are end-of-chain.
 const CLUSTER_EOF_MIN: u32 = 0x0FFF_FFF8;
+/// First cluster number that holds data (0 and 1 are the media/root slots).
+const FIRST_DATA_CLUSTER: u32 = 2;
+/* FSInfo: free-cluster and next-free hints, guarded by two signatures */
+const FSINFO_LEAD_OFF: usize = 0;
+const FSINFO_STRUCT_OFF: usize = 484;
+const FSINFO_FREE_OFF: usize = 488;
+const FSINFO_NEXT_OFF: usize = 492;
+const FSINFO_LEAD_SIG: u32 = 0x4161_5252;
+const FSINFO_STRUCT_SIG: u32 = 0x6141_7272;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bpb {
@@ -151,6 +160,48 @@ mod tests {
     fn lookup_missing_fails() {
         let mut fs = mounted();
         assert_eq!(fs.lookup("/NOPE.TXT"), Err(Error::NotFound));
+    }
+
+    /// A deleted entry must not hide a live one later in the same directory:
+    /// the slot scan used to stop at the first free slot, so writing to or
+    /// deleting anything after a delete failed with NotFound.
+    #[test]
+    fn write_after_delete_in_same_dir() {
+        let mut fs = mounted();
+        fs.create("/A.TXT", crate::fs::ATTR_ARCHIVE).unwrap();
+        fs.create("/B.TXT", crate::fs::ATTR_ARCHIVE).unwrap();
+        fs.write_at("/A.TXT", 0, b"aa").unwrap();
+        fs.write_at("/B.TXT", 0, b"bb").unwrap();
+        fs.unlink("/A.TXT").unwrap();
+        // B.TXT now sits after the deleted slot
+        assert_eq!(fs.write_at("/B.TXT", 2, b"!").unwrap(), 1);
+        let e = fs.lookup("/B.TXT").unwrap();
+        let mut buf = [0u8; 8];
+        let n = fs
+            .read_entry(e.first_cluster, e.size as u64, 0, &mut buf)
+            .unwrap();
+        assert_eq!(&buf[..n], b"bb!");
+        fs.unlink("/B.TXT").unwrap();
+        assert_eq!(fs.lookup("/B.TXT"), Err(Error::NotFound));
+    }
+
+    /// The incremental free-cluster count must match a full FAT recount —
+    /// it feeds FSInfo, and flushing used to recount the whole FAT per write.
+    #[test]
+    fn free_count_tracks_alloc_and_free() {
+        let mut fs = mounted();
+        let before = fs.free_clusters;
+        fs.create("/A.TXT", 0x20).unwrap();
+        fs.write_at("/A.TXT", 0, &[0xAAu8; 4096]).unwrap();
+        assert!(fs.free_clusters < before);
+        let recount = fs.count_free().unwrap();
+        assert_eq!(fs.free_clusters, recount);
+        fs.unlink("/A.TXT").unwrap();
+        assert_eq!(fs.free_clusters, before);
+        fs.create("/B.TXT", 0x20).unwrap();
+        fs.write_at("/B.TXT", 0, b"bb").unwrap();
+        let recount = fs.count_free().unwrap();
+        assert_eq!(fs.free_clusters, recount);
     }
 
     #[test]
@@ -485,6 +536,10 @@ impl DirEntry {
 pub struct Fat32<B: BlockDevice> {
     dev: B,
     bpb: Bpb,
+    /// free clusters, kept incrementally: the FSInfo count is a hint only
+    free_clusters: u32,
+    /// allocation hint so a run of allocations does not rescan the whole FAT
+    next_free: u32,
 }
 
 impl<B: BlockDevice> Fat32<B> {
@@ -499,7 +554,49 @@ impl<B: BlockDevice> Fat32<B> {
         if bpb.total_sectors as u64 > dev.num_sectors() {
             return Err(Error::Corrupt); // BPB claims more sectors than the device has
         }
-        Ok(Fat32 { dev, bpb })
+        let mut fs = Fat32 {
+            dev,
+            bpb,
+            free_clusters: 0,
+            next_free: FIRST_DATA_CLUSTER,
+        };
+        fs.free_clusters = fs.load_free_count()?;
+        Ok(fs)
+    }
+
+    /// FSInfo's free-cluster hint, or one full FAT scan when it is missing or
+    /// implausible (the count is advisory: allocation always scans the FAT).
+    fn load_free_count(&mut self) -> Result<u32, Error> {
+        let ss = self.dev.sector_size() as usize;
+        let mut info = alloc::vec![0u8; ss];
+        self.read_at(self.bpb.fs_info_sector as u64, &mut info)?;
+        let max = self.bpb.cluster_count();
+        if le_u32(&info, FSINFO_LEAD_OFF) != FSINFO_LEAD_SIG
+            || le_u32(&info, FSINFO_STRUCT_OFF) != FSINFO_STRUCT_SIG
+        {
+            return self.count_free();
+        }
+        let next = le_u32(&info, FSINFO_NEXT_OFF);
+        if (FIRST_DATA_CLUSTER..FIRST_DATA_CLUSTER + max).contains(&next) {
+            self.next_free = next;
+        }
+        let free = le_u32(&info, FSINFO_FREE_OFF);
+        if free > max {
+            return self.count_free();
+        }
+        Ok(free)
+    }
+
+    /// Count free clusters by walking the FAT (mount fallback only).
+    fn count_free(&mut self) -> Result<u32, Error> {
+        let max = self.bpb.cluster_count() + FIRST_DATA_CLUSTER;
+        let mut free = 0u32;
+        for c in FIRST_DATA_CLUSTER..max {
+            if self.fat_entry(c)? == 0 {
+                free += 1;
+            }
+        }
+        Ok(free)
     }
 
     pub fn bpb(&self) -> &Bpb {
@@ -714,14 +811,21 @@ impl<B: BlockDevice> Fat32<B> {
 
     /// Allocate a free cluster (marked EOF); Err(NoSpace) when full.
     pub fn alloc_cluster(&mut self) -> Result<u32, Error> {
-        let max = self.bpb.cluster_count() + 2;
-        for c in 2..max {
-            if self.fat_entry(c)? == 0 {
+        let max = self.bpb.cluster_count() + FIRST_DATA_CLUSTER;
+        let start = self.next_free.clamp(FIRST_DATA_CLUSTER, max);
+        // scan from the hint, then wrap: one free run does not restart at 2
+        for range in [start..max, FIRST_DATA_CLUSTER..start] {
+            for c in range {
+                if self.fat_entry(c)? != 0 {
+                    continue;
+                }
                 self.set_fat(c, CLUSTER_EOF_MIN)?;
                 // zero the whole cluster so file tails read back as zeros
                 let ss = self.dev.sector_size() as usize;
                 let zero = alloc::vec![0u8; ss * self.bpb.sectors_per_cluster as usize];
                 self.write_sector_at(self.bpb.cluster_to_sector(c), &zero)?;
+                self.next_free = c + 1;
+                self.free_clusters = self.free_clusters.saturating_sub(1);
                 return Ok(c);
             }
         }
@@ -731,6 +835,8 @@ impl<B: BlockDevice> Fat32<B> {
     fn free_chain(&mut self, first: u32) -> Result<(), Error> {
         for c in self.chain(first)? {
             self.set_fat(c, 0)?;
+            self.free_clusters = self.free_clusters.saturating_add(1);
+            self.next_free = self.next_free.min(c);
         }
         Ok(())
     }
@@ -764,17 +870,23 @@ impl<B: BlockDevice> Fat32<B> {
         let spc = self.bpb.sectors_per_cluster as usize;
         let cb = ss * spc;
         let chain = self.chain(dir_cluster)?;
+        // A free slot is only a CANDIDATE: a deleted entry before `name` must
+        // not hide it, so the whole directory is scanned before falling back.
+        let mut free: Option<(u32, usize)> = None;
         for &c in &chain {
             let mut buf = alloc::vec![0u8; cb];
             self.read_cluster(c, &mut buf)?;
             for (i, chunk) in buf.chunks(DIR_ENTRY_SIZE).enumerate() {
-                if chunk[0] == DIR_END || chunk[0] == DIR_DELETED {
-                    return Ok((c, i * DIR_ENTRY_SIZE, false));
-                }
                 if &chunk[0..11] == name {
                     return Ok((c, i * DIR_ENTRY_SIZE, true));
                 }
+                if free.is_none() && (chunk[0] == DIR_END || chunk[0] == DIR_DELETED) {
+                    free = Some((c, i * DIR_ENTRY_SIZE));
+                }
             }
+        }
+        if let Some((c, off)) = free {
+            return Ok((c, off, false));
         }
         // no free slot: extend the directory by one cluster
         let c = self.alloc_cluster()?;
@@ -1008,20 +1120,15 @@ impl<B: BlockDevice> Fat32<B> {
         Ok(())
     }
 
-    /// Rewrite the FSInfo free-cluster count and flush the device.
+    /// Write the cached FSInfo hints and flush the device.
     pub fn flush(&mut self) -> Result<(), Error> {
-        let max = self.bpb.cluster_count() + 2;
-        let mut free = 0u32;
-        for c in 2..max {
-            if self.fat_entry(c)? == 0 {
-                free += 1;
-            }
-        }
         let ss = self.dev.sector_size() as usize;
         let mut info = alloc::vec![0u8; ss];
         self.read_at(self.bpb.fs_info_sector as u64, &mut info)?;
-        info[488..492].copy_from_slice(&free.to_le_bytes());
-        info[492..496].copy_from_slice(&2u32.to_le_bytes());
+        let free = self.free_clusters.to_le_bytes();
+        info[FSINFO_FREE_OFF..FSINFO_FREE_OFF + 4].copy_from_slice(&free);
+        let next = self.next_free.to_le_bytes();
+        info[FSINFO_NEXT_OFF..FSINFO_NEXT_OFF + 4].copy_from_slice(&next);
         self.write_sector_at(self.bpb.fs_info_sector as u64, &info)?;
         self.dev.flush()
     }

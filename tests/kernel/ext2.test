@@ -1,10 +1,13 @@
 # ext2 over virtio-blk in the kernel: boot with the generated ext2 fixture
 # image (tests/ext2/fixtures/basic.img, built by `make fs-fixtures`) attached
 # on a copy (writes below must not touch the fixture); the Rust moos-fs crate
-# auto-detects it (magic 0xEF53) at mountfs. ls/cat + shell write/mkdir/rm.
-# All three arches.
+# auto-detects it (magic 0xEF53) at mountfs. ls/cat + shell write/mkdir/rm,
+# then the same write path from a USER task: user/tests `fs-rw` does
+# create/write/read/readdir/rename/unlink through the syscall layer.
+# Arch-neutral: single arm64 leg.
 # RUN: cp %S/../ext2/fixtures/basic.img %t.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/hello.txt\ncat /disk/docs/a.txt\nwrite /disk/new.txt hello from kernel\nmkdir /disk/newdir\nwrite /disk/newdir/b.txt bbb\ncat /disk/new.txt\nls /disk/newdir\nrm /disk/new.txt\nls /disk\nrun /bin/arm64/tests fs-rw /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
 # CHECK: virtio-blk up
 # CHECK: block vblk0: 512 B sectors, 8192 sectors (4 MiB)
 # CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk
@@ -18,4 +21,17 @@
 # CHECK: b.txt
 # final ls /disk after rm: hello.txt, docs, newdir (new.txt is gone)
 # CHECK: newdir
+# user-mode leg: create/write/read/readdir/rename/unlink from a user task
+# CHECK: fs: mkdir ok
+# CHECK: fs: fstat size 8
+# CHECK: fs: read [hello fs]
+# CHECK: fs: stat size 9
+# CHECK: fs: reread [hello fs!]
+# CHECK: fs: ls [F.TXT]
+# CHECK: fs: rename ok
+# CHECK: fs: moved [hello fs!]
+# CHECK: fs: unlink ok
+# CHECK: fs: ls-d [S.TXT]
+# CHECK: fs: ok
+# CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye

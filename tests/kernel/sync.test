@@ -7,9 +7,29 @@
 # wake with no waiters) and threads (THREAD_CREATE runs a thread in the
 # caller's address space; it blocks on a held mutex — cross-thread futex —
 # and is joined via WAIT with exit code 7).
+# The `tasks` leg is the scheduler workout: three spawned tasks pass a token
+# along a pipe chain (each only runs once its predecessor forwarded it) and
+# three threads of one address space hand a futex ticket around, so the
+# transcript order is fixed without any wall-clock sleep (ordered CHECKs, not
+# next-line ones: the kernel debug lines interleave between the guest's).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests pipe\nrun /bin/arm64/tests mutex\nrun /bin/arm64/tests threads\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/tests pipe\nrun /bin/arm64/tests mutex\nrun /bin/arm64/tests threads\nrun /bin/arm64/tests tasks\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: pipe: ok
 # CHECK: mutex: ok
 # CHECK: threads: ok
+# CHECK: tasks: hop 0
+# CHECK: tasks: hop 1
+# CHECK: tasks: hop 2
+# CHECK: tasks: hop 0
+# CHECK: tasks: hop 1
+# CHECK: tasks: hop 2
+# CHECK: tasks: hop 0
+# CHECK: tasks: hop 1
+# CHECK: tasks: hop 2
+# CHECK: tasks: chain done
+# CHECK: tasks: turn 0
+# CHECK: tasks: turn 1
+# CHECK: tasks: turn 2
+# CHECK: tasks: futex handoff done counter=3
+# CHECK: tasks: ok
 # CHECK: moosk: bye

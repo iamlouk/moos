@@ -260,15 +260,33 @@ static long sys_readdir(long fd, uint64_t *cookie, char *name, size_t cap) {
   return vfs_readdir(&ufd->f, cookie, name, cap);
 }
 
+/* path-op boilerplate: resolve argv-style path(s) against the cwd, then
+ * dispatch to the VFS (mkdir/unlink/rename are all resolved this way) */
 static long sys_mkdir(moosk::strref path) {
-  struct task_fs *fs = fs_init();
-  if (!fs)
-    return MOOSK_EINVAL;
   moosk::string abs;
   long n = task_path(abs, path);
   if (n < 0)
     return n;
   return vfs_mkdir(abs.ref());
+}
+
+static long sys_unlink(moosk::strref path) {
+  moosk::string abs;
+  long n = task_path(abs, path);
+  if (n < 0)
+    return n;
+  return vfs_unlink(abs.ref());
+}
+
+static long sys_rename(moosk::strref oldp, moosk::strref newp) {
+  moosk::string oldabs, newabs;
+  long n = task_path(oldabs, oldp);
+  if (n < 0)
+    return n;
+  n = task_path(newabs, newp);
+  if (n < 0)
+    return n;
+  return vfs_rename(oldabs.ref(), newabs.ref());
 }
 
 /* anonymous mmap: kernel-picked address, eager zero pages */
@@ -780,6 +798,17 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_MKDIR: {
     long rc = ustr_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_mkdir(user_str(a0, a1));
+  }
+  case MOOSK_SYS_UNLINK: {
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    return rc ? rc : sys_unlink(user_str(a0, a1));
+  }
+  case MOOSK_SYS_RENAME: {
+    /* two (ptr, len) paths: a0/a1 = old, a2/a3 = new */
+    long rc = ustr_check((const void *)a0, (size_t)a1);
+    if (!rc)
+      rc = ustr_check((const void *)a2, (size_t)a3);
+    return rc ? rc : sys_rename(user_str(a0, a1), user_str(a2, a3));
   }
   case MOOSK_SYS_MMAP:
     return sys_mmap(a0, a1, a2, a3);

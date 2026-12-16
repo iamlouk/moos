@@ -50,6 +50,8 @@
 #define MOOSK_SYS_CONNECT 36
 #define MOOSK_SYS_SEND 37
 #define MOOSK_SYS_RECV 38
+#define MOOSK_SYS_UNLINK 39
+#define MOOSK_SYS_RENAME 40
 
 /* poll(2)-ish event bits (linux values) */
 #define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
@@ -179,6 +181,22 @@ static inline long moosk_close(long fd) {
 static inline long moosk_mkdir(moosk::strref path) {
   return moosk_syscall4(MOOSK_SYS_MKDIR, (long)(uintptr_t)path.data(),
                         (long)path.size(), 0, 0);
+}
+
+/* unlink(2)-ish: remove a file's directory entry (a directory fails with
+ * -MOOSK_EISDIR where the backend refuses it; there is no rmdir syscall
+ * yet). */
+static inline long moosk_unlink(moosk::strref path) {
+  return moosk_syscall4(MOOSK_SYS_UNLINK, (long)(uintptr_t)path.data(),
+                        (long)path.size(), 0, 0);
+}
+
+/* rename(2)-ish: move oldp to newp, replacing an existing dest where the
+ * backend supports it (otherwise a streamed copy + unlink). */
+static inline long moosk_rename(moosk::strref oldp, moosk::strref newp) {
+  return moosk_syscall4(MOOSK_SYS_RENAME, (long)(uintptr_t)oldp.data(),
+                        (long)oldp.size(), (long)(uintptr_t)newp.data(),
+                        (long)newp.size());
 }
 
 static inline void *moosk_mmap(void *addr, size_t len, long prot, long flags) {

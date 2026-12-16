@@ -1,10 +1,13 @@
 # FAT32 over virtio-blk, end to end in the kernel: boot with the generated
 # fixture image (tests/fat32/fixtures/basic.img, built by `make fs-fixtures`)
 # attached as a virtio-blk device (on a copy, writes below must not touch the
-# fixture), then block/mountfs/ls/cat + shell write/mkdir/rm through the Rust
-# moos-fs crate on all three arches.
+# fixture), then block/mountfs/ls/cat + shell write/mkdir/rm/mv through the
+# Rust moos-fs crate. The second half drives the same FS through USER-MODE
+# syscalls only: user/tests `fs-rw` creates/writes/reads/renames/unlinks in
+# /disk from a user task, so the syscall + VFS path is covered too.
 # RUN: cp %S/../fat32/fixtures/basic.img %t.img
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nmv /disk/NEW.TXT /disk/MOVED.TXT\ncat /disk/MOVED.TXT\ncat /disk/NEW.TXT\nrm /disk/MOVED.TXT\nls /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nmv /disk/NEW.TXT /disk/MOVED.TXT\ncat /disk/MOVED.TXT\ncat /disk/NEW.TXT\nrm /disk/MOVED.TXT\nls /disk\nrun /bin/arm64/tests fs-rw /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
 # CHECK: virtio-blk up
 # CHECK: block vblk0: 512 B sectors, 131072 sectors (64 MiB)
 # CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk
@@ -21,4 +24,17 @@
 # final ls /disk after rm: HELLO.TXT, DOCS, NEWDIR (MOVED.TXT is gone)
 # CHECK: HELLO.TXT
 # CHECK: NEWDIR
+# user-mode leg: create/write/read/readdir/rename/unlink from a user task
+# CHECK: fs: mkdir ok
+# CHECK: fs: fstat size 8
+# CHECK: fs: read [hello fs]
+# CHECK: fs: stat size 9
+# CHECK: fs: reread [hello fs!]
+# CHECK: fs: ls [F.TXT]
+# CHECK: fs: rename ok
+# CHECK: fs: moved [hello fs!]
+# CHECK: fs: unlink ok
+# CHECK: fs: ls-d [S.TXT]
+# CHECK: fs: ok
+# CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye

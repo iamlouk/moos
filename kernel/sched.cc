@@ -123,8 +123,21 @@ static void bkl_acquire(void) {
 }
 static void bkl_release(void) MOOSK_NO_TSA;
 static void bkl_release(void) {
-  if (smp_ncpus() > 1)
-    bkl.unlock();
+  if (smp_ncpus() <= 1)
+    return;
+  /* TRIPWIRE (permanent): releasing a free BKL means the task's bkl_held and
+   * the lock disagree; name the task, not just "non-owner" (see the round-17
+   * r17-usertests report: a user task blocking in virtio-blk from a syscall
+   * under -smp 4 + host load hits this, and the caller frame is what
+   * identifies the double release). */
+  if (!__atomic_load_n(&bkl.held, __ATOMIC_ACQUIRE)) {
+    struct task *t = this_cpu()->current;
+    panic("bkl: release of a free lock (cpu %u, current %v, bkl_held %d, "
+          "caller %p)\n",
+          this_cpu()->id, t ? t->name->arg() : moosk::strref("none").arg(),
+          t ? (int)t->bkl_held : -1, __builtin_return_address(0));
+  }
+  bkl.unlock();
 }
 /* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
  * task_switch(&old_sp, new_sp, new_root, per_cpu, &old->saved): the

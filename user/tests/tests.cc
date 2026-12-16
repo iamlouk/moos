@@ -22,6 +22,15 @@
  *                           slirp host echo server hip:hport
  *   tests net-dial <ip> <port>
  *                         - connect + send ping-sock + recv pong (child)
+ *   tests fs-rw <dir>     - writable-VFS workout in <dir> (create/write/
+ *                           read/seek/fstat/stat/readdir/rename/unlink):
+ *                           point it at a FAT32, ext2 or 9p directory
+ *   tests fs-ro <dir>     - read-only-VFS contract on the ISO9660 fixture
+ *                           layout: read/stat/readdir, every write -> ENOSYS
+ *   tests tasks           - several tasks in one deterministic order, no
+ *                           sleeps: a pipe token chain (3 spawned tasks) and
+ *                           a futex ticket handoff between 3 threads
+ *   tests task-hop <id>   - one link of the pipe token chain (child)
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
@@ -782,6 +791,8 @@ static int t_badptr(void) {
       {"read", moosk_read(3, (char *)low, 4)},
       {"open", moosk_open(moosk::strref(low, 4), MOOSK_O_RDONLY)},
       {"mkdir", moosk_mkdir(moosk::strref(high, 4))},
+      {"unlink", moosk_unlink(moosk::strref(low, 4))},
+      {"rename", moosk_rename(moosk::strref(low, 4), moosk::strref(high, 4))},
       {"chdir", moosk_chdir(moosk::strref(low, 4))},
       {"getcwd", moosk_getcwd((char *)low, sizeof(buf))},
       {"stat", moosk_stat(moosk::strref(low, 4), &st)},
@@ -822,11 +833,373 @@ static int t_printf(void) {
   return 0;
 }
 
+/* directory-listing scratch: names are printed sorted, so the transcript
+ * does not depend on a backend's readdir order */
+#define LS_MAX 8
+#define LS_NAME_CAP 32
+
+static int step_fail(const char *what, long rc) {
+  moosk_printf("step failed: %s: %ld\n", what, rc);
+  return 1;
+}
+
+/* join a path piece onto base with one '/'; the strref points into out */
+static moosk::strref path_join(moosk::string &out, moosk::strref base,
+                               moosk::strref name) {
+  out.clear();
+  out.push(base);
+  out.push('/');
+  out.push(name);
+  return out.ref();
+}
+
+/* open a directory and read every entry name into names[], sorted
+ * (insertion sort: the fixture dirs hold a handful of entries); returns
+ * the count or a negative errno */
+static long dir_names(moosk::strref dir, char names[LS_MAX][LS_NAME_CAP]) {
+  long fd = moosk_open(dir, MOOSK_O_RDONLY | MOOSK_O_DIRECTORY);
+  if (fd < 0)
+    return fd;
+  uint64_t cookie = 0;
+  long n = 0;
+  for (;;) {
+    if (n >= LS_MAX) { /* the fixture dirs are small: loud, never silent */
+      moosk_close(fd);
+      return MOOSK_ENOSPC;
+    }
+    long len = moosk_readdir(fd, &cookie, names[n], LS_NAME_CAP - 1);
+    if (len < 0) {
+      moosk_close(fd);
+      return len;
+    }
+    if (!len)
+      break;
+    names[n][len] = '\0';
+    for (long i = n; i > 0 && strcmp(names[i - 1], names[i]) > 0; i--) {
+      char tmp[LS_NAME_CAP];
+      memcpy(tmp, names[i], LS_NAME_CAP);
+      memcpy(names[i], names[i - 1], LS_NAME_CAP);
+      memcpy(names[i - 1], tmp, LS_NAME_CAP);
+    }
+    n++;
+  }
+  moosk_close(fd);
+  return n;
+}
+
+/* one line per listing: "<label> [a b c]" */
+static void print_names(moosk::strref label, char names[LS_MAX][LS_NAME_CAP],
+                        long n) {
+  moosk::string line(label);
+  line.push(" [");
+  for (long i = 0; i < n; i++) {
+    if (i)
+      line.push(' ');
+    line.push(names[i], (unsigned)strlen(names[i]));
+  }
+  line.push(']');
+  moosk_printf("%v\n", line.arg());
+}
+
+/* fs-rw <dir>: the writable-VFS contract in one workout — create, write,
+ * position bookkeeping (fstat/seek/append), readdir, rename and unlink.
+ * 8.3-safe uppercase names, so FAT32, ext2 and 9p all report the same
+ * names back. */
+static int t_fs_rw(int argc, const moosk::strref *argv) {
+  if (argc < 3) {
+    moosk_puts("fs-rw: need a directory\n");
+    return 1;
+  }
+  const moosk::strref base = argv[2];
+  static const char payload[] = "hello fs";
+  constexpr long payload_len = (long)(sizeof(payload) - 1);
+  moosk::string dir, file, moved;
+  struct moosk_stat st = {};
+  char buf[32] = {};
+
+  long rc = moosk_mkdir(path_join(dir, base, "D"));
+  if (rc)
+    return step_fail("mkdir", rc);
+  moosk_puts("fs: mkdir ok\n");
+
+  long fd = moosk_open(path_join(file, dir.ref(), "F.TXT"),
+                       MOOSK_O_CREAT | MOOSK_O_RDWR);
+  if (fd < 0)
+    return step_fail("create", fd);
+  if (moosk_write(fd, payload, (size_t)payload_len) != payload_len)
+    return step_fail("write", -1);
+  if (moosk_fstat(fd, &st) || st.size != (uint64_t)payload_len)
+    return step_fail("fstat", (long)st.size);
+  moosk_printf("fs: fstat size %lu\n", st.size);
+
+  if (moosk_seek(fd, 0, MOOSK_SEEK_SET) != 0)
+    return step_fail("seek-set", -1);
+  long n = moosk_read(fd, buf, sizeof(buf));
+  if (n != payload_len || moosk::strref(buf, (unsigned)n) != payload)
+    return step_fail("read-back", n);
+  moosk_printf("fs: read [%v]\n", moosk::strarg{buf, (unsigned)n});
+
+  /* append past the old EOF: SEEK_END needs a working fstat */
+  if (moosk_seek(fd, 0, MOOSK_SEEK_END) != payload_len)
+    return step_fail("seek-end", -1);
+  if (moosk_write(fd, "!", 1) != 1)
+    return step_fail("append", -1);
+  moosk_close(fd);
+
+  if (moosk_stat(file.ref(), &st) || st.size != (uint64_t)payload_len + 1 ||
+      (st.mode & MOOSK_S_IFDIR))
+    return step_fail("stat", (long)st.size);
+  moosk_printf("fs: stat size %lu\n", st.size);
+
+  fd = moosk_open(file.ref(), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("reopen", fd);
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n != payload_len + 1)
+    return step_fail("reread", n);
+  moosk_printf("fs: reread [%v]\n", moosk::strarg{buf, (unsigned)n});
+
+  char names[LS_MAX][LS_NAME_CAP];
+  long cnt = dir_names(dir.ref(), names);
+  if (cnt != 1)
+    return step_fail("readdir", cnt);
+  print_names("fs: ls", names, cnt);
+
+  moosk::strref movedref = path_join(moved, dir.ref(), "G.TXT");
+  if (moosk_rename(file.ref(), movedref))
+    return step_fail("rename", -1);
+  moosk_puts("fs: rename ok\n");
+  if (moosk_stat(file.ref(), &st) != MOOSK_ENOENT)
+    return step_fail("old name survived rename", 0);
+  fd = moosk_open(movedref, MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("open-renamed", fd);
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n != payload_len + 1)
+    return step_fail("renamed content", n);
+  moosk_printf("fs: moved [%v]\n", moosk::strarg{buf, (unsigned)n});
+
+  long urc = moosk_unlink(movedref);
+  if (urc)
+    return step_fail("unlink", urc);
+  if (moosk_unlink(movedref) != MOOSK_ENOENT ||
+      moosk_open(movedref, MOOSK_O_RDONLY) != MOOSK_ENOENT)
+    return step_fail("unlinked name still resolves", 0);
+  moosk_puts("fs: unlink ok\n");
+
+  fd = moosk_open(path_join(file, dir.ref(), "S.TXT"),
+                  MOOSK_O_CREAT | MOOSK_O_WRONLY);
+  if (fd < 0)
+    return step_fail("create-sub", fd);
+  if (moosk_write(fd, "sub", 3) != 3)
+    return step_fail("write-sub", -1);
+  moosk_close(fd);
+  cnt = dir_names(dir.ref(), names);
+  if (cnt != 1)
+    return step_fail("readdir-sub", cnt);
+  print_names("fs: ls-d", names, cnt);
+
+  moosk_puts("fs: ok\n");
+  return 0;
+}
+
+/* fs-ro <dir>: the read-only-VFS contract on the ISO9660 fixture layout
+ * (HELLO.TXT + DOCS/A.TXT): positioned reads, stat, readdir, and every
+ * write op must fail with ENOSYS instead of touching the image. */
+static int t_fs_ro(int argc, const moosk::strref *argv) {
+  if (argc < 3) {
+    moosk_puts("fs-ro: need a directory\n");
+    return 1;
+  }
+  const moosk::strref base = argv[2];
+  moosk::string file, sub, leaf, fresh;
+  struct moosk_stat st = {};
+  char buf[64] = {};
+
+  long fd = moosk_open(path_join(file, base, "HELLO.TXT"), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("open", fd);
+  if (moosk_fstat(fd, &st) || !st.size || (st.mode & MOOSK_S_IFDIR))
+    return step_fail("fstat", (long)st.size);
+  moosk_printf("fs-ro: fstat size %lu\n", st.size);
+  long n = moosk_read(fd, buf, sizeof(buf));
+  if (n <= 0)
+    return step_fail("read", n);
+  moosk_printf("fs-ro: read [%v]\n", moosk::strarg{buf, (unsigned)n});
+  /* positioned read: seek into the middle and read the tail */
+  if (moosk_seek(fd, 7, MOOSK_SEEK_SET) != 7)
+    return step_fail("seek", -1);
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  if (n <= 0)
+    return step_fail("tail", n);
+  moosk_printf("fs-ro: tail [%v]\n", moosk::strarg{buf, (unsigned)n});
+
+  char names[LS_MAX][LS_NAME_CAP];
+  long cnt = dir_names(base, names);
+  if (cnt != 2)
+    return step_fail("readdir", cnt);
+  print_names("fs-ro: ls", names, cnt);
+  cnt = dir_names(path_join(sub, base, "DOCS"), names);
+  if (cnt != 1)
+    return step_fail("readdir-sub", cnt);
+  print_names("fs-ro: ls-docs", names, cnt);
+  fd = moosk_open(path_join(leaf, sub.ref(), "A.TXT"), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("open-docs", fd);
+  n = moosk_read(fd, buf, sizeof(buf));
+  moosk_close(fd);
+  moosk_printf("fs-ro: docs [%v]\n", moosk::strarg{buf, (unsigned)n});
+
+  moosk::strref freshref = path_join(fresh, base, "X.TXT");
+  if (moosk_open(freshref, MOOSK_O_CREAT | MOOSK_O_WRONLY) != MOOSK_ENOSYS ||
+      moosk_mkdir(freshref) != MOOSK_ENOSYS ||
+      moosk_unlink(file.ref()) != MOOSK_ENOSYS ||
+      moosk_rename(file.ref(), freshref) != MOOSK_ENOSYS)
+    return step_fail("read-only fs accepted a write op", 0);
+  moosk_puts("fs-ro: write ops ENOSYS ok\n");
+  moosk_puts("fs-ro: ok\n");
+  return 0;
+}
+
+/* scheduler workout: several tasks, one deterministic order, no wall-clock
+ * sleep. A pipe token chain proves cross-task ordering (task i+1 can only
+ * print after task i forwarded the token) and a futex ticket handoff does
+ * the same for threads sharing one address space. */
+
+#define HOP_TASKS 3  /* spawned tasks in the pipe token chain */
+#define HOP_ROUNDS 3 /* token rounds through the whole chain */
+#define TICKET_THREADS 3
+#define THREAD_STACK_BYTES 0x4000
+
+static volatile uint32_t ticket; /* whose turn it is in the handoff */
+static moosk::Mutex counter_lock;
+static volatile uint32_t counter;
+
+/* one link of the token chain: fd 3 = token in, fd 4 = token out; every
+ * byte is reported and passed on, 'Q' ends the chain (and is passed on
+ * too, so the parent sees it come out of the last link) */
+static int t_task_hop(int argc, const moosk::strref *argv) {
+  if (argc < 3) {
+    moosk_puts("task-hop: need an id\n");
+    return 1;
+  }
+  for (;;) {
+    char c = 0;
+    if (moosk_read(3, &c, 1) != 1)
+      return 1; /* EOF: a link closer to us died */
+    if (c != 'Q')
+      moosk_printf("tasks: hop %v\n", argv[2].arg());
+    if (moosk_write(4, &c, 1) != 1)
+      return 1;
+    if (c == 'Q')
+      return 0;
+  }
+}
+
+/* the token chain parent -> task0 -> ... -> taskN-1 -> parent. The fd table
+ * has five free slots, so each link's parent copy is closed as soon as the
+ * spawn has dup'd it into the child. */
+static int task_chain(const moosk::strref *self) {
+  static const moosk::strref hop_ids[HOP_TASKS] = {"0", "1", "2"};
+  long task[HOP_TASKS];
+  long seed[2];
+  if (moosk_pipe(seed))
+    return step_fail("chain seed pipe", -1);
+  long in = seed[0]; /* read end of the link into the next task */
+  for (int i = 0; i < HOP_TASKS; i++) {
+    long out[2];
+    if (moosk_pipe(out))
+      return step_fail("chain pipe", -1);
+    moosk::strref av[3] = {*self, moosk::strref("task-hop"), hop_ids[i]};
+    struct moosk_spawn2_args sa = {av, 3, in, out[1]};
+    long id = moosk_spawn2(*self, &sa);
+    if (id < 0)
+      return step_fail("chain spawn", id);
+    task[i] = id;
+    moosk_close(in); /* the child holds its own copy now */
+    moosk_close(out[1]);
+    in = out[0];
+  }
+  /* one token in flight at a time: a round is over when the token comes
+   * back out of the last link, so the printed order IS the chain order */
+  for (int r = 0; r < HOP_ROUNDS; r++) {
+    if (moosk_write(seed[1], "H", 1) != 1)
+      return step_fail("chain token", -1);
+    char c = 0;
+    long n = moosk_read(in, &c, 1);
+    if (n != 1 || c != 'H')
+      return step_fail("chain round", n);
+  }
+  if (moosk_write(seed[1], "Q", 1) != 1)
+    return step_fail("chain stop", -1);
+  moosk_close(seed[1]);
+  char c = 0;
+  long n = moosk_read(in, &c, 1);
+  if (n != 1 || c != 'Q')
+    return step_fail("chain tail", n);
+  moosk_close(in);
+  for (int i = 0; i < HOP_TASKS; i++)
+    if (moosk_wait(task[i]) != 0)
+      return step_fail("chain join", -1);
+  moosk_puts("tasks: chain done\n");
+  return 0;
+}
+
+/* thread i runs only while `ticket` == i, so the reported order is fixed
+ * however the scheduler picks the threads */
+static void ticket_thread(uint64_t id) {
+  for (;;) {
+    uint32_t cur = __atomic_load_n(&ticket, __ATOMIC_ACQUIRE);
+    if (cur == (uint32_t)id)
+      break;
+    moosk_futex_wait(&ticket, cur, 0); /* EAGAIN once the value moved */
+  }
+  moosk_printf("tasks: turn %lu\n", (unsigned long)id);
+  counter_lock.lock();
+  counter = counter + 1;
+  counter_lock.unlock();
+  __atomic_store_n(&ticket, (uint32_t)id + 1, __ATOMIC_RELEASE);
+  moosk_futex_wake(&ticket, -1);
+  moosk_exit(0);
+}
+
+static int t_tasks(int argc, const moosk::strref *argv) {
+  (void)argc;
+  int rc = task_chain(&argv[0]);
+  if (rc)
+    return rc;
+  char *stacks =
+      (char *)moosk_mmap(NULL, TICKET_THREADS * THREAD_STACK_BYTES,
+                         MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
+  if ((long)stacks <= 0)
+    return step_fail("mmap stacks", (long)stacks);
+  long thread[TICKET_THREADS];
+  for (long i = 0; i < TICKET_THREADS; i++) {
+    char *top = stacks + (i + 1) * THREAD_STACK_BYTES;
+    thread[i] = moosk_thread_create((void *)ticket_thread, (uint64_t)i, top);
+    if (thread[i] < 0)
+      return step_fail("thread create", thread[i]);
+  }
+  for (long i = 0; i < TICKET_THREADS; i++)
+    if (moosk_wait(thread[i]) != 0)
+      return step_fail("thread join", -1);
+  moosk_printf("tasks: futex handoff done counter=%lu\n",
+               (unsigned long)counter);
+  if (counter != TICKET_THREADS)
+    return step_fail("mutex counter", (long)counter);
+  moosk_puts("tasks: ok\n");
+  return 0;
+}
+
 extern "C" int main(int argc, const moosk::strref *argv) {
   if (argc < 2) {
     moosk_puts("tests: need a subcommand "
                "(hello|cat|mkdir|pwd|stat|mm|poll|config|env|badptr|printf|"
-               "spawn|mutex|threads|tmpfs|caps|pipe|net|net-dial)\n");
+               "spawn|mutex|threads|tmpfs|caps|pipe|net|net-dial|fs-rw|fs-ro|"
+               "tasks|task-hop)\n");
     return 1;
   }
   if (argv[1] == "hello")
@@ -869,6 +1242,14 @@ extern "C" int main(int argc, const moosk::strref *argv) {
     return t_net(argc, argv);
   if (argv[1] == "net-dial")
     return t_net_dial(argc, argv);
+  if (argv[1] == "fs-rw")
+    return t_fs_rw(argc, argv);
+  if (argv[1] == "fs-ro")
+    return t_fs_ro(argc, argv);
+  if (argv[1] == "tasks")
+    return t_tasks(argc, argv);
+  if (argv[1] == "task-hop")
+    return t_task_hop(argc, argv);
   moosk_puts("tests: unknown subcommand\n");
   return 1;
 }
