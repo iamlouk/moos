@@ -426,6 +426,84 @@ impl<B: BlockDevice> Fat16<B> {
         Ok(chain)
     }
 
+    /// Zero the bytes in `[from, to)` of a file whose clusters are `chain`
+    /// (the chain must already cover `to`).
+    fn zero_range(&mut self, chain: &[u32], from: u64, to: u64) -> Result<(), Error> {
+        let ss = self.dev.sector_size() as usize;
+        let cb = ss * self.bpb.sectors_per_cluster as usize;
+        let mut pos = from;
+        while pos < to {
+            let idx = (pos / cb as u64) as usize;
+            let start = (pos % cb as u64) as usize;
+            let n = (cb - start).min((to - pos) as usize);
+            let Some(&c) = chain.get(idx) else {
+                return Err(Error::Corrupt);
+            };
+            let mut buf = alloc::vec![0u8; cb];
+            self.read_cluster(c, &mut buf)?;
+            buf[start..start + n].fill(0);
+            self.write_sector_at(self.bpb.cluster_to_sector(c), &buf)?;
+            pos += n as u64;
+        }
+        Ok(())
+    }
+
+    /// Set the size of `entry` (a file in dir `dir`): shrink frees the tail
+    /// clusters and terminates the chain, grow allocates zero-filled clusters.
+    /// Returns (first cluster, new size); the dir entry is only rewritten with
+    /// `persist` (a handle unlinked while open has no live entry).
+    fn truncate_impl(
+        &mut self,
+        dir: DirLoc,
+        name: &[u8; 11],
+        entry: &crate::fs::DirEntry,
+        size: u64,
+        persist: bool,
+    ) -> Result<(u32, u64), Error> {
+        if entry.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        if size > u32::MAX as u64 {
+            return Err(Error::NoSpace); // FAT sizes are 32-bit
+        }
+        let old = entry.size;
+        if size == old {
+            return Ok((entry.first_cluster, old));
+        }
+        let ss = self.dev.sector_size() as u64;
+        let cb = ss * self.bpb.sectors_per_cluster as u64;
+        let mut first = entry.first_cluster;
+        if size == 0 {
+            // publish the empty entry BEFORE the chain becomes free, so a
+            // failure in between leaks clusters instead of corrupting the FS
+            if persist {
+                self.update_entry(dir, name, 0, 0)?;
+            }
+            if first >= 2 {
+                self.free_chain(first)?;
+            }
+            return Ok((0, 0));
+        }
+        if first < 2 {
+            first = self.alloc_cluster()?;
+        }
+        let chain = self.ensure_chain(first, size)?;
+        if size > old {
+            self.zero_range(&chain, old, size)?;
+        }
+        if persist {
+            self.update_entry(dir, name, first, size as u32)?;
+        }
+        let keep = size.div_ceil(cb) as usize;
+        if chain.len() > keep {
+            self.set_fat(chain[keep - 1], CLUSTER_EOF_MIN)?;
+            for &c in &chain[keep..] {
+                self.set_fat(c, 0)?;
+            }
+        }
+        Ok((first, size))
+    }
+
     fn entry_bytes(name: &[u8; 11], attr: u8, cluster: u32, size: u32) -> [u8; DIR_ENTRY_SIZE] {
         let mut e = [0u8; DIR_ENTRY_SIZE];
         e[0..11].copy_from_slice(name);
@@ -637,6 +715,9 @@ impl<B: BlockDevice> Fat16<B> {
             .filter(|n| *n <= u32::MAX as u64)
             .ok_or(Error::NoSpace)?;
         let chain = self.ensure_chain(first, needed)?;
+        if offset > size {
+            self.zero_range(&chain, size, offset)?; // a write past EOF leaves zeros
+        }
         let ss = self.dev.sector_size() as usize;
         let cb = ss * self.bpb.sectors_per_cluster as usize;
         let skip = (offset as usize) / cb;
@@ -819,6 +900,16 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat16<B> {
     }
     fn stat_handle(&mut self, h: &crate::fs::FileHandle) -> Result<crate::fs::DirEntry, Error> {
         Ok(h.entry.clone())
+    }
+    fn truncate_handle(&mut self, h: &mut crate::fs::FileHandle, size: u64) -> Result<(), Error> {
+        let dir = self.parent_loc(&h.parent)?;
+        let name = to_short_name(&h.name);
+        let entry = h.entry.clone();
+        // a handle unlinked while open has no live dir entry to update
+        let (first, size) = self.truncate_impl(dir, &name, &entry, size, !h.deleted)?;
+        h.entry.first_cluster = first;
+        h.entry.size = size;
+        Ok(())
     }
     fn close_handle(&mut self, h: crate::fs::FileHandle) -> Result<(), Error> {
         if h.deleted {
@@ -1087,6 +1178,43 @@ mod tests {
             };
             assert_eq!(*b, want, "mismatch at {i}");
         }
+    }
+
+    /// Shrink frees the tail clusters of the chain, grow zero-fills the gap
+    /// (FAT16 has no FSInfo, so the FAT itself is the accounting).
+    #[test]
+    fn truncate_shrink_and_grow() {
+        let mut fs = mounted();
+        fs.create("/T.BIN", crate::fs::ATTR_ARCHIVE).unwrap();
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        fs.write_at("/T.BIN", 0, &data).unwrap();
+        let mut h = fs.open("/T.BIN", false, 0).unwrap();
+        fs.truncate_handle(&mut h, 100).unwrap();
+        assert_eq!(h.entry.size, 100);
+        assert_eq!(fs.lookup("/T.BIN").unwrap().size, 100);
+        // one cluster left: the chain must end there
+        assert_eq!(fs.chain(h.entry.first_cluster).unwrap().len(), 1);
+        let mut buf = vec![0u8; 6000];
+        let e = fs.lookup("/T.BIN").unwrap();
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(n, 100);
+        assert_eq!(&buf[..100], &data[..100]);
+        fs.truncate_handle(&mut h, 2500).unwrap();
+        let e = fs.lookup("/T.BIN").unwrap();
+        assert_eq!(e.size, 2500);
+        let n = fs.read_file(&e, 0, &mut buf).unwrap();
+        assert_eq!(n, 2500);
+        assert_eq!(&buf[..100], &data[..100]);
+        assert!(
+            buf[100..2500].iter().all(|b| *b == 0),
+            "gap not zero-filled"
+        );
+        // truncate to 0 frees the chain and drops the first cluster
+        let first = h.entry.first_cluster;
+        fs.truncate_handle(&mut h, 0).unwrap();
+        assert_eq!(h.entry.size, 0);
+        assert_eq!(h.entry.first_cluster, 0);
+        assert_eq!(fs.fat_entry(first).unwrap(), 0);
     }
 
     #[test]
