@@ -208,6 +208,14 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
           prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
           where.arg());
   note_switch(where, pc, prev, next);
+  /* TRIPWIRE (permanent): the publish below must land on THIS hart's
+   * per_cpu — a caller that cached pc across a blocking call (see
+   * task_die) and got migrated publishes current on the wrong cpu and
+   * the stale-current tripwire fires there. Irqs are off here, so
+   * this_cpu() cannot change under us. */
+  if (pc != this_cpu())
+    panic("sched: switch with stale per_cpu %p (cpu %u, this %p, at %v)\n",
+          (void *)pc, pc->id, (void *)this_cpu(), where.arg());
   /* publish the incoming task as current exactly at the switch point (see
    * above); kstack_top travels with it (trap_entry reads it per trap) */
   pc->current = next;
@@ -543,20 +551,24 @@ static void reschedule(void) {
 /* dead tasks run on their own stacks, so they cannot free themselves:
  * they go on the graveyard list and another cpu's runner reaps them. */
 static void task_die(int code) {
-  per_cpu *pc = this_cpu();
-  struct task *prev = pc->current;
   struct task *next;
   /* Root fix for the fs-ctx leak class: a task that ever allocated its
    * per-task ctx (syscall fs state — e.g. every run-wasm task) gets it
    * destroyed on EVERY exit path, not only the syscall exit. Must run
    * BEFORE the task is marked dead: the destroy may block (9p clunk)
-   * and a dead task must never block. Callers enter with irqs off; a
-   * reschedule inside the hook re-enables them, so re-disable. */
+   * and a dead task must never block. The block reschedules and the task
+   * may resume on ANOTHER hart, so pc/prev are captured only AFTER the
+   * hook, with irqs off — switching through a stale pc published
+   * pc->current on the wrong per_cpu (the gol -smp 4 stale-current
+   * panic). Callers enter with irqs off; a reschedule inside the hook
+   * re-enables them, so re-disable. */
   if (void *ctx = sched_ctx()) {
     sys_task_ctx_destroy(ctx);
     sched_set_ctx(NULL);
   }
   hal::hal_irq_disable();
+  per_cpu *pc = this_cpu();
+  struct task *prev = pc->current;
   {
     sched_guard g;
     prev->state = T_DEAD; /* never resumes */
