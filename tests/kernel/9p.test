@@ -2,9 +2,12 @@
 # dir; ls and cat read host files through it. Then a shell-level
 # mkdir/write/cat/mv/rm round-trip exercises node resolution (lookup ->
 # open, create, rename fallback copy+unlink, unlink) on the 9p share
-# itself, plus cd /nonexistent failing (cwd as a node).
+# itself, plus cd /nonexistent failing (cwd as a node). The last leg runs the
+# same round-trip from a USER task (user/tests `fs-rw`), i.e. through the
+# syscall layer instead of the shell, and checks that readdir does not report
+# the 9p dot entries (the other backends do not either).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'ls\ncat hello.txt\nmkdir d9p\nwrite d9p/f ninep-ok\ncat d9p/f\nls\nmv d9p/f d9p/g\ncat d9p/g\ncat d9p/f\ncd /nonexistent\nrm d9p/g\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'ls\ncat hello.txt\nmkdir d9p\nwrite d9p/f ninep-ok\ncat d9p/f\nls\nmv d9p/f d9p/g\ncat d9p/g\ncat d9p/f\ncd /nonexistent\nrm d9p/g\nrun /bin/arm64/tests fs-rw /d9p\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: mount: share
 # CHECK: hello.txt
 # CHECK: moosk 9p works
@@ -14,4 +17,17 @@
 # CHECK: ninep-ok
 # CHECK: cat: open '/d9p/f': -2
 # CHECK: cd: '/nonexistent' failed: -2
+# user-mode leg: the same create/write/read/rename/unlink through syscalls
+# CHECK: fs: mkdir ok
+# CHECK: fs: fstat size 8
+# CHECK: fs: read [hello fs]
+# CHECK: fs: stat size 9
+# CHECK: fs: reread [hello fs!]
+# CHECK: fs: ls [F.TXT]
+# CHECK: fs: rename ok
+# CHECK: fs: moved [hello fs!]
+# CHECK: fs: unlink ok
+# CHECK: fs: ls-d [S.TXT]
+# CHECK: fs: ok
+# CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye
