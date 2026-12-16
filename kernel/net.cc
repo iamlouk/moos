@@ -44,6 +44,7 @@ namespace net {
 #define IP_PROTO_ICMP 1
 #define IP_PROTO_TCP 6
 #define IP_PROTO_UDP 17
+#define PORT_MAX 0xffffu /* valid TCP/UDP port range is 1..=PORT_MAX */
 
 /* frames queued for the device, flushed after waits */
 #define NET_TX_PENDING 8
@@ -517,7 +518,7 @@ SHELL_CMD(
       }
       if (argv[1] == "udpecho" && argc >= 3) {
         uint32_t port;
-        if (u32_parse(argv[2], &port) || !port || port > 0xffff) {
+        if (u32_parse(argv[2], &port) || !port || port > PORT_MAX) {
           sh_printf(con, "moosk: net: bad port\n");
           return 0;
         }
@@ -536,7 +537,7 @@ SHELL_CMD(
         uint32_t ip;
         uint32_t port;
         if (!parse_ipv4(argv[2], &ip) || u32_parse(argv[3], &port) || !port ||
-            port > 0xffff) {
+            port > PORT_MAX) {
           sh_printf(con, "moosk: net: bad addr/port\n");
           return 0;
         }
@@ -592,7 +593,7 @@ SHELL_CMD(
           uint32_t ip;
           uint32_t port;
           if (!parse_ipv4(argv[3], &ip) || u32_parse(argv[4], &port) || !port ||
-              port > 0xffff) {
+              port > PORT_MAX) {
             sh_printf(con, "moosk: net: bad addr/port\n");
             return 0;
           }
@@ -626,7 +627,7 @@ SHELL_CMD(
         }
         if ((argv[2] == "listen" || argv[2] == "echo") && argc >= 4) {
           uint32_t port;
-          if (u32_parse(argv[3], &port) || !port || port > 0xffff) {
+          if (u32_parse(argv[3], &port) || !port || port > PORT_MAX) {
             sh_printf(con, "moosk: net: bad port\n");
             return 0;
           }
