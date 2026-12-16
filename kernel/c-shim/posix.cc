@@ -1068,8 +1068,9 @@ void syslog(int priority, const char *format, ...) {
 }
 void closelog(void) {}
 
-#if !defined(__x86_64__) /* double return needs SSE, disabled on x86_64; the
-                            precise strtod in libc.cc wins the link anyway */
+/* double return needs SSE, disabled on the x86_64 kernel build; on
+ * rv64/arm64 the precise strtod in libc.cc wins the link anyway */
+#if !defined(__x86_64__)
 CSHIM_SYM double strtod(const char *s, char **endp) {
   double v = 0;
   while (*s >= '0' && *s <= '9') {

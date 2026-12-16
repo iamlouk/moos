@@ -1,8 +1,8 @@
 /* kernel/quickjs/quickjs.cc — run-js: run a JavaScript file in KERNEL space
  * through the vendored QuickJS engine (deps/quickjs, quickjs-ng core only —
  * quickjs-libc.c is not used; the shared C shim kernel/c-shim/ provides the
- * libc surface instead). The vendored objects are built by kernel/duild.dhall on
- * rv64/arm64 (x86_64 is -mno-sse/-msoft-float and quickjs needs SSE regs for
+ * libc surface instead). The vendored objects are built by kernel/duild.dhall
+ * on rv64/arm64 (x86_64 is -mno-sse/-msoft-float and quickjs needs SSE regs for
  * double returns).
  *
  * Runtime model: JS runs synchronously in the invoking kernel task (the

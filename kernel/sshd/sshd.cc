@@ -1,11 +1,11 @@
 /* kernel/sshd/sshd.cc — moosk port glue for the vendored dropbear SSH server
  * (deps/dropbear, built via kernel/duild.dhall from a patched build-dir copy;
- * libc surface in the shared C shim kernel/c-shim/). Single-session model: the `sshd` shell command
- * listens on a TCP port through the landed moos TCP stack (moos_net_*), waits
- * for one connection, and runs one dropbear session (svr_session) in a
- * dedicated task over that socket. No fork/pty: exec channels run one
- * fixed in-kernel command (moosk_spawn_command below, wired in via
- * dropbear-moosk.patch). Auth: password "moos" for user "moos" (shim
+ * libc surface in the shared C shim kernel/c-shim/). Single-session model: the
+ * `sshd` shell command listens on a TCP port through the landed moos TCP stack
+ * (moos_net_*), waits for one connection, and runs one dropbear session
+ * (svr_session) in a dedicated task over that socket. No fork/pty: exec
+ * channels run one fixed in-kernel command (moosk_spawn_command below, wired in
+ * via dropbear-moosk.patch). Auth: password "moos" for user "moos" (shim
  * getpwnam/crypt), ed25519 host key embedded below. */
 #include <stdbool.h>
 #include <stdint.h>
