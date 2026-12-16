@@ -12,7 +12,9 @@ use core::panic::PanicInfo;
 use crate::syscall::{self, StrRef};
 
 // The guest entry point, called by the kernel with sp at the argv block;
-// implemented by the binary crate.
+// implemented by the binary crate. Referenced by name from the
+// global_asm! entries below, which rustc's dead-code lint cannot see.
+#[allow(dead_code)]
 extern "C" {
     fn moos_rs_main(argc: i64, argv: *const StrRef) -> i64;
 }

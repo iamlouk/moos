@@ -3,22 +3,21 @@
 //! 16-bit FAT entries and a fixed-size root directory region (no root cluster).
 
 use crate::block::BlockDevice;
-use crate::fat32::{to_short_name, DirEntry, ATTR_LFN};
-use crate::fs::{le_u16, le_u32, ATTR_DIRECTORY, ATTR_VOLUME_ID};
+use crate::fat32::{to_short_name, DirEntry};
+use crate::fs::{le_u16, le_u32, ATTR_DIRECTORY, ATTR_LFN, ATTR_VOLUME_ID, BOOT_SIGNATURE};
 use crate::Error;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub const BOOT_SIGNATURE: u16 = 0xAA55;
 pub const FS_TYPE_FAT16: &[u8; 8] = b"FAT16   ";
 /// Cluster-count bounds from the MS spec: below 4085 a volume is FAT12, at or
 /// above 65525 ([`crate::fat32::FAT32_MIN_CLUSTERS`]) it is FAT32.
 pub const FAT16_MIN_CLUSTERS: u32 = 4085;
 /// 16-bit FAT entries >= this are end-of-chain; 0xFFF7 marks a bad cluster.
-pub const CLUSTER_EOF_MIN: u16 = 0xFFF8;
-pub const CLUSTER_BAD: u16 = 0xFFF7;
+const CLUSTER_EOF_MIN: u16 = 0xFFF8;
+const CLUSTER_BAD: u16 = 0xFFF7;
 
 const DIR_ENTRY_SIZE: usize = 32;
 const DIR_END: u8 = 0x00;

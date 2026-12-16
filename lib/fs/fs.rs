@@ -11,6 +11,9 @@ use alloc::vec::Vec;
 pub const ATTR_VOLUME_ID: u8 = 0x08;
 pub const ATTR_DIRECTORY: u8 = 0x10;
 pub const ATTR_ARCHIVE: u8 = 0x20;
+pub const ATTR_LFN: u8 = 0x0F;
+/// FAT boot-sector signature (offset 510, both FAT16 and FAT32).
+pub const BOOT_SIGNATURE: u16 = 0xAA55;
 
 /// Little-endian on-disk scalar access shared by every driver in this crate
 /// (FAT and ext2 on-disk structures are little-endian).
