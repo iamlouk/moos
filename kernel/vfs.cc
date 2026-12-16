@@ -313,6 +313,11 @@ int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
     return MOOSK_EBADF;
   if (!f->ops->truncate)
     return MOOSK_ENOSYS;
+  /* one type check for every backend: a directory is EISDIR everywhere,
+   * instead of whatever the backend's own truncate would report */
+  struct vfs_stat st;
+  if (f->ops->fstat(f, &st) == 0 && (st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
+    return MOOSK_EISDIR;
   return f->ops->truncate(f, size);
 }
 

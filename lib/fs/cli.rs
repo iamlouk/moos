@@ -474,8 +474,7 @@ fn run(cli: &Cli) -> Result<(), String> {
             let mut fs = fs::mount(ImgFile::open(img).map_err(|e| format!("{e}"))?)
                 .map_err(|e| format!("{e}"))?;
             let mut h = fs.open(path, true, 0x20).map_err(|e| format!("{e}"))?;
-            fs.truncate_handle(&mut h, 0)
-                .map_err(|e| format!("{e}"))?;
+            fs.truncate_handle(&mut h, 0).map_err(|e| format!("{e}"))?;
             fs.write_handle(&mut h, 0, text.as_bytes())
                 .map_err(|e| format!("{e}"))?;
             fs.close_handle(h).map_err(|e| format!("{e}"))?;

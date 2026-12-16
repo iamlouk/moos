@@ -342,7 +342,9 @@ static void hfs_exec(struct hostfs_req *r) {
     break;
   }
   case HFS_OP_TRUNCATE: {
-    r->ret0 = ftruncate((int)r->a0, (off_t)r->a1) ? (uint64_t)(int64_t)host_errno() : 0;
+    r->ret0 = ftruncate((int)r->a0, (off_t)r->a1)
+                  ? (uint64_t)(int64_t)host_errno()
+                  : 0;
     break;
   }
   case HFS_OP_FSTAT: {

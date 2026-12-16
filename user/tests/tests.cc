@@ -460,8 +460,8 @@ static int t_tmpfs(void) {
   }
   n = moosk_read(fd, buf, sizeof(buf));
   moosk_close(fd);
-  if (n != 9 || moosk::strref(buf, 5) != moosk::strref("hello", 5) ||
-      buf[5] || buf[6] || buf[7] || buf[8]) {
+  if (n != 9 || moosk::strref(buf, 5) != moosk::strref("hello", 5) || buf[5] ||
+      buf[6] || buf[7] || buf[8]) {
     moosk_printf("tmpfs: truncate read: n=%ld\n", n);
     return 1;
   }
