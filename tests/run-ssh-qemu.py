@@ -21,6 +21,7 @@ pacing is prompt-gated by the qemu runner itself.
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 
 ASKPASS = "#!/bin/sh\necho moos\n"
@@ -33,11 +34,20 @@ def main() -> int:
     cmd = sys.argv[2]
     runner = sys.argv[3:]
 
-    askpass = f"/tmp/moosk-ssh-askpass-{hostport}.sh"
-    with open(askpass, "w") as f:
+    # per-process temp file, not a fixed /tmp path: parallel lit runs (also
+    # across worktrees) would share and unlink each other's askpass script
+    fd, askpass = tempfile.mkstemp(prefix="moosk-ssh-askpass.", suffix=".sh")
+    with os.fdopen(fd, "w") as f:
         f.write(ASKPASS)
     os.chmod(askpass, 0o755)
 
+    try:
+        return run_qemu(hostport, cmd, runner, askpass)
+    finally:
+        os.unlink(askpass)
+
+
+def run_qemu(hostport, cmd, runner, askpass) -> int:
     qemu = subprocess.Popen(runner, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     ssh_out = []
     ssh_rc = [-1]
