@@ -84,11 +84,10 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
  * kernel code at a time. It is dropped/re-taken across every task switch
  * (blocking while holding it is fine) and is always the OUTERMOST lock
  * (sched_lock/mm/p9 only ever nest inside it; ISRs never take it).
- * No-op on single-cpu. */
-/* Unlike a spinlock, the BKL is held with irqs ENABLED (a syscall runs with
- * ticks on) and dropped/re-taken at task switches, so it carries no irq state
- * of its own: ownership is only ever changed from an irqs-off section, which
- * is what keeps (bkl.held, task->bkl_held) consistent for the scheduler. */
+ * No-op on single-cpu. Unlike a spinlock it is held with irqs ENABLED (a
+ * syscall runs with ticks on), so it carries no irq state of its own:
+ * ownership changes only from an irqs-off section, which is what keeps
+ * (held, owner) consistent with task->bkl_held for the scheduler. */
 struct bkl_state {
   volatile unsigned char held;
   const void *owner; /* this_cpu() of the holder; valid while held */
@@ -643,6 +642,11 @@ static void task_die(int code) {
   struct task *prev = pc->current;
   {
     sched_guard g;
+    /* TRIPWIRE (permanent): a running task cannot be parked on a waitq; a set
+     * wq means its links are still in the queue we are about to abandon. */
+    if (prev->wq)
+      panic("sched: dying %v is still on a waitq (cpu %u)\n", prev->name->arg(),
+            pc->id);
     prev->state = T_DEAD; /* never resumes */
     prev->exited = true;
     prev->exit_code = code;
@@ -820,7 +824,10 @@ static void reap_dead_locked(struct task **freelist,
   struct task **pp = &dead;
   while (*pp) {
     struct task *t = *pp;
-    if (t->hold) { /* zombie: released by the waiter */
+    /* hold: zombie released by the waiter. !saved: the task is still running
+     * its last instructions (task_die before its own task_switch) and must not
+     * lose its stack under its feet — waking the parent clears the hold. */
+    if (t->hold || !t->saved) {
       pp = &t->next;
       continue;
     }
@@ -1198,6 +1205,11 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
       /* commit: check + enqueue are ONE critical section, so a waker
        * on another hart cannot slip between them (it wakes only what
        * is already on the list). */
+      /* TRIPWIRE (permanent): ->next is the waitq link, so a task that is
+       * already parked somewhere would splice two queues together. */
+      if (prev->wq)
+        panic("sched: %v waits on a second waitq (cpu %u, caller %p)\n",
+              prev->name->arg(), pc->id, __builtin_return_address(0));
       prev->state = T_WAIT;
       prev->run_ticks = 0; /* blocked = progress, not a stall */
       prev->saved = false; /* ->sp is stale until our own task_switch */
