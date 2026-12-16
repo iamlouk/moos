@@ -747,7 +747,27 @@ pub(crate) fn relink_owned(node: Expr) -> Rc<Expr> {
 }
 
 pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
-    fn go(node: &Rc<Expr>, binders: &mut Vec<Rc<VarDef>>) -> Rc<Expr> {
+    /// Binders in scope, by name, outermost first: a var's def is the
+    /// `index`-th same-name binder from the top, so a name->stack map makes
+    /// the lookup O(1) instead of scanning the whole stack per var (which is
+    /// O(depth^2) on deep binder chains).
+    type BinderStack = HashMap<Rc<str>, Vec<Rc<VarDef>>>;
+    fn push_binder(stack: &mut BinderStack, b: &Rc<VarDef>) {
+        stack.entry(b.name.clone()).or_default().push(Rc::clone(b));
+    }
+    fn pop_binder(stack: &mut BinderStack, name: &Rc<str>) {
+        let empty = match stack.get_mut(name) {
+            Some(v) => {
+                v.pop();
+                v.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            stack.remove(name);
+        }
+    }
+    fn go(node: &Rc<Expr>, binders: &mut BinderStack) -> Rc<Expr> {
         let sloc = node.sloc().clone();
         match &**node {
             Expr::Var { var: v, .. } => {
@@ -758,22 +778,22 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 if v.def.is_none() {
                     return Rc::clone(node);
                 }
-                let mut same = 0;
-                for b in binders.iter().rev() {
-                    if b.name == v.name {
-                        if same == v.index {
-                            return Rc::new(
-                                Var {
-                                    name: v.name.clone(),
-                                    index: v.index,
-                                    def: Some(Rc::clone(b)),
-                                }
-                                .into_expr()
-                                .with_sloc(sloc),
-                            );
-                        }
-                        same += 1;
+                if let Some(b) = binders
+                    .get(&v.name)
+                    .and_then(|stack| stack.len().checked_sub(v.index + 1).and_then(|i| stack.get(i)))
+                {
+                    if v.def.as_ref().is_some_and(|d| Rc::ptr_eq(d, b)) {
+                        return Rc::clone(node);
                     }
+                    return Rc::new(
+                        Var {
+                            name: v.name.clone(),
+                            index: v.index,
+                            def: Some(Rc::clone(b)),
+                        }
+                        .into_expr()
+                        .with_sloc(sloc),
+                    );
                 }
                 Rc::clone(node)
             }
@@ -781,9 +801,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 // the binder's annotation is in scope of the OUTER binders
                 let b = map_binder(binder, binder.value.clone(), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -796,9 +816,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
             Expr::Forall { binder, body, .. } => {
                 let b = map_binder(binder, binder.value.clone(), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -819,9 +839,9 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
                 let nv = go(value, binders);
                 let b = map_binder(binder, Some(Rc::clone(&nv)), |t| go(t, binders));
                 let changed = !Rc::ptr_eq(&b, binder);
-                binders.push(Rc::clone(&b));
+                push_binder(binders, &b);
                 let nb = go(body, binders);
-                binders.pop();
+                pop_binder(binders, &b.name);
                 if !changed && Rc::ptr_eq(&nv, value) && Rc::ptr_eq(&nb, body) {
                     return Rc::clone(node);
                 }
@@ -838,7 +858,7 @@ pub(crate) fn relink_rc(node: &Rc<Expr>) -> Rc<Expr> {
             },
         }
     }
-    go(node, &mut Vec::new())
+    go(node, &mut HashMap::new())
 }
 
 // Alpha normalization / equivalence
@@ -4573,6 +4593,31 @@ mod tests {
             panic!("expected a var")
         };
         assert!(v.def.is_none());
+
+        // Deep same-name binder chain: `x@(N-1)` must link to the OUTERMOST
+        // binder, and relink must not scan the whole stack per var (O(depth^2))
+        let depth = 100;
+        let src = format!(
+            "{}x@{}",
+            "\\(x : Natural) -> ".repeat(depth),
+            depth - 1
+        );
+        let node = relink(&parse(&src));
+        let mut cur = &node;
+        for _ in 0..depth {
+            let Expr::Lambda { body, .. } = cur else {
+                panic!("expected a lambda")
+            };
+            cur = body;
+        }
+        let Expr::Var { var: v, .. } = cur else {
+            panic!("expected a var")
+        };
+        let def = v.def.as_ref().expect("a bound var must be linked");
+        let Expr::Lambda { binder: outermost, .. } = &node else {
+            panic!("expected a lambda")
+        };
+        assert!(Rc::ptr_eq(def, outermost));
     }
 
     #[test]
