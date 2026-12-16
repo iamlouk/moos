@@ -3194,6 +3194,36 @@ pub(crate) fn merge_fields(
     right: &[(Rc<str>, Rc<Expr>)],
     overlap: &mut OverlapFn,
 ) -> Option<RecordFields> {
+    // Normal-form field lists are sorted, so the common case is a linear
+    // merge join: O(n + m) instead of a `find` per right field (O(n * m)),
+    // one output allocation, every kept value an `Rc` shared with an input,
+    // and the result already in normal (sorted) order.
+    if strictly_sorted(left) && strictly_sorted(right) {
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        let (mut i, mut j) = (0, 0);
+        while i < left.len() && j < right.len() {
+            let (lk, lv) = &left[i];
+            let (rk, rv) = &right[j];
+            match lk.cmp(rk) {
+                core::cmp::Ordering::Less => {
+                    out.push((lk.clone(), Rc::clone(lv)));
+                    i += 1;
+                }
+                core::cmp::Ordering::Greater => {
+                    out.push((rk.clone(), Rc::clone(rv)));
+                    j += 1;
+                }
+                core::cmp::Ordering::Equal => {
+                    out.push((lk.clone(), overlap(lv, rv)?));
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out.extend(left[i..].iter().map(|(k, v)| (k.clone(), Rc::clone(v))));
+        out.extend(right[j..].iter().map(|(k, v)| (k.clone(), Rc::clone(v))));
+        return Some(out);
+    }
     let mut out = left.to_vec();
     for (name, r_value) in right {
         if let Some(entry) = out.iter_mut().find(|(k, _)| k == name) {
@@ -4811,6 +4841,28 @@ mod tests {
         let left = vec![(Rc::from("a"), nat(1))];
         let right = vec![(Rc::from("a"), nat(2))];
         assert!(merge_fields(&left, &right, &mut |_, _| None).is_none());
+        // Sorted inputs merge-join in sorted order, interleaved keys included
+        let left = vec![(Rc::from("a"), nat(1)), (Rc::from("c"), nat(3))];
+        let right = vec![(Rc::from("b"), nat(2)), (Rc::from("d"), nat(4))];
+        let out = merge_fields(&left, &right, &mut |_, r| Some(Rc::clone(r)))
+            .expect("no overlap failure");
+        let printed: Vec<String> = out.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(
+            printed,
+            vec![
+                String::from("a=1"),
+                String::from("b=2"),
+                String::from("c=3"),
+                String::from("d=4")
+            ]
+        );
+        // Unsorted input falls back to the find-per-field path
+        let left = vec![(Rc::from("b"), nat(2)), (Rc::from("a"), nat(1))];
+        let right = vec![(Rc::from("a"), nat(10))];
+        let out = merge_fields(&left, &right, &mut |_, r| Some(Rc::clone(r)))
+            .expect("no overlap failure");
+        let printed: Vec<String> = out.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(printed, vec![String::from("b=2"), String::from("a=10")]);
     }
 
     #[test]
