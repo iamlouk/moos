@@ -9,9 +9,13 @@
 #include <stdint.h>
 
 #include "moosk/moosk.hh" /* moosk::strref */
+#include "vfs.hh"         /* struct vfs_file */
 
 namespace moos {
 namespace net {
+
+/* default timeout for blocking TCP connect/send/recv waits */
+#define NET_TCP_TIMEOUT_MS 5000
 
 struct iface_stats {
   uint32_t rx_pkts, tx_pkts, rx_bytes, tx_bytes;
@@ -63,6 +67,27 @@ int net_tcp_recv_wait(int handle, uint8_t *buf, uint32_t cap,
                       uint32_t timeout_ms);
 int net_tcp_close(int handle);
 int net_tcp_state(int handle);
+
+/* User-space socket fds (MOOSK_SYS_SOCKET..RECV, kernel/net-sock.cc): a
+ * TCP socket is an ordinary vfs_file in the task fd table, so read/write/
+ * close/poll work on it like on any other fd. All helpers take the fd's
+ * vfs_file and return 0 / an fd / a negative MOOSK_E*. */
+int net_sock_create(struct vfs_file *out); /* fresh socket, no handle yet */
+bool net_sock_is(const struct vfs_file *f);
+int net_sock_bind(struct vfs_file *f, uint32_t addr, uint16_t port);
+int net_sock_listen(struct vfs_file *f);
+/* accept blocks until a connection arrives; the listening file is
+ * consumed (the engine listener becomes the connection) and *out gets
+ * the accepted connection's file. peer_ip/peer_port may be NULL. */
+int net_sock_accept(struct vfs_file *listen_f, struct vfs_file *out,
+                    uint32_t *peer_ip, uint16_t *peer_port);
+int net_sock_connect(struct vfs_file *f, uint32_t ip, uint16_t port);
+/* poll support: net_sock_notify_locked refreshes the cached readiness of
+ * every live socket fd — call with sched_lock held after a pump (from
+ * net_pump_locked); net_sock_wake_pollers wakes every armed poller — call
+ * from task context (the net task loop, the fd's own ops). */
+void net_sock_notify_locked(void);
+void net_sock_wake_pollers(void);
 
 } /* namespace net */
 } /* namespace moos */
