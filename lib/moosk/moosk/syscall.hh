@@ -394,9 +394,9 @@ static inline long moosk_truncate(long fd, long size) {
 }
 
 /* lseek(2)-ish: reposition the fd's read/write offset. Returns the new
- * offset (>= 0) or a negative MOOSK_E* (EBADF for a bad fd, EINVAL for a
- * bad whence or a negative resulting offset; SEEK_END needs a seekable
- * file, i.e. one with a working fstat). */
+ * offset (>= 0) or a negative MOOSK_E*: EBADF for a bad fd, ESPIPE on a
+ * stream (pipe, socket, console), EINVAL for a bad whence or a negative
+ * result. */
 static inline long moosk_seek(long fd, long off, long whence) {
   return moosk_syscall4(MOOSK_SYS_SEEK, fd, off, whence, 0);
 }

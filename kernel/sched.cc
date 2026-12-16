@@ -52,12 +52,10 @@ static struct task *sleepers MOOSK_GUARDED_BY(sched_lock);
 /* the big lock: guards ready/sleepers/dead/tasks_all/ticks and the
  * per-cpu current/idle pick. Taken only with irqs disabled. */
 sched_lock_t sched_lock;
-/* PER-CPU depth of open sched_lock sections. The alloc guard panics if
- * the buddy allocator is entered from inside a section: task contexts take
- * the buddy lock with irqs ENABLED, so a tick nested on the buddy holder
- * would spin on sched_lock forever while the sched_lock holder spins on
- * the buddy lock (the -smp wedge). alloc/free happen BEFORE taking
- * sched_lock, never inside. */
+/* PER-CPU depth of open sched_lock sections: the alloc guard panics when the
+ * buddy allocator is entered from inside one (task contexts take the buddy
+ * lock irqs on, so nesting inverts and wedges SMP). alloc/free happen before
+ * taking sched_lock, never inside. */
 static uint64_t ticks; /* forward: the tripwires below stamp section age */
 static unsigned sched_lock_depths[SMP_MAX_CPUS];
 /* Where the open section on each cpu was entered (filled in by sched_guard),
@@ -77,12 +75,10 @@ static const char *sched_lock_site(unsigned slot) {
   return sched_lock_where[slot] ? sched_lock_where[slot] : "?";
 }
 
-/* Permanent tripwires (they CAN fire from inside the lock, so they must not
- * deadlock — see the panic() note in printk.cc): per-cpu sanity (a poisoned
- * sscratch/tp lands here with tp in user space — was the -smp wedge), irqs
- * disabled, and depth 0 (the lock is NOT reentrant). The irq state is
- * sampled BEFORE raw.lock() masks it: after the spin, irqs are always off,
- * so a check there could never fire. */
+/* Permanent tripwires, which must not deadlock if they fire (see the panic()
+ * note in printk.cc): per-cpu sanity (a poisoned sscratch/tp lands here),
+ * irqs off, and depth 0 (the lock is not reentrant). The irq state is sampled
+ * BEFORE raw.lock() masks it — after the spin irqs are always off. */
 void sched_lock_t::lock() MOOSK_ACQUIRE() {
   const bool irqs_on = hal::hal_irqs_enabled();
   raw.lock();
@@ -131,34 +127,30 @@ sched_guard::sched_guard(const char *file, unsigned line)
 }
 
 sched_guard::~sched_guard() MOOSK_RELEASE() {}
-/* BIG KERNEL LOCK (SMP stopgap): with >1 cpu online only ONE hart runs
- * kernel code at a time. It is dropped/re-taken across every task switch
- * (blocking while holding it is fine) and is always the OUTERMOST lock
- * (sched_lock/mm/p9 only ever nest inside it; ISRs never take it).
- * No-op on single-cpu. Unlike a spinlock it is held with irqs ENABLED (a
- * syscall runs with ticks on), so it carries no irq state of its own:
- * ownership changes only from an irqs-off section, which is what keeps
- * (held, owner) consistent with task->bkl_held for the scheduler. */
+/* BIG KERNEL LOCK (SMP stopgap): only one hart runs kernel code at a time. It
+ * is dropped/re-taken across every task switch (blocking while holding it is
+ * fine), is always the OUTERMOST lock (sched_lock/mm/p9 nest inside it; ISRs
+ * never take it), and is a no-op on single-cpu builds. Unlike a spinlock it is
+ * held with irqs ENABLED, so ownership changes only from an irqs-off section —
+ * which is what keeps (held, owner) consistent with task->bkl_held for the
+ * scheduler. */
 struct bkl_state {
   volatile unsigned char held;
   const void *owner; /* this_cpu() of the holder; valid while held */
 };
 static struct bkl_state bkl;
-/* Per-cpu BKL wait heuristics (per_cpu is asm-visible at a fixed 32-byte
- * layout, so these live in a side table indexed by cpu id). Active
- * waiting ON the BKL is the allowed exception to the no-polling rule;
- * the counters make the contention visible via the `bkl` shell command. */
+/* Per-cpu BKL wait counters (per_cpu has a fixed asm-visible layout, so they
+ * live in a side table). Spinning on the BKL is the allowed polling exception;
+ * the `bkl` command shows the contention. */
 struct bkl_stat {
   uint64_t acquires;  /* successful acquisitions */
   uint64_t spins;     /* total failed test-and-sets while held elsewhere */
   uint64_t max_spins; /* worst single acquisition's spin count */
 };
 static struct bkl_stat bkl_stats[SMP_MAX_CPUS];
-/* TRIPWIRE (permanent): ownership changes must happen with irqs off. An
- * interrupt taken between "lock freed" and "task->bkl_held cleared" re-enters
- * the scheduler, which then releases the already-free BKL for a task that
- * still claims it (the round-17 `spinlock ...: unlock by non-owner` panic on
- * the syscall wait path). */
+/* TRIPWIRE: a BKL ownership change with irqs on lets a tick in between "lock
+ * freed" and "bkl_held cleared", and the scheduler then releases an already
+ * free BKL for a task that still claims it (round-17 unlock-by-non-owner). */
 static void bkl_check_irqs_off(const char *what) MOOSK_NO_TSA;
 static void bkl_check_irqs_off(const char *what) {
   if (hal::hal_irqs_enabled()) {
@@ -283,17 +275,12 @@ static void sw_log_forget_locked(struct task *t,
 }
 
 /* THE one place a context switch happens: validate the incoming snapshot,
- * record it, publish the incoming task as this cpu's current, then switch.
- * pc->current is published HERE at the switch point, never in
- * pick_next_locked — publishing at pick left a window where pc->current
- * named the incoming task while the outgoing stack was still executing.
- * Only asm runs between the publish and the stack change (irqs off), so
- * at every C-observable point pc->current is the live stack's owner.
- * TRIPWIRE (permanent): next->sp must be a saved frame inside next's OWN
- * stack — a stale ->sp resumes the WRONG context and every per-task
- * decision (irq depth, idle checks, console tx ownership) then acts on
- * the wrong task. This is the earliest point that corruption can be
- * caught. */
+ * publish it as this cpu's current, then switch. Publishing here (not in
+ * pick_next_locked) keeps pc->current the live stack's owner at every
+ * C-observable point: only asm runs between the publish and the stack change.
+ * TRIPWIRE: next->sp must be a saved frame inside next's OWN stack — a stale
+ * sp resumes the wrong context and every per-task decision then acts on the
+ * wrong task. */
 static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
                       struct task *next, bool *saved) {
   uintptr_t sp = (uintptr_t)next->sp;
@@ -306,18 +293,14 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
           prev ? prev->name->arg() : moosk::strarg{"-", 1}, pc->id,
           where.arg());
   note_switch(where, pc, prev, next);
-  /* TRIPWIRE (permanent): the publish below must land on THIS hart's
-   * per_cpu — a caller that cached pc across a blocking call (see
-   * task_die) and got migrated publishes current on the wrong cpu and
-   * the stale-current tripwire fires there. Irqs are off here, so
-   * this_cpu() cannot change under us. */
+  /* TRIPWIRE: the publish below must land on THIS hart's per_cpu — a caller
+   * that cached pc across a blocking call (task_die) can migrate. Irqs are
+   * off here, so this_cpu() is stable. */
   if (pc != this_cpu())
     panic("sched: switch with stale per_cpu %p (cpu %u, this %p, at %v)\n",
           (void *)pc, pc->id, (void *)this_cpu(), where.arg());
-  /* TRIPWIRE (permanent): a sched_lock section cannot survive a switch — it
-   * runs with irqs off, so a switch inside one means the section was
-   * abandoned (killed task, fault, missed destructor) and its depth and
-   * irq state leak on this cpu, wedging every later allocation here. */
+  /* TRIPWIRE: a section cannot survive a switch (it runs irqs off), so a
+   * depth left over here leaked and wedges later allocations. */
   if (sched_lock_depths[pc->id])
     panic("sched: switch at %v with sched_lock section %s:%u still open "
           "(cpu %u, depth %u)\n",
@@ -389,21 +372,14 @@ void sched_check_current(moosk::strref where) {
   hal::hal_irq_restore(ie);
 }
 
-/* pick the next task for this cpu: oldest READY task with a saved
- * context, else this cpu's idle. A task whose current context is still
- * live (saved == false: running here, or in-flight between its block
- * commit and its context save) stays on the list: picking it would
- * resume a stale sp on another cpu while it still executes here. Call
- * with sched_lock held; marks the pick running. Does NOT publish
- * pc->current — the publish happens in switch_to at the switch point,
- * so pc->current always names the live stack's owner (see switch_to). */
+/* pick this cpu's next task: the oldest READY one with a saved context, else
+ * its idle. A task whose context is still live (saved == false) stays on the
+ * list — picking it would resume a stale sp while it still runs here. Marks
+ * the pick running; pc->current is published later, in switch_to. */
 static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   per_cpu *pc = this_cpu();
-  /* TRIPWIRE (permanent): pc->current must be the task whose stack we
-   * are actually running on. Once it goes stale the scheduler stops
-   * switching (reschedule sees prev == next and returns), so every
-   * per-task decision — irq depth, idle checks, console tx ownership —
-   * silently acts on the wrong task. */
+  /* TRIPWIRE: pc->current must be the stack we actually run on; once stale
+   * every per-task decision silently acts on the wrong task. */
   sched_check_current("pick_next");
   struct task **pp = &ready;
   struct task *t = NULL;
@@ -694,16 +670,11 @@ static void reschedule(void) {
  * they go on the graveyard list and another cpu's runner reaps them. */
 static void task_die(int code) {
   struct task *next;
-  /* Root fix for the fs-ctx leak class: a task that ever allocated its
-   * per-task ctx (syscall fs state — e.g. every run-wasm task) gets it
-   * destroyed on EVERY exit path, not only the syscall exit. Must run
-   * BEFORE the task is marked dead: the destroy may block (9p clunk)
-   * and a dead task must never block. The block reschedules and the task
-   * may resume on ANOTHER hart, so pc/prev are captured only AFTER the
-   * hook, with irqs off — switching through a stale pc published
-   * pc->current on the wrong per_cpu (the gol -smp 4 stale-current
-   * panic). Callers enter with irqs off; a reschedule inside the hook
-   * re-enables them, so re-disable. */
+  /* A task that allocated its per-task ctx (syscall fs state) destroys it on
+   * EVERY exit path, before it is marked dead: the destroy may block (9p
+   * clunk) and a dead task must never block. It reschedules, so pc/prev are
+   * captured after the hook with irqs off (callers enter irqs off; the hook
+   * may re-enable them). */
   if (void *ctx = sched_ctx()) {
     sys_task_ctx_destroy(ctx);
     sched_set_ctx(NULL);

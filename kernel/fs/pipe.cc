@@ -48,52 +48,26 @@ static int pipe_dup(struct vfs_file *f, struct vfs_file *out);
 static unsigned pipe_poll(struct vfs_file *f, unsigned events);
 static void pipe_poll_arm(struct vfs_file *f, struct vfs_poll_link *l);
 static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l);
-/* path/node-based ops never apply: pipe fds are created by PIPE, not
- * open()/lookup() — a pipe is not addressable by a path */
-static int pipe_no_root(struct vfs_node *) { return MOOSK_ENOSYS; }
-static int pipe_no_lookup_at(struct vfs_node *, moosk::strref,
-                             struct vfs_node *) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_open(struct vfs_node *, uint32_t, struct vfs_file *) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_create(struct vfs_node *, moosk::strref, uint32_t,
-                          struct vfs_file *) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_leaf(struct vfs_node *, moosk::strref) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_rename(struct vfs_node *, moosk::strref, struct vfs_node *,
-                          moosk::strref) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_stat(struct vfs_node *, struct vfs_stat *) {
-  return MOOSK_ENOSYS;
-}
-static int pipe_no_release(struct vfs_node *) { return MOOSK_ENOSYS; }
-static long pipe_no_readdir(struct vfs_file *, uint64_t *, char *, size_t) {
-  return MOOSK_ENOSYS;
-}
-
 static const struct vfs_ops pipe_ops = {
     .name = "pipe",
-    .root = pipe_no_root,
-    .lookup_at = pipe_no_lookup_at,
-    .open = pipe_no_open,
-    .create_at = pipe_no_create,
-    .mkdir_at = pipe_no_leaf,
-    .unlink_at = pipe_no_leaf,
-    .rmdir_at = pipe_no_leaf,
-    .rename_at = pipe_no_rename,
-    .stat = pipe_no_stat,
-    .release = pipe_no_release,
+    /* a pipe is not path-addressable: no path/node op is wired, and this
+     * table is never mounted (vfs_mount refuses a table without them) */
+    .root = nullptr,
+    .lookup_at = nullptr,
+    .open = nullptr,
+    .create_at = nullptr,
+    .mkdir_at = nullptr,
+    .unlink_at = nullptr,
+    .rmdir_at = nullptr,
+    .rename_at = nullptr,
+    .stat = nullptr,
+    .release = nullptr,
     .read = pipe_read,
     .write = pipe_write,
-    .readdir = pipe_no_readdir,
+    .readdir = nullptr,
     .fstat = pipe_fstat,
-    .truncate = NULL, /* not a file: vfs_ftruncate reports ENOSYS */
+    .truncate = nullptr, /* not a file: vfs_ftruncate reports EINVAL */
+    .stream = true,      /* no byte offset: seek is ESPIPE */
     .close = pipe_close,
     .dup = pipe_dup,
     .poll = pipe_poll,

@@ -44,17 +44,6 @@ static inline uint64_t hal_rdtsc(void) {
   __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
   return ((uint64_t)hi << 32) | lo;
 }
-static inline uint64_t hal_msr_read(uint32_t msr) {
-  uint32_t lo, hi;
-  __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
-  return ((uint64_t)hi << 32) | lo;
-}
-static inline void hal_msr_write(uint32_t msr, uint64_t v) {
-  __asm__ volatile("wrmsr"
-                   :
-                   : "a"((uint32_t)v), "d"((uint32_t)(v >> 32)), "c"(msr));
-}
-
 /* mask all interrupts */
 static inline void hal_irq_disable(void) { __asm__ volatile("cli"); }
 

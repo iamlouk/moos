@@ -164,6 +164,7 @@ static constexpr uint32_t WASI_ENOSYS = 52;
 static constexpr uint32_t WASI_ENOTDIR = 54;
 static constexpr uint32_t WASI_ENOTEMPTY = 55;
 static constexpr uint32_t WASI_ERANGE = 68;
+static constexpr uint32_t WASI_ESPIPE = 70;
 
 /* map a VFS error (negative MOOSK_E*) to a WASI errno */
 static uint32_t wasi_err_from_vfs(int e) {
@@ -199,6 +200,8 @@ static uint32_t wasi_err_from_vfs(int e) {
     return WASI_ENOSYS;
   case MOOSK_ENOTEMPTY:
     return WASI_ENOTEMPTY;
+  case MOOSK_ESPIPE:
+    return WASI_ESPIPE;
   default:
     return WASI_EIO;
   }
@@ -315,38 +318,19 @@ uint32_t k_wasi_seek(uint32_t fd, int64_t offset, uint8_t whence,
                      uint64_t *new_offset) MOOSK_REQUIRES(&g_wasm_args_lock) {
 #if MOOSK_CFG_DRIVERS_NET
   if (fd >= WASM_FIRST_SOCKET_FD)
-    return WASI_EINVAL; /* sockets are not seekable */
+    return WASI_ESPIPE; /* sockets have no offset */
 #endif
   if (fd < WASM_FIRST_FILE_FD)
-    return WASI_ENOSYS; /* console is not seekable */
+    return WASI_ESPIPE; /* console has no offset */
   if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
     return WASI_EBADF;
   struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
   if (!s->used)
-    return 8;
-  uint64_t base;
-  switch (whence) {
-  case 0: /* SET */
-    base = 0;
-    break;
-  case 1: /* CUR */
-    base = s->off;
-    break;
-  case 2: { /* END */
-    struct vfs_stat st;
-    if (vfs_fstat(&s->f, &st))
-      return WASI_EIO;
-    base = st.size;
-    break;
-  }
-  default:
-    return WASI_EINVAL;
-  }
-  int64_t newoff = (int64_t)base + offset;
-  if (newoff < 0)
-    return WASI_EINVAL;
-  s->off = (uint64_t)newoff;
-  *new_offset = s->off;
+    return WASI_EBADF;
+  long rc = vfs_seek(&s->f, &s->off, offset, (int)whence); /* WASI = SEEK_* */
+  if (rc < 0)
+    return wasi_err_from_vfs((int)rc);
+  *new_offset = (uint64_t)rc;
   return 0;
 }
 

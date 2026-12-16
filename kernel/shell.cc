@@ -33,13 +33,6 @@ static void con_vprintf(struct console *con, const char *fmt, va_list ap) {
   vprintf_out(con_emit, con, fmt, ap);
 }
 
-static void con_printf(struct console *con, const char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  con_vprintf(con, fmt, ap);
-  va_end(ap);
-}
-
 /* printf on the given shell console */
 void sh_printf(struct console *con, const char *fmt, ...) {
   va_list ap;
@@ -231,12 +224,12 @@ static void run_cmd(struct console *con, moosk::strref line) {
     }
   }
   if (!found) {
-    con_printf(con, "moosk: unknown command '%v'\n", argv[0].arg());
+    sh_printf(con, "moosk: unknown command '%v'\n", argv[0].arg());
     return;
   }
   int rc = found->fn(con, argc, argv);
   if (rc)
-    con_printf(con, "%v: rc=%d\n", found->name.arg(), rc);
+    sh_printf(con, "%v: rc=%d\n", found->name.arg(), rc);
 }
 
 /* lookup takes the first hit, so a duplicate name silently shadows a command */
@@ -268,14 +261,14 @@ void shell_run_pre(struct console *con, const moosk::strref *pre,
 
   shell_check_cmds();
   sched_set_con(con);
-  con_printf(con, "moosk: shell, 'help' lists commands\n");
+  sh_printf(con, "moosk: shell, 'help' lists commands\n");
   unsigned next = 0;
   for (;;) {
-    con_printf(con, "moosk:%v> ", task_cwd().arg());
+    sh_printf(con, "moosk:%v> ", task_cwd().arg());
     /* start-up lines run before anything the channel delivers; echoing them
      * here (not through the rx ring) is what makes that order guaranteed */
     if (next < npre) {
-      con_printf(con, "%v\r\n", pre[next].arg());
+      sh_printf(con, "%v\r\n", pre[next].arg());
       run_line(con, pre[next++]);
       continue;
     }

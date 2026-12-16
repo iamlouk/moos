@@ -47,6 +47,7 @@ typedef int64_t s64;
 #define MOOSK_ENAMETOOLONG (-36) /* a name/label does not fit */
 #define MOOSK_ENOSPC (-28)
 #define MOOSK_EROFS (-30)
+#define MOOSK_ESPIPE (-29) /* the object has no byte offset (pipe, socket) */
 #define MOOSK_ENOSYS (-38)
 #define MOOSK_ENOTEMPTY (-39)
 #define MOOSK_ENODATA (-61)  /* nothing usable there (e.g. no filesystem) */

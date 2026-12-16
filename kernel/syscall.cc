@@ -38,12 +38,10 @@ namespace moos {
  * array of strref pairs (16 B each) before handing it to the loader */
 #define SPAWN_ARGV_MAX cfg::syscall_spawn_argv_max
 
-/* TRUST BOUNDARY: validate [p, p+len) against the user window before
- * the kernel dereferences a user pointer. Overflow-safe (len is checked
- * against the remaining window, not added to p). The window is the whole
- * area the platform reserved for user VAs, so a kernel address can never
- * pass; on the host runner (which has no MMU and places each load in its
- * own slot) the window spans all slots. */
+/* TRUST BOUNDARY: validate [p, p+len) against the user window before the
+ * kernel dereferences it. Overflow-safe, and no NUL is required or scanned
+ * for anywhere (the length is the contract). On the host runner, which has no
+ * MMU, the window spans every load slot. */
 static long uvirt_check(const void *p, size_t len) {
   if (!len) /* a zero-length buffer is dereferenced by nobody */
     return 0;
@@ -59,14 +57,6 @@ static long uvirt_check(const void *p, size_t len) {
 static uintptr_t current_window_base(void) {
   struct task *t = sched_current();
   return t && t->uva_base ? t->uva_base : task_uva_base();
-}
-
-/* a user (ptr, len) string argument: the whole range must be inside the
- * user window. No NUL is required or scanned for — the length is the
- * contract, so a caller cannot make the kernel read past its own buffer.
- * There is no separate length cap: the user window is the bound. */
-static long ustr_check(const void *p, size_t len) {
-  return uvirt_check(p, len);
 }
 
 struct ufd {
@@ -253,31 +243,7 @@ static long sys_seek(long fd, long off, long whence) {
   struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
     return err;
-  uint64_t base;
-  switch (whence) {
-  case MOOSK_SEEK_SET:
-    base = 0;
-    break;
-  case MOOSK_SEEK_CUR:
-    base = ufd->pos;
-    break;
-  case MOOSK_SEEK_END: {
-    struct vfs_stat st;
-    long rc = vfs_fstat(&ufd->f, &st);
-    if (rc)
-      return rc; /* pipes etc. have no size: not seekable */
-    base = st.size;
-    break;
-  }
-  default:
-    return MOOSK_EINVAL;
-  }
-  /* overflow-safe negative check: -(off+1)+1 never overflows, not even
-   * for LONG_MIN */
-  if (off < 0 && base < (uint64_t)(-(off + 1)) + 1)
-    return MOOSK_EINVAL; /* would land before the start of the file */
-  ufd->pos = base + (uint64_t)off;
-  return (long)ufd->pos;
+  return vfs_seek(&ufd->f, &ufd->pos, off, (int)whence);
 }
 
 /* ftruncate(2)-ish: set the size of an open fd; a negative size is EINVAL
@@ -812,7 +778,7 @@ static long sys_recv(long fd, void *buf, size_t len, long flags) {
 
 static long sys_time(void) { return (long)time_uptime_ms(); }
 
-/* a user (ptr, len) pair as a strref (validated by ustr_check first) */
+/* a validated (ptr, len) pair as a strref */
 static moosk::strref user_str(long ptr, long len) {
   return moosk::strref((const char *)(uintptr_t)ptr, (unsigned)len);
 }
@@ -830,7 +796,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   /* path arguments are (ptr, len) and must be range-checked BEFORE
    * anything dereferences them (vfs_path_join reads the bytes) */
   case MOOSK_SYS_OPEN: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_open(user_str(a0, a1), a2);
   }
   case MOOSK_SYS_CLOSE:
@@ -842,18 +808,18 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_TRUNCATE:
     return sys_truncate(a0, a1);
   case MOOSK_SYS_MKDIR: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_mkdir(user_str(a0, a1));
   }
   case MOOSK_SYS_UNLINK: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_unlink(user_str(a0, a1));
   }
   case MOOSK_SYS_RENAME: {
     /* two (ptr, len) paths: a0/a1 = old, a2/a3 = new */
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = ustr_check((const void *)a2, (size_t)a3);
+      rc = uvirt_check((const void *)a2, (size_t)a3);
     return rc ? rc : sys_rename(user_str(a0, a1), user_str(a2, a3));
   }
   case MOOSK_SYS_MMAP:
@@ -861,7 +827,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_MUNMAP:
     return sys_munmap(a0, a1);
   case MOOSK_SYS_CHDIR: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_chdir(user_str(a0, a1));
   }
   case MOOSK_SYS_GETCWD:
@@ -869,7 +835,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_FSTAT:
     return sys_fstat(a0, (struct moosk_stat *)a1);
   case MOOSK_SYS_STAT: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_stat(user_str(a0, a1), (struct moosk_stat *)a2);
   }
   case MOOSK_SYS_POLL:
@@ -880,7 +846,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   case MOOSK_SYS_TIME:
     return sys_time();
   case MOOSK_SYS_CONFIG_GET: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (!rc)
       rc = uvirt_check((char *)a2, (size_t)a3);
     if (rc)
@@ -888,15 +854,15 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return cfg::rt_get(user_str(a0, a1), (char *)a2, (size_t)a3);
   }
   case MOOSK_SYS_CONFIG_SET: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (!rc)
-      rc = ustr_check((const void *)a2, (size_t)a3);
+      rc = uvirt_check((const void *)a2, (size_t)a3);
     if (rc)
       return rc;
     return cfg::rt_set(user_str(a0, a1), user_str(a2, a3));
   }
   case MOOSK_SYS_ENV_GET: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (!rc)
       rc = uvirt_check((char *)a2, (size_t)a3);
     if (rc)
@@ -910,7 +876,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return (long)v.size();
   }
   case MOOSK_SYS_ENV_SET: {
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (rc)
       return rc;
     /* A NULL or zero-length value means "remove the key". This has to be
@@ -919,7 +885,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
      * worked from the shell, which calls task_env_set directly). */
     if (!a2 || !a3)
       return task_env_set(sched_current(), user_str(a0, a1), moosk::strref());
-    rc = ustr_check((const void *)a2, (size_t)a3);
+    rc = uvirt_check((const void *)a2, (size_t)a3);
     if (rc)
       return rc;
     return task_env_set(sched_current(), user_str(a0, a1), user_str(a2, a3));
@@ -952,7 +918,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     /* a0/a1 = path (ptr, len); a2 = user argv array of strref pairs
      * (16 B each: ptr, u32 len, u32 pad); a3 = argc. Returns the new
      * task's id (> 0) or a negative errno. */
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (rc)
       return rc;
     if (a3 < 1 || a3 > SPAWN_ARGV_MAX)
@@ -963,7 +929,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     const moosk::strref *ua = (const moosk::strref *)a2;
     moosk::strref argv[SPAWN_ARGV_MAX];
     for (long i = 0; i < a3; i++) {
-      rc = ustr_check(ua[i].data(), ua[i].size());
+      rc = uvirt_check(ua[i].data(), ua[i].size());
       if (rc)
         return rc;
       argv[i] = ua[i];
@@ -1020,7 +986,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
      * duplicated into the child's fd table as child fds 3 and 4 (-1 =
      * none) — the moosk pipe pattern. Only files whose backend has a
      * dup op (pipes) qualify. */
-    long rc = ustr_check((const void *)a0, (size_t)a1);
+    long rc = uvirt_check((const void *)a0, (size_t)a1);
     if (rc)
       return rc;
     rc = uvirt_check((const void *)a2, sizeof(struct moosk_spawn2_args));
@@ -1036,7 +1002,7 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     const moosk::strref *ua = sa->argv;
     moosk::strref argv[SPAWN_ARGV_MAX];
     for (long i = 0; i < sa->argc; i++) {
-      rc = ustr_check(ua[i].data(), ua[i].size());
+      rc = uvirt_check(ua[i].data(), ua[i].size());
       if (rc)
         return rc;
       argv[i] = ua[i];

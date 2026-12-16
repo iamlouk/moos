@@ -39,6 +39,7 @@ pub enum Error {
     Range,
     NoSpc,
     Rofs,
+    Spipe,
     NoSys,
     NotEmpty,
     TimedOut,
@@ -50,109 +51,74 @@ pub enum Error {
     Unknown(i64),
 }
 
+/// One row per kernel error code: (magnitude, variant, name). The single
+/// source for `from_raw`, `code` and `Display`.
+const ERRNOS: &[(i64, Error, &str)] = &[
+    (1, Error::Perm, "EPERM"),
+    (2, Error::NoEnt, "ENOENT"),
+    (5, Error::Io, "EIO"),
+    (7, Error::TooBig, "E2BIG"),
+    (8, Error::NoExec, "ENOEXEC"),
+    (9, Error::BadF, "EBADF"),
+    (11, Error::Again, "EAGAIN"),
+    (12, Error::NoMem, "ENOMEM"),
+    (13, Error::Access, "EACCES"),
+    (14, Error::Fault, "EFAULT"),
+    (17, Error::Exist, "EEXIST"),
+    (19, Error::NoDev, "ENODEV"),
+    (21, Error::IsDir, "EISDIR"),
+    (22, Error::Inval, "EINVAL"),
+    (24, Error::MFile, "EMFILE"),
+    (28, Error::NoSpc, "ENOSPC"),
+    (29, Error::Spipe, "ESPIPE"),
+    (30, Error::Rofs, "EROFS"),
+    (32, Error::Pipe, "EPIPE"),
+    (34, Error::Range, "ERANGE"),
+    (36, Error::NameTooLong, "ENAMETOOLONG"),
+    (38, Error::NoSys, "ENOSYS"),
+    (39, Error::NotEmpty, "ENOTEMPTY"),
+    (88, Error::NotSock, "ENOTSOCK"),
+    (97, Error::AfNoSupport, "EAFNOSUPPORT"),
+    (99, Error::AddrNotAvail, "EADDRNOTAVAIL"),
+    (107, Error::NotConn, "ENOTCONN"),
+    (110, Error::TimedOut, "ETIMEDOUT"),
+];
+
 impl Error {
     /// Map a raw syscall return (< 0 = -MOOSK_E*) to an Error.
     pub fn from_raw(rc: i64) -> Self {
-        match -rc {
-            1 => Error::Perm,
-            2 => Error::NoEnt,
-            5 => Error::Io,
-            8 => Error::NoExec,
-            9 => Error::BadF,
-            11 => Error::Again,
-            12 => Error::NoMem,
-            13 => Error::Access,
-            14 => Error::Fault,
-            7 => Error::TooBig,
-            17 => Error::Exist,
-            21 => Error::IsDir,
-            19 => Error::NoDev,
-            22 => Error::Inval,
-            24 => Error::MFile,
-            32 => Error::Pipe,
-            28 => Error::NoSpc,
-            30 => Error::Rofs,
-            34 => Error::Range,
-            36 => Error::NameTooLong,
-            38 => Error::NoSys,
-            39 => Error::NotEmpty,
-            110 => Error::TimedOut,
-            97 => Error::AfNoSupport,
-            88 => Error::NotSock,
-            99 => Error::AddrNotAvail,
-            107 => Error::NotConn,
-            other => Error::Unknown(other),
-        }
+        ERRNOS
+            .iter()
+            .find(|(c, _, _)| *c == -rc)
+            .map(|(_, e, _)| *e)
+            .unwrap_or(Error::Unknown(-rc))
     }
 
     /// The raw negative return code for this error.
     pub fn code(self) -> i64 {
         match self {
-            Error::Perm => -1,
-            Error::NoEnt => -2,
-            Error::Io => -5,
-            Error::TooBig => -7,
-            Error::NoExec => -8,
-            Error::BadF => -9,
-            Error::Again => -11,
-            Error::NoMem => -12,
-            Error::Access => -13,
-            Error::Fault => -14,
-            Error::Exist => -17,
-            Error::NoDev => -19,
-            Error::IsDir => -21,
-            Error::Inval => -22,
-            Error::MFile => -24,
-            Error::NoSpc => -28,
-            Error::Rofs => -30,
-            Error::Pipe => -32,
-            Error::NameTooLong => -36,
-            Error::Range => -34,
-            Error::NoSys => -38,
-            Error::NotEmpty => -39,
-            Error::TimedOut => -110,
-            Error::AfNoSupport => -97,
-            Error::NotSock => -88,
-            Error::AddrNotAvail => -99,
-            Error::NotConn => -107,
             Error::Unknown(c) => -c,
+            _ => -ERRNOS
+                .iter()
+                .find(|(_, e, _)| *e == self)
+                .map(|(c, _, _)| *c)
+                .expect("every variant has an ERRNOS row"),
         }
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
-            Error::Perm => "EPERM",
-            Error::NoEnt => "ENOENT",
-            Error::Io => "EIO",
-            Error::NoExec => "ENOEXEC",
-            Error::BadF => "EBADF",
-            Error::Again => "EAGAIN",
-            Error::NoMem => "ENOMEM",
-            Error::Access => "EACCES",
-            Error::Fault => "EFAULT",
-            Error::TooBig => "E2BIG",
-            Error::Exist => "EEXIST",
-            Error::IsDir => "EISDIR",
-            Error::NoDev => "ENODEV",
-            Error::Inval => "EINVAL",
-            Error::MFile => "EMFILE",
-            Error::NameTooLong => "ENAMETOOLONG",
-            Error::Range => "ERANGE",
-            Error::NoSpc => "ENOSPC",
-            Error::Rofs => "EROFS",
-            Error::NoSys => "ENOSYS",
-            Error::NotEmpty => "ENOTEMPTY",
-            Error::TimedOut => "ETIMEDOUT",
-            Error::Pipe => "EPIPE",
-            Error::AfNoSupport => "EAFNOSUPPORT",
-            Error::NotSock => "ENOTSOCK",
-            Error::AddrNotAvail => "EADDRNOTAVAIL",
-            Error::NotConn => "ENOTCONN",
-            Error::Unknown(c) => return write!(f, "E{}", c),
-        };
-        f.write_str(name)
+        match self {
+            Error::Unknown(c) => write!(f, "E{}", c),
+            _ => f.write_str(
+                ERRNOS
+                    .iter()
+                    .find(|(_, e, _)| e == self)
+                    .map(|(_, _, name)| *name)
+                    .expect("every variant has an ERRNOS row"),
+            ),
+        }
     }
 }
 
@@ -183,11 +149,14 @@ mod tests {
             -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -30, -32, -34, -36, -38,
             -39, -88, -97, -99, -107, -110, -999,
         ] {
+            assert_eq!(ERRNOS.len(), 28, "one row per distinct code");
             let e = Error::from_raw(rc);
             assert_eq!(e.code(), rc, "roundtrip of {}", rc);
         }
         assert_eq!(Error::from_raw(-2), Error::NoEnt);
         assert_eq!(Error::from_raw(-36), Error::NameTooLong);
+        assert_eq!(Error::from_raw(-29), Error::Spipe);
+        assert_eq!(format!("{}", Error::Spipe), "ESPIPE");
         assert_eq!(format!("{}", Error::NameTooLong), "ENAMETOOLONG");
         assert_eq!(format!("{}", Error::TimedOut), "ETIMEDOUT");
         assert_eq!(format!("{}", Error::Unknown(999)), "E999");
