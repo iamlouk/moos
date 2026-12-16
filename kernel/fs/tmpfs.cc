@@ -49,16 +49,32 @@ static long tmpfs_write(struct vfs_file *f, const void *buf, size_t len,
 static long tmpfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
                           size_t cap);
 static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st);
+static int tmpfs_truncate(struct vfs_file *f, uint64_t size);
 static int tmpfs_close(struct vfs_file *f);
 
 static const struct vfs_ops tmpfs_ops = {
-    "tmpfs",         tmpfs_root,     tmpfs_lookup_at, tmpfs_open,
-    tmpfs_create,    tmpfs_mkdir_at, tmpfs_unlink_at, tmpfs_rmdir_at,
-    tmpfs_rename_at, tmpfs_stat,     tmpfs_release,   tmpfs_read,
-    tmpfs_write,     tmpfs_readdir,  tmpfs_fstat,     tmpfs_close,
-    nullptr, /* dup: tmpfs files are not shareable across tasks */
-    nullptr,         nullptr,        nullptr, /* poll/poll_arm/poll_disarm:
-                           regular files are always ready (the vfs default) */
+    .name = "tmpfs",
+    .root = tmpfs_root,
+    .lookup_at = tmpfs_lookup_at,
+    .open = tmpfs_open,
+    .create = tmpfs_create,
+    .mkdir_at = tmpfs_mkdir_at,
+    .unlink_at = tmpfs_unlink_at,
+    .rmdir_at = tmpfs_rmdir_at,
+    .rename_at = tmpfs_rename_at,
+    .stat = tmpfs_stat,
+    .release = tmpfs_release,
+    .read = tmpfs_read,
+    .write = tmpfs_write,
+    .readdir = tmpfs_readdir,
+    .fstat = tmpfs_fstat,
+    .truncate = tmpfs_truncate,
+    .close = tmpfs_close,
+    .dup = nullptr, /* tmpfs files are not shareable across tasks */
+    /* no poll ops: regular files are always ready (the vfs default) */
+    .poll = nullptr,
+    .poll_arm = nullptr,
+    .poll_disarm = nullptr,
 };
 
 /* find child `name` in dir; returns the index via idx_out (or -1) */
@@ -374,6 +390,27 @@ static long tmpfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
 static int tmpfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   moosk::guard<sleep_lock> g(&tmpfs_lock);
   fill_stat((struct tnode *)f->priv, st);
+  return 0;
+}
+
+/* set the size: shrink drops the tail, grow extends and zero-fills the gap
+ * (the buffer keeps the old bytes past a shrink, so the fill is explicit) */
+static int tmpfs_truncate(struct vfs_file *f, uint64_t size) {
+  moosk::guard<sleep_lock> g(&tmpfs_lock);
+  struct tnode *n = (struct tnode *)f->priv;
+  if (n->is_dir)
+    return MOOSK_EISDIR;
+  if (size > TMPFS_MAX_SIZE)
+    return MOOSK_ENOSPC;
+  unsigned old = n->data.size();
+  if (size > old) {
+    if (size > n->data.capacity)
+      n->data.resize((unsigned)size);
+    memset(n->data.data() + old, 0, (size_t)(size - old));
+    n->data.length = (unsigned)size;
+  } else if (size < old) {
+    n->data.length = (unsigned)size;
+  }
   return 0;
 }
 

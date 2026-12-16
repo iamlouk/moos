@@ -106,6 +106,9 @@ struct vfs_ops {
    * < 0 = error; *cookie in/out */
   long (*readdir)(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap);
   int (*fstat)(struct vfs_file *f, struct vfs_stat *st);
+  /* set an open file's size: shrink drops the tail, grow zero-fills.
+   * NULL = not supported (ENOSYS). */
+  int (*truncate)(struct vfs_file *f, uint64_t size);
   int (*close)(struct vfs_file *f);
   /* optional: duplicate this open file into *out for a spawned child
    * (SPAWN2): the backend fills *out with a FRESH handle (own priv) and
@@ -162,6 +165,12 @@ long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
     MOOSK_NONNULL(1, 3) MOOSK_MAY_BLOCK;
 int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
+/* set a file's size. Both forms leave the caller's offset untouched and
+ * report EISDIR on a directory, ENOSYS when the backend has no op. */
+int vfs_ftruncate(struct vfs_file *f, uint64_t size)
+    MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
+/* path form: resolves and opens the file for writing, then ftruncates */
+int vfs_truncate(moosk::strref path, uint64_t size) MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
 /* poll(2) readiness of an open handle: the ready subset of events

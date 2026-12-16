@@ -308,6 +308,24 @@ int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   return f->ops->fstat(f, st);
 }
 
+int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
+  if (!f || !f->ops)
+    return MOOSK_EBADF;
+  if (!f->ops->truncate)
+    return MOOSK_ENOSYS;
+  return f->ops->truncate(f, size);
+}
+
+int vfs_truncate(moosk::strref path, uint64_t size) {
+  struct vfs_file f;
+  int rc = vfs_open(path, VFS_O_WRONLY, &f);
+  if (rc)
+    return rc;
+  rc = vfs_ftruncate(&f, size);
+  int rc2 = vfs_close(&f);
+  return rc ? rc : rc2;
+}
+
 int vfs_close(struct vfs_file *f) {
   if (!f)
     return MOOSK_EBADF;
