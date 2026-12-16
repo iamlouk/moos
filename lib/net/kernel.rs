@@ -275,6 +275,37 @@ pub unsafe extern "C" fn moos_net_tcp_recv(handle: i32, buf: *mut u8, cap: u32) 
     }
 }
 
+/// Bytes waiting in `handle`'s receive queue (>= 0), -1 = bad handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moos_net_tcp_recv_pending(handle: i32) -> i32 {
+    if handle < 0 {
+        return -1;
+    }
+    with(|e| e.tcp_recv_pending(handle as usize)).unwrap_or(-1)
+}
+
+/// Remote endpoint of `handle`: writes the host byte order ip/port to the
+/// out-params (either may be null). Returns 0 on success, -1 for a bad
+/// handle or a socket without a remote endpoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn moos_net_tcp_peer(handle: i32, ip: *mut u32, port: *mut u16) -> i32 {
+    if handle < 0 {
+        return -1;
+    }
+    match with(|e| e.tcp_peer(handle as usize)).flatten() {
+        Some((ip_v, port_v)) => {
+            if !ip.is_null() {
+                unsafe { *ip = ip_v };
+            }
+            if !port.is_null() {
+                unsafe { *port = port_v };
+            }
+            0
+        }
+        None => -1,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn moos_net_tcp_close(handle: i32) -> i32 {
     if handle < 0 {

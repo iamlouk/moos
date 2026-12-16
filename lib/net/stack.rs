@@ -738,6 +738,25 @@ impl<O: NetOps> NetStack<O> {
         }
     }
 
+    /// Bytes waiting in the socket's receive queue (>= 0), -1 = bad handle.
+    pub fn tcp_recv_pending(&self, handle: usize) -> i32 {
+        let Some(h) = self.tcp_slots.get(handle).and_then(|s| s.handle) else {
+            return -1;
+        };
+        self.sockets.get::<tcp::Socket>(h).recv_queue() as i32
+    }
+
+    /// The remote endpoint as (host byte order IPv4, port); None when the
+    /// handle is bad or the socket has no remote endpoint.
+    pub fn tcp_peer(&self, handle: usize) -> Option<(u32, u16)> {
+        let h = self.tcp_slots.get(handle).and_then(|s| s.handle)?;
+        let ep = self.sockets.get::<tcp::Socket>(h).remote_endpoint()?;
+        let IpAddress::Ipv4(a) = ep.addr; // only proto-ipv4 is enabled
+        let o = a.octets();
+        let ip = (o[0] as u32) << 24 | (o[1] as u32) << 16 | (o[2] as u32) << 8 | o[3] as u32;
+        Some((ip, ep.port))
+    }
+
     /// Queue `data` for sending; returns the number of bytes queued.
     pub fn tcp_send(&mut self, handle: usize, data: &[u8]) -> Result<usize, Error> {
         let Some(h) = self.tcp_slots.get(handle).and_then(|s| s.handle) else {
