@@ -70,9 +70,9 @@ static inline void set_cpsr(ucontext_t *uc, uint32_t cpsr) {
 
 /* Darwin arm64 zeroes x18 (the platform register) on signal resume, so an
  * emulated write to x18 via the ucontext is lost. The guest kernel never
- * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch), so a
- * plain raw write suffices; readback of x18 in the same handler is best
- * effort. */
+ * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch, and its
+ * sp guard is restarted across a resume — trap_guard_fixup), so a plain raw
+ * write suffices; readback of x18 in the same handler is best effort. */
 static inline void set_reg(struct hostbm_hart *h, ucontext_t *uc, unsigned i,
                            uint64_t v) {
   (void)h;
@@ -106,6 +106,31 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
               (unsigned long long)get_reg(uc, i + 3));
   abort();
 }
+
+/* Darwin zeroes x18 when it resumes a thread from a signal. The guest's trap
+ * entry keeps kva_lo in x18 while the restartable sp guard runs
+ * (trap_entry.S, trap_sp_guard_begin/end): resuming inside that window would
+ * continue with x18 == 0 and fault at address 0. Re-enter the guard instead —
+ * it only compares sp, so re-running it is exact. */
+static void trap_guard_fixup(ucontext_t *uc) {
+  uint64_t pc = get_pc(uc);
+  if (pc - hostbm_guard_lo < hostbm_guard_hi - hostbm_guard_lo) {
+    fprintf(stderr,
+            "moos-host: trap entry guard restart: resume pc %#llx was inside "
+            "[%#lx, %#lx)\n",
+            (unsigned long long)pc, (unsigned long)hostbm_guard_lo,
+            (unsigned long)hostbm_guard_hi);
+    set_pc(uc, hostbm_guard_lo);
+  }
+}
+
+/* a trap handler's last act: see trap_guard_fixup */
+#define TRAP_HANDLER(name)                                                     \
+  static void name##_handler_impl(int sig, siginfo_t *si, void *vuc);          \
+  static void name##_handler(int sig, siginfo_t *si, void *vuc) {              \
+    name##_handler_impl(sig, si, vuc);                                         \
+    trap_guard_fixup((ucontext_t *)vuc);                                       \
+  }
 
 /* current exception level for guest sysreg reads (ELR/SPSR/ESR_EL1) */
 static inline unsigned cur_exc(struct hostbm_hart *h) {
@@ -403,6 +428,7 @@ static void sigill_handler(int sig, siginfo_t *si, void *vuc) {
   t_in_trap = 1;
   sigill_impl(sig, si, vuc);
   t_in_trap = 0;
+  trap_guard_fixup((ucontext_t *)vuc);
 }
 
 static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
@@ -491,7 +517,8 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   dump_and_die(h, uc, "unemulated instruction", insn);
 }
 
-static void sigsegv_handler(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigsegv)
+static void sigsegv_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
@@ -543,7 +570,8 @@ static void sigsegv_handler(int sig, siginfo_t *si, void *vuc) {
   dump_and_die(h, uc, "undecodable faulting instruction", insn);
 }
 
-static void sigprof_handler(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigprof)
+static void sigprof_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   (void)si;
   ucontext_t *uc = (ucontext_t *)vuc;
@@ -553,7 +581,8 @@ static void sigprof_handler(int sig, siginfo_t *si, void *vuc) {
     hostbm_inject_irq(h, HOSTBM_TIMER_PPI, uc); /* inject gates on in_guest */
 }
 
-static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigusr1)
+static void sigusr1_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   (void)si;
   ucontext_t *uc = (ucontext_t *)vuc;
@@ -567,7 +596,8 @@ static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {
 /* Guest syscall trap (kernel/arch/arm64/trap.cc: BRK is the moosk syscall
  * instruction on aarch64). Injects the breakpoint exception the guest
  * kernel expects, with ELR at the BRK itself — the guest skips it. */
-static void sigtrap_handler(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigtrap)
+static void sigtrap_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   (void)si;
   ucontext_t *uc = (ucontext_t *)vuc;
@@ -580,7 +610,8 @@ static void sigtrap_handler(int sig, siginfo_t *si, void *vuc) {
   hostbm_enter_exception(h, uc, 0x600, get_pc(uc), 0, esr);
 }
 
-static void sigfatal_handler(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigfatal)
+static void sigfatal_handler_impl(int sig, siginfo_t *si, void *vuc) {
   ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
   uint32_t insn = uc ? *(uint32_t *)get_pc(uc) : 0;

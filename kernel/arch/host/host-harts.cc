@@ -30,6 +30,7 @@ struct hostbm_hart hostbm_harts[HOSTBM_MAX_HARTS];
 unsigned hostbm_nharts;
 int hostbm_stop;
 int hostbm_guest_idled; /* accessed via __atomic_* (cross-thread handshake) */
+uintptr_t hostbm_guard_lo, hostbm_guard_hi;
 
 static uintptr_t g_entry; /* hart 0 entry (load-delta adjusted) */
 static const void *g_dtb;
@@ -238,8 +239,24 @@ static void *stdin_main(void *arg) {
 
 int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
                       unsigned ncpus, int threaded, const char *share_dir,
-                      size_t share_len, int use_9p) {
+                      size_t share_len, int use_9p, uintptr_t guard_lo,
+                      uintptr_t guard_hi) {
   (void)dtb_len;
+  /* always on: the guard bounds decide whether a resumed guest is re-entered
+   * or trusted, so a kernel image without them (or with nonsense) must not
+   * boot at all — the alternative is the silent x18 corruption this exists
+   * for, which only shows up in ~1% of runs */
+  if (!guard_lo || guard_hi <= guard_lo ||
+      guard_hi - guard_lo > HOSTBM_GUARD_MAX || guard_lo < hostbm_ram_base ||
+      guard_hi > hostbm_ram_base + hostbm_ram_size) {
+    fprintf(stderr,
+            "moos-host: bad trap-entry sp guard [%#lx, %#lx) (ram %#lx+%#lx)\n",
+            (unsigned long)guard_lo, (unsigned long)guard_hi,
+            (unsigned long)hostbm_ram_base, (unsigned long)hostbm_ram_size);
+    abort();
+  }
+  hostbm_guard_lo = guard_lo;
+  hostbm_guard_hi = guard_hi;
   if (use_9p)
     hostbm_virtio_init(); /* the DTB then has the virtio-mmio 9p node */
   if (ncpus > HOSTBM_MAX_HARTS)
