@@ -116,9 +116,13 @@ int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st) {
   return n->ops->stat(n, st);
 }
 
+/* every open flag we implement: an unknown one must fail the open, since
+ * silently ignoring it (e.g. O_TRUNC) changes what the caller asked for */
+#define VFS_O_ALL (VFS_O_ACCMODE | VFS_O_CREAT | VFS_O_DIRECTORY)
+
 int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   /* 3 is not an access mode: reject it instead of guessing RDWR */
-  if ((flags & VFS_O_ACCMODE) == VFS_O_ACCMODE)
+  if ((flags & VFS_O_ACCMODE) == VFS_O_ACCMODE || (flags & ~VFS_O_ALL))
     return MOOSK_EINVAL;
   moosk::strref rest;
   struct mount *m = find_mount(path, &rest);

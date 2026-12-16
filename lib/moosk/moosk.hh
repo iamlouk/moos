@@ -36,8 +36,16 @@ typedef int64_t ssize_t;
 const void *moosk_spinlock_owner(void);
 [[noreturn]] void moosk_lock_violation(const char *what, const void *lock);
 /* Out-of-memory hook for the shared containers (moosk::buf::resize): the
- * weak default traps, the kernel overrides it to panic naming the size. */
+ * weak default traps, the kernel overrides it to panic naming the size. A
+ * native build of the containers links no lib/moosk object, so it carries
+ * the trap itself. */
+#ifdef MOOSK_NATIVE
+[[noreturn]] inline void moosk_oom_violation(unsigned long) {
+  __builtin_trap();
+}
+#else
 [[noreturn]] void moosk_oom_violation(unsigned long bytes);
+#endif
 /* Irq-masking hooks used by moosk::spinlock so a lock is never HELD across
  * a preemption (the owner token is the per-cpu pointer, only valid while
  * irqs are off). Weak no-op defaults live in alloc.cc (host/userspace,

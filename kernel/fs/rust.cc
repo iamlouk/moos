@@ -89,6 +89,8 @@ int fs_err(int32_t rc) {
     return MOOSK_ENODATA; /* unformatted, or no filesystem we know */
   case MOOS_FS_ENOENT:
     return MOOSK_ENOENT;
+  case MOOS_FS_ERANGE:
+    return MOOSK_ERANGE; /* the caller's name buffer was too small */
   case MOOS_FS_ENOTDIR:
     return MOOSK_EINVAL; /* no MOOSK_ENOTDIR; EINVAL is close enough here */
   case MOOS_FS_EISDIR:
