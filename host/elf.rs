@@ -23,6 +23,10 @@ const SHT_RELA: u32 = 4;
 const R_AARCH64_ABS64: u32 = 257;
 const R_AARCH64_ABS32: u32 = 258;
 
+/// Kernel link base and the RAM window size (RAM starts at 0x40000000).
+const KERNEL_LINK_BASE: u64 = 0x4000_0000;
+const RAM_SIZE: u64 = 0x800_0000;
+
 fn rd16(b: &[u8], o: usize) -> usize {
     u16::from_le_bytes([b[o], b[o + 1]]) as usize
 }
@@ -115,7 +119,7 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
                 let r_addend = rd64(elf, o + 16) as i64;
                 let rtype = (r_info & 0xffff_ffff) as u32;
                 // only fix up relocs that land inside the loaded image
-                if r_offset < 0x4000_0000 || r_offset >= 0x4000_0000 + 0x800_0000 {
+                if !(KERNEL_LINK_BASE..KERNEL_LINK_BASE + RAM_SIZE).contains(&r_offset) {
                     o += 24;
                     continue;
                 }
