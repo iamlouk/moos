@@ -1,12 +1,11 @@
 /* hostfs — kernel-side vfs_ops over the host runner's paravirt hostfs
- * device (see hostfs.hh). Every backend op posts one hostfs_req and polls
- * the device status; the host runner executes the op synchronously on the
- * doorbell write. Only ever active in host userspace (dtb node
- * "moos,hostfs" + drivers.hostfs).
+ * device (see hostfs.hh). Every backend op posts one hostfs_req and the
+ * runner executes it synchronously on the doorbell write. Only ever active
+ * in host userspace (dtb node "moos,hostfs" + drivers.hostfs).
  *
- * Node model (like tmpfs): a node carries the mount-relative path it
- * names; lookup_at joins the base node's path with the rest and stats it
- * on the host, open consumes the node into an fd handle. */
+ * Node model (like tmpfs): a node carries the mount-relative path it names;
+ * lookup_at joins the base node's path with the rest and stats it on the
+ * host, open consumes the node into an fd handle. */
 #include <stdint.h>
 
 #include "dtb.hh"
@@ -19,26 +18,41 @@ namespace moos {
 
 static uintptr_t g_base; /* device base from the dtb node */
 
-/* one synchronous device transaction: post req, ring, poll status */
-static void hostfs_xfer(struct hostfs_req *req) {
-  hal::hal_write64(g_base + HFS_REQ, (uint64_t)(uintptr_t)req);
+/* one synchronous device transaction: post the request, ring, read the
+ * result. The runner executes it inside the doorbell write, so a status other
+ * than HFS_DONE means the device model and this driver disagree — never
+ * spin on it. */
+static long hostfs_xfer(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t *ret1) {
+  struct hostfs_req req = {};
+  req.op = op;
+  req.a0 = a0;
+  req.a1 = a1;
+  req.a2 = a2;
+  req.a3 = a3;
+  hal::hal_write64(g_base + HFS_REQ, (uint64_t)(uintptr_t)&req);
   hal::hal_write32(g_base + HFS_DOORBELL, 1);
-  while (hal::hal_read32(g_base + HFS_STATUS) != HFS_DONE)
-    hal::hal_cpu_relax();
-  req->ret0 = hal::hal_read64(g_base + HFS_RET0);
-  req->ret1 = hal::hal_read64(g_base + HFS_RET1);
+  if (hal::hal_read32(g_base + HFS_STATUS) != HFS_DONE)
+    moos::panic("hostfs: request %llu not completed by the doorbell\n",
+                (unsigned long long)op);
+  if (ret1)
+    *ret1 = hal::hal_read64(g_base + HFS_RET1);
+  return (long)(int64_t)hal::hal_read64(g_base + HFS_RET0);
 }
 
-static long hostfs_stat_path(moosk::strref path, uint64_t *mode_out) {
-  struct hostfs_req req = {};
-  req.op = HFS_OP_STAT;
-  req.a0 = (uint64_t)(uintptr_t)path.data();
-  req.a1 = path.size();
-  hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0)
-    return (long)(int64_t)req.ret0;
-  *mode_out = req.ret1;
-  return (long)(int64_t)req.ret0; /* size */
+static long hostfs_path_op(uint64_t op, moosk::strref path) {
+  return hostfs_xfer(op, (uint64_t)(uintptr_t)path.data(), path.size(), 0, 0,
+                     nullptr);
+}
+
+/* stat `path`; *mode_out gets the vfs_stat mode, the size is returned */
+static long hostfs_stat_path(moosk::strref path, uint32_t *mode_out) {
+  uint64_t mode = 0;
+  long size = hostfs_xfer(HFS_OP_STAT, (uint64_t)(uintptr_t)path.data(),
+                          path.size(), 0, 0, &mode);
+  if (size >= 0)
+    *mode_out = (uint32_t)mode;
+  return size;
 }
 
 struct hostfs_node {
@@ -48,8 +62,8 @@ struct hostfs_file {
   long fd;
 };
 
-/* join a node's mount-relative path with a relative rest/leaf into an
- * owning string ("" + "a/b" = "a/b", "a" + "b" = "a/b") */
+/* join a node's mount-relative path with a relative rest/leaf into an owning
+ * string ("" + "a/b" = "a/b", "a" + "b" = "a/b") */
 static moosk::string hostfs_join(moosk::strref base, moosk::strref rel) {
   moosk::string out;
   out.push(base);
@@ -79,36 +93,45 @@ static int hostfs_lookup_at(struct vfs_node *base, moosk::strref rel,
                             struct vfs_node *out) {
   struct hostfs_node *b = (struct hostfs_node *)base->priv;
   moosk::string full = hostfs_join(b->path.ref(), rel);
-  uint64_t mode;
+  uint32_t mode;
   long size = hostfs_stat_path(full.ref(), &mode);
   if (size < 0)
     return (int)size;
   return hostfs_node_new(full.ref(), out);
 }
 
-static int hostfs_open(struct vfs_node *n, uint32_t flags,
-                       struct vfs_file *out) {
-  struct hostfs_node *hn = (struct hostfs_node *)n->priv;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_OPEN;
-  req.a0 = (uint64_t)(uintptr_t)hn->path.data();
-  req.a1 = hn->path.size();
-  req.a2 = flags;
-  hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0)
-    return (int)(int64_t)req.ret0; /* caller still owns and releases the node */
+/* adopt an fd the host just opened into a file handle; on ENOMEM the fd is
+ * closed again so a failed open cannot leak it */
+static int hostfs_file_adopt(long fd, struct vfs_file *out) {
   struct hostfs_file *hf =
       (struct hostfs_file *)calloc(1, sizeof(struct hostfs_file));
   if (!hf) {
-    struct hostfs_req cl = {};
-    cl.op = HFS_OP_CLOSE;
-    cl.a0 = req.ret0;
-    hostfs_xfer(&cl);
-    return MOOSK_ENOMEM; /* caller still owns and releases the node */
+    hostfs_xfer(HFS_OP_CLOSE, (uint64_t)fd, 0, 0, 0, nullptr);
+    return MOOSK_ENOMEM;
   }
-  hf->fd = (long)(int64_t)req.ret0;
+  hf->fd = fd;
   out->ops = &hostfs_ops;
   out->priv = hf;
+  return 0;
+}
+
+/* HFS_OP_OPEN/CREATE: the host returns the fd, or a negative errno */
+static int hostfs_fd_op(uint64_t op, moosk::strref path, uint32_t flags,
+                        struct vfs_file *out) {
+  long fd =
+      hostfs_xfer(op, (uint64_t)(uintptr_t)path.data(), path.size(), flags, 0,
+                  nullptr);
+  if (fd < 0)
+    return (int)fd;
+  return hostfs_file_adopt(fd, out);
+}
+
+static int hostfs_open(struct vfs_node *n, uint32_t flags,
+                       struct vfs_file *out) {
+  struct hostfs_node *hn = (struct hostfs_node *)n->priv;
+  int rc = hostfs_fd_op(HFS_OP_OPEN, hn->path.ref(), flags, out);
+  if (rc) /* the caller still owns and releases the node */
+    return rc;
   delete hn; /* consumed */
   return 0;
 }
@@ -118,22 +141,7 @@ static int hostfs_create_at(struct vfs_node *dir, moosk::strref leaf,
                             uint32_t flags, struct vfs_file *out) {
   struct hostfs_node *d = (struct hostfs_node *)dir->priv;
   moosk::string path = hostfs_join(d->path.ref(), leaf);
-  struct hostfs_req req = {};
-  req.op = HFS_OP_CREATE;
-  req.a0 = (uint64_t)(uintptr_t)path.data();
-  req.a1 = path.size();
-  req.a2 = flags;
-  hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0)
-    return (int)(int64_t)req.ret0;
-  struct hostfs_file *hf =
-      (struct hostfs_file *)calloc(1, sizeof(struct hostfs_file));
-  if (!hf)
-    return MOOSK_ENOMEM;
-  hf->fd = (long)(int64_t)req.ret0;
-  out->ops = &hostfs_ops;
-  out->priv = hf;
-  return 0;
+  return hostfs_fd_op(HFS_OP_CREATE, path.ref(), flags, out);
 }
 
 /* leaf op on a resolved parent dir node: join dir + leaf, post the op */
@@ -141,12 +149,7 @@ static int hostfs_leaf_op(uint64_t op, struct vfs_node *dir,
                           moosk::strref leaf) {
   struct hostfs_node *d = (struct hostfs_node *)dir->priv;
   moosk::string full = hostfs_join(d->path.ref(), leaf);
-  struct hostfs_req req = {};
-  req.op = op;
-  req.a0 = (uint64_t)(uintptr_t)full.data();
-  req.a1 = full.size();
-  hostfs_xfer(&req);
-  return (int)(int64_t)req.ret0;
+  return (int)hostfs_path_op(op, full.ref());
 }
 
 static int hostfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
@@ -165,24 +168,20 @@ static int hostfs_rename_at(struct vfs_node *old_dir, moosk::strref old_leaf,
   struct hostfs_node *nd = (struct hostfs_node *)new_dir->priv;
   moosk::string old_full = hostfs_join(od->path.ref(), old_leaf);
   moosk::string new_full = hostfs_join(nd->path.ref(), new_leaf);
-  struct hostfs_req req = {};
-  req.op = HFS_OP_RENAME;
-  req.a0 = (uint64_t)(uintptr_t)old_full.data();
-  req.a1 = old_full.size();
-  req.a2 = (uint64_t)(uintptr_t)new_full.data();
-  req.a3 = new_full.size();
-  hostfs_xfer(&req);
-  return (int)(int64_t)req.ret0;
+  return (int)hostfs_xfer(HFS_OP_RENAME, (uint64_t)(uintptr_t)old_full.data(),
+                          old_full.size(),
+                          (uint64_t)(uintptr_t)new_full.data(),
+                          new_full.size(), nullptr);
 }
 
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct hostfs_node *hn = (struct hostfs_node *)n->priv;
-  uint64_t mode;
+  uint32_t mode;
   long size = hostfs_stat_path(hn->path.ref(), &mode);
   if (size < 0)
     return (int)size;
   st->size = (uint64_t)size;
-  st->mode = (uint32_t)mode;
+  st->mode = mode;
   return 0;
 }
 
@@ -194,14 +193,8 @@ static int hostfs_release(struct vfs_node *n) {
 static long hostfs_io(uint64_t op, struct vfs_file *f, void *buf, size_t len,
                       uint64_t off) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
-  struct hostfs_req req = {};
-  req.op = op;
-  req.a0 = (uint64_t)hf->fd;
-  req.a1 = (uint64_t)(uintptr_t)buf;
-  req.a2 = len;
-  req.a3 = off;
-  hostfs_xfer(&req);
-  return (long)(int64_t)req.ret0;
+  return hostfs_xfer(op, (uint64_t)hf->fd, (uint64_t)(uintptr_t)buf, len, off,
+                     nullptr);
 }
 
 static long hostfs_read(struct vfs_file *f, void *buf, size_t len,
@@ -216,69 +209,47 @@ static long hostfs_write(struct vfs_file *f, const void *buf, size_t len,
 static long hostfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
                            size_t cap) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_READDIR;
-  req.a0 = (uint64_t)hf->fd;
-  req.a1 = (uint64_t)(uintptr_t)cookie;
-  req.a2 = (uint64_t)(uintptr_t)name;
-  req.a3 = cap;
-  hostfs_xfer(&req);
-  return (long)(int64_t)req.ret0;
+  return hostfs_xfer(HFS_OP_READDIR, (uint64_t)hf->fd,
+                     (uint64_t)(uintptr_t)cookie, (uint64_t)(uintptr_t)name,
+                     cap, nullptr);
 }
 
 static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_FSTAT;
-  req.a0 = (uint64_t)hf->fd;
-  hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0)
-    return (int)(int64_t)req.ret0;
-  st->size = req.ret0;
-  st->mode = (uint32_t)req.ret1;
+  uint64_t mode = 0;
+  long size = hostfs_xfer(HFS_OP_FSTAT, (uint64_t)hf->fd, 0, 0, 0, &mode);
+  if (size < 0)
+    return (int)size;
+  st->size = (uint64_t)size;
+  st->mode = (uint32_t)mode;
   return 0;
 }
 
 static int hostfs_truncate(struct vfs_file *f, uint64_t size) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_TRUNCATE;
-  req.a0 = (uint64_t)hf->fd;
-  req.a1 = size;
-  hostfs_xfer(&req);
-  return (int)(int64_t)req.ret0;
+  return (int)hostfs_xfer(HFS_OP_TRUNCATE, (uint64_t)hf->fd, size, 0, 0,
+                          nullptr);
 }
 
 static int hostfs_close(struct vfs_file *f) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
   if (!hf)
     return MOOSK_EBADF;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_CLOSE;
-  req.a0 = (uint64_t)hf->fd;
-  hostfs_xfer(&req);
+  long rc = hostfs_xfer(HFS_OP_CLOSE, (uint64_t)hf->fd, 0, 0, 0, nullptr);
   free(hf);
-  f->priv = NULL;
-  return (int)(int64_t)req.ret0;
+  f->priv = nullptr;
+  return (int)rc;
 }
 
 static int hostfs_dup(struct vfs_file *f, struct vfs_file *out) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
-  struct hostfs_req req = {};
-  req.op = HFS_OP_DUP;
-  req.a0 = (uint64_t)hf->fd;
-  hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0)
-    return (int)(int64_t)req.ret0;
-  struct hostfs_file *nf =
-      (struct hostfs_file *)calloc(1, sizeof(struct hostfs_file));
-  if (!nf)
-    return MOOSK_ENOMEM;
-  nf->fd = (long)(int64_t)req.ret0;
-  out->ops = &hostfs_ops;
-  out->priv = nf;
-  out->access = f->access;
-  return 0;
+  long fd = hostfs_xfer(HFS_OP_DUP, (uint64_t)hf->fd, 0, 0, 0, nullptr);
+  if (fd < 0)
+    return (int)fd;
+  int rc = hostfs_file_adopt(fd, out);
+  if (!rc)
+    out->access = f->access; /* the duplicate keeps the open mode */
+  return rc;
 }
 
 const struct vfs_ops hostfs_ops = {
@@ -290,14 +261,14 @@ const struct vfs_ops hostfs_ops = {
     .mkdir_at = hostfs_mkdir_at,
     .unlink_at = hostfs_unlink_at,
     .rmdir_at = hostfs_rmdir_at,
-    .rename_at = hostfs_rename_at, /* HFS_OP_RENAME: a real host rename(2) */
+    .rename_at = hostfs_rename_at,
     .stat = hostfs_stat,
     .release = hostfs_release,
     .read = hostfs_read,
     .write = hostfs_write,
     .readdir = hostfs_readdir,
     .fstat = hostfs_fstat,
-    .truncate = hostfs_truncate, /* HFS_OP_TRUNCATE: a real host ftruncate */
+    .truncate = hostfs_truncate,
     .close = hostfs_close,
     .dup = hostfs_dup,
     /* no poll ops: regular files are always ready (the vfs default) */
@@ -311,8 +282,10 @@ void fs_hostfs_auto_mount(const struct dtb_node *root) {
   if (!n)
     return; /* host userspace only; QEMU uses the virtio-9p path */
   const struct dtb_prop *reg = dtb_get_prop(n, "reg");
-  if (!reg)
+  if (!reg) {
+    pr_err("hostfs: dtb node has no reg\n");
     return;
+  }
   g_base = (uintptr_t)dtb_prop_u64(reg, 0);
   int rc = vfs_mount("/", &hostfs_ops);
   if (rc)
