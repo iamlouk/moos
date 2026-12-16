@@ -1,0 +1,20 @@
+# user/ .wat app run as a plain task from the mounted 9p fs via the shell
+# run-wasm path: user/hello-wasm/hello.wat (WASI p2: stdio, args, filesystem
+# path-open/fd-read over the 9p share, exit 42) assembled into the share and
+# run with `run-wasm /hello-wasm.wasm ...`, interp and --jit legs plus the
+# error paths. Deterministic: flow-controlled input, fixed outputs, no sleeps.
+# RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %S/../../../user/hello-wasm/hello.wat -o %t.fs/hello-wasm.wasm
+# RUN: printf 'run-wasm /hello-wasm.wasm aa bbb\nrun-wasm /hello-wasm.wasm --jit\nrun-wasm /nope.wasm\nrun-wasm\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: Hello, World!
+# CHECK: arg:/hello-wasm.wasm
+# CHECK: arg:aa
+# CHECK: arg:bbb
+# CHECK: moosk 9p works
+# CHECK: run-wasm: exited (42)
+# CHECK: Hello, World!
+# CHECK: arg:/hello-wasm.wasm
+# CHECK: moosk 9p works
+# CHECK: run-wasm: exited (42)
+# CHECK: run-wasm: cannot open '/nope.wasm'
+# CHECK: usage: run-wasm <path.wasm> [--jit] [args...]
+# CHECK: moosk: bye
