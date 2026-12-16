@@ -67,6 +67,8 @@ def drive(sock_path, log, plog):
     is dead (socket close ends it) before copying the log."""
     s = connect(sock_path)
     if s is None:
+        print(f"run-vshell: no virtconsole connection on {sock_path} within 30s",
+              file=sys.stderr)
         return None
 
     # drain guest replies into the port log (flushed per chunk) so that
@@ -101,6 +103,7 @@ def drive(sock_path, log, plog):
 
     # the second shell (and the 9p mount) must be up before 'run'
     if not wait_log(log, "moosk: shell", 300):
+        print("run-vshell: the guest never printed its shell banner", file=sys.stderr)
         return None
     if not send_wait("hello", "moosk: hello world", 100):
         return t

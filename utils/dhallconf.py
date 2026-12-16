@@ -43,6 +43,17 @@ def _dhall_sources():
         yield from glob.glob(p, recursive=True)
 
 
+def _need(record, key, what):
+    """A missing/mistyped config field is a located error, not a KeyError
+    traceback: the config comes from dhall, so a missing one means the variant
+    file and the schema disagree."""
+    if not isinstance(record, dict):
+        sys.exit(f"dhallconf: {what} is not a record (got {type(record).__name__})")
+    if key not in record:
+        sys.exit(f"dhallconf: {what} has no '{key}' field")
+    return record[key]
+
+
 _newest_dhall = None
 
 
@@ -73,8 +84,12 @@ def load_target(name):
             if os.path.getmtime(cached) >= _newest_dhall_mtime():
                 with open(cached) as f:
                     return json.load(f)
-        except (OSError, ValueError):
-            pass
+        except FileNotFoundError:
+            pass  # never rendered: the slow path is the normal one
+        except (OSError, ValueError) as e:
+            # a cache we cannot read or parse is a stale/corrupt file, not a
+            # reason to silently pay 15 s per test forever
+            print(f"dhallconf: ignoring unreadable {cached}: {e}", file=sys.stderr)
     if not os.path.exists(DUILD):
         sys.exit(f"dhallconf: {DUILD} not found — run `make duild` first")
     r = subprocess.run(
@@ -97,11 +112,12 @@ def expand(name, s):
 def qemuflags(name, cfg):
     """The variant's QEMU argv: machine/device flags, then -smp/-m from the
     schema fields, then the image arguments (`$(BUILD)` expanded)."""
-    q = cfg["qemu"]
+    what = f"variant '{name}': qemu"
+    q = _need(cfg, "qemu", f"variant '{name}'")
     return (
-        list(q["flags"])
-        + ["-smp", str(q["smp"]), "-m", q["mem"]]
-        + [expand(name, a) for a in q["kernelArgs"]]
+        list(_need(q, "flags", what))
+        + ["-smp", str(_need(q, "smp", what)), "-m", _need(q, "mem", what)]
+        + [expand(name, a) for a in _need(q, "kernelArgs", what)]
     )
 
 
@@ -113,7 +129,7 @@ def load_arch(arch):
     """Find the target whose `arch` field matches; returns (name, cfg)."""
     for n in target_names():
         cfg = load_target(n)
-        if cfg["arch"] == arch:
+        if _need(cfg, "arch", f"variant '{n}'") == arch:
             return n, cfg
     sys.exit(f"dhallconf: no variant with arch '{arch}' in configs/variants/")
 
@@ -123,10 +139,12 @@ def load_env(arch):
     {"arch", "qemu", "qemuflags", "vserialflags", "dtb"} for the runner
     scripts. `qemuflags` and `vserialflags` are argv lists, not strings."""
     name, cfg = load_arch(arch)
+    what = f"variant '{name}': qemu"
+    q = _need(cfg, "qemu", f"variant '{name}'")
     return {
         "arch": arch,
-        "qemu": cfg["qemu"]["binary"],
+        "qemu": _need(q, "binary", what),
         "qemuflags": qemuflags(name, cfg),
-        "vserialflags": list(cfg["qemu"]["vserialflags"]),
+        "vserialflags": list(_need(q, "vserialflags", what)),
         "dtb": dtb_path(name),
     }

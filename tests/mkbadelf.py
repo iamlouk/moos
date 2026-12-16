@@ -22,7 +22,13 @@ def elf(name, outdir, machine, phdrs):
 
 
 def main():
+    if len(sys.argv) != 3:
+        sys.exit("mkbadelf.py: need <outdir> <arch> (arch: {})".format(
+            ", ".join(sorted(EM))))
     outdir, arch = sys.argv[1], sys.argv[2]
+    if arch not in EM:
+        sys.exit("mkbadelf.py: unknown arch '{}' (known: {})".format(
+            arch, ", ".join(sorted(EM))))
     em = EM[arch]
     os.makedirs(outdir, exist_ok=True)
     good_load = (1, 5, 0x200, 0x50000000, 0x50000000, 0x10, 0x1000, 0x1000)
