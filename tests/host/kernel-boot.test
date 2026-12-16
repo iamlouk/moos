@@ -44,3 +44,23 @@
 # FLOOD: moosk: shell, 'help' lists commands
 # FLOOD: moosk:/> bye
 # FLOOD: moosk: bye
+
+# The CLI's own error paths had no test at all. All of them are named failures
+# with a non-zero status and none of them boots a guest, so the whole block is
+# milliseconds. The share is checked for BOTH backends: since each one serves
+# it by path, a share that does not exist would otherwise show up only as an
+# unexplained failure of every guest file operation.
+# RUN: sh -c '%{moos-host} --kernel %t.no-such-kernel --share %S/../fixture > %t.cli1.out 2>%t.cli1.err; test $? -eq 1'
+# RUN: %{FileCheck} %s --check-prefix=CLI-KERNEL < %t.cli1.err
+# CLI-KERNEL: {{^}}host error: {{.*}}no-such-kernel: No such file or directory{{.*}}{{$}}
+# RUN: sh -c '%{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %t.no-such-share > %t.cli2.out 2>%t.cli2.err; test $? -eq 1'
+# RUN: %{FileCheck} %s --check-prefix=CLI-SHARE < %t.cli2.err
+# CLI-SHARE: {{^}}host error: {{.*}}no-such-share: No such file or directory{{.*}}{{$}}
+# RUN: sh -c '%{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture/hello.txt --9p > %t.cli3.out 2>%t.cli3.err; test $? -eq 1'
+# RUN: %{FileCheck} %s --check-prefix=CLI-P9SHARE < %t.cli3.err
+# CLI-P9SHARE: {{^}}host error: {{.*}}hello.txt: not a directory{{$}}
+# a flag the runner does not accept is clap's usage error, exit code 2
+# RUN: sh -c '%{moos-host} --no-such-flag > %t.cli4.out 2>%t.cli4.err; test $? -eq 2'
+# RUN: %{FileCheck} %s --check-prefix=CLI-FLAG < %t.cli4.err
+# CLI-FLAG: {{^}}error: unexpected argument '--no-such-flag' found{{$}}
+# CLI-FLAG: {{^}}Usage: moos-host
