@@ -837,7 +837,10 @@ impl Store {
         // (imports live in module.imports); funcs[] here is module-wide
         for mt in &module.mems {
             Self::check_mem_min(mt.limits.min)?;
-            mems.push(Rc::new(RefCell::new(Memory::new(mt.limits.min, mt.limits.max)?)));
+            mems.push(Rc::new(RefCell::new(Memory::new(
+                mt.limits.min,
+                mt.limits.max,
+            )?)));
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
             let func = Rc::new(compile_func(&module, n_imp_funcs + i as u32)?);
@@ -1077,8 +1080,7 @@ impl Store {
             drop(slot);
             let ok = {
                 let t = tab.borrow();
-                tt.elem == t.elem
-                    && limits_match(&tt.limits, t.elems.len() as u64, t.max)
+                tt.elem == t.elem && limits_match(&tt.limits, t.elems.len() as u64, t.max)
             };
             if !ok {
                 return Err(incompatible_import(module, name));
@@ -1153,7 +1155,10 @@ impl Store {
                 }
             }
         }
-        Ok(Rc::new(RefCell::new(Memory::new(mt.limits.min, mt.limits.max)?)))
+        Ok(Rc::new(RefCell::new(Memory::new(
+            mt.limits.min,
+            mt.limits.max,
+        )?)))
     }
 
     fn init_elems(&self, inst: &Rc<Instance>) -> Result<(), Error> {
@@ -1316,10 +1321,11 @@ impl Store {
 /// declared max is `exp_max`: spec rule is exp.min >= imp.min, and imp.max
 /// absent always matches, otherwise exp.max must exist and be <= imp.max.
 fn limits_match(imp: &Limits, exp_min: u64, exp_max: Option<u64>) -> bool {
-    exp_min >= imp.min && match imp.max {
-        None => true,
-        Some(m) => exp_max.is_some_and(|e| e <= m),
-    }
+    exp_min >= imp.min
+        && match imp.max {
+            None => true,
+            Some(m) => exp_max.is_some_and(|e| e <= m),
+        }
 }
 
 fn incompatible_import(module: &str, name: &str) -> Error {
@@ -1332,7 +1338,7 @@ fn incompatible_import(module: &str, name: &str) -> Error {
 
 /// Declared (module-wide, imports first) table/mem/global type at `idx`.
 fn module_table_type(m: &Module, idx: u32) -> Option<(RefType, Limits)> {
-    let n_it = m.import_counts().1 as u32;
+    let n_it = m.import_counts().1;
     if idx < n_it {
         m.imports
             .iter()
@@ -1349,7 +1355,7 @@ fn module_table_type(m: &Module, idx: u32) -> Option<(RefType, Limits)> {
 }
 
 fn module_mem_type(m: &Module, idx: u32) -> Option<MemType> {
-    let n_im = m.import_counts().2 as u32;
+    let n_im = m.import_counts().2;
     if idx < n_im {
         m.imports
             .iter()
@@ -1364,7 +1370,7 @@ fn module_mem_type(m: &Module, idx: u32) -> Option<MemType> {
 }
 
 fn module_global_type(m: &Module, idx: u32) -> Option<GlobalType> {
-    let n_ig = m.import_counts().3 as u32;
+    let n_ig = m.import_counts().3;
     if idx < n_ig {
         m.imports
             .iter()
