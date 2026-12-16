@@ -10,15 +10,59 @@ use std::io;
 
 use crate::p9proto::{DirEntry, GetAttr, Qid, SetAttr};
 
-/// Filesystem operation error. Carried to the client as a 9P Rerror string.
+/// Linux errno values; 9P2000.L carries one in an `Rlerror` (there is no
+/// error string in the wire format, and host errno numbers are not Linux's).
+pub mod errno {
+    pub const EPERM: u32 = 1;
+    pub const ENOENT: u32 = 2;
+    pub const EIO: u32 = 5;
+    pub const EBADF: u32 = 9;
+    pub const EACCES: u32 = 13;
+    pub const EEXIST: u32 = 17;
+    pub const ENOTDIR: u32 = 20;
+    pub const EISDIR: u32 = 21;
+    pub const EINVAL: u32 = 22;
+    pub const ENOSPC: u32 = 28;
+    pub const ENAMETOOLONG: u32 = 36;
+    pub const ENOTEMPTY: u32 = 39;
+    pub const EROFS: u32 = 30;
+    pub const EPROTO: u32 = 71;
+}
+
+/// Linux errno for a host I/O error, picked by kind because the host's own
+/// numbers differ above the first few values (e.g. ENAMETOOLONG is 63 on
+/// Darwin, 36 on Linux).
+fn errno_of(e: &io::Error) -> u32 {
+    use io::ErrorKind;
+    match e.kind() {
+        ErrorKind::NotFound => errno::ENOENT,
+        ErrorKind::PermissionDenied => errno::EACCES,
+        ErrorKind::AlreadyExists => errno::EEXIST,
+        ErrorKind::NotADirectory => errno::ENOTDIR,
+        ErrorKind::IsADirectory => errno::EISDIR,
+        ErrorKind::DirectoryNotEmpty => errno::ENOTEMPTY,
+        ErrorKind::InvalidInput => errno::EINVAL,
+        ErrorKind::StorageFull => errno::ENOSPC,
+        ErrorKind::ReadOnlyFilesystem => errno::EROFS,
+        ErrorKind::InvalidFilename => errno::ENAMETOOLONG,
+        _ => errno::EIO,
+    }
+}
+
+/// Filesystem operation error: the Linux errno the client sees plus a message
+/// for the runner's own diagnostics.
 #[derive(Debug)]
 pub struct Error {
+    pub errno: u32,
     pub msg: String,
 }
 
 impl Error {
-    pub fn new(msg: impl Into<String>) -> Self {
-        Error { msg: msg.into() }
+    pub fn new(errno: u32, msg: impl Into<String>) -> Self {
+        Error {
+            errno,
+            msg: msg.into(),
+        }
     }
 }
 
@@ -32,7 +76,10 @@ impl std::error::Error for Error {}
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
-        Error::new(e.to_string())
+        Error {
+            errno: errno_of(&e),
+            msg: e.to_string(),
+        }
     }
 }
 

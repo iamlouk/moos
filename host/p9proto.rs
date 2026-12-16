@@ -13,6 +13,8 @@
 
 /// 9P2000.L message type tags.
 pub mod tag {
+    /// Rlerror: the only error reply in 9P2000.L (a u32 errno, no string).
+    pub const R_LERROR: u8 = 7;
     pub const T_STATFS: u8 = 8;
     pub const R_STATFS: u8 = 9;
     pub const T_LOPEN: u8 = 12;
@@ -33,7 +35,6 @@ pub mod tag {
     pub const R_AUTH: u8 = 103;
     pub const T_ATTACH: u8 = 104;
     pub const R_ATTACH: u8 = 105;
-    pub const R_ERROR: u8 = 106;
     pub const T_FLUSH: u8 = 108;
     pub const R_FLUSH: u8 = 109;
     pub const T_WALK: u8 = 110;
@@ -205,9 +206,9 @@ pub enum Msg {
         tag: u16,
         qid: Qid,
     },
-    RError {
+    RLerror {
         tag: u16,
-        ename: String,
+        errno: u32,
     },
     TFlush {
         tag: u16,
@@ -333,7 +334,7 @@ impl Msg {
             Msg::RAuth { .. } => tag::R_AUTH,
             Msg::TAttach { .. } => tag::T_ATTACH,
             Msg::RAttach { .. } => tag::R_ATTACH,
-            Msg::RError { .. } => tag::R_ERROR,
+            Msg::RLerror { .. } => tag::R_LERROR,
             Msg::TFlush { .. } => tag::T_FLUSH,
             Msg::RFlush { .. } => tag::R_FLUSH,
             Msg::TWalk { .. } => tag::T_WALK,
@@ -370,7 +371,7 @@ impl Msg {
             | Msg::RAuth { tag, .. }
             | Msg::TAttach { tag, .. }
             | Msg::RAttach { tag, .. }
-            | Msg::RError { tag, .. }
+            | Msg::RLerror { tag, .. }
             | Msg::TFlush { tag, .. }
             | Msg::RFlush { tag, .. }
             | Msg::TWalk { tag, .. }
@@ -617,7 +618,7 @@ pub fn encode(msg: &Msg) -> Vec<u8> {
             w.u32(*n_uname);
         }
         Msg::RAttach { qid, .. } => w.qid(qid),
-        Msg::RError { ename, .. } => w.str(ename),
+        Msg::RLerror { errno, .. } => w.u32(*errno),
         Msg::TFlush { oldtag, .. } => w.u16(*oldtag),
         Msg::RFlush { .. } => {}
         Msg::TWalk {
@@ -750,9 +751,9 @@ pub fn decode(body: &[u8]) -> PResult<Msg> {
             n_uname: r.u32()?,
         },
         tag::R_ATTACH => Msg::RAttach { tag, qid: r.qid()? },
-        tag::R_ERROR => Msg::RError {
+        tag::R_LERROR => Msg::RLerror {
             tag,
-            ename: r.str()?,
+            errno: r.u32()?,
         },
         tag::T_FLUSH => Msg::TFlush {
             tag,
@@ -986,9 +987,9 @@ mod tests {
             n_uname: 1000,
         });
         roundtrip(Msg::RAttach { tag: 0, qid });
-        roundtrip(Msg::RError {
+        roundtrip(Msg::RLerror {
             tag: 5,
-            ename: "no such file".into(),
+            errno: crate::p9fs::errno::ENOENT,
         });
         roundtrip(Msg::TFlush { tag: 9, oldtag: 3 });
         roundtrip(Msg::RFlush { tag: 9 });

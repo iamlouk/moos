@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use crate::p9fs::{File, Fs};
+use crate::p9fs::{errno, File, Fs};
 use crate::p9pass::Passthrough;
 use crate::p9proto::{self as proto, Msg};
 
@@ -73,10 +73,14 @@ pub fn init(share: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn err_reply(req_tag: u16, msg: impl Into<String>) -> Msg {
-    Msg::RError {
+/// An error reply: `Rlerror` carries only the errno, so the reason goes to the
+/// runner's stderr where a developer debugging a host test sees it.
+fn err_reply(req_tag: u16, errno: u32, msg: impl Into<String>) -> Msg {
+    let msg = msg.into();
+    eprintln!("moos-host 9p: {msg}");
+    Msg::RLerror {
         tag: req_tag,
-        ename: msg.into(),
+        errno,
     }
 }
 
@@ -87,13 +91,14 @@ fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
     if proto::check_msg_size(size as u32).is_err() || size > raw.len() {
         return proto::encode(&err_reply(
             request_tag(raw),
+            errno::EPROTO,
             format!("bad frame size {size}"),
         ));
     }
     let body = &raw[proto::SIZE_LEN..size];
     match proto::decode(body) {
         Ok(req) => proto::encode(&dispatch(st, req)),
-        Err(e) => proto::encode(&err_reply(request_tag(raw), e.to_string())),
+        Err(e) => proto::encode(&err_reply(request_tag(raw), errno::EPROTO, e.to_string())),
     }
 }
 
@@ -117,10 +122,14 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             ..
         } => {
             if st.versioned {
-                return err_reply(t, "version already negotiated");
+                return err_reply(t, errno::EPROTO, "version already negotiated");
             }
             if version != PROTOCOL_VERSION {
-                return err_reply(t, format!("unsupported protocol version {version}"));
+                return err_reply(
+                    t,
+                    errno::EPROTO,
+                    format!("unsupported protocol version {version}"),
+                );
             }
             st.versioned = true;
             st.msize = req_msize.min(SERVER_MSIZE);
@@ -130,10 +139,18 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                 version: PROTOCOL_VERSION.into(),
             }
         }
-        Msg::TAuth { .. } => err_reply(t, "authentication not supported; attach with afid = NOFID"),
+        Msg::TAuth { .. } => err_reply(
+            t,
+            errno::EPROTO,
+            "authentication not supported; attach with afid = NOFID",
+        ),
         Msg::TAttach { fid, afid, .. } => {
             if afid != proto::NOFID {
-                return err_reply(t, "authentication not supported; use afid = NOFID");
+                return err_reply(
+                    t,
+                    errno::EPROTO,
+                    "authentication not supported; use afid = NOFID",
+                );
             }
             let qid = fs.root();
             st.fids.insert(fid, Fid { qid, file: None });
@@ -143,17 +160,17 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             fid, newfid, names, ..
         } => {
             let Some(src) = st.fids.get(&fid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             if newfid != fid && st.fids.contains_key(&newfid) {
-                return err_reply(t, "fid already in use");
+                return err_reply(t, errno::EINVAL, "fid already in use");
             }
             if names.is_empty() {
                 // 0-name walk clones the fid; an open handle cannot be cloned
                 // (the File trait has no try_clone) and nothing in-tree asks
                 if newfid != fid {
                     if src.file.is_some() {
-                        return err_reply(t, "cannot 0-name walk an open fid");
+                        return err_reply(t, errno::EINVAL, "cannot 0-name walk an open fid");
                     }
                     let qid = src.qid;
                     st.fids.insert(newfid, Fid { qid, file: None });
@@ -176,7 +193,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             }
             if qids.is_empty() {
                 // spec: a walk that visits nothing leaves newfid unattached
-                return err_reply(t, "no such file or directory");
+                return err_reply(t, errno::ENOENT, "no such file or directory");
             }
             st.fids.insert(
                 newfid,
@@ -189,7 +206,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         }
         Msg::TLOpen { fid, flags, .. } => {
             let Some(entry) = st.fids.get_mut(&fid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.lopen(&entry.qid, flags) {
                 Ok(file) => {
@@ -200,7 +217,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                         iounit: st.msize.saturating_sub(proto::IOUNIT_SLACK),
                     }
                 }
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TLCreate {
@@ -211,7 +228,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             ..
         } => {
             let Some(dir_qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.lcreate(&dir_qid, &name, flags, mode) {
                 Ok((qid, file)) => {
@@ -225,39 +242,39 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                         iounit: st.msize.saturating_sub(proto::IOUNIT_SLACK),
                     }
                 }
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TMkdir {
             fid, name, mode, ..
         } => {
             let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.mkdir(&qid, &name, mode) {
                 Ok(qid) => Msg::RMkdir { tag: t, qid },
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TGetattr { fid, .. } => {
             let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.getattr(&qid) {
                 Ok(attr) => Msg::RGetattr {
                     tag: t,
                     attr: Box::new(attr),
                 },
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TSetattr { fid, attr, .. } => {
             let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.setattr(&qid, &attr) {
                 Ok(()) => Msg::RSetattr { tag: t },
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TRead {
@@ -265,7 +282,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         } => {
             let count = count.min(st.msize.saturating_sub(proto::REPLY_DATA_HEADER_LEN));
             let Some(entry) = st.fids.get_mut(&fid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match &mut entry.file {
                 Some(file) => {
@@ -275,11 +292,12 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                             buf.truncate(n);
                             Msg::RRead { tag: t, data: buf }
                         }
-                        Err(e) => err_reply(t, e.msg),
+                        Err(e) => err_reply(t, e.errno, e.msg),
                     }
                 }
                 None => err_reply(
                     t,
+                    errno::EINVAL,
                     "fid is not open for reading (use Treaddir on directories)",
                 ),
             }
@@ -289,7 +307,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         } => {
             let count = count.min(st.msize.saturating_sub(proto::REPLY_DATA_HEADER_LEN));
             let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.read_dir(&qid) {
                 Ok(entries) => {
@@ -304,14 +322,14 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                     }
                     Msg::RReaddir { tag: t, data: buf }
                 }
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TWrite {
             fid, offset, data, ..
         } => {
             let Some(entry) = st.fids.get_mut(&fid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match &mut entry.file {
                 Some(file) => match file.write(offset, &data) {
@@ -319,9 +337,9 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                         tag: t,
                         count: n as u32,
                     },
-                    Err(e) => err_reply(t, e.msg),
+                    Err(e) => err_reply(t, e.errno, e.msg),
                 },
-                None => err_reply(t, "fid is not open for writing"),
+                None => err_reply(t, errno::EINVAL, "fid is not open for writing"),
             }
         }
         Msg::TClunk { fid, .. } => {
@@ -332,7 +350,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
         }
         Msg::TRemove { fid, .. } => {
             let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
-                return err_reply(t, "unknown fid");
+                return err_reply(t, errno::EBADF, "unknown fid");
             };
             match fs.remove(&qid) {
                 Ok(()) => {
@@ -340,11 +358,15 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                     st.release(&qid);
                     Msg::RRemove { tag: t }
                 }
-                Err(e) => err_reply(t, e.msg),
+                Err(e) => err_reply(t, e.errno, e.msg),
             }
         }
         Msg::TFlush { .. } => Msg::RFlush { tag: t },
-        other => err_reply(t, format!("unexpected message type {}", other.type_byte())),
+        other => err_reply(
+            t,
+            errno::EPROTO,
+            format!("unexpected message type {}", other.type_byte()),
+        ),
     }
 }
 
@@ -479,10 +501,11 @@ mod tests {
         rpc(st, proto::Msg::TClunk { tag: 1, fid })
     }
 
-    fn rerror(msg: proto::Msg) -> String {
+    /// The errno of an error reply (the only field `Rlerror` carries).
+    fn rerror(msg: proto::Msg) -> u32 {
         match msg {
-            proto::Msg::RError { ename, .. } => ename,
-            other => panic!("expected Rerror, got {other:?}"),
+            proto::Msg::RLerror { errno, .. } => errno,
+            other => panic!("expected Rlerror, got {other:?}"),
         }
     }
 
@@ -526,8 +549,7 @@ mod tests {
             walk(&mut st, ROOT_FID, 2, &["a"]),
             proto::Msg::RWalk { .. }
         ));
-        let err = rerror(walk(&mut st, ROOT_FID, 2, &["a"]));
-        assert!(err.contains("already in use"), "{err}");
+        assert_eq!(rerror(walk(&mut st, ROOT_FID, 2, &["a"])), errno::EINVAL);
         // moving a fid onto itself is not an "already in use" newfid
         assert!(matches!(
             walk(&mut st, ROOT_FID, ROOT_FID, &["a"]),
@@ -559,8 +581,7 @@ mod tests {
         );
         assert!(matches!(opened, proto::Msg::RLOpen { .. }), "{opened:?}");
         // the clone would need File::try_clone (host fd dup), so it is refused
-        let err = rerror(walk(&mut st, 2, 4, &[]));
-        assert!(err.contains("open fid"), "{err}");
+        assert_eq!(rerror(walk(&mut st, 2, 4, &[])), errno::EINVAL);
         assert!(!st.fids.contains_key(&4), "a refused walk attaches nothing");
         // a 0-name walk onto the fid itself is a no-op and keeps the handle
         walk(&mut st, 2, 2, &[]);
