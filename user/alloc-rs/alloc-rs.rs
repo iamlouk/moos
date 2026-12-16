@@ -9,14 +9,8 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::vec::Vec;
-use moos_rs::syscall::{self, StrRef};
-
-fn puts(s: &str) -> i64 {
-    match syscall::write(1, s.as_bytes()) {
-        Ok(_) => 0,
-        Err(e) => e.code(),
-    }
-}
+use moos_rs::puts;
+use moos_rs::syscall::StrRef;
 
 /// Deterministic xorshift so the run is load-independent.
 struct Rng(u64);

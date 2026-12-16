@@ -1,7 +1,5 @@
-//! hello-rs — the example moosk Rust user ELF (user/hello-rs, built by the
-//! user/ duild glob). Prints a greeting, then spawns another user binary
-//! (argv[1], remaining args as its argv) via SPAWN and collects its exit code
-//! via WAIT, proving the Rust syscall bindings end to end:
+//! hello-rs — the example moosk Rust user ELF: greets, then SPAWNs argv[1]
+//! (the rest as its argv) and collects its exit code through WAIT.
 //!   run /bin/<arch>/hello-rs /bin/<arch>/tests hello
 #![no_std]
 #![no_main]
@@ -9,14 +7,8 @@
 extern crate alloc;
 
 use alloc::format;
+use moos_rs::puts;
 use moos_rs::syscall::{self, StrRef};
-
-fn puts(s: &str) -> i64 {
-    match syscall::write(1, s.as_bytes()) {
-        Ok(_) => 0,
-        Err(e) => e.code(),
-    }
-}
 
 #[no_mangle]
 extern "C" fn moos_rs_main(argc: i64, argv: *const StrRef) -> i64 {
