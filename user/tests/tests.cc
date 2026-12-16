@@ -577,6 +577,22 @@ static int t_pipe(int argc, const moosk::strref *argv) {
     return 1;
   }
   moosk_close(p2[1]);
+  /* a pipe is a byte stream: no offset to seek, and ftruncate is not
+   * applicable (POSIX says EINVAL, ESPIPE is lseek's error) */
+  long p3[2] = {-1, -1};
+  if (moosk_pipe(p3)) {
+    moosk_puts("pipe: third pipe failed\n");
+    return 1;
+  }
+  long sk = moosk_seek(p3[0], 0, MOOSK_SEEK_SET);
+  long ske = moosk_seek(p3[1], 0, MOOSK_SEEK_END);
+  long tr = moosk_truncate(p3[0], 0);
+  moosk_close(p3[0]);
+  moosk_close(p3[1]);
+  if (sk != MOOSK_ESPIPE || ske != MOOSK_ESPIPE || tr != MOOSK_EINVAL) {
+    moosk_printf("pipe: seek=%ld seek-end=%ld truncate=%ld\n", sk, ske, tr);
+    return 1;
+  }
   moosk_puts("pipe: ok\n");
   return 0;
 }
@@ -707,6 +723,13 @@ static int t_net(int argc, const moosk::strref *argv) {
       .sin_family = MOOSK_AF_INET, .sin_port = 0, .sin_addr = 0};
   if (moosk_bind(fd, &zeroport) != MOOSK_EINVAL) {
     moosk_puts("net: port 0 bind accepted\n");
+    return 1;
+  }
+  /* a socket is a stream too: seek is ESPIPE, ftruncate is EINVAL */
+  long sk = moosk_seek(fd, 0, MOOSK_SEEK_SET);
+  long tr = moosk_truncate(fd, 0);
+  if (sk != MOOSK_ESPIPE || tr != MOOSK_EINVAL) {
+    moosk_printf("net: seek=%ld truncate=%ld\n", sk, tr);
     return 1;
   }
   moosk_close(fd);

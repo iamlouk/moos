@@ -1,6 +1,7 @@
 # User-space socket syscalls (MOOSK_SYS_SOCKET/BIND/LISTEN/ACCEPT/CONNECT/
 # SEND/RECV/CLOSE over lib/net smoltcp, kernel/net-sock.cc vfs fds):
-# `run /bin/arm64/tests net ...` covers the error legs, an in-guest
+# `run /bin/arm64/tests net ...` covers the error legs (including a socket
+# being a stream: SEEK is ESPIPE, ftruncate EINVAL), an in-guest
 # listen/accept leg over loopback (a spawned net-dial child connects to the
 # guest's own address 10.0.2.15), and a client leg to a host TCP echo
 # server via QEMU slirp (tests/run-tcp-qemu.py, like tcp.test: slirp maps

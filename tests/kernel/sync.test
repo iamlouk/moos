@@ -1,7 +1,8 @@
 # Pipes (moosk-style: PIPE gives ordinary read/write fds (ring + waitqs);
 # SPAWN2 dups the parent's pipe fds into the child as fds 3/4; the child
 # echoline answers PING over the pipe, parent reads it then sees EOF; a
-# write with no read end gives EPIPE) + userspace sync via the futex
+# write with no read end gives EPIPE, and a pipe is a byte stream, so SEEK
+# reports ESPIPE and ftruncate EINVAL) + userspace sync via the futex
 # syscalls: mutex/condvar (uncontended lock
 # paths, EAGAIN on value mismatch, ETIMEDOUT on a never-woken timed wait,
 # wake with no waiters) and threads (THREAD_CREATE runs a thread in the
