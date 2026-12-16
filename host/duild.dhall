@@ -57,6 +57,6 @@ in
            cliBase //
              { deps = [C.dep bmLib]
                -- build.rs links the machine-emulation archive (bmLib)
-               , inputs = append Text cliBase.inputs ["build/host/bm/libmoos_host_bm.a"]
+               , inputs = cliBase.inputs
                }
      in { targets = [bmLib, cli], cli = cli }
