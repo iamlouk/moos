@@ -1,7 +1,10 @@
 -- user/duild.dhall — guest applications: crt0, one freestanding ELF per
--- user/<app>/<app>.cc, the wasm32 snake module, and the hardlinks into the 9p
--- share (QEMU 9p does not follow symlinks, so the share gets real files).
+-- user/<app>/<app>.cc, one cargo-built ELF per user/<app>/ with a
+-- Cargo.toml (Rust user apps, globbed), the wasm32 snake/gol modules, and
+-- the hardlinks into the 9p share (QEMU 9p does not follow symlinks, so
+-- the share gets real files).
 let C = ../configs/moosk/ctx.dhall
+let duild = ../utils/duild/duild.dhall
 let Target = C.Target
 let Dep = C.Dep
 let append = C.append
@@ -134,16 +137,74 @@ in
        let snakeWasmLink = (wasmApp "snake-wasm").link
        let golWasm = (wasmApp "gol-wasm").wasm
        let golWasmLink = (wasmApp "gol-wasm").link
+       -- Rust user apps: every user/<app>/ dir with a Cargo.toml builds
+       -- into user/<app>.elf (cargo links the bin directly; rustc runs with
+       -- cwd = the crate dir, so the -T path is relative to user/<app>/),
+       -- then hardlinks into the 9p share like the C++ apps.
+       let rustDirs =
+             C.filterOn (C.glob "user/*")
+               (λ(e : Text) -> C.exists (e ++ "/Cargo.toml"))
+       let rustApps =
+             map Text Text (\x : Text -> Text/replace "user/" "" x) rustDirs
+       let rustElf =
+             λ(app : Text) ->
+               let dir = "user/" ++ app
+               let userCargo =
+                     duild.cargoDefaults //
+                       { exe = C.cargo ctx
+                       , dir = C.src ctx dir
+                       , targetDir = "user-rs-" ++ app
+                       , profile = <Debug | Release>.Release
+                       , triple = Some (C.rustTarget ctx)
+                       , rustflags =
+                         C.append Text (C.rustflags ctx)
+                           [ "-C"
+                           , "relocation-model=static"
+                           , "-C"
+                           , "link-arg=-T../../user/user.ld"
+                           ]
+                       }
+               let inputs =
+                     C.append Text
+                       (C.globAll [dir ++ "/*.rs", "lib/moos-rs/*.rs"])
+                       [ dir ++ "/Cargo.toml"
+                       , dir ++ "/Cargo.lock"
+                       , "lib/moos-rs/Cargo.toml"
+                       , "lib/moos-rs/Cargo.lock"
+                       ]
+               in
+                  C.cargoTarget userCargo ("user-rs-" ++ app ++ "/" ++ app)
+                    inputs ("user/" ++ app ++ ".elf") app
+       let rustLink =
+             λ(app : Text) ->
+               let dest = C.src ctx ("tests/fixture/bin/" ++ arch ++ "/" ++ app)
+               in
+                  C.defaults //
+                    { name = dest
+                    , deps = [C.dep (rustElf app)]
+                    , outputs = [dest]
+                    , cmd =
+                      [ C.step "mkdir"
+                          ["-p", C.src ctx ("tests/fixture/bin/" ++ arch)]
+                      , C.step "ln" ["-f", "user/" ++ app ++ ".elf", dest]
+                      ]
+                    }
+       let rustElves = map Text Target rustElf rustApps
+       let rustLinks = map Text Target rustLink rustApps
        let links = map { app : Text, elf : Target } Target appLink appElves
        let userPhony =
              C.phony "user"
                (append Dep (map Target Dep C.dep links)
-                 [C.dep snakeWasmLink, C.dep golWasmLink, C.dep shared.rustUser])
+                 (append Dep
+                   [C.dep snakeWasmLink, C.dep golWasmLink]
+                   (map Target Dep C.dep rustLinks)))
        in
           { targets =
             append Target [crt0]
               (append Target (map Text Target appElf apps)
                 (append Target links
-                  [snakeWasm, snakeWasmLink, golWasm, golWasmLink, userPhony]))
+                  (append Target rustElves
+                    (append Target rustLinks
+                      [snakeWasm, snakeWasmLink, golWasm, golWasmLink, userPhony]))))
           , user = userPhony
           }
