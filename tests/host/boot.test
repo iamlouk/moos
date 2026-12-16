@@ -1,7 +1,0 @@
-# RUN: %moos-host boot > %t.out 2>&1
-# RUN: %FileCheck %s < %t.out
-# CHECK: moosk: hosted core up (host runner
-# CHECK: moosk: model: moos,host
-# CHECK: moos-host: hosted core alive
-# CHECK: moos-host: tmpfs round-trip ok
-# CHECK: moos-host: seek+readdir ok

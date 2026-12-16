@@ -10,6 +10,9 @@
 #if MOOSK_CFG_DRIVERS_UART_PL011
 #include "drivers/uart/pl011/pl011.hh"
 #endif
+#if MOOSK_CFG_DRIVERS_UART_HOST_CONSOLE
+#include "arch/host/host-console.hh"
+#endif
 #if MOOSK_CFG_DRIVERS_VIRTIO
 #include "drivers/virtio/virtio.hh"
 #endif
@@ -64,6 +67,13 @@ static void probe_uart(const struct dtb_node *root) {
     n = moos::dtb_find_compatible(root, "arm,pl011");
     if (n)
       ops = &hal::pl011::pl011_uart_ops;
+  }
+#endif
+#if MOOSK_CFG_DRIVERS_UART_HOST_CONSOLE
+  if (!ops) {
+    n = moos::dtb_find_compatible(root, "moos,host-console");
+    if (n)
+      ops = &hal::host_console::host_console_uart_ops;
   }
 #endif
   if (!n)

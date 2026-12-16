@@ -97,20 +97,11 @@ static int map_page(void *as, struct lpage_cache *c, uintptr_t va,
       *pa_out = c->e[i].pa;
       return 0;
     }
-#ifdef MOOSK_HOSTED
-  /* host runner: the user VA is a real host address — map the page there
-   * directly (pa == va identity; the anonymous mmap zeroes it) */
-  void *p = hal::host_map_page(as, va, prot);
-  if (!p)
-    return MOOSK_ENOMEM;
-  int rc = 0;
-#else
   void *p = mm_page_alloc();
   if (!p)
     return MOOSK_ENOMEM;
   memset(p, 0, hal::page_size);
   int rc = hal::aspace_map(as, va, (uintptr_t)p, prot);
-#endif
   if (rc) {
     /* EEXIST here = the VA was already mapped but is not in the cache,
      * which the upfront sizing in elf_run makes impossible — loud, not
@@ -172,11 +163,9 @@ static int elf_check(const struct elf64_ehdr *eh) {
 
 /* validate one PT_LOAD phdr (untrusted input: it must sit inside the
  * user VA window and not wrap — p_memsz is compared against the
- * remaining window, never added to p_vaddr; delta is the host runner's
- * per-load base shift, 0 on real hardware) and return its page count.
+ * remaining window, never added to p_vaddr) and return its page count.
  * Shared by the cache-sizing pre-pass and load_segment. */
-static int phdr_pages(const struct elf64_phdr *ph, uintptr_t delta,
-                      size_t *npages_out) {
+static int phdr_pages(const struct elf64_phdr *ph, size_t *npages_out) {
   if (!ph->p_memsz) {
     *npages_out = 0;
     return 0;
@@ -184,7 +173,7 @@ static int phdr_pages(const struct elf64_phdr *ph, uintptr_t delta,
   if (ph->p_vaddr < task_uva_base() || ph->p_vaddr >= task_uva_top())
     return MOOSK_ENOEXEC;
   uintptr_t room = task_uva_top() - ph->p_vaddr; /* > 0, no wrap */
-  if (delta >= room || ph->p_memsz > room - delta || ph->p_filesz > ph->p_memsz)
+  if (ph->p_memsz > room || ph->p_filesz > ph->p_memsz)
     return MOOSK_ENOEXEC;
   size_t inoff = ph->p_vaddr & hal::page_mask;
   *npages_out = (inoff + ph->p_memsz + hal::page_mask) >> hal::page_shift;
@@ -192,13 +181,11 @@ static int phdr_pages(const struct elf64_phdr *ph, uintptr_t delta,
 }
 
 /* map one PT_LOAD segment into as, copying p_filesz bytes from the
- * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero.
- * delta shifts the whole load inside the user window (host runner only:
- * per-guest base so nested loads don't remap each other). */
+ * file. Pages are pre-zeroed: p_memsz > p_filesz tails come out zero. */
 static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
-                        const struct elf64_phdr *ph, uintptr_t delta) {
+                        const struct elf64_phdr *ph) {
   size_t npages;
-  int rc = phdr_pages(ph, delta, &npages);
+  int rc = phdr_pages(ph, &npages);
   if (rc)
     return rc;
   if (!npages)
@@ -206,7 +193,7 @@ static int load_segment(struct vfs_file *f, void *as, struct lpage_cache *c,
   /* file and vaddr offsets must match in-page (simple loader) */
   if ((ph->p_offset & hal::page_mask) != (ph->p_vaddr & hal::page_mask))
     return MOOSK_ENOEXEC;
-  uintptr_t vbase = (ph->p_vaddr & ~hal::page_mask) + delta;
+  uintptr_t vbase = ph->p_vaddr & ~hal::page_mask;
   size_t inoff = ph->p_vaddr & hal::page_mask;
   unsigned prot = MMU_PROT_R | MMU_PROT_USER;
   if (ph->p_flags & PF_W)
@@ -316,7 +303,6 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   struct lpage_cache cache = {};
   struct elf64_phdr phs[PHDR_MAX];
   size_t total;
-  uintptr_t delta = 0; /* host runner: per-load base (MOOSK_HOSTED) */
 
   rc = rd(&f, &eh, sizeof(eh), 0);
   if (!rc)
@@ -329,15 +315,6 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
     rc = MOOSK_ENOMEM;
     goto out;
   }
-
-#ifdef MOOSK_HOSTED
-  /* host runner: one shared host address space, so each load gets its
-   * own randomized base inside the user window — a nested/duplicate
-   * guest spawn then maps fresh pages instead of remapping ours. Picked
-   * BEFORE the phdr validation so the window check sees the shifted
-   * segment addresses. */
-  delta = hal::host_next_load_delta();
-#endif
 
   /* read all phdrs once, then size the page cache to the actual
    * footprint: distinct pages <= sum of PT_LOAD pages + stack pages.
@@ -354,7 +331,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
     if (phs[i].p_type != PT_LOAD)
       continue;
     size_t np;
-    rc = phdr_pages(&phs[i], delta, &np);
+    rc = phdr_pages(&phs[i], &np);
     if (!rc)
       total += np; /* per-segment window check keeps each np sane */
   }
@@ -374,11 +351,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
 
   for (unsigned i = 0; i < eh.e_phnum && !rc; i++)
     if (phs[i].p_type == PT_LOAD)
-      rc = load_segment(&f, as, &cache, &phs[i], delta);
-#ifdef MOOSK_HOSTED
-  if (!rc)
-    hal::host_finish_exec(as); /* flip text pages RW -> R|X (host W^X) */
-#endif
+      rc = load_segment(&f, as, &cache, &phs[i]);
   if (rc)
     goto fail;
 
@@ -389,7 +362,7 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   int narg;
   struct task *t;
 
-  top = task_ustack_top() + delta;
+  top = task_ustack_top();
   npages = task_ustack_pages();
   /* TRIPWIRE (permanent): pas[] must hold every stack page — the
    * syscall layer's USTACK_PAGES and this array were once silently
@@ -404,16 +377,12 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry + delta, sp, narg, sp + 8, true,
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true,
                        dup_fd, dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;
   }
-#ifdef MOOSK_HOSTED
-  t->uva_delta = delta; /* the runner patches the guest trampoline slot
-                           at sym + delta (see host-sched.cc) */
-#endif
   *task_out = t;
   vfs_close(&f);
   return 0;

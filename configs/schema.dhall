@@ -58,6 +58,8 @@ in
      { uart_ns16550a : Bool
      , uart_ns16550a_pio : Bool
      , uart_pl011 : Bool
+     , uart_host_console : Bool
+     , hostfs : Bool
      , virtio : Bool
      , virtio_mmio : Bool
      , virtio_pci : Bool

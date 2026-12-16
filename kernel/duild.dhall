@@ -19,6 +19,10 @@ in
                , src = "drivers/uart/ns16550a_pio/ns16550a_pio.cc"
                }
              , { on = d.uart_pl011, src = "drivers/uart/pl011/pl011.cc" }
+             , { on = d.uart_host_console
+               , src = "arch/host/host-console.cc"
+               }
+             , { on = d.hostfs, src = "arch/host/hostfs.cc" }
              , { on = d.virtio, src = "drivers/virtio/virtio.cc" }
              , { on = d.virtio_mmio, src = "drivers/virtio/virtio_mmio.cc" }
              , { on = d.virtio_pci, src = "drivers/virtio/virtio_pci.cc" }

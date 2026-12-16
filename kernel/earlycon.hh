@@ -19,6 +19,8 @@ void earlycon_init(const struct dtb_node *root);
 void earlycon_puts(moosk::strref s);
 /* arch backend init (x86_64 COM1; others need none) */
 void arch_earlycon_init(void);
+/* the /chosen moos,earlycon backend name (empty = arch default) */
+extern moosk::strref earlycon_backend;
 
 } /* namespace moos */
 

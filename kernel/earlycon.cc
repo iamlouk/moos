@@ -9,6 +9,9 @@ namespace moos {
 void arch_earlycon_puts(moosk::strref s);
 
 static bool enabled;
+/* the selected backend name (aarch64: "pl011" default, "host-console" in
+ * host userspace); read by the arch backend */
+moosk::strref earlycon_backend = moosk::strref();
 
 /* The earlycon is the PANIC path, so it is ON BY DEFAULT and
  * /chosen moos,earlycon only SELECTS the backend. It used to be an
@@ -29,9 +32,10 @@ void earlycon_init(const struct dtb_node *root) {
 #elif defined(__aarch64__)
   /* "pl011": poll the uart directly (works on hvf AND tcg). The old
    * "semihosting" backend is TCG-only, so panics were invisible under
-   * hvf — do not bring it back. pl011 is the only arm64 target, so it is
-   * also the default. */
-  enabled = name.empty() || name == "pl011";
+   * hvf — do not bring it back. pl011 is the QEMU default; "host-console"
+   * selects the host runner's console device (host userspace only). */
+  enabled = name.empty() || name == "pl011" || name == "host-console";
+  earlycon_backend = name;
 #else
   (void)name;
   arch_earlycon_init(); /* COM1 polling: the panic path */

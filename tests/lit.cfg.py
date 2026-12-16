@@ -145,8 +145,6 @@ crate_bins = [
     ("fs", "FAT32_BIN", os.path.join(moos_root, "build", "host", "fs", "debug", "moos-fs")),
     ("duild", "DUILD_BIN", os.path.join(moos_root, "build", "duild", "debug", "duild")),
     ("moos-host", "MOOS_HOST_BIN", os.path.join(moos_root, "build", "host", "host", "debug", "moos-host")),
-    # the host-arch moosk guest ELF the runner executes in-process
-    ("moos-host-guest", "MOOS_HOST_GUEST_BIN", os.path.join(moos_root, "build", "host", "guest", "tests.elf")),
 ]
 for sub, env, default in crate_bins:
     bin_path = os.environ.get(env, default)
@@ -166,7 +164,7 @@ config.substitutions.append(("%{mooskinc}", os.path.join(moos_root, "lib", "moos
 # -O2, not -O0: the header is inline code, and the optimizer is what turns
 # its UB (aliasing, uninitialised reads, lifetime) into a visible failure.
 config.substitutions.append(
-    ("%{hostcxxflags}", "-std=c++23 -O2 -DMOOSK_HOSTED -Wall -Wextra -Werror")
+    ("%{hostcxxflags}", "-std=c++23 -O2 -DMOOSK_NATIVE -Wall -Wextra -Werror")
 )
 
 # dhall-lang checkout used by the dhallx tests (%lang substitution + env)

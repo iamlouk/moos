@@ -136,11 +136,6 @@ struct task {
    * creation; -1 = none. Set via task_create_user's dup params. */
   long dup_fd[2] = {-1, -1};
   struct vfs_file dup_file[2] = {};
-#ifdef MOOSK_HOSTED
-  /* host runner only: this task's ELF load base delta inside the hosted
-   * user window, so nested/duplicate guest loads don't remap each other */
-  uint64_t uva_delta = 0;
-#endif
 };
 
 /* env-like per-task key/value config (sched.cc). A null val (default

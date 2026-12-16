@@ -1,0 +1,235 @@
+//! dtb.rs — the synthesized FDT blob for the emulated machine. This is the
+//! ONLY thing that differs from a QEMU boot of the same kernel binary:
+//! QEMU supplies its virt DTB (pl011 uart, virtio-mmio transports); the
+//! host runner supplies this one (host-console on stdin/stdout + hostfs,
+//! or a virtio-mmio 9p transport with --9p). RAM sits at the host-mappable
+//! base (macOS arm64: MAP_FIXED only >= 1 TiB); device MMIO stays at the low
+//! QEMU-virt addresses, unmapped on the host, so guest accesses fault into
+//! the emulated devices.
+
+/// The machine geometry, mirroring host-bm.hh (queried via FFI so the two
+/// sides cannot drift).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Machine {
+    pub ram_base: u64,
+    pub ram_size: u64,
+    pub gicd_base: u64,
+    pub gicr_base: u64,
+    pub console_base: u64,
+    pub hostfs_base: u64,
+    pub virtio_base: u64,
+    pub console_irq: u32,
+    pub virtio_irq: u32,
+    pub ram_link_base: u64,
+}
+
+extern "C" {
+    fn moos_host_bm_machine() -> Machine;
+}
+
+pub fn machine() -> Machine {
+    unsafe { moos_host_bm_machine() }
+}
+
+const FDT_MAGIC: u32 = 0xd00dfeed;
+const FDT_BEGIN_NODE: u32 = 1;
+const FDT_END_NODE: u32 = 2;
+const FDT_PROP: u32 = 3;
+const FDT_END: u32 = 9;
+
+/// Minimal FDT builder (big-endian), same shape the hosted runner used.
+pub struct DtbBuilder {
+    strings: Vec<u8>,
+    string_off: Vec<(String, u32)>,
+    strukt: Vec<u8>,
+}
+
+impl Default for DtbBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DtbBuilder {
+    pub fn new() -> Self {
+        DtbBuilder {
+            strings: Vec::new(),
+            string_off: Vec::new(),
+            strukt: Vec::new(),
+        }
+    }
+
+    fn string_off(&mut self, s: &str) -> u32 {
+        if let Some((_, off)) = self.string_off.iter().find(|(n, _)| n == s) {
+            return *off;
+        }
+        let off = self.strings.len() as u32;
+        self.strings.extend_from_slice(s.as_bytes());
+        self.strings.push(0);
+        self.string_off.push((s.to_string(), off));
+        off
+    }
+
+    fn tok(&mut self, t: u32) {
+        self.strukt.extend_from_slice(&t.to_be_bytes());
+    }
+
+    fn pad4(&mut self) {
+        while !self.strukt.len().is_multiple_of(4) {
+            self.strukt.push(0);
+        }
+    }
+
+    pub fn begin_node(&mut self, name: &str) {
+        self.tok(FDT_BEGIN_NODE);
+        self.strukt.extend_from_slice(name.as_bytes());
+        self.strukt.push(0);
+        self.pad4();
+    }
+
+    pub fn end_node(&mut self) {
+        self.tok(FDT_END_NODE);
+    }
+
+    pub fn prop(&mut self, name: &str, data: &[u8]) {
+        let name_off = self.string_off(name);
+        self.tok(FDT_PROP);
+        self.strukt
+            .extend_from_slice(&(data.len() as u32).to_be_bytes());
+        self.strukt.extend_from_slice(&name_off.to_be_bytes());
+        self.strukt.extend_from_slice(data);
+        self.pad4();
+    }
+
+    pub fn prop_str(&mut self, name: &str, value: &str) {
+        let mut v = value.as_bytes().to_vec();
+        v.push(0);
+        self.prop(name, &v);
+    }
+
+    pub fn prop_u32(&mut self, name: &str, v: u32) {
+        self.prop(name, &v.to_be_bytes());
+    }
+
+    /// `reg`-style prop: each u64 value becomes two big-endian u32 cells
+    /// (hi, lo) — #address-cells = 2
+    fn prop_reg(&mut self, name: &str, cells: &[u64]) {
+        let mut v = Vec::with_capacity(cells.len() * 8);
+        for c in cells {
+            v.extend_from_slice(&((c >> 32) as u32).to_be_bytes());
+            v.extend_from_slice(&(*c as u32).to_be_bytes());
+        }
+        self.prop(name, &v);
+    }
+
+    /// plain u32 cell list (e.g. `interrupts` = <type num flags>)
+    fn prop_cells(&mut self, name: &str, cells: &[u32]) {
+        let mut v = Vec::with_capacity(cells.len() * 4);
+        for c in cells {
+            v.extend_from_slice(&c.to_be_bytes());
+        }
+        self.prop(name, &v);
+    }
+
+    /// Finish into a complete FDT blob for the emulated machine.
+    /// `cpus` = emulated hart count, `use_9p` selects the virtio-9p transport
+    /// instead of the direct hostfs device, `bootargs` optional.
+    pub fn build(
+        mut self,
+        m: &Machine,
+        cpus: u32,
+        use_9p: bool,
+        bootargs: Option<&str>,
+    ) -> Vec<u8> {
+        let hex = |v: u64| format!("{:x}", v);
+        self.begin_node("");
+        self.prop_str("model", "moos,virt");
+        self.prop_str("compatible", "moos,moosk");
+        self.prop_u32("#address-cells", 2);
+        self.prop_u32("#size-cells", 2);
+        self.begin_node("chosen");
+        self.prop_str("moos,earlycon", "host-console");
+        self.prop_str("moos,default-mount", "share");
+        if let Some(ba) = bootargs {
+            self.prop_str("bootargs", ba);
+        }
+        self.prop_str(
+            "stdout-path",
+            &format!("/host-console@{}", hex(m.console_base)),
+        );
+        self.end_node();
+        self.begin_node(&format!("memory@{}", hex(m.ram_base)));
+        self.prop_str("device_type", "memory");
+        self.prop_reg("reg", &[m.ram_base, m.ram_size]);
+        self.end_node();
+        self.begin_node("cpus");
+        self.prop_u32("#address-cells", 1);
+        self.prop_u32("#size-cells", 0);
+        for c in 0..cpus {
+            self.begin_node(&format!("cpu@{}", c));
+            self.prop_str("device_type", "cpu");
+            self.prop_str("compatible", "arm,armv8");
+            self.prop_u32("reg", c);
+            self.prop_str("status", "okay");
+            self.end_node();
+        }
+        self.end_node();
+        self.begin_node(&format!("interrupt-controller@{:x}", m.gicd_base));
+        self.prop_str("compatible", "arm,gic-v3");
+        self.prop_u32("#interrupt-cells", 3);
+        self.prop_reg("reg", &[m.gicd_base, 0x10000, m.gicr_base, 0x80000]);
+        self.end_node();
+        // console on stdin/stdout (host userspace only)
+        self.begin_node(&format!("host-console@{}", hex(m.console_base)));
+        self.prop_str("compatible", "moos,host-console");
+        self.prop_reg("reg", &[m.console_base, 0x1000]);
+        self.prop_cells("interrupts", &[0, m.console_irq - 32, 4]);
+        self.prop_u32("clock-frequency", 24000000);
+        self.end_node();
+        if use_9p {
+            // the virtio-9p option: the kernel's EXISTING virtio-mmio + 9p
+            // client driver picks this up (same as QEMU's transport slot 0)
+            self.begin_node(&format!("virtio_mmio@{}", hex(m.virtio_base)));
+            self.prop_str("compatible", "virtio,mmio");
+            self.prop_reg("reg", &[m.virtio_base, 0x200]);
+            self.prop_cells("interrupts", &[0, m.virtio_irq - 32, 4]);
+            self.end_node();
+        } else {
+            // default: the direct hosted vfs backend
+            self.begin_node(&format!("hostfs@{}", hex(m.hostfs_base)));
+            self.prop_str("compatible", "moos,hostfs");
+            self.prop_reg("reg", &[m.hostfs_base, 0x1000]);
+            self.end_node();
+        }
+        self.end_node();
+        self.tok(FDT_END);
+
+        let header_len = 40u32;
+        let off_mem_rsv = header_len;
+        let off_struct = off_mem_rsv + 16;
+        let off_strings = off_struct + self.strukt.len() as u32;
+        let totalsize = off_strings + self.strings.len() as u32;
+
+        let mut blob = Vec::with_capacity(totalsize as usize);
+        let hdr: [u32; 10] = [
+            FDT_MAGIC,
+            totalsize,
+            off_struct,
+            off_strings,
+            off_mem_rsv,
+            17,
+            16,
+            0,
+            self.strings.len() as u32,
+            self.strukt.len() as u32,
+        ];
+        for f in hdr {
+            blob.extend_from_slice(&f.to_be_bytes());
+        }
+        blob.extend_from_slice(&[0u8; 16]);
+        blob.extend_from_slice(&self.strukt);
+        blob.extend_from_slice(&self.strings);
+        blob
+    }
+}

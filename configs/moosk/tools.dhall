@@ -41,7 +41,6 @@ let Boots =
       , wasmCli : Dep
       , fsCli : Dep
       , hostCli : Dep
-      , hostGuest : Dep
       }
 let dhallFmt = "build/dhallx/debug/dhall"
 let dhallFiles =
@@ -200,9 +199,6 @@ in
                , { mapKey = "MOOS_HOST_BIN"
                  , mapValue = "build/host/host/debug/moos-host"
                  }
-               , { mapKey = "MOOS_HOST_GUEST_BIN"
-                 , mapValue = "build/host/guest/tests.elf"
-                 }
                , { mapKey = "MOOS_LLVM_BIN", mapValue = C.llvmBuildBin ctx }
                , { mapKey = "MOOS_HOST_CXX", mapValue = C.hostCxx ctx }
                ]
@@ -215,7 +211,6 @@ in
                  , boots.wasmCli
                  , boots.fsCli
                  , boots.hostCli
-                 , boots.hostGuest
                  ]
                , interactive = True
                , env = litEnv
@@ -321,7 +316,7 @@ in
              C.defaults //
                { name = "check-lit"
                , deps =
-                 [boots.wasmCli, boots.fsCli, boots.hostCli, boots.hostGuest]
+                 [boots.wasmCli, boots.fsCli, boots.hostCli]
                , interactive = True
                , env = litEnv
                , cmd =
