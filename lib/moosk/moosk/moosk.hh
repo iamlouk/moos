@@ -49,6 +49,8 @@ typedef int64_t s64;
 #define MOOSK_EROFS (-30)
 #define MOOSK_ENOSYS (-38)
 #define MOOSK_ENOTEMPTY (-39)
+#define MOOSK_ENODATA (-61)  /* nothing usable there (e.g. no filesystem) */
+#define MOOSK_EUCLEAN (-117) /* on-disk metadata is corrupt (linux EUCLEAN) */
 #define MOOSK_ETIMEDOUT (-110)
 #define MOOSK_EPIPE (-32)
 #define MOOSK_EAFNOSUPPORT (-97)

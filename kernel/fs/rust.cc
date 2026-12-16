@@ -40,10 +40,10 @@ MoosFSMount *g_mount;
 uint32_t k_sector_size(void) { return g_dev->sector_size; }
 uint64_t k_num_sectors(void) { return g_dev->num_sectors; }
 int32_t k_read_sectors(uint64_t lba, uint8_t *buf, uint32_t nsec) {
-  return g_dev->read_sectors(g_dev, lba, buf, nsec);
+  return hal::block_read(g_dev, lba, buf, nsec);
 }
 int32_t k_write_sectors(uint64_t lba, const uint8_t *buf, uint32_t nsec) {
-  return g_dev->write_sectors(g_dev, lba, buf, nsec);
+  return hal::block_write(g_dev, lba, buf, nsec);
 }
 int32_t k_flush(void) { return g_dev->flush(g_dev); }
 
@@ -67,18 +67,26 @@ const MoosFSMountOps k_fs_ops = {
         },
 };
 
-/* map the crate's MOOS_FS_* codes onto moosk errnos */
+/* map the crate's MOOS_FS_* codes onto moosk errnos. The three "this image
+ * is unusable" conditions keep their own code and are named in the log: a
+ * bare EIO tells neither the user nor a test which one happened. */
 int fs_err(int32_t rc) {
   switch (rc) {
   case MOOS_FS_OK:
     return 0;
   case MOOS_FS_EIO:
-  case MOOS_FS_EBADBOOT:
-  case MOOS_FS_ESECTORSIZE:
-  case MOOS_FS_ECORRUPT:
     return MOOSK_EIO;
+  case MOOS_FS_EBADBOOT:
+    pr_err("moos-fs: bad boot sector/superblock\n");
+    return MOOSK_EUCLEAN;
+  case MOOS_FS_ECORRUPT:
+    pr_err("moos-fs: corrupt on-disk structure\n");
+    return MOOSK_EUCLEAN;
+  case MOOS_FS_ESECTORSIZE:
+    pr_err("moos-fs: unsupported sector size\n");
+    return MOOSK_EINVAL;
   case MOOS_FS_ENOTFS:
-    return MOOSK_ENOEXEC; /* no filesystem of a known kind on the device */
+    return MOOSK_ENODATA; /* unformatted, or no filesystem we know */
   case MOOS_FS_ENOENT:
     return MOOSK_ENOENT;
   case MOOS_FS_ENOTDIR:
@@ -94,8 +102,16 @@ int fs_err(int32_t rc) {
   case MOOS_FS_EINVAL:
     return MOOSK_EINVAL;
   default:
+    pr_err("moos-fs: unmapped error code %d\n", (int)rc);
     return MOOSK_EIO;
   }
+}
+
+/* vfs_mount installs the ops table only after a successful mount, so a NULL
+ * mount inside them is a kernel bug, never something a user can reach */
+void need_mount(void) {
+  if (!g_mount)
+    panic("rust-fs: op without a mounted fs\n");
 }
 
 /* the crate takes (ptr, len) for every string argument */
@@ -147,8 +163,7 @@ static void rfs_join(moosk::string &out, moosk::strref base,
 
 /* resolve a mount-relative path to a node via the crate's lookup */
 static int rfs_lookup_path(moosk::strref path, struct vfs_node *out) {
-  if (!g_mount)
-    return MOOSK_ENOENT;
+  need_mount();
   if (path.empty())
     path = "/"; /* the mount point itself: empty relative path = root */
   char name[RFS_STR_CAP];
@@ -201,8 +216,7 @@ int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out) {
 }
 
 int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
-  if (!g_mount)
-    return MOOSK_ENOENT;
+  need_mount();
   /* create + open in one handle-API call */
   int32_t h = moos_fs_open(g_mount, bytes(path), path.size(), 1, ATTR_ARCHIVE);
   if (h < 0)
@@ -225,8 +239,7 @@ int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
 }
 
 int rfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
-  if (!g_mount)
-    return MOOSK_ENOENT;
+  need_mount();
   struct rfs_node *d = (struct rfs_node *)dir->priv;
   moosk::string joined;
   rfs_join(joined, d->path.ref(), leaf);
@@ -237,22 +250,18 @@ int rfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
 int rfs_rmdir_at(struct vfs_node *, moosk::strref) { return MOOSK_ENOSYS; }
 
 int rfs_unlink_at(struct vfs_node *dir, moosk::strref leaf) {
-  if (!g_mount)
-    return MOOSK_ENOENT;
+  need_mount();
   struct rfs_node *d = (struct rfs_node *)dir->priv;
   moosk::string joined;
   rfs_join(joined, d->path.ref(), leaf);
   int rc = fs_err(moos_fs_unlink(g_mount, bytes(joined.ref()), joined.size()));
-  if (rc == 0)
-    fs_err(moos_fs_flush(g_mount));
-  return rc;
+  return rc ? rc : fs_err(moos_fs_flush(g_mount));
 }
 
 /* stat by path (shared by node stat and handle fstat — the crate's C API
  * is path-based, so fstat re-looks-up the handle's path) */
 static int rfs_stat_path(moosk::strref path, struct vfs_stat *st) {
-  if (!g_mount)
-    return MOOSK_ENOENT;
+  need_mount();
   char name[RFS_STR_CAP];
   MoosFSEntryInfo info;
   int rc = moos_fs_lookup(g_mount, bytes(path), path.size(), (uint8_t *)name,
@@ -284,9 +293,11 @@ long rfs_write(struct vfs_file *vf, const void *buf, size_t len, uint64_t off) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
   long n =
       moos_fs_write_handle(g_mount, f->handle, off, (const uint8_t *)buf, len);
-  if (n >= 0)
-    moos_fs_flush(g_mount); /* persist to the block device */
-  return n < 0 ? fs_err((int32_t)n) : n;
+  if (n < 0)
+    return fs_err((int32_t)n);
+  /* the data must reach the device: a failed flush is a failed write */
+  int rc = fs_err(moos_fs_flush(g_mount));
+  return rc ? rc : n;
 }
 
 long rfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
@@ -315,9 +326,7 @@ int rfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
 int rfs_truncate(struct vfs_file *vf, uint64_t size) {
   struct rustfs_file *f = (struct rustfs_file *)vf->priv;
   int rc = fs_err(moos_fs_truncate_handle(g_mount, f->handle, size));
-  if (rc == 0)
-    moos_fs_flush(g_mount); /* persist to the block device */
-  return rc;
+  return rc ? rc : fs_err(moos_fs_flush(g_mount));
 }
 
 int rfs_close(struct vfs_file *vf) {
@@ -365,8 +374,11 @@ SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
             hal::block_dev *dev =
                 argc > 2 ? hal::block_find(argv[2]) : hal::block_first();
             if (!dev) {
-              sh_printf(con, "mountfs: no block device%s\n",
-                        argc > 2 ? "" : " (pass one)");
+              if (argc > 2)
+                sh_printf(con, "mountfs: no block device named '%v'\n",
+                          argv[2].arg());
+              else
+                sh_printf(con, "mountfs: no block device registered\n");
               return -1;
             }
             g_dev = dev; /* the ops table reads g_dev during moos_fs_mount */
@@ -381,10 +393,12 @@ SHELL_CMD("mountfs", "mount a block device's FS (Rust moos-fs crate) at <path>",
               return -1;
             }
             g_mount = m;
-            if (vfs_mount(argv[1], &rfs_ops)) {
+            int mrc = vfs_mount(argv[1], &rfs_ops);
+            if (mrc) {
               moos_fs_mount_destroy(m);
               g_mount = nullptr;
-              sh_printf(con, "mountfs: vfs_mount %v failed\n", argv[1].arg());
+              sh_printf(con, "mountfs: mount at '%v' failed: %d\n",
+                        argv[1].arg(), mrc);
               return -1;
             }
             size_t vlen = 0;
