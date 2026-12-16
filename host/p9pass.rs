@@ -18,7 +18,7 @@ use std::os::unix::fs::{chown, FileExt, MetadataExt, OpenOptionsExt, Permissions
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use crate::p9fs::{Error, File, Fs, Result};
+use crate::p9fs::{errno, Error, File, Fs, Result};
 use crate::p9proto::{
     getattr_valid, oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, MODE_MASK, QT_DIR,
 };
@@ -63,7 +63,7 @@ impl Passthrough {
         self.paths()
             .get(&qid.path)
             .cloned()
-            .ok_or_else(|| Error::new(format!("unknown qid path {}", qid.path)))
+            .ok_or_else(|| Error::new(errno::EIO, format!("unknown qid path {}", qid.path)))
     }
 
     fn remember(&self, md: &Metadata, path: PathBuf) -> Qid {
@@ -165,11 +165,12 @@ impl Fs for Passthrough {
 
     fn walk(&self, qid: &Qid, name: &str) -> Result<Qid> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-            return Err(Error::new("invalid walk component"));
+            return Err(Error::new(errno::EINVAL, "invalid walk component"));
         }
         let parent = self.path_of(qid)?;
         let child = parent.join(name);
-        let md = fs::metadata(&child).map_err(|e| Error::new(format!("walk {name}: {e}")))?;
+        let md = fs::metadata(&child)
+            .map_err(|e| Error::new(errno::ENOENT, format!("walk {name}: {e}")))?;
         Ok(self.remember(&md, child))
     }
 
@@ -183,7 +184,7 @@ impl Fs for Passthrough {
         let path = self.path_of(qid)?;
         let md = fs::metadata(&path)?;
         if !md.is_dir() {
-            return Err(Error::new("not a directory"));
+            return Err(Error::new(errno::ENOTDIR, "not a directory"));
         }
         let mut entries: Vec<_> = fs::read_dir(&path)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
@@ -225,7 +226,7 @@ impl Fs for Passthrough {
         let dir = self.path_of(qid)?;
         let md = fs::metadata(&dir)?;
         if !md.is_dir() {
-            return Err(Error::new("lcreate in non-directory"));
+            return Err(Error::new(errno::ENOTDIR, "lcreate in non-directory"));
         }
         let path = dir.join(name);
         // Tlcreate always creates; whether an existing file keeps its contents
@@ -279,7 +280,7 @@ impl Fs for Passthrough {
 
     fn remove(&self, qid: &Qid) -> Result<()> {
         if qid.path == self.root_qid.path {
-            return Err(Error::new("cannot remove the share root"));
+            return Err(Error::new(errno::EPERM, "cannot remove the share root"));
         }
         let path = self.path_of(qid)?;
         let md = fs::metadata(&path)?;

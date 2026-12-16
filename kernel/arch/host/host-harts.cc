@@ -40,6 +40,10 @@ static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER; /* stop / timer / wake */
  * hostbm_stop (a run whose stdin never closes hung here after poweroff) */
 static int g_wake_rd = -1, g_wake_wr = -1;
 
+/* host-devices.cc: the console rx fifo, fed by the stdin thread below */
+extern void hostbm_console_rx_push(const char *buf, size_t n);
+extern void hostbm_console_rx_wake(void);
+
 /* tl_hart lives in host-trap.cc */
 
 static uint64_t now_ns(void) {
@@ -126,6 +130,10 @@ void hostbm_wake_all(void) {
   pthread_mutex_lock(&g_mu);
   pthread_cond_broadcast(&g_cv);
   pthread_mutex_unlock(&g_mu);
+  /* a stdin thread blocked on a full rx fifo waits on its own condvar, and
+   * nothing drains that fifo once the guest is gone: release it here or the
+   * join below never returns (an endless stdin writer wedged every run) */
+  hostbm_console_rx_wake();
   if (g_wake_wr >= 0) {
     char b = 1;
     ssize_t rc =
@@ -209,8 +217,6 @@ static void *timer_main(void *arg) {
   pthread_mutex_unlock(&g_mu);
   return NULL;
 }
-
-extern void hostbm_console_rx_push(const char *buf, size_t n);
 
 static void *stdin_main(void *arg) {
   (void)arg;

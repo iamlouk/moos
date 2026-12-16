@@ -2,9 +2,17 @@
 # --9p option: the synthesized DTB carries a virtio-mmio transport instead of
 # the hostfs device, so the kernel's EXISTING virtio-9p driver mounts the
 # share through the CLI's in-process 9p server (vendored from
-# ~/dev/projects/050-9p-fs). bootargs drive ls/cat over 9p (deterministic:
+# ~/dev/projects/050-9p-fs). bootargs drive the shell over 9p (deterministic:
 # single hart + --no-threads). `bye` on stdin ends the run right after the
 # bootargs ran; `timeout` only backstops a wedged boot.
+#
+# Leg 1 reads only. Leg 2 MUTATES a copy of the share: read-only coverage is
+# what let a walk that attached its fid even when it visited nothing survive a
+# whole review round — the guest's unlink probe on a *missing* file then
+# succeeded and the following Tremove deleted the SERVED SHARE ROOT (an empty
+# --share directory simply vanished on `write /a.txt hi`; a non-empty one hid
+# the bug behind ENOTEMPTY). So leg 2 asserts the guest transcript, the
+# host-visible tree (by listing, before and after) and the file contents.
 # RUN: printf 'bye\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads --9p --bootargs "ls /; cat /hello.txt" > %t.out 2>%t.err; true
 # RUN: %{FileCheck} %s < %t.out
 # CHECK: Hello from MOOS!
@@ -14,3 +22,44 @@
 # CHECK: moosk:/>
 # CHECK: hello.txt
 # CHECK: moosk 9p works
+#
+# Leg 2: `write` creates and truncates, `mkdir` makes a directory, `rm`
+# unlinks a file and rmdirs an empty one; the negative legs (a missing file
+# for cat and rm, an existing name for mkdir, a second rm of a removed
+# directory) must answer the Linux errnos -2 (ENOENT) and -17 (EEXIST) — the
+# server used to reply with the classic 9P2000 string `Rerror` while having
+# negotiated 9P2000.L, so every failed operation reached the guest as EIO
+# (-5) plus a "bad reply 106" line. `debug off` first keeps the runner's
+# per-message trace out of the transcript.
+# RUN: rm -rf %t.share && cp -R %S/../fixture %t.share
+# RUN: find %t.share | sort > %t.tree.want
+# RUN: printf 'bye\n' | timeout 30 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %t.share --cpus 1 --no-threads --9p --bootargs "debug off; ls /; cat /hello.txt; write /a.txt hi; cat /a.txt; mkdir /d; ls /; cat /nope.txt; rm /nope.txt; mkdir /hello.txt; mkdir /d; rm /a.txt; rm /d; rm /d; ls /" > %t.mut.out 2>%t.mut.err; true
+# RUN: %{FileCheck} %s --check-prefix=MUT < %t.mut.out
+# MUT: moosk:/> {{.*}}debug off;
+# MUT: debug: off
+# MUT: {{^}}bin{{$}}
+# MUT: {{^}}hello.txt{{$}}
+# MUT: {{^}}moosk 9p works{{$}}
+# MUT: {{^}}write: 2 bytes to /a.txt{{$}}
+# MUT-NEXT: {{^}}hia.txt{{$}}
+# MUT: {{^}}bin{{$}}
+# MUT: {{^}}d{{$}}
+# MUT: {{^}}hello.txt{{$}}
+# MUT: {{^}}E: cat: open '/nope.txt': -2{{$}}
+# MUT: {{^}}E: rm: '/nope.txt': -2{{$}}
+# MUT: {{^}}E: mkdir: '/hello.txt': -17{{$}}
+# MUT: {{^}}E: mkdir: '/d': -17{{$}}
+# MUT: {{^}}E: rm: '/d': -2{{$}}
+# MUT: {{^}}bin{{$}}
+# MUT: {{^}}hello.txt{{$}}
+# MUT: moosk: bye
+#
+# The mutations are undone by the transcript, so the share must be
+# byte-identical to the pristine copy afterwards: the root still exists and
+# the listing proves nothing was deleted (the root, hello.txt, bin) and
+# nothing was left behind (a.txt, d). `cat /a.txt` printing exactly "hi" into
+# the next listing's first entry is the MUT-NEXT above.
+# RUN: test -d %t.share
+# RUN: find %t.share | sort > %t.tree.got
+# RUN: diff -u %t.tree.want %t.tree.got
+# RUN: cmp %t.share/hello.txt %S/../fixture/hello.txt
