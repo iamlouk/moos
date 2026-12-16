@@ -1,13 +1,9 @@
-;; User-space WASI preview2 hello app: a plain user task run via the shell
-;; `run-wasm /hello-wasm.wasm [args...]` (the CI variant auto-runs it through
-;; /chosen/moos,ci-wasm; tests/kernel/wasm/user-app.test runs it from the
-;; mounted 9p fs). Exercises the p2 surface over the in-kernel ops: stdio
-;; (wasi:cli/stdio stdout + wasi:filesystem fd-write), args
-;; (wasi:cli/args), filesystem (path-open/fd-read/fd-close on the 9p share's
-;; hello.txt via the preopen dirfd), exit (wasi:cli/exit, code 42).
-;; Prints "Hello, World!\n" (the CI grep), one "arg:<argv[i]>" line per arg,
-;; then the hello.txt contents. The CI workflow assembles this with wasm-as
-;; into hello.wasm next to this file (gitignored).
+;; WASI p2 hello app, run as `run-wasm /hello-wasm.wasm [args...]` (the CI
+;; variant auto-runs it via /chosen/moos,ci-wasm, user-app.test from the 9p
+;; share). Covers stdio, args, hello.txt via the preopen dirfd and exit(42);
+;; it prints "Hello, World!\n" (the CI grep), one "arg:<argv[i]>" line per
+;; argument, then the file contents. ci.yml assembles it with wasm-as into
+;; hello.wasm next to this file (gitignored).
 (module
   (import "wasi:cli/stdio@0.2.0" "stdout" (func $stdout (result i32)))
   (import "wasi:cli/args@0.2.0" "args-sizes-get" (func $asz (param i32 i32) (result i32)))
