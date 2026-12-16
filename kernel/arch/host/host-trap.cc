@@ -136,7 +136,7 @@ static uint64_t guard_restart(uint64_t pc) {
   if (pc - hostbm_guard_lo >= hostbm_guard_hi - hostbm_guard_lo)
     return pc;
   fprintf(stderr,
-          "moos-host: trap entry guard restart: pc %#llx was inside "
+          "moos-host: trap entry guard restart: resume pc %#llx was inside "
           "[%#lx, %#lx)\n",
           (unsigned long long)pc, (unsigned long)hostbm_guard_lo,
           (unsigned long)hostbm_guard_hi);

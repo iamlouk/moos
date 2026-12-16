@@ -20,7 +20,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/mman.h>
 
 #include "host-harts.hh"
 
@@ -38,16 +37,20 @@ static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER; /* stop / timer / wake */
  * hostbm_stop (a run whose stdin never closes hung here after poweroff) */
 static int g_wake_rd = -1, g_wake_wr = -1;
 
-static void die(const char *what, long err) {
-  fprintf(stderr, "moos-host: %s: %s\n", what, strerror((int)err));
+static void die(const char *what, int err) {
+  fprintf(stderr, "moos-host: %s: %s\n", what, strerror(err));
   abort();
 }
 
-/* every thread/mapping the runner needs at boot is mandatory: a missing one
- * would silently degrade into a hang (no ticks, no stdin, no trap stack) */
-static void check_rc(int rc, const char *what) {
+/* every thread and signal stack the runner needs at boot is mandatory: a
+ * silent failure degrades into a hang (no ticks, no stdin, no trap stack) */
+static void check_pthread(int rc, const char *what) { /* rc IS the errno */
   if (rc != 0)
     die(what, rc);
+}
+static void check_sys(int rc, const char *what) { /* -1 + errno */
+  if (rc == -1)
+    die(what, errno);
 }
 
 static uint64_t now_ns(void) {
@@ -91,7 +94,7 @@ static void *hart_main(void *arg) {
   if (!ss.ss_sp)
     die("signal stack malloc failed", ENOMEM);
   h->sigstack = ss.ss_sp;
-  check_rc(sigaltstack(&ss, NULL), "sigaltstack failed");
+  check_sys(sigaltstack(&ss, NULL), "sigaltstack failed");
   sigset_t set;
   hostbm_block_signals(&set);
   pthread_sigmask(SIG_UNBLOCK, &set, NULL);
@@ -119,8 +122,8 @@ void hostbm_secondary_start(struct hostbm_hart *h, uintptr_t entry,
   h->entry_ctx = ctx;
   if (!h->thread_started) {
     h->thread_started = true;
-    check_rc(pthread_create(&h->thread, NULL, hart_main, h),
-             "hart pthread_create failed");
+    check_pthread(pthread_create(&h->thread, NULL, hart_main, h),
+                  "hart pthread_create failed");
   }
   pthread_mutex_lock(&h->mu);
   h->online = true;
@@ -308,17 +311,17 @@ void moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
   hostbm_block_signals(&set);
 
   pthread_t timer_thread, stdin_thread;
-  check_rc(pthread_create(&timer_thread, NULL, timer_main, NULL),
-           "timer pthread_create failed");
-  check_rc(pthread_create(&stdin_thread, NULL, stdin_main, NULL),
-           "stdin pthread_create failed");
+  check_pthread(pthread_create(&timer_thread, NULL, timer_main, NULL),
+                "timer pthread_create failed");
+  check_pthread(pthread_create(&stdin_thread, NULL, stdin_main, NULL),
+                "stdin pthread_create failed");
 
   if (threaded) {
     for (unsigned i = 0; i < ncpus; i++) {
       hostbm_harts[i].thread_started = true;
-      check_rc(pthread_create(&hostbm_harts[i].thread, NULL, hart_main,
-                              &hostbm_harts[i]),
-               "hart pthread_create failed");
+      check_pthread(pthread_create(&hostbm_harts[i].thread, NULL, hart_main,
+                                   &hostbm_harts[i]),
+                    "hart pthread_create failed");
     }
     /* main thread: block the trap signals, wait for poweroff */
     pthread_sigmask(SIG_BLOCK, &set, NULL);

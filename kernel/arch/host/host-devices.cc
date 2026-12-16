@@ -337,11 +337,11 @@ static int hfs_open_flags(uint32_t f) {
   return oflags;
 }
 
-static char *hfs_path_arg(struct hostfs_req *r, char *buf) {
+static const char *hfs_path_arg(struct hostfs_req *r, char *buf) {
   const char *p = hfs_path((const char *)(uintptr_t)r->a0, (size_t)r->a1, buf);
   if (!p)
     r->ret0 = (uint64_t)(int64_t)MOOSK_ENAMETOOLONG;
-  return (char *)p;
+  return p;
 }
 
 static void hfs_exec(struct hostfs_req *r) {
