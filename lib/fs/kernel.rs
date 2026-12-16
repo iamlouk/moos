@@ -807,8 +807,8 @@ mod imp {
 mod tests {
     use super::*;
     use crate::block::MemDisk;
-    use crate::fs::ATTR_ARCHIVE;
     use crate::fat32::mkfs;
+    use crate::fs::ATTR_ARCHIVE;
     use alloc::rc::Rc;
     use alloc::string::String;
 
@@ -1025,7 +1025,12 @@ mod tests {
     fn c_api_handle_unlink_while_open() {
         let ops = disk_ops();
         unsafe {
-            let m = moos_fs_mount(&ops as *const _, core::ptr::null_mut(), 0, core::ptr::null_mut());
+            let m = moos_fs_mount(
+                &ops as *const _,
+                core::ptr::null_mut(),
+                0,
+                core::ptr::null_mut(),
+            );
             assert!(!m.is_null());
             let path = b"/OPEN.TXT";
             // create + open through the handle API
@@ -1038,10 +1043,7 @@ mod tests {
 
             // unlink while open: path lookup fails, but the handle's
             // read/stat still work (deferred delete)
-            assert_eq!(
-                moos_fs_unlink(m, path.as_ptr(), path.len()),
-                MOOS_FS_OK
-            );
+            assert_eq!(moos_fs_unlink(m, path.as_ptr(), path.len()), MOOS_FS_OK);
             let mut name = [0u8; 64];
             let mut info = MoosFSEntryInfo {
                 attr: 0,
@@ -1049,7 +1051,14 @@ mod tests {
                 size: 0,
             };
             assert_eq!(
-                moos_fs_lookup(m, path.as_ptr(), path.len(), name.as_mut_ptr(), name.len(), &mut info),
+                moos_fs_lookup(
+                    m,
+                    path.as_ptr(),
+                    path.len(),
+                    name.as_mut_ptr(),
+                    name.len(),
+                    &mut info
+                ),
                 MOOS_FS_ENOENT
             );
             let mut buf = [0u8; 64];

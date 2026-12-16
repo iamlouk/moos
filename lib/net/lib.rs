@@ -11,9 +11,9 @@
 // clippy default
 #![allow(clippy::upper_case_acronyms)]
 
-pub mod stack;
 #[cfg(feature = "kernel")]
 pub mod kernel;
+pub mod stack;
 
 use core::fmt;
 

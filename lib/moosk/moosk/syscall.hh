@@ -46,8 +46,10 @@
 /* poll(2)-ish event bits (linux values) */
 #define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
 #define MOOSK_POLLOUT 0x004 /* writable */
-#define MOOSK_POLLERR 0x008 /* error condition (e.g. pipe write end, no readers) */
-#define MOOSK_POLLHUP 0x010 /* hangup (e.g. pipe read end, all writers closed) */
+#define MOOSK_POLLERR                                                          \
+  0x008 /* error condition (e.g. pipe write end, no readers) */
+#define MOOSK_POLLHUP                                                          \
+  0x010 /* hangup (e.g. pipe read end, all writers closed) */
 #define MOOSK_POLLNVAL 0x020 /* fd not open (revents only, never in events) */
 
 /* pollfd array element (linux struct pollfd layout) */
@@ -132,7 +134,6 @@ static inline long moosk_syscall4(long n, long a, long b, long c, long d) {
 #endif
 }
 
-
 static inline long moosk_write(long fd, const void *buf, size_t len) {
   return moosk_syscall4(MOOSK_SYS_WRITE, fd, (long)(uintptr_t)buf, (long)len,
                         0);
@@ -187,9 +188,9 @@ static inline long moosk_stat(moosk::strref path, struct moosk_stat *st) {
  * revents, 0 on timeout, or a negative MOOSK_E*. timeout_ms < 0 waits
  * forever, 0 is nonblocking. Blocks on the fds' waitqs (no busy wait). */
 static inline long moosk_poll(struct moosk_pollfd *fds, long nfds,
-                               long timeout_ms) {
-  return moosk_syscall4(MOOSK_SYS_POLL, (long)(uintptr_t)fds, nfds,
-                        timeout_ms, 0);
+                              long timeout_ms) {
+  return moosk_syscall4(MOOSK_SYS_POLL, (long)(uintptr_t)fds, nfds, timeout_ms,
+                        0);
 }
 
 /* ppoll(2)-ish: like moosk_poll, but the timeout is a timespec (NULL =

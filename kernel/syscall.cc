@@ -115,7 +115,6 @@ long task_path(moosk::string &out, moosk::strref name) {
   return vfs_path_join(out, task_cwd(), name);
 }
 
-
 static long fd_alloc(struct task_fs *fs) {
   /* 0-2 are the implicit console stdio (sys_read/write), never hand
    * them out: a file on fd 0 would shadow stdin and read() would
@@ -134,7 +133,6 @@ static struct ufd *fd_get(struct task_fs *fs, long fd) {
     return NULL;
   return &fs->fd[fd];
 }
-
 
 static long sys_write(long fd, const char *buf, size_t len) {
   long rc = uvirt_check(buf, len);
@@ -606,7 +604,6 @@ static moosk::strref user_str(long ptr, long len) {
   return moosk::strref((const char *)(uintptr_t)ptr, (unsigned)len);
 }
 
-
 long sys_call(long nr, long a0, long a1, long a2, long a3) {
   pr_dbg("syscall %ld (%lx %lx %lx %lx)\n", nr, a0, a1, a2, a3);
   switch (nr) {
@@ -893,7 +890,6 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     return MOOSK_ENOSYS;
   }
 }
-
 
 void sys_task_ctx_destroy(void *ctx) {
   struct task_fs *fs = (struct task_fs *)ctx;

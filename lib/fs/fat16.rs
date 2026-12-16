@@ -376,7 +376,6 @@ impl<B: BlockDevice> Fat16<B> {
         Ok(done)
     }
 
-
     /// Set a 16-bit FAT entry, mirrored to all FATs.
     pub fn set_fat(&mut self, cluster: u32, val: u16) -> Result<(), Error> {
         let (sec, off) = self.bpb.fat_entry_loc(cluster);
@@ -828,7 +827,6 @@ impl<B: BlockDevice> crate::fs::FileSystem for Fat16<B> {
         self.free_entry(entry)
     }
 }
-
 
 const SECTOR: usize = 512;
 const RESERVED_SECTORS: u16 = 1;

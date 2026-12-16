@@ -66,7 +66,6 @@ void *memmove(void *dst, const void *src, unsigned long n) {
   return dst;
 }
 
-
 #define CELL 16 /* px per grid cell */
 #define MAXLEN 128
 #define TICK_MS 120

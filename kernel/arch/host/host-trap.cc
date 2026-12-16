@@ -203,8 +203,9 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   }
 }
 
-#define K(e) ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt   \
-                                              */
+#define K(e)                                                                   \
+  ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt              \
+                                   */
 
 static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
                           uint32_t insn) {

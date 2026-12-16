@@ -404,7 +404,6 @@ void poweroff(void) {
     hal_idle();
 }
 
-
 extern "C" void smp_secondary_entry(void); /* percpu.S */
 
 /* SBI HSM hart_start(hartid, entry, opaque): ext 0x48534D "HSM", fid 0.

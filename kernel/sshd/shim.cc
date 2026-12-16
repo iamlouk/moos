@@ -124,7 +124,6 @@ static shim_fd *fd_of(int fd) {
   return &fds[i];
 }
 
-
 struct tcp_wait_ctx {
   shim_fd *f;
   const uint8_t *tx;
@@ -233,7 +232,6 @@ static ssize_t tcp_write(shim_fd *f, const void *buf, size_t count) {
   return c.n;
 }
 
-
 static int pipe_alloc(int *fd_r, int *fd_w) {
   int r = fd_alloc();
   if (r < 0)
@@ -292,7 +290,6 @@ static ssize_t pipe_write(shim_fd *f, const void *buf, size_t count) {
   return (ssize_t)count;
 }
 
-
 struct select_ctx {
   fd_set *r, *w;
   int nfds;
@@ -341,7 +338,6 @@ static bool select_pred(void *vctx) {
   }
   return c->any;
 }
-
 
 #define SHIM_EPOCH 1767225600 /* 2026-01-01T00:00:00Z; moosk has no RTC */
 
@@ -715,7 +711,6 @@ char *fgets(char *s, int size, FILE *f) {
   return i ? s : NULL;
 }
 
-
 int open(const char *path, int flags, ...) {
   const char *hk = "dropbear_ed25519_host_key";
   size_t plen = strlen(path), hkl = strlen(hk);
@@ -933,7 +928,6 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       }
   return n;
 }
-
 
 int socket(int domain, int type, int protocol) {
   (void)domain;
@@ -1404,7 +1398,6 @@ void syslog(int priority, const char *format, ...) {
   va_end(ap);
 }
 void closelog(void) {}
-
 
 /* attach the accepted moos TCP handle as a shim socket fd; returns the fd
  * to hand to svr_session() */

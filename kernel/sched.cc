@@ -224,7 +224,6 @@ static void switch_to(moosk::strref where, per_cpu *pc, struct task *prev,
  * THEN loads the incoming context — the incoming stack may be a user
  * stack mapped only in the incoming aspace. */
 
-
 /* saved is NOT touched here: it marks whether ->sp holds a complete,
  * resumable snapshot (set by task_switch and for fresh tasks; cleared
  * when a context becomes live at pick or at block-commit). A task on
@@ -317,7 +316,6 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
    * C-observable point (the stale-current window is gone) */
   return t;
 }
-
 
 /* heap-allocate a task with its own stack block; NULL if OOM.
  * NO locks here, and it must stay that way: the buddy allocator lock is
@@ -1066,7 +1064,6 @@ void sched_run(void) {
   __builtin_unreachable();
 }
 
-
 /* False for contexts that must never block on a waitq: the per-cpu
  * boot/secondary context before the first pick (current == NULL) and
  * the idle task. An idle that blocked would be woken onto the SHARED
@@ -1118,7 +1115,6 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
   }
 }
 
-
 struct timed_wait_ctx {
   bool (*pred)(void *ctx);
   void *ctx;
@@ -1162,7 +1158,6 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
   hal::hal_irq_restore(ie);
   return !tc.timed_out;
 }
-
 
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
  * under sched_lock with irqs off, so the claim and the sleep are one
@@ -1367,7 +1362,6 @@ void sched_ipi(void) {
   reschedule();
 }
 
-
 void sched_tick(void) {
   hal::timer_arm(tick_delta()); /* one-shot re-arm first, per hart */
   if (!started)
@@ -1450,7 +1444,6 @@ void sched_tick(void) {
   sched_check_current("tick");
 }
 
-
 void bkl_trap_begin(bool from_user) {
   if (!from_user)
     return; /* S-origin: already held, or BKL-free sched/irq code */
@@ -1490,7 +1483,6 @@ void bkl_guest_end(void) {
     t->bkl_held = true;
   }
 }
-
 
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
  * and leave the trap unwound on its stack; other tasks must not see

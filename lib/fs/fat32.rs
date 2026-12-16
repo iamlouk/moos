@@ -449,7 +449,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-
 const DIR_ENTRY_SIZE: usize = 32;
 const DIR_END: u8 = 0x00;
 const DIR_DELETED: u8 = 0xE5;
@@ -678,7 +677,6 @@ impl<B: BlockDevice> Fat32<B> {
         }
         Ok(done)
     }
-
 
     pub fn into_inner(self) -> B {
         self.dev

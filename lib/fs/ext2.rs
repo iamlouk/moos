@@ -730,7 +730,6 @@ impl<B: BlockDevice> Ext2<B> {
         })
     }
 
-
     /// Insert `name` -> `ino` into directory `pino` (splitting a free entry or
     /// growing the directory by one block).
     fn dir_add(&mut self, pino: u32, ino: u32, name: &str, ftype: u8) -> Result<(), Error> {
@@ -1070,12 +1069,7 @@ impl<B: BlockDevice> crate::fs::FileSystem for Ext2<B> {
     fn flush(&mut self) -> Result<(), Error> {
         self.flush()
     }
-    fn open(
-        &mut self,
-        path: &str,
-        create: bool,
-        attr: u8,
-    ) -> Result<crate::fs::FileHandle, Error> {
+    fn open(&mut self, path: &str, create: bool, attr: u8) -> Result<crate::fs::FileHandle, Error> {
         let ino = if create {
             self.create(path, attr)?
         } else {

@@ -223,8 +223,8 @@ static int p9_clunk(uint32_t fid);
  * carries at most 16 names, so a deeper path is walked in chunks:
  * each intermediate fid is clunked once the next chunk has been walked.
  * There is no component-count limit. */
-static int p9_walk_from(uint32_t start, moosk::strref path,
-                        uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
+static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
+    MOOSK_REQUIRES(p9_lk) {
   moosk::strref comps[16];
   uint32_t cur = start;
   uint32_t tmp = 0; /* intermediate fid still to be clunked */
@@ -282,8 +282,7 @@ static int p9_walk_from(uint32_t start, moosk::strref path,
 }
 
 /* walk from the root (the old p9_walk) */
-static int p9_walk(moosk::strref path, uint32_t newfid)
-    MOOSK_REQUIRES(p9_lk) {
+static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
   return p9_walk_from(P9_ROOT_FID, path, newfid);
 }
 
@@ -375,7 +374,8 @@ static int split_parent(moosk::strref path, moosk::strref *parent,
 
 /* Tmkdir on an already-walked dir fid (the VFS resolved the parent to a
  * node); the dir node's fid is reused, not clunked */
-static int p9_mkdir_on(uint32_t dfid, moosk::strref name) MOOSK_REQUIRES(p9_lk) {
+static int p9_mkdir_on(uint32_t dfid, moosk::strref name)
+    MOOSK_REQUIRES(p9_lk) {
   toff = 7;
   w32(dfid);
   wstr(name);

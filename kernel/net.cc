@@ -139,7 +139,6 @@ struct net_lock {
   net_lock() : irq{hal::hal_irq_save()}, g(&sched_lock) {}
 };
 
-
 static uint16_t get_be16(const void *p) {
   const uint8_t *b = (const uint8_t *)p;
   return (uint16_t)((b[0] << 8) | b[1]);
@@ -186,7 +185,6 @@ static void count_frame(const uint8_t *frame, uint32_t len, bool tx) {
   }
 }
 
-
 static uint32_t ops_rx_pop(uint8_t *buf, uint32_t cap) {
   uint32_t n = 0;
   {
@@ -218,7 +216,6 @@ static void ops_tx_emit(const uint8_t *frame, uint32_t len) {
 }
 
 static uint64_t ops_now_ms(void) { return time_uptime_ms(); }
-
 
 /* task ctx: may block in vnet_send until a tx buffer frees up. Runs with
  * irqs ENABLED (called outside net_lock), so the ring pop must be irq-safe:
@@ -365,7 +362,6 @@ static bool tcp_recv_pred(void *ctx) {
   c->n = moos_net_tcp_recv(c->handle, c->buf, sizeof(c->buf));
   return c->n != 0;
 }
-
 
 static bool parse_ipv4(moosk::strref s, uint32_t *out) {
   uint32_t ip = 0;
@@ -710,7 +706,6 @@ SHELL_CMD(
       sh_printf(con, "moosk: net: unknown subcommand\n");
       return 0;
     });
-
 
 int net_init(void) {
   if (!hal::virtio_net::vnet_up())

@@ -549,7 +549,6 @@ void poweroff(void) {
     hal_idle();
 }
 
-
 /* PSCI conduit: QEMU virt with hvf runs the guest at EL1 and handles
  * PSCI via HVC; EL2 configs use SMC. Try HVC, fall back to SMC on
  * NOT_SUPPORTED (-1). Returns the PSCI status (0 = success). */

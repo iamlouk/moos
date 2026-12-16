@@ -66,7 +66,6 @@ extern "C" unsigned long strlen(const char *s) {
   return n;
 }
 
-
 #define CELL 8 /* px per grid cell */
 #define MAXGW 128
 #define MAXGH 128

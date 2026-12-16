@@ -234,7 +234,6 @@ void timer_irq_enable(void) {
   lapic_write(0x320, hal::vec_timer);
 }
 
-
 void mmu_init(uintptr_t ram_base, unsigned long ram_size) {
   (void)ram_base;
   (void)ram_size;

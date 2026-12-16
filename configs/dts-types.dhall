@@ -7,8 +7,7 @@ let Cpu =
       , isa : Optional Text
       , mmu_type : Optional Text
       }
-let ArchDtsX86_64 =
-      { cpu_address_cells : Natural, cpus : List Cpu }
+let ArchDtsX86_64 = { cpu_address_cells : Natural, cpus : List Cpu }
 let ArchDtsAArch64 =
       { cpu_address_cells : Natural
       , cpus : List Cpu
@@ -27,11 +26,9 @@ let ArchDtsRiscv =
       , plic : { base : Natural, size : Natural, ndev : Natural }
       }
 let ArchDts =
-      < X86_64 : ArchDtsX86_64
-      | AArch64 : ArchDtsAArch64
-      | Riscv : ArchDtsRiscv
-      >
-in { Cpu = Cpu
+      <X86_64 : ArchDtsX86_64 | AArch64 : ArchDtsAArch64 | Riscv : ArchDtsRiscv>
+in
+   { Cpu = Cpu
    , ArchDts = ArchDts
    , ArchDtsX86_64 = ArchDtsX86_64
    , ArchDtsAArch64 = ArchDtsAArch64

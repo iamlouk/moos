@@ -43,7 +43,6 @@ static moosk::strref wasm_err(MoosWASMCtx *ctx) {
   return moosk::strref{(const char *)p, (unsigned)len};
 }
 
-
 void *k_alloc(size_t size, size_t align) {
   return moosk_alloc_aligned(size, align);
 }
@@ -185,7 +184,6 @@ static uint32_t wasi_err_from_vfs(int e) {
     return WASI_EIO;
   }
 }
-
 
 uint32_t k_wasi_write(uint32_t fd, const uint8_t *buf, size_t len)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
