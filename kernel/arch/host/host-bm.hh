@@ -81,11 +81,15 @@ uintptr_t moos_host_bm_map_ram(void);
  * a single hart on the calling thread when threaded == 0), each entering
  * `entry` with x0 = dtb (hart 0) / the PSCI context (secondaries, started by
  * the emulated PSCI CPU_ON). share_dir backs the hostfs device (default FS)
- * or the virtio-9p device (use_9p). Blocks until the guest powers off
- * (PSCI SYSTEM_OFF); returns the guest exit code. */
+ * or the virtio-9p device (use_9p). guard_lo/guard_hi are the kernel's
+ * trap-entry sp guard (symbols trap_sp_guard_begin/end): Darwin zeroes x18
+ * when it resumes a thread from a signal, so the runner must never resume
+ * inside that window — it restarts it instead. Blocks until the guest powers
+ * off (PSCI SYSTEM_OFF); returns the guest exit code. */
 int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
                       unsigned ncpus, int threaded, const char *share_dir,
-                      size_t share_len, int use_9p);
+                      size_t share_len, int use_9p, uintptr_t guard_lo,
+                      uintptr_t guard_hi);
 
 /* device models call this to raise an interrupt on a hart (delivered as a
  * pending intid + SIGUSR1) */
