@@ -1,9 +1,6 @@
-// config.cc — runtime-tunable kernel config registry.
-//
-// Subsystems expose tunables by adding rows to cfg_rt_table[] (the
-// pointers must reference live kernel variables). The `config` shell
-// command and the MOOSK_SYS_CONFIG_GET/SET syscalls sit on top of this
-// table; static (compile-time) values stay in config.hh / config.def.
+// Runtime-tunable config registry: cfg_rt_table[] rows back the `config`
+// shell command and MOOSK_SYS_CONFIG_GET/SET; static values live in
+// config.hh / config.def.
 #include "config.hh"
 #include "moosk/moosk.hh"
 #include "moosk/printf.hh"

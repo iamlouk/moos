@@ -37,9 +37,13 @@ struct virtio_input_event {
 
 #define N_EVENTS 64 /* events per posted buffer */
 
+#define KEYMAP_SIZE 128 /* linux keycodes below this are mapped */
+#define KEY_ARROW_FIRST 103 /* KEY_UP */
+#define KEY_ARROW_LAST 108  /* KEY_DOWN */
+
 /* linux keycodes (input-event-codes.h) -> ascii, 0 = unmapped;
  * arrows handled separately in key_bytes() */
-static const char keymap[128] = {
+static const char keymap[KEYMAP_SIZE] = {
     [1] = 27, /* ESC */
     [2] = '1',   [3] = '2',  [4] = '3',   [5] = '4',  [6] = '5',
     [7] = '6',   [8] = '7',  [9] = '8',   [10] = '9', [11] = '0',
@@ -89,7 +93,7 @@ static int key_bytes(uint16_t code, char out[3]) {
   default:
     break;
   }
-  if (code < 128 && keymap[code]) {
+  if (code < KEYMAP_SIZE && keymap[code]) {
     out[0] = keymap[code];
     return 1;
   }
@@ -119,7 +123,8 @@ static void vkbd_drain(void) {
       n_events++;
       if (ev.type == EV_KEY) {
         last_key = ev;
-        if (ev.value == KEY_PRESS && ev.code >= 103 && ev.code <= 108)
+        if (ev.value == KEY_PRESS && ev.code >= KEY_ARROW_FIRST &&
+            ev.code <= KEY_ARROW_LAST)
           n_arrows++;
       }
       if (ev.type == EV_KEY && ev.value == KEY_PRESS) {
