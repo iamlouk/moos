@@ -7,6 +7,7 @@
 # RUN: printf 'config sched.js_task_stack_kib\nrun-js /hello.js\nrun-js /throw.js\nrun-js /recursion.js\nrun-js /deep.js\nrun-js /nonexistent.js\nbye\n' | %{qemu-rv64} -dtb %{dtb-rv64} -share %t.fs | %{FileCheck} %s
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs && cp %S/quickjs/hello.js %S/quickjs/throw.js %S/quickjs/recursion.js %S/quickjs/deep.js %t.fs/
 # RUN: printf 'config sched.js_task_stack_kib\nrun-js /hello.js\nrun-js /throw.js\nrun-js /recursion.js\nrun-js /deep.js\nrun-js /nonexistent.js\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: sched.js_task_stack_kib = 512
 # CHECK: hello from quickjs
 # CHECK: fib(5)=5
 # CHECK: square(7)=49
@@ -23,5 +24,4 @@
 # CHECK: sum(100)=5050
 # CHECK: run-js: /deep.js ok
 # CHECK: run-js: cannot open '/nonexistent.js'
-# CHECK: sched.js_task_stack_kib = 512
 # CHECK: moosk: bye
