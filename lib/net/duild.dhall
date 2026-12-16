@@ -6,9 +6,7 @@ let C = ../../configs/moosk/ctx.dhall
 let duild = ../../utils/duild/duild.dhall
 in
    λ(ctx : C.Ctx) ->
-     let inputs =
-           C.append Text (C.globAll ["lib/net/*.rs"])
-             ["lib/net/Cargo.toml", "lib/net/Cargo.lock"]
+     let inputs = C.crateSrcs "lib/net" ["lib/net/*.rs"]
      let weaken =
            [ C.step (C.objcopy ctx)
                [ "--wildcard"
@@ -20,7 +18,7 @@ in
            C.cargoTarget (C.kernelCargo ctx "lib/net" "net-kernel")
              "net-kernel/libmoos_net.a" inputs "net-kernel/libmoos_net.a"
              "libmoos_net.a"
-     let header = C.cbindgenHeader ctx "lib/net" "moos-net" "netrs.h"
+     let header = C.cbindgenHeader ctx "lib/net" "moos-net" inputs "netrs.h"
      let staticlib = netABase // { cmd = C.append C.Step netABase.cmd weaken }
      in
         { targets = [header, staticlib]

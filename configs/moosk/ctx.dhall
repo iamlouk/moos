@@ -263,27 +263,24 @@ let cbindgenHeader =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(crate : Text) ->
-            λ(out : Text) ->
-              duild.targetDefaults //
-                { name = out
-                , inputs =
-                  [ dir ++ "/kernel.rs"
-                  , dir ++ "/Cargo.toml"
-                  , dir ++ "/cbindgen.toml"
-                  ]
-                , outputs = [out]
-                , cmd =
-                  [ sh
-                      ("cbindgen " ++ src ctx dir ++ " --config " ++
-                        src ctx (dir ++ "/cbindgen.toml") ++ " --crate " ++ crate ++
-                        " --output " ++ out ++ ".raw" ++
-                        " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'" ++
-                        " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' " ++
-                        out ++ ".raw > " ++ out ++
-                        " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ out ++
-                        " && rm " ++ out ++ ".raw")
-                  ]
-                }
+            λ(srcs : List Text) ->
+              λ(out : Text) ->
+                duild.targetDefaults //
+                  { name = out
+                  , inputs = srcs
+                  , outputs = [out]
+                  , cmd =
+                    [ sh
+                        ("cbindgen " ++ src ctx dir ++ " --config " ++
+                          src ctx (dir ++ "/cbindgen.toml") ++ " --crate " ++ crate ++
+                          " --output " ++ out ++ ".raw" ++
+                          " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'" ++
+                          " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' " ++
+                          out ++ ".raw > " ++ out ++
+                          " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ out ++
+                          " && rm " ++ out ++ ".raw")
+                    ]
+                  }
 let cargoTarget =
       λ(c : duild.Cargo) ->
         λ(name : Text) ->
@@ -354,6 +351,11 @@ let globAll =
         List/fold Text globs (List Text)
           (λ(g : Text) -> λ(r : List Text) -> append Text (duild.glob g) r)
           ([] : List Text)
+let crateSrcs =
+      λ(dir : Text) ->
+        λ(globs : List Text) ->
+          append Text (globAll globs)
+            [ dir ++ "/Cargo.toml", dir ++ "/Cargo.lock" ]
 let defaults = duild.targetDefaults
 let glob = duild.glob
 let exists = duild/fs/exists
@@ -415,5 +417,6 @@ in { Ctx = Ctx
    , kernelCargo = kernelCargo
    , hostCargo = hostCargo
    , globAll = globAll
+   , crateSrcs = crateSrcs
    , phony = phony
    }

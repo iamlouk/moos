@@ -322,6 +322,9 @@ in λ(ctx : C.Ctx) ->
              C.defaults //
                { name = "fs-fixture-iso9660"
                , deps = [boots.fsCli]
+               , implicitInputs =
+                 C.globAll
+                   [ "tests/iso9660/fixture/*", "tests/iso9660/fixture/docs/*" ]
                , outputs = [iso9660Img]
                , cmd =
                  [ C.step "mkdir" ["-p", "../../tests/iso9660/fixtures"]

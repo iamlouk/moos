@@ -6,10 +6,8 @@ let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 in
    λ(ctx : C.Ctx) ->
-     let inputs =
-           C.append Text (C.globAll ["wasm/*.rs", "wasm/arch/*.rs"])
-             ["wasm/Cargo.toml", "wasm/Cargo.lock"]
-     let header = C.cbindgenHeader ctx "wasm" "moos-wasm" "wasm.h"
+     let inputs = C.crateSrcs "wasm" ["wasm/*.rs", "wasm/arch/*.rs"]
+     let header = C.cbindgenHeader ctx "wasm" "moos-wasm" inputs "wasm.h"
      let staticlib =
            C.cargoTarget (C.kernelCargo ctx "wasm" "wasm-kernel")
              "wasm-kernel/libmoos_wasm.a" inputs "wasm-kernel/libmoos_wasm.a"
