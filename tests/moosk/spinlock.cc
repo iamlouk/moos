@@ -33,9 +33,10 @@ const void *moosk_spinlock_owner(void) { return g_owner; }
   std::longjmp(g_jmp, 1);
 }
 
-/* host has no irqs to mask: no-op save/restore */
-unsigned long moosk_irq_save(void) { return 0; }
-void moosk_irq_restore(unsigned long) {}
+/* host has no irqs to mask: the "saved state" is just a value the test drives */
+unsigned long g_ie = 0;
+unsigned long moosk_irq_save(void) { return g_ie; }
+void moosk_irq_restore(unsigned long ie) { g_ie = ie; }
 /* host spin loops need no relax hint either */
 void moosk_cpu_relax(void) {}
 
@@ -83,6 +84,19 @@ int main() {
   // unlock of a free lock: loud
   assert(trips([&] { l.unlock(); }));
   assert(g_violations == 3 && g_last_what[0] == 'u');
+
+  // a FAILED acquire must not publish the waiter's irq state: the holder's
+  // unlock restores what the holder saved (a waiter that wrote it would make
+  // the holder re-enable irqs inside its critical section)
+  g_ie = 0x3c0; // holder: irqs already off
+  l.lock();
+  assert(l.ie == 0x3c0);
+  g_ie = 0x000; // waiter: irqs enabled
+  assert(!l.try_lock());
+  assert(l.ie == 0x3c0 && g_violations == 3);
+  l.unlock();
+  assert(g_ie == 0x3c0);
+  g_ie = 0;
 
   // guard<> RAII drives the same paths without tripping
   {
