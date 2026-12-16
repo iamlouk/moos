@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "drivers/rxring.hh"
 #include "drivers/virtio/virtio.hh"
@@ -17,8 +18,8 @@ namespace moos {
 namespace hal {
 namespace virtio_serial {
 
-#define VS_BUFSZ 512
-#define RXRING 1024
+#define VS_BUFSZ cfg::con_buf_size
+#define RXRING cfg::con_rx_ring
 
 static struct virtio::virtio_dev dev;
 static struct virtio::virtqueue rxq, txq;
