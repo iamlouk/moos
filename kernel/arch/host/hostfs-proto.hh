@@ -11,7 +11,7 @@
 enum : uintptr_t {
   HFS_REQ = 0x00,      /* W: guest physical address of the request struct */
   HFS_DOORBELL = 0x08, /* W: run the posted request */
-  HFS_STATUS = 0x10,  /* R: HFS_IDLE / HFS_DONE */
+  HFS_STATUS = 0x10,   /* R: HFS_IDLE / HFS_DONE */
   HFS_RET0 = 0x18,     /* R: result low */
   HFS_RET1 = 0x20,     /* R: result high */
 };
@@ -20,19 +20,19 @@ enum : uintptr_t {
 
 /* request op codes (hostfs_req::op) */
 enum : uint64_t {
-  HFS_OP_STAT = 1,     /* a0=path a1=len             -> ret0=size|err ret1=mode */
-  HFS_OP_OPEN = 2,     /* a0=path a1=len a2=flags    -> ret0=fd|err */
-  HFS_OP_CREATE = 3,   /* a0=path a1=len a2=flags    -> ret0=fd|err */
-  HFS_OP_READ = 4,     /* a0=fd a1=buf a2=len a3=off -> ret0=n|err */
-  HFS_OP_WRITE = 5,    /* a0=fd a1=buf a2=len a3=off -> ret0=n|err */
-  HFS_OP_CLOSE = 6,    /* a0=fd                     -> ret0=0|err */
-  HFS_OP_MKDIR = 7,    /* a0=path a1=len             -> ret0=0|err */
-  HFS_OP_UNLINK = 8,   /* a0=path a1=len             -> ret0=0|err */
-  HFS_OP_RMDIR = 9,    /* a0=path a1=len             -> ret0=0|err */
+  HFS_OP_STAT = 1,   /* a0=path a1=len             -> ret0=size|err ret1=mode */
+  HFS_OP_OPEN = 2,   /* a0=path a1=len a2=flags    -> ret0=fd|err */
+  HFS_OP_CREATE = 3, /* a0=path a1=len a2=flags    -> ret0=fd|err */
+  HFS_OP_READ = 4,   /* a0=fd a1=buf a2=len a3=off -> ret0=n|err */
+  HFS_OP_WRITE = 5,  /* a0=fd a1=buf a2=len a3=off -> ret0=n|err */
+  HFS_OP_CLOSE = 6,  /* a0=fd                     -> ret0=0|err */
+  HFS_OP_MKDIR = 7,  /* a0=path a1=len             -> ret0=0|err */
+  HFS_OP_UNLINK = 8, /* a0=path a1=len             -> ret0=0|err */
+  HFS_OP_RMDIR = 9,  /* a0=path a1=len             -> ret0=0|err */
   HFS_OP_READDIR = 10, /* a0=fd a1=cookie* a2=name a3=cap -> ret0=namelen|err,
-                          *cookie updated in place */
-  HFS_OP_FSTAT = 11,  /* a0=fd                     -> ret0=size|err ret1=mode */
-  HFS_OP_DUP = 12,     /* a0=fd                     -> ret0=newfd|err */
+                        *cookie updated in place */
+  HFS_OP_FSTAT = 11, /* a0=fd                     -> ret0=size|err ret1=mode */
+  HFS_OP_DUP = 12,   /* a0=fd                     -> ret0=newfd|err */
 };
 
 /* one request; posted at HFS_REQ, executed on the HFS_DOORBELL write.

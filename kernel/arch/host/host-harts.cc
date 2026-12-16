@@ -160,8 +160,7 @@ void hostbm_tramp_init(void) {
    * MAP_JIT (mprotect cannot add EXEC to a normal mapping). The page lives
    * outside guest RAM so the guest can never fetch it by accident. */
   hostbm_tramp_base = HOSTBM_TRAMP_BASE;
-  void *p = mmap((void *)hostbm_tramp_base, 0x1000,
-                 PROT_READ | PROT_WRITE,
+  void *p = mmap((void *)hostbm_tramp_base, 0x1000, PROT_READ | PROT_WRITE,
                  MAP_FIXED | MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
   if (p == MAP_FAILED)
     hostbm_tramp_base = 0;
@@ -230,7 +229,7 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
     struct hostbm_hart *h = &hostbm_harts[i];
     memset(h, 0, sizeof(*h));
     h->id = i;
-    h->mpidr = i; /* QEMU virt: flat mpidrs */
+    h->mpidr = i;    /* QEMU virt: flat mpidrs */
     h->daif = 0x3c0; /* D,A,I,F masked at entry */
     h->vbar = 0;
     pthread_mutex_init(&h->mu, NULL);

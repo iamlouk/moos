@@ -33,7 +33,7 @@ struct hostbm_hart {
   uint64_t daif, spsel, cpacr, tpidr_el1, vbar, sctlr, mair, tcr, ttbr0;
   uint64_t elr, spsr, sp_el0, esr, far, fpcr, fpsr;
   uint64_t cntp_ctl, cntp_tval;
-  int cur_el; /* 0 = running guest EL0, 1 = EL1 (kernel) */
+  int cur_el;       /* 0 = running guest EL0, 1 = EL1 (kernel) */
   int in_exception; /* inside the emulated trap handler (elr/spsr live) */
   /* interrupt state: pending/enabled bitmaps (intids < 64) */
   uint64_t irq_pending;
@@ -56,7 +56,8 @@ struct hostbm_hart {
  *   b   <ret>           ; patched per use
  *   .quad value
  */
-#define HOSTBM_TRAMP_BASE 0x10100000000UL /* outside guest RAM; needs MAP_JIT */
+#define HOSTBM_TRAMP_BASE 0x10100000000UL /* outside guest RAM; needs MAP_JIT  \
+                                           */
 #define HOSTBM_TRAMP_SIZE 16UL
 extern uintptr_t hostbm_tramp_base;
 uintptr_t hostbm_tramp_addr(unsigned hart); /* trampoline base for a hart */
@@ -79,8 +80,9 @@ struct hostbm_hart *hostbm_hart_self(void);
  * that hart's own signal handler (uc != NULL), else just pend + SIGUSR1 */
 void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc);
 /* exception entry: redirect uc into the guest's vector table */
-void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc, uint32_t vec_off,
-                           uint64_t elr, uint64_t spsr, uint64_t esr);
+void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
+                            uint32_t vec_off, uint64_t elr, uint64_t spsr,
+                            uint64_t esr);
 /* device models (host-devices.cc): return true when addr is an emulated
  * device register (val filled / consumed) */
 bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val);

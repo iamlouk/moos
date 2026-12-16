@@ -118,8 +118,8 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
 
 /* ---- exception entry / IRQ injection ---- */
 void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
-                           uint32_t vec_off, uint64_t elr, uint64_t spsr,
-                           uint64_t esr) {
+                            uint32_t vec_off, uint64_t elr, uint64_t spsr,
+                            uint64_t esr) {
   /* the register context at the preemption point */
   host_trapframe_save(&h->tf, uc);
   h->elr = elr;
@@ -189,8 +189,7 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   case 0xC4000003: { /* CPU_ON(target_mpidr, entry, context) */
     for (unsigned i = 0; i < hostbm_nharts; i++) {
       if (hostbm_harts[i].mpidr == (uint64_t)a1) {
-        hostbm_secondary_start(&hostbm_harts[i], (uintptr_t)a2,
-                              (uint64_t)a3);
+        hostbm_secondary_start(&hostbm_harts[i], (uintptr_t)a2, (uint64_t)a3);
         return 0;
       }
     }
@@ -207,34 +206,73 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
 }
 
 /* ---- sysreg emulation ---- */
-#define K(e) ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt */
+#define K(e) ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt   \
+                                              */
 
-static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc, uint32_t insn) {
+static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
+                          uint32_t insn) {
   bool wr = !(insn & 0x00200000u); /* MSR has bit21 clear */
   unsigned rt = insn & 0x1f;
   uint32_t key = K(insn);
   uint64_t v = wr ? get_reg(uc, rt) : 0;
   uint64_t *dst = NULL;
   switch (key) {
-  case K(0xd53b4220): dst = &h->daif; break;            /* DAIF */
-  case K(0xd5384200): dst = &h->spsel; break;           /* SPSel */
-  case K(0xd5381040): dst = &h->cpacr; break;           /* CPACR_EL1 */
-  case K(0xd538d080): dst = &h->tpidr_el1; break;       /* TPIDR_EL1 */
-  case K(0xd538c000): dst = &h->vbar; break;             /* VBAR_EL1 */
-  case K(0xd5381000): dst = &h->sctlr; break;          /* SCTLR_EL1 */
-  case K(0xd538a200): dst = &h->mair; break;            /* MAIR_EL1 */
-  case K(0xd5382040): dst = &h->tcr; break;             /* TCR_EL1 */
-  case K(0xd5382000): dst = &h->ttbr0; break;           /* TTBR0_EL1 */
-  case K(0xd5384020): dst = &h->elr; break;             /* ELR_EL1 */
-  case K(0xd5384000): dst = &h->spsr; break;            /* SPSR_EL1 */
-  case K(0xd5384100): dst = &h->sp_el0; break;          /* SP_EL0 */
-  case K(0xd5385200): dst = &h->esr; break;             /* ESR_EL1 */
-  case K(0xd5386000): dst = &h->far; break;             /* FAR_EL1 */
-  case K(0xd53b4400): dst = &h->fpcr; break;            /* FPCR */
-  case K(0xd53b4420): dst = &h->fpsr; break;            /* FPSR */
-  case K(0xd51be220): dst = &h->cntp_ctl; break;         /* CNTP_CTL_EL0 */
-  case K(0xd51be200): dst = &h->cntp_tval; break;       /* CNTP_TVAL_EL0 */
-  default: break;
+  case K(0xd53b4220):
+    dst = &h->daif;
+    break; /* DAIF */
+  case K(0xd5384200):
+    dst = &h->spsel;
+    break; /* SPSel */
+  case K(0xd5381040):
+    dst = &h->cpacr;
+    break; /* CPACR_EL1 */
+  case K(0xd538d080):
+    dst = &h->tpidr_el1;
+    break; /* TPIDR_EL1 */
+  case K(0xd538c000):
+    dst = &h->vbar;
+    break; /* VBAR_EL1 */
+  case K(0xd5381000):
+    dst = &h->sctlr;
+    break; /* SCTLR_EL1 */
+  case K(0xd538a200):
+    dst = &h->mair;
+    break; /* MAIR_EL1 */
+  case K(0xd5382040):
+    dst = &h->tcr;
+    break; /* TCR_EL1 */
+  case K(0xd5382000):
+    dst = &h->ttbr0;
+    break; /* TTBR0_EL1 */
+  case K(0xd5384020):
+    dst = &h->elr;
+    break; /* ELR_EL1 */
+  case K(0xd5384000):
+    dst = &h->spsr;
+    break; /* SPSR_EL1 */
+  case K(0xd5384100):
+    dst = &h->sp_el0;
+    break; /* SP_EL0 */
+  case K(0xd5385200):
+    dst = &h->esr;
+    break; /* ESR_EL1 */
+  case K(0xd5386000):
+    dst = &h->far;
+    break; /* FAR_EL1 */
+  case K(0xd53b4400):
+    dst = &h->fpcr;
+    break; /* FPCR */
+  case K(0xd53b4420):
+    dst = &h->fpsr;
+    break; /* FPSR */
+  case K(0xd51be220):
+    dst = &h->cntp_ctl;
+    break; /* CNTP_CTL_EL0 */
+  case K(0xd51be200):
+    dst = &h->cntp_tval;
+    break; /* CNTP_TVAL_EL0 */
+  default:
+    break;
   }
   if (dst) {
     if (wr)
@@ -242,8 +280,9 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc, uint32_t insn) 
     else {
       set_reg(h, uc, rt, *dst);
       if (dst == &h->elr)
-        fprintf(stderr, "moos-host: mrs elr set x%u -> %llx (readback %llx)\n", rt,
-                (unsigned long long)*dst, (unsigned long long)get_reg(uc, rt));
+        fprintf(stderr, "moos-host: mrs elr set x%u -> %llx (readback %llx)\n",
+                rt, (unsigned long long)*dst,
+                (unsigned long long)get_reg(uc, rt));
     }
     set_pc(uc, get_pc(uc) + 4);
     if (dst == &h->cntp_ctl || dst == &h->cntp_tval)
@@ -254,28 +293,39 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc, uint32_t insn) 
   }
   switch (key) {
   case K(0xd53800a0): /* MPIDR_EL1 (read-only) */
-    if (!wr) emulate_reg_write(h, uc, rt, h->mpidr);
-    else set_pc(uc, get_pc(uc) + 4);
+    if (!wr)
+      emulate_reg_write(h, uc, rt, h->mpidr);
+    else
+      set_pc(uc, get_pc(uc) + 4);
     return;
   case K(0xd53be020): /* CNTPCT_EL0 */
-    if (!wr) emulate_reg_write(h, uc, rt, now_ns());
-    else set_pc(uc, get_pc(uc) + 4);
+    if (!wr)
+      emulate_reg_write(h, uc, rt, now_ns());
+    else
+      set_pc(uc, get_pc(uc) + 4);
     return;
   case K(0xd53be000): /* CNTFRQ_EL0 */
-    if (!wr) emulate_reg_write(h, uc, rt, HOSTBM_CNTFRQ);
-    else set_pc(uc, get_pc(uc) + 4);
+    if (!wr)
+      emulate_reg_write(h, uc, rt, HOSTBM_CNTFRQ);
+    else
+      set_pc(uc, get_pc(uc) + 4);
     return;
   case K(0xd5184240): /* CurrentEL: pretend EL1 */
-    if (!wr) emulate_reg_write(h, uc, rt, 4);
-    else set_pc(uc, get_pc(uc) + 4);
+    if (!wr)
+      emulate_reg_write(h, uc, rt, 4);
+    else
+      set_pc(uc, get_pc(uc) + 4);
     return;
-  case K(0xd518cca0): /* ICC_SRE_EL1 */ case K(0xd5184600): /* ICC_PMR_EL1 */
-  case K(0xd518cce0): /* ICC_IGRPEN1_EL1 */
+  case K(0xd518cca0):           /* ICC_SRE_EL1 */
+  case K(0xd5184600):           /* ICC_PMR_EL1 */
+  case K(0xd518cce0):           /* ICC_IGRPEN1_EL1 */
     set_pc(uc, get_pc(uc) + 4); /* accepted, no hardware behind them */
     return;
   case K(0xd518cc00): /* ICC_IAR1_EL1: claim */
-    if (!wr) emulate_reg_write(h, uc, rt, lowest_pending(h));
-    else set_pc(uc, get_pc(uc) + 4);
+    if (!wr)
+      emulate_reg_write(h, uc, rt, lowest_pending(h));
+    else
+      set_pc(uc, get_pc(uc) + 4);
     return;
   case K(0xd518cc20): /* ICC_EOIR1_EL1 write: complete */
     if (wr) {
@@ -367,7 +417,7 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   case 0xd503205f: /* wfe */
     do_wfi(h, uc);
     return;
-  case 0xd4000002: /* hvc #0: PSCI */
+  case 0xd4000002:   /* hvc #0: PSCI */
   case 0xd4000003: { /* smc #0 */
     long r = hostbm_psci(h, (long)get_reg(uc, 0), (long)get_reg(uc, 1),
                          (long)get_reg(uc, 2), (long)get_reg(uc, 3));
@@ -392,7 +442,8 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
     return;
   }
   /* DAIFSet/DAIFClr first: they share the MSR class but are not sysregs.
-   * encodings (clang): daifset#i = 0xd50340df | i<<8, daifclr#i = 0xd50340ff | i<<8 */
+   * encodings (clang): daifset#i = 0xd50340df | i<<8, daifclr#i = 0xd50340ff |
+   * i<<8 */
   if ((insn & 0xFFFFF0FFu) == 0xD50340DFu) {
     h->daif |= (uint64_t)((insn >> 8) & 0xf) << 6;
     set_pc(uc, get_pc(uc) + 4);
@@ -430,7 +481,7 @@ static void sigsegv_handler(int sig, siginfo_t *si, void *vuc) {
     unsigned rt = insn & 0x1f;
     bool store = opc == 0 || opc == 2;
     unsigned width = opc == 3 ? 16 : (1u << size);
-    if ((a >= 0x08000000u && a < 0x10000000u) || /* low device window */
+    if ((a >= 0x08000000u && a < 0x10000000u) ||         /* low device window */
         (a >= 0x4000000000ull && a < 0x4100000000ull)) { /* PCIe ECAM: empty */
       if (store) {
         uint64_t v = get_reg(uc, rt);

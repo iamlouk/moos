@@ -53,7 +53,11 @@ impl Default for DtbBuilder {
 
 impl DtbBuilder {
     pub fn new() -> Self {
-        DtbBuilder { strings: Vec::new(), string_off: Vec::new(), strukt: Vec::new() }
+        DtbBuilder {
+            strings: Vec::new(),
+            string_off: Vec::new(),
+            strukt: Vec::new(),
+        }
     }
 
     fn string_off(&mut self, s: &str) -> u32 {
@@ -91,7 +95,8 @@ impl DtbBuilder {
     pub fn prop(&mut self, name: &str, data: &[u8]) {
         let name_off = self.string_off(name);
         self.tok(FDT_PROP);
-        self.strukt.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        self.strukt
+            .extend_from_slice(&(data.len() as u32).to_be_bytes());
         self.strukt.extend_from_slice(&name_off.to_be_bytes());
         self.strukt.extend_from_slice(data);
         self.pad4();
@@ -130,7 +135,13 @@ impl DtbBuilder {
     /// Finish into a complete FDT blob for the emulated machine.
     /// `cpus` = emulated hart count, `use_9p` selects the virtio-9p transport
     /// instead of the direct hostfs device, `bootargs` optional.
-    pub fn build(mut self, m: &Machine, cpus: u32, use_9p: bool, bootargs: Option<&str>) -> Vec<u8> {
+    pub fn build(
+        mut self,
+        m: &Machine,
+        cpus: u32,
+        use_9p: bool,
+        bootargs: Option<&str>,
+    ) -> Vec<u8> {
         let hex = |v: u64| format!("{:x}", v);
         self.begin_node("");
         self.prop_str("model", "moos,virt");
@@ -143,7 +154,10 @@ impl DtbBuilder {
         if let Some(ba) = bootargs {
             self.prop_str("bootargs", ba);
         }
-        self.prop_str("stdout-path", &format!("/host-console@{}", hex(m.console_base)));
+        self.prop_str(
+            "stdout-path",
+            &format!("/host-console@{}", hex(m.console_base)),
+        );
         self.end_node();
         self.begin_node(&format!("memory@{}", hex(m.ram_base)));
         self.prop_str("device_type", "memory");

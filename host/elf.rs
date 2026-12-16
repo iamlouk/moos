@@ -91,7 +91,11 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
             let h = shoff + i * shentsize;
             let noff = rd32(elf, h) as usize;
             let start = shstrtab_off + noff;
-            let end = elf[start..].iter().position(|&c| c == 0).map(|p| start + p).unwrap_or(elf.len());
+            let end = elf[start..]
+                .iter()
+                .position(|&c| c == 0)
+                .map(|p| start + p)
+                .unwrap_or(elf.len());
             String::from_utf8_lossy(&elf[start..end]).into_owned()
         };
         for i in 0..shnum {
@@ -119,11 +123,17 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
                 match rtype {
                     R_AARCH64_ABS64 => unsafe {
                         let cur = std::ptr::read_unaligned(addr as *const u64) as i64;
-                        std::ptr::write_unaligned(addr as *mut u64, (cur + r_addend + delta as i64) as u64);
+                        std::ptr::write_unaligned(
+                            addr as *mut u64,
+                            (cur + r_addend + delta as i64) as u64,
+                        );
                     },
                     R_AARCH64_ABS32 => unsafe {
                         let cur = std::ptr::read_unaligned(addr as *const u32) as i32;
-                        std::ptr::write_unaligned(addr as *mut u32, (cur + r_addend as i32 + delta as i32) as u32);
+                        std::ptr::write_unaligned(
+                            addr as *mut u32,
+                            (cur + r_addend as i32 + delta as i32) as u32,
+                        );
                     },
                     _ => {} // PC-relative (call/jump/adrp): both sides move by delta
                 }
@@ -137,7 +147,11 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
         let base = vaddr.wrapping_add(delta) & !0x3fffu64;
         let end = (vaddr.wrapping_add(delta) + len + 0x3fff) & !0x3fffu64;
         unsafe {
-            mprotect(base as *mut c_void, (end - base) as usize, PROT_READ | PROT_EXEC);
+            mprotect(
+                base as *mut c_void,
+                (end - base) as usize,
+                PROT_READ | PROT_EXEC,
+            );
         }
     }
 
@@ -147,7 +161,14 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
     Ok(entry.wrapping_add(delta))
 }
 
-fn sym(elf: &[u8], shoff: usize, shentsize: usize, shnum: usize, shstrndx: usize, name: &str) -> Option<u64> {
+fn sym(
+    elf: &[u8],
+    shoff: usize,
+    shentsize: usize,
+    shnum: usize,
+    shstrndx: usize,
+    name: &str,
+) -> Option<u64> {
     if shnum == 0 || shstrndx >= shnum {
         return None;
     }
@@ -157,7 +178,11 @@ fn sym(elf: &[u8], shoff: usize, shentsize: usize, shnum: usize, shstrndx: usize
         let h = shoff + i * shentsize;
         let noff = rd32(elf, h) as usize;
         let start = shstrtab + noff;
-        let end = elf[start..].iter().position(|&c| c == 0).map(|p| start + p).unwrap_or(elf.len());
+        let end = elf[start..]
+            .iter()
+            .position(|&c| c == 0)
+            .map(|p| start + p)
+            .unwrap_or(elf.len());
         std::str::from_utf8(&elf[start..end]).unwrap_or("")
     };
     for i in 0..shnum {
@@ -174,7 +199,11 @@ fn sym(elf: &[u8], shoff: usize, shentsize: usize, shnum: usize, shstrndx: usize
         while o + 24 <= symoff + symsize {
             let st_name = rd32(elf, o) as usize;
             let st_value = rd64(elf, o + 8);
-            let end = elf[strtab + st_name..].iter().position(|&c| c == 0).map(|p| strtab + st_name + p).unwrap_or(elf.len());
+            let end = elf[strtab + st_name..]
+                .iter()
+                .position(|&c| c == 0)
+                .map(|p| strtab + st_name + p)
+                .unwrap_or(elf.len());
             if &elf[strtab + st_name..end] == name.as_bytes() {
                 return Some(st_value);
             }

@@ -53,9 +53,9 @@ struct hostbm_machine moos_host_bm_machine(void) {
 }
 
 uintptr_t moos_host_bm_map_ram(void) {
-  void *p = mmap((void *)HOSTBM_RAM_BASE, HOSTBM_RAM_SIZE,
-                 PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON,
-                 -1, 0);
+  void *p =
+      mmap((void *)HOSTBM_RAM_BASE, HOSTBM_RAM_SIZE, PROT_READ | PROT_WRITE,
+           MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
   if (p == MAP_FAILED)
     return 0;
   hostbm_ram_base = (uintptr_t)p;
@@ -181,7 +181,8 @@ static bool gic_read(struct hostbm_hart *h, uintptr_t addr, unsigned width,
     if (off == GICD_CTLR)
       v = 0; /* RWP clear: distributor idle */
     else if (off >= GICD_ISENABLER && off < GICD_ISENABLER + 0x80)
-      v = (uint32_t)(hostbm_harts[0].irq_enabled >> (32 * ((off - GICD_ISENABLER) / 4)));
+      v = (uint32_t)(hostbm_harts[0].irq_enabled >>
+                     (32 * ((off - GICD_ISENABLER) / 4)));
   }
   *val = v;
   (void)h;
@@ -225,15 +226,24 @@ static uint64_t g_hfs_req_addr;
 
 static int host_errno(void) {
   switch (errno) {
-  case ENOENT: return MOOSK_ENOENT;
-  case EACCES: return MOOSK_EACCES;
-  case EISDIR: return MOOSK_EISDIR;
-  case ENOTEMPTY: return MOOSK_ENOTEMPTY;
-  case ENOSPC: return MOOSK_ENOSPC;
-  case ENOMEM: return MOOSK_ENOMEM;
-  case EINVAL: return MOOSK_EINVAL;
-  case EBADF: return MOOSK_EBADF;
-  default: return MOOSK_EIO;
+  case ENOENT:
+    return MOOSK_ENOENT;
+  case EACCES:
+    return MOOSK_EACCES;
+  case EISDIR:
+    return MOOSK_EISDIR;
+  case ENOTEMPTY:
+    return MOOSK_ENOTEMPTY;
+  case ENOSPC:
+    return MOOSK_ENOSPC;
+  case ENOMEM:
+    return MOOSK_ENOMEM;
+  case EINVAL:
+    return MOOSK_EINVAL;
+  case EBADF:
+    return MOOSK_EBADF;
+  default:
+    return MOOSK_EIO;
   }
 }
 

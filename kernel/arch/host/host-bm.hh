@@ -31,12 +31,12 @@ extern "C" {
 #define HOSTBM_KERNEL_LINK_BASE 0x40200000UL /* aarch64 linker.ld base */
 #define HOSTBM_GICD_BASE 0x08000000UL
 #define HOSTBM_GICR_BASE 0x080a0000UL
-#define HOSTBM_UART_BASE 0x09000000UL   /* pl011 (QEMU); unused in host mode */
-#define HOSTBM_VIRTIO_BASE 0x0a000000UL /* virtio-mmio slot 0 (9p option) */
+#define HOSTBM_UART_BASE 0x09000000UL    /* pl011 (QEMU); unused in host mode */
+#define HOSTBM_VIRTIO_BASE 0x0a000000UL  /* virtio-mmio slot 0 (9p option) */
 #define HOSTBM_CONSOLE_BASE 0x0b000000UL /* moos,host-console */
-#define HOSTBM_HOSTFS_BASE 0x0c000000UL   /* moos,hostfs */
+#define HOSTBM_HOSTFS_BASE 0x0c000000UL  /* moos,hostfs */
 #define HOSTBM_CONSOLE_IRQ 35u           /* SPI 3 */
-#define HOSTBM_VIRTIO_IRQ 48u             /* SPI 16 */
+#define HOSTBM_VIRTIO_IRQ 48u            /* SPI 16 */
 #define HOSTBM_TIMER_PPI 30u
 #define HOSTBM_RESCHED_SGI 1u
 #define HOSTBM_CNTFRQ 1000000000ULL /* 1 GHz: CNTPCT == host monotonic ns */

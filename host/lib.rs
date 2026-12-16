@@ -86,7 +86,9 @@ pub fn boot(
     unsafe {
         std::ptr::copy_nonoverlapping(blob.as_ptr(), ram_base as *mut u8, blob.len());
     }
-    let share_str = share.to_str().ok_or_else(|| Error::Host("share path not utf8".into()))?;
+    let share_str = share
+        .to_str()
+        .ok_or_else(|| Error::Host("share path not utf8".into()))?;
     let rc = unsafe {
         moos_host_bm_boot(
             entry,
