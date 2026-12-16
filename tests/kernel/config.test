@@ -1,17 +1,39 @@
-# config: runtime tunables via the shell `config` command and the
-# config_get/config_set syscalls (through the `tests` user binary), plus
-# the compile-time `limits` knobs from dhall (listed read-only, get works,
-# set fails with -EPERM).
+# config: kernel tunables through the `config` shell command and the
+# config_get/config_set syscalls (the `tests` user binary), plus the
+# compile-time `limits` knobs from dhall: listed read-only, get works, set
+# fails with -EPERM. The last RUN is the behavioural leg — lowering the
+# sched.stall_ms runtime knob below the length of a non-yielding spin makes
+# the stall watchdog dump the scheduler, which proves the knob is read where
+# it matters (the dump itself is load-independent: a longer spin can only
+# make the threshold easier to reach).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'config\nconfig fs.pipe_size\nconfig fs.pipe_size 8192\nconfig sched.tick_ms\nconfig sched.tick_ms 5\nconfig sched.tick_ms\nconfig sched.tick_ms 999\nconfig nope.nada\nrun /bin/arm64/tests config\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
-# CHECK: sched.tick_ms - scheduler tick interval (ms)
-# CHECK: fs.pipe_size = 4096 (compile-time)
-# CHECK: sched.futex_buckets = 64 (compile-time)
-# CHECK: wasm.max_args = 9 (compile-time)
-# CHECK: fs.pipe_size = 4096
-# CHECK: rc=-1
-# CHECK: sched.tick_ms = 10
-# CHECK: sched.tick_ms = 5
-# CHECK: rc=-36
-# CHECK: config: sched.tick_ms = 5
-# CHECK: config: ok
+# RUN: printf 'run /bin/arm64/tests config\nconfig\nconfig sched.tick_ms\nconfig sched.stall_ms 100\nconfig sched.stall_ms\nconfig net.tcp_keepalive_ms\nconfig net.arp_ms 5\nconfig nope.nada\nconfig fs.pipe_size\nconfig fs.pipe_size 8192\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} --check-prefix=CFG %s
+# RUN: printf 'config sched.stall_ms 100\nspin 600\nhello\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} | %{FileCheck} --check-prefix=STALL %s
+# CFG: config: ok
+# CFG: sched.tick_ms = 10 - scheduler tick interval (ms)
+# CFG: sched.stall_ms = 5000 - stall watchdog threshold (ms, debug builds: 0 disables the dump)
+# CFG: net.tcp_wait_ms = 5000 - tcp connect/send/recv wait budget (ms)
+# CFG: net.tcp_timeout_ms = 0 - tcp connect/retransmit give-up timeout (ms, 0 = never)
+# CFG: net.tcp_keepalive_ms = 0 - tcp keep-alive interval (ms, 0 = off)
+# CFG: net.arp_ms = 2000 - arp resolution wait budget (ms)
+# CFG: net.ping_ms = 2000 - ping reply wait budget (ms)
+# CFG: net.udp_ms = 1000 - udp reply wait budget (ms)
+# CFG: net.engine_max_wait_ms = 1000 - cap on one net-task engine wait (ms)
+# CFG: net.engine_idle_wait_ms = 60000 - net-task wait without engine timers (ms)
+# CFG: fs.pipe_size = 4096 (compile-time)
+# CFG: fs.max_fds = 8 (compile-time)
+# CFG: elf.argv_max = 32 (compile-time)
+# CFG: printk.defer_len = 120 (compile-time)
+# CFG: rng.buf_size = 512 (compile-time)
+# CFG: virtio.kbd_keymap = 128 (compile-time)
+# CFG: sched.tick_ms = 10
+# CFG: sched.stall_ms = 100
+# CFG: net.tcp_keepalive_ms = 0
+# CFG: rc=-36
+# CFG: rc=-2
+# CFG: fs.pipe_size = 4096
+# CFG: rc=-1
+# STALL: E: sched-dump: ready:
+# STALL: sched-dump: task shell:
+# STALL: moosk: hello world
+# STALL: moosk: bye
