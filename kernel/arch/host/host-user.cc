@@ -37,8 +37,8 @@ size_t g_window_size;
 
 /* one entry per mapped macOS page */
 struct host_page {
-  void *as;     /* the guest aspace it belongs to (opaque key) */
-  uint64_t va;  /* host-page-aligned address */
+  void *as;      /* the guest aspace it belongs to (opaque key) */
+  uint64_t va;   /* host-page-aligned address */
   uint32_t refs; /* guest pages mapped into this host page */
   unsigned prot; /* final prot; 0 = still writable for the loader */
 };
@@ -190,11 +190,10 @@ const struct hostbm_user_page_ops *moos_host_bm_user_pages(void) {
 int moos_host_bm_user_window(uint64_t *base, uint64_t *size) {
   if (!g_window_base) {
     static const uint64_t hints[] = {
-        HOSTBM_USER_WINDOW_HINT,
-        0x1000000000UL,  /* 64 GiB */
-        0x2000000000UL,  /* 128 GiB */
-        0x4000000000UL,  /* 256 GiB */
-        0x8000000000UL,  /* 512 GiB */
+        HOSTBM_USER_WINDOW_HINT, 0x1000000000UL, /* 64 GiB */
+        0x2000000000UL,                          /* 128 GiB */
+        0x4000000000UL,                          /* 256 GiB */
+        0x8000000000UL,                          /* 512 GiB */
         0x20000000000UL, /* 2 TiB (past the emulated RAM at 1 TiB) */
     };
     bool ok = false;

@@ -326,9 +326,9 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   size_t mapped = 0;
   for (size_t i = 0; i < npages; i++) {
     void *kpage;
-    int rc = hal::user_pages->map(aspace, base + i * hal::page_size,
-                                  MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER,
-                                  &kpage);
+    int rc =
+        hal::user_pages->map(aspace, base + i * hal::page_size,
+                             MMU_PROT_R | MMU_PROT_W | MMU_PROT_USER, &kpage);
     if (rc) {
       err = rc;
       break;

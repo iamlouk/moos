@@ -48,10 +48,11 @@ extern "C" {
  * anonymous mmap area up to +0x30000000 (kernel/syscall.cc). */
 #define HOSTBM_USER_WINDOW_HINT 0x800000000UL /* 32 GiB, first probe try */
 /* macOS reserves 4 GiB of __PAGEZERO per process: nothing below it maps */
-#define HOSTBM_USER_MIN_BASE 0x100000000UL /* 4 GiB */
-#define HOSTBM_USER_SLOT_STRIDE 0x40000000UL  /* 1 GiB per live image */
+#define HOSTBM_USER_MIN_BASE 0x100000000UL   /* 4 GiB */
+#define HOSTBM_USER_SLOT_STRIDE 0x40000000UL /* 1 GiB per live image */
 #define HOSTBM_USER_SLOTS 8u
-#define HOSTBM_USER_WINDOW_SIZE (HOSTBM_USER_SLOT_STRIDE * (size_t)HOSTBM_USER_SLOTS)
+#define HOSTBM_USER_WINDOW_SIZE                                                \
+  (HOSTBM_USER_SLOT_STRIDE * (size_t)HOSTBM_USER_SLOTS)
 #define HOSTBM_HOST_PAGE 0x4000UL  /* macOS arm64 page size (W^X granular) */
 #define HOSTBM_GUEST_PAGE 0x1000UL /* moosk aarch64 page size */
 /* tracked host pages: 16k * 16 KiB = 256 MiB of live user pages */
