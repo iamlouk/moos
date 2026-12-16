@@ -163,7 +163,7 @@ let rustflags =
         then [ "-C"
              , "panic=abort"
              , "-C"
-             , "target-feature=+sse,+sse2"
+             , "target-feature=+sse,+sse2,-soft-float"
              ]
         else ["-C", "panic=abort"]
 let RustTC = { cargo : Text, rustc : Text, target : Text }
