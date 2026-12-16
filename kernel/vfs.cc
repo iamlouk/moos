@@ -129,24 +129,24 @@ int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
   if (!m)
     return MOOSK_ENOENT;
   memset(out, 0, sizeof(*out));
+  int rc;
   if (flags & VFS_O_CREAT) { /* creation splits parent/leaf in the backend */
     if (!m->ops->create)
       return MOOSK_ENOSYS;
-    int rc = m->ops->create(rest, flags, out);
-    if (!rc)
-      out->access = flags & VFS_O_ACCMODE;
-    return rc;
+    rc = m->ops->create(rest, flags, out);
+  } else {
+    /* resolve to a node first; the fd holds the node via the handle's priv */
+    struct vfs_node n;
+    rc = lookup_node(path, &m, &n);
+    if (rc)
+      return rc;
+    rc = m->ops->open(&n, flags, out);
+    if (rc) /* open failed: the node is still ours to release */
+      m->ops->release(&n);
   }
-  /* resolve to a node first; the fd holds the node via the handle's priv */
-  struct vfs_node n;
-  int rc = lookup_node(path, &m, &n);
-  if (rc)
-    return rc;
-  rc = m->ops->open(&n, flags, out);
-  if (rc) /* open failed: the node is still ours to release */
-    m->ops->release(&n);
-  else
-    out->access = flags & VFS_O_ACCMODE;
+  if (!rc)
+    out->access =
+        flags & VFS_O_ACCMODE; /* the mode every op is checked against */
   return rc;
 }
 
