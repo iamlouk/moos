@@ -182,7 +182,7 @@ SHELL_CMD("mem", "memory stats",
               sh_printf(con, "moosk: arena none\n");
             unsigned long free_pages = mm_free_pages();
             sh_printf(con, "moosk: free pages %lu (%lu MiB)\n", free_pages,
-                      free_pages * PAGE >> 20);
+                      free_pages * PAGE >> hal::mib_shift);
             return 0;
           });
 
