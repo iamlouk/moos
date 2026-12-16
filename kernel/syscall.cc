@@ -326,6 +326,34 @@ static long sys_mmap(long addr, long len, long prot, long flags) {
   return (long)base;
 }
 
+/* munmap: release [addr, addr+len) of the anonymous mmap region (never
+ * code/stack); both page-aligned. Unmapped pages inside the range are
+ * skipped, mapped ones are unmapped and their physical pages freed. */
+static long sys_munmap(long addr, long len) {
+  if (len <= 0 || len > (long)MMAP_MAX)
+    return MOOSK_EINVAL;
+  uintptr_t base = (uintptr_t)addr;
+  if ((base & hal::page_mask) || ((unsigned long)len & hal::page_mask))
+    return MOOSK_EINVAL;
+  if (base < MMAP_BASE || base + (uintptr_t)len > MMAP_BASE + MMAP_MAX)
+    return MOOSK_EINVAL;
+  void *aspace = sched_aspace();
+  struct task_fs *fs = fs_init();
+  if (!aspace || !fs)
+    return MOOSK_EBADF; /* no user address space (kernel task) */
+  size_t npages = (size_t)len >> hal::page_shift;
+  for (size_t i = 0; i < npages; i++) {
+    uintptr_t pa;
+    if (!hal::aspace_unmap(aspace, base + i * hal::page_size, &pa))
+      mm_page_free((void *)pa);
+  }
+  /* LIFO reuse: freeing the topmost region hands its VAs back to the mmap
+   * bump pointer (a freed middle region keeps its VAs until task exit) */
+  if (base + (size_t)len == fs->mmap_top)
+    fs->mmap_top = base;
+  return 0;
+}
+
 int task_chdir(moosk::strref path) {
   /* NO user-pointer check here: kernel tasks (the shell's cd) pass
    * kernel pointers legitimately. The syscall entry checks instead. */
@@ -630,6 +658,8 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
   }
   case MOOSK_SYS_MMAP:
     return sys_mmap(a0, a1, a2, a3);
+  case MOOSK_SYS_MUNMAP:
+    return sys_munmap(a0, a1);
   case MOOSK_SYS_CHDIR: {
     long rc = ustr_check((const void *)a0, (size_t)a1);
     return rc ? rc : sys_chdir(user_str(a0, a1));

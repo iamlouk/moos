@@ -42,6 +42,7 @@
 #define MOOSK_SYS_SEEK 28
 #define MOOSK_SYS_READDIR 29
 #define MOOSK_SYS_PPOLL 30
+#define MOOSK_SYS_MUNMAP 31
 
 /* poll(2)-ish event bits (linux values) */
 #define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
@@ -161,6 +162,15 @@ static inline long moosk_mkdir(moosk::strref path) {
 static inline void *moosk_mmap(void *addr, size_t len, long prot, long flags) {
   return (void *)moosk_syscall4(MOOSK_SYS_MMAP, (long)(uintptr_t)addr,
                                 (long)len, prot, flags);
+}
+
+/* munmap(2)-ish: release [addr, addr+len) of anonymous mmap (the region
+ * MOOSK_SYS_MMAP hands out); both must be page-aligned. Unmaps every
+ * mapped page in the range (unmapped pages are skipped) and frees the
+ * physical pages. Returns 0 or a negative MOOSK_E*. */
+static inline long moosk_munmap(void *addr, size_t len) {
+  return moosk_syscall4(MOOSK_SYS_MUNMAP, (long)(uintptr_t)addr, (long)len, 0,
+                        0);
 }
 
 static inline long moosk_chdir(moosk::strref path) {
