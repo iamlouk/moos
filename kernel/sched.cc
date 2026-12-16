@@ -85,7 +85,15 @@ struct MOOSK_SCOPED_LOCKABLE sched_guard {
  * (blocking while holding it is fine) and is always the OUTERMOST lock
  * (sched_lock/mm/p9 only ever nest inside it; ISRs never take it).
  * No-op on single-cpu. */
-static moosk::spinlock bkl;
+/* Unlike a spinlock, the BKL is held with irqs ENABLED (a syscall runs with
+ * ticks on) and dropped/re-taken at task switches, so it carries no irq state
+ * of its own: ownership is only ever changed from an irqs-off section, which
+ * is what keeps (bkl.held, task->bkl_held) consistent for the scheduler. */
+struct bkl_state {
+  volatile unsigned char held;
+  const void *owner; /* this_cpu() of the holder; valid while held */
+};
+static struct bkl_state bkl;
 /* Per-cpu BKL wait heuristics (per_cpu is asm-visible at a fixed 32-byte
  * layout, so these live in a side table indexed by cpu id). Active
  * waiting ON the BKL is the allowed exception to the no-polling rule;
@@ -96,19 +104,36 @@ struct bkl_stat {
   uint64_t max_spins; /* worst single acquisition's spin count */
 };
 static struct bkl_stat bkl_stats[SMP_MAX_CPUS];
+/* TRIPWIRE (permanent): ownership changes must happen with irqs off. An
+ * interrupt taken between "lock freed" and "task->bkl_held cleared" re-enters
+ * the scheduler, which then releases the already-free BKL for a task that
+ * still claims it (the round-17 `spinlock ...: unlock by non-owner` panic on
+ * the syscall wait path). */
+static void bkl_check_irqs_off(const char *what) MOOSK_NO_TSA;
+static void bkl_check_irqs_off(const char *what) {
+  if (hal::hal_irqs_enabled()) {
+    struct task *t = this_cpu()->current;
+    panic("bkl: %s with irqs enabled (cpu %u, current %v, bkl_held %d, "
+          "caller %p)\n",
+          what, this_cpu()->id,
+          t ? t->name->arg() : moosk::strref("none").arg(),
+          t ? (int)t->bkl_held : -1, __builtin_return_address(0));
+  }
+}
 static void bkl_acquire(void) MOOSK_NO_TSA;
 static void bkl_acquire(void) {
   if (smp_ncpus() <= 1)
     return;
+  bkl_check_irqs_off("acquire");
   struct bkl_stat *st = &bkl_stats[this_cpu()->id];
   st->acquires++;
   uint64_t spins = 0;
-  /* same test-and-set as spinlock::lock, but counted (the BKL is the one
-   * lock whose wait profile we want numbers for). The owner token must
-   * still be recorded or unlock()'s non-owner tripwire false-fires, and
-   * bkl.ie must hold the irq state from acquire time because
-   * bkl_release goes through spinlock::unlock(), which restores it. */
-  bkl.ie = hal::hal_irq_save(); /* also masks irqs while spinning/holding */
+  /* TRIPWIRE (permanent): a hart re-acquiring the BKL it already holds spins
+   * forever; irqs are off, so the owner token is always this hart's. */
+  if (__atomic_load_n(&bkl.held, __ATOMIC_ACQUIRE) && bkl.owner == this_cpu())
+    panic("bkl: recursive acquire (cpu %u, bkl_held %d, caller %p)\n",
+          this_cpu()->id, (int)this_cpu()->current->bkl_held,
+          __builtin_return_address(0));
   /* allowed-exception spin (irqs off, held only for short critical
    * sections); relax hint only — still counted, still a spin */
   while (__atomic_test_and_set(&bkl.held, __ATOMIC_ACQUIRE)) {
@@ -125,19 +150,22 @@ static void bkl_release(void) MOOSK_NO_TSA;
 static void bkl_release(void) {
   if (smp_ncpus() <= 1)
     return;
-  /* TRIPWIRE (permanent): releasing a free BKL means the task's bkl_held and
-   * the lock disagree; name the task, not just "non-owner" (see the round-17
-   * r17-usertests report: a user task blocking in virtio-blk from a syscall
-   * under -smp 4 + host load hits this, and the caller frame is what
-   * identifies the double release). */
-  if (!__atomic_load_n(&bkl.held, __ATOMIC_ACQUIRE)) {
+  /* TRIPWIRE (permanent): releasing a lock that is free or held by another
+   * hart means the task's bkl_held and the lock disagree. Name the task and
+   * the caller, not just "non-owner" — that is what identifies the re-entry
+   * path (see bkl_check_irqs_off). */
+  if (!__atomic_load_n(&bkl.held, __ATOMIC_ACQUIRE) ||
+      bkl.owner != this_cpu()) {
     struct task *t = this_cpu()->current;
-    panic("bkl: release of a free lock (cpu %u, current %v, bkl_held %d, "
-          "caller %p)\n",
-          this_cpu()->id, t ? t->name->arg() : moosk::strref("none").arg(),
+    panic("bkl: release of a lock held by %p (held %u, cpu %u, current %v, "
+          "bkl_held %d, caller %p)\n",
+          bkl.owner, (unsigned)bkl.held, this_cpu()->id,
+          t ? t->name->arg() : moosk::strref("none").arg(),
           t ? (int)t->bkl_held : -1, __builtin_return_address(0));
   }
-  bkl.unlock();
+  __atomic_store_n(&bkl.owner, nullptr, __ATOMIC_RELEASE);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  __atomic_clear(&bkl.held, __ATOMIC_RELEASE);
 }
 /* arch switch frame build/switch, see arch/$(ARCH)/switch.S.
  * task_switch(&old_sp, new_sp, new_root, per_cpu, &old->saved): the
@@ -328,6 +356,12 @@ static struct task *pick_next_locked(void) MOOSK_REQUIRES(sched_lock) {
   if (!t) {
     t = pc->idle; /* never NULL once the cpu's idle exists */
   }
+  /* TRIPWIRE (permanent): only a READY task may be picked; picking anything
+   * else means it was left on the ready list in another state (idle keeps
+   * T_RUNNING while it runs, it is never on the list). */
+  if (!t->is_idle && t->state != T_READY)
+    panic("sched: picked %v in state %d (cpu %u, saved %d)\n", t->name->arg(),
+          (int)t->state, pc->id, (int)t->saved);
   /* corruption tripwire: a task with no entry function or no stack must
    * never be picked (a zeroed fn made harts jump to 0) */
   if (!t->fn || !t->stack || t->name->empty()) {
@@ -654,9 +688,9 @@ static bool exited_pred(void *ctx) MOOSK_REQUIRES(sched_lock) {
 
 int sched_wait_task(struct task *t) {
   struct wait_exit we = {t, 0};
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   sched_wait_until(&t->exit_wq, exited_pred, &we);
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return we.code;
 }
 
@@ -669,7 +703,7 @@ int sched_wait_task(struct task *t) {
 long sched_wait_task_id(uint64_t id) {
   struct task *t = NULL;
   long rc = 0;
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   {
     sched_guard g;
     for (t = tasks_all; t; t = t->allnext)
@@ -682,7 +716,7 @@ long sched_wait_task_id(uint64_t id) {
     else
       t->hold = true; /* reaper must not free t before we wait on it */
   }
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   if (rc)
     return rc;
   return sched_wait_task(t); /* manages its own irq state */
@@ -734,6 +768,11 @@ static bool futex_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
 
 long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
                       uint32_t timeout_ms) {
+  /* irqs off for the current/aspace snapshot and the whole arm+block: a tick
+   * in between would migrate this task and key the bucket on the wrong
+   * address space. Save/restore, not disable/enable: a caller that ran with
+   * irqs off must not get them re-enabled. */
+  uint64_t ie = hal::hal_irq_save();
   struct task *cur = sched_current();
   struct futex_ctx ctx = {word, expected, cur, 0, 0, false, false};
   if (timeout_ms) {
@@ -742,9 +781,8 @@ long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
         ticks + (timeout_ms + sched_tick_ms - 1) / sched_tick_ms;
   }
   struct waitq *w = futex_bucket(cur->aspace, (uintptr_t)word);
-  hal::hal_irq_disable();
   sched_wait_until(w, futex_pred, &ctx);
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   if (ctx.mismatch)
     return MOOSK_EAGAIN;
   if (ctx.timed_out)
@@ -755,9 +793,9 @@ long sched_futex_wait(volatile uint32_t *word, uint32_t expected,
 long sched_futex_wake(void *aspace, uintptr_t addr, long n) {
   /* sched_wake_n's sched_guard requires irqs off (same rule as
    * sched_wake_all); the syscall path runs with irqs enabled */
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   long rc = sched_wake_n(futex_bucket(aspace, addr), n);
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
   return rc;
 }
 
@@ -1199,6 +1237,10 @@ static bool timed_wait_pred(void *vctx) MOOSK_REQUIRES(sched_lock) {
 
 bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
                               void *ctx, uint32_t timeout_ms) {
+  /* save/restore, not disable/enable: a caller that already ran with
+   * irqs off must not get them re-enabled on return. The mask also makes the
+   * current/deadline snapshot sound (a tick must not migrate us in between). */
+  uint64_t ie = hal::hal_irq_save();
   struct task *cur = sched_current();
   struct timed_wait_ctx tc = {pred, ctx, cur, 0, 0, false};
   if (timeout_ms) {
@@ -1206,10 +1248,6 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
     tc.deadline_ticks =
         ticks + (timeout_ms + sched_tick_ms - 1) / sched_tick_ms;
   }
-  /* save/restore, not disable/enable: a caller that already ran with
-   * irqs off must not get them re-enabled on return */
-  uint64_t ie = hal::hal_irq_save();
-  hal::hal_irq_disable();
   sched_wait_until(w, timed_wait_pred, &tc);
   hal::hal_irq_restore(ie);
   return !tc.timed_out;
@@ -1312,6 +1350,12 @@ void sleep_lock::unlock(moosk::strref where) {
 
 /* move one waitq waiter to the ready list (sched_lock held) */
 static void wake_one_locked(struct task *t) MOOSK_REQUIRES(sched_lock) {
+  /* TRIPWIRE (permanent): only a task parked on a waitq can be woken; any
+   * other state means it sits on a second list (->next is the list link) and
+   * the wake would corrupt the ready queue. */
+  if (t->state != T_WAIT)
+    panic("sched: wake of %v in state %d (cpu %u)\n", t->name->arg(),
+          (int)t->state, this_cpu()->id);
   t->next = NULL;
   t->wq = NULL;
   t->wake_tick = 0; /* a timed wait that got woken is no longer timed */
@@ -1376,7 +1420,7 @@ void sched_wake_pollers(struct vfs_poll_link *links) {
 }
 
 void sched_sleep_ms(uint32_t ms) {
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   per_cpu *pc = this_cpu();
   struct task *prev = pc->current;
   {
@@ -1388,11 +1432,11 @@ void sched_sleep_ms(uint32_t ms) {
     sleepers = prev;
   }
   reschedule();
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 void sched_yield(void) {
-  hal::hal_irq_disable();
+  uint64_t ie = hal::hal_irq_save();
   struct task *cur = this_cpu()->current;
   if (cur)
     cur->run_ticks = 0; /* yielding = progress, not a stall */
@@ -1404,7 +1448,7 @@ void sched_yield(void) {
   }
   free_tasks(freelist, gone);
   reschedule();
-  hal::hal_irq_enable();
+  hal::hal_irq_restore(ie);
 }
 
 /* reschedule IPI: another cpu made a task runnable */
@@ -1501,24 +1545,39 @@ void sched_tick(void) {
   sched_check_current("tick");
 }
 
+/* bkl.held and task->bkl_held are ONE piece of state: the scheduler reads both
+ * from interrupt context (tick, resched IPI), so a transition must never be
+ * interruptible — an interrupt taken between "lock freed" and "flag cleared"
+ * releases the already-free BKL a second time. Hence every hook below masks
+ * irqs first. None of them re-enables them: the trap epilogue reprograms
+ * ELR/SPSR before its eret and the guest window deliberately runs irqs-off,
+ * so the mask is left to the trap return / the next block. */
 void bkl_trap_begin(bool from_user) {
   if (!from_user)
     return; /* S-origin: already held, or BKL-free sched/irq code */
   struct task *t = this_cpu()->current;
-  if (t && !t->bkl_held) {
-    bkl_acquire();
-    t->bkl_held = true;
-  }
+  if (!t)
+    return;
+  hal::hal_irq_disable();
+  /* TRIPWIRE (permanent): a task entering the kernel from user mode owns no
+   * BKL — a set flag here is a leak from an earlier hold (trap_end/switch). */
+  if (t->bkl_held)
+    panic("bkl: user trap for task %v that still holds the BKL "
+          "(cpu %u, caller %p)\n",
+          t->name->arg(), this_cpu()->id, __builtin_return_address(0));
+  bkl_acquire();
+  t->bkl_held = true;
 }
 
 void bkl_trap_end(bool from_user) {
   if (!from_user)
     return; /* S-origin traps keep whatever their task holds */
   struct task *t = this_cpu()->current;
-  if (t && t->bkl_held) {
-    bkl_release();
-    t->bkl_held = false; /* back to user mode: BKL-free */
-  }
+  if (!t || !t->bkl_held)
+    return;
+  hal::hal_irq_disable();
+  bkl_release();
+  t->bkl_held = false; /* back to user mode: BKL-free */
 }
 
 /* Guest execution (in-kernel WASM, see sched.hh): drop/re-take the BKL
@@ -1527,18 +1586,20 @@ void bkl_trap_end(bool from_user) {
  * handle it — including a preemption in the middle of the guest run. */
 void bkl_guest_begin(void) {
   struct task *t = this_cpu()->current;
-  if (t && t->bkl_held) {
-    bkl_release();
-    t->bkl_held = false;
-  }
+  if (!t || !t->bkl_held)
+    return;
+  hal::hal_irq_disable();
+  bkl_release();
+  t->bkl_held = false;
 }
 
 void bkl_guest_end(void) {
   struct task *t = this_cpu()->current;
-  if (t && !t->bkl_held) {
-    bkl_acquire(); /* spin wait on the BKL: the allowed exception */
-    t->bkl_held = true;
-  }
+  if (!t || t->bkl_held)
+    return;
+  hal::hal_irq_disable();
+  bkl_acquire(); /* spin wait on the BKL: the allowed exception */
+  t->bkl_held = true;
 }
 
 /* Trap nesting is PER-TASK: sched_tick may preempt a task mid-handler
