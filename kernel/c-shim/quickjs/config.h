@@ -1,5 +1,5 @@
 /* kernel/c-shim/quickjs/config.h — per-dep config for the QuickJS leg of the
- * shared C shim (consumed by kernel/c-shim/*.cc via -I kernel/c-shim/quickjs,
+ * shared C shim (consumed by the c-shim impls via -I kernel/c-shim/quickjs,
  * not by the vendored quickjs sources themselves). */
 #ifndef MOOSK_CSHIM_QUICKJS_CONFIG_H
 #define MOOSK_CSHIM_QUICKJS_CONFIG_H

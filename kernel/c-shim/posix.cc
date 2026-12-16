@@ -61,6 +61,13 @@ void *moosk_cpp_malloc(size_t n) asm("_Z6mallocm");
 void moosk_cpp_free(void *p) asm("_Z4freePv");
 void *moosk_cpp_calloc(size_t n, size_t m) asm("_Z6callocmm");
 
+/* stdlib.h hides the allocator decls from C++ (alloc.hh clash); this TU does
+ * not include alloc.hh, so declare the C symbols directly */
+extern "C" {
+void *calloc(size_t, size_t);
+void free(void *);
+}
+
 /* the embedded ed25519 host key (openssh private key format), defined in
  * kernel/sshd/sshd.cc */
 extern "C" const unsigned char moos_sshd_hostkey_ed25519[];

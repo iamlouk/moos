@@ -29,7 +29,7 @@
 #define HAVE_SYS_UIO_H 1
 #define HAVE_NETINET_TCP_H 1
 
-/* CSHIM_* knobs (consumed by kernel/c-shim/*.cc, not by dropbear itself): the
+/* CSHIM_* knobs (consumed by the c-shim impls, not by dropbear itself): the
  * generic symbols this leg defines are weak — on rv64/arm64 the quickjs leg
  * owns the strong set and wins the link, exactly as before the merge; on
  * x86_64 (no quickjs leg) the weak ones are the only definitions. Wall clock

@@ -8,7 +8,7 @@ extern "C" {
  * must not see these declarations (they would clash with alloc.hh) */
 #ifndef __cplusplus
 void *malloc(size_t);
-void *free(void *);
+void free(void *);
 void *calloc(size_t, size_t);
 void *realloc(void *, size_t);
 #endif
