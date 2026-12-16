@@ -54,3 +54,22 @@
 ; RUN: %duild --root %t.dep text %t.dep/gen.dhall '{ name = "a", arch = "b" }' --depfile %t.dep/build/x/other.d > /dev/null
 ; RUN: FileCheck %s --input-file %t.dep/build/x/other.d --check-prefix=DEPNAME
 ; DEPNAME: other:
+
+; A misspelled generator argument type names the generator, not just "Output
+; error" with no clue which one.
+; RUN: not %duild --root %S text %S/fixtures/text/gen.dhall '{ name = "moos" }' 2> %t.arg2
+; RUN: FileCheck %s --input-file %t.arg2 --check-prefix=ARGNAME
+; ARGNAME: generator `{{.*}}/gen.dhall`:
+
+; A misspelled config field inside a generator is a located dhall error that
+; names the field and the line, instead of silently generating an empty file.
+; RUN: not %duild --root %S text %S/fixtures/text/misspelled.dhall '{}' 2> %t.misspelled
+; RUN: FileCheck %s --input-file %t.misspelled --check-prefix=MISSPELLED
+; MISSPELLED: generator `{{.*}}/misspelled.dhall` applied to
+; MISSPELLED-SAME: misspelled.dhall:{{[0-9]+}}:{{[0-9]+}}: Type error: record type has no field `binry`
+
+; The depfile name minus `.d` is the Makefile target, so another suffix cannot
+; work: ninja would discard the whole depfile.
+; RUN: not %duild --root %t.dep text %t.dep/gen.dhall '{ name = "a", arch = "b" }' --depfile %t.dep/build/x/gen.dep > /dev/null 2> %t.noD
+; RUN: FileCheck %s --input-file %t.noD --check-prefix=NOD
+; NOD: depfile `{{.*}}/gen.dep` must end in `.d`

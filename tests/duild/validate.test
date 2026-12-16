@@ -51,3 +51,40 @@
 
 ; Nothing was written: validation runs before the manifest is rendered.
 ; RUN: not test -d %S/Output/invalid/build
+
+; A cycle is a config bug, so the message shows the whole chain instead of the
+; first repeated name.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/cycle.dhall 2> %t.cycle
+; RUN: FileCheck %s --input-file %t.cycle --check-prefix=CYCLE
+; CYCLE: build graph error: dependency cycle: app -> obj -> app
+
+; An absolute output is the bug that silently discarded every depfile once
+; (ninja matches the depfile target against the edge output spelling).
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/absolute-output.dhall 2> %t.abs
+; RUN: FileCheck %s --input-file %t.abs --check-prefix=ABS
+; ABS: target `app`: output `/tmp/duild-absolute-app` is absolute
+
+; `env` names are rendered unquoted, so a name with a space cannot work.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/bad-env-key.dhall 2> %t.envkey
+; RUN: FileCheck %s --input-file %t.envkey --check-prefix=ENVKEY
+; ENVKEY: target `app`: env name `BAD KEY` is not a plain identifier
+
+; A phony edge has no recipe, so its env would be dropped silently.
+; RUN: not %duild --root %S/Output/invalid render %S/Output/invalid/phony-env.dhall 2> %t.phonyenv
+; RUN: FileCheck %s --input-file %t.phonyenv --check-prefix=PHONYENV
+; PHONYENV: target `all`: phony target cannot set `env`
+
+; A misspelled variant id lists the ids that do exist instead of a bare ENOENT.
+; RUN: rm -rf %S/Output/missing && mkdir -p %S/Output/missing
+; RUN: cp %S/fixtures/text/gen.dhall %S/Output/missing/
+; RUN: not %duild --root %S/Output/missing render %S/Output/missing/nope.dhall 2> %t.novariant
+; RUN: FileCheck %s --input-file %t.novariant --check-prefix=NOVARIANT
+; NOVARIANT: nope.dhall: no such file
+; NOVARIANT-SAME: holds: gen.dhall
+
+; `duild build <variant> <target>` rejects an unknown target itself: ninja's
+; "unknown target" says nothing about the variant or the misspelling.
+; RUN: rm -rf %S/Output/targets && mkdir -p %S/Output/targets && cp -r %S/fixtures/smoke %S/Output/targets/smoke
+; RUN: not %duild --root %S/Output/targets/smoke build %S/Output/targets/smoke/variant.dhall nosuch 2> %t.notarget
+; RUN: FileCheck %s --input-file %t.notarget --check-prefix=NOTARGET
+; NOTARGET: variant `smoke-release` has no target `nosuch`
