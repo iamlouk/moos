@@ -274,10 +274,9 @@ impl<'a> Kernel<'a> {
             }
             let sh = e.shdr(i);
             let size = rd64(sh, SH_SIZE) as usize;
-            let Some(data) = e
-                .b
-                .get(rd64(sh, SH_OFFSET) as usize..)
-                .and_then(|d| d.get(..size))
+            let Some(data) =
+                e.b.get(rd64(sh, SH_OFFSET) as usize..)
+                    .and_then(|d| d.get(..size))
             else {
                 return Err(format!(".rela section {} out of bounds", e.sh_name(i)));
             };

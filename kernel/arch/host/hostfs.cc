@@ -118,9 +118,8 @@ static int hostfs_file_adopt(long fd, struct vfs_file *out) {
 /* HFS_OP_OPEN/CREATE: the host returns the fd, or a negative errno */
 static int hostfs_fd_op(uint64_t op, moosk::strref path, uint32_t flags,
                         struct vfs_file *out) {
-  long fd =
-      hostfs_xfer(op, (uint64_t)(uintptr_t)path.data(), path.size(), flags, 0,
-                  nullptr);
+  long fd = hostfs_xfer(op, (uint64_t)(uintptr_t)path.data(), path.size(),
+                        flags, 0, nullptr);
   if (fd < 0)
     return (int)fd;
   return hostfs_file_adopt(fd, out);
@@ -169,8 +168,7 @@ static int hostfs_rename_at(struct vfs_node *old_dir, moosk::strref old_leaf,
   moosk::string old_full = hostfs_join(od->path.ref(), old_leaf);
   moosk::string new_full = hostfs_join(nd->path.ref(), new_leaf);
   return (int)hostfs_xfer(HFS_OP_RENAME, (uint64_t)(uintptr_t)old_full.data(),
-                          old_full.size(),
-                          (uint64_t)(uintptr_t)new_full.data(),
+                          old_full.size(), (uint64_t)(uintptr_t)new_full.data(),
                           new_full.size(), nullptr);
 }
 

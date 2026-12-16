@@ -27,11 +27,25 @@
 #define VEC_IRQ_EL1 0x280u
 #define VEC_SYNC_EL0 0x600u
 #define VEC_IRQ_EL0 0x680u
-/* pstate bits 9:6 (D,A,I,F) are the DAIF field; 0x3c0 masks all four */
+/* pstate bits 9:6 (D,A,I,F) are the DAIF field; DAIF_MASK masks all four */
 #define DAIF_MASK 0x3c0u
 #define DAIF_I 0x80u
 /* "no pending interrupt" as reported by the GIC CPU interface */
 #define IRQ_SPURIOUS 1020u
+#define IRQ_NONE 1023u     /* lowest_pending: no enabled irq is pending */
+#define HART_UNKNOWN 0xffu /* a signal arrived with no hart thread state */
+
+/* the privileged instructions the kernel issues, as trap keys */
+#define INSN_ERET 0xd69f03e0u
+#define INSN_WFI 0xd503207fu
+#define INSN_WFE 0xd503205fu
+#define INSN_HVC0 0xd4000002u /* PSCI conduit */
+#define INSN_SMC0 0xd4000003u
+
+/* PSCI function ids the emulation answers */
+#define PSCI_FN_CPU_ON 0xC4000003u
+#define PSCI_FN_SYSTEM_OFF 0x84000008u
+#define PSCI_FN_SYSTEM_RESET 0x84000009u
 
 static __thread struct hostbm_hart *tl_hart;
 
@@ -99,7 +113,7 @@ static void dump_and_die(struct hostbm_hart *h, ucontext_t *uc, const char *why,
                          uint32_t insn) {
   fprintf(stderr,
           "moos-host: hart %u fatal: %s at pc=%llx insn=%08x sp=%llx tid=%p\n",
-          h ? h->id : 0xffu, why, (unsigned long long)get_pc(uc), insn,
+          h ? h->id : HART_UNKNOWN, why, (unsigned long long)get_pc(uc), insn,
           (unsigned long long)get_sp(uc), (void *)pthread_self());
   if (h && uc)
     for (unsigned i = 0; i < 31; i += 4)
@@ -187,7 +201,7 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
 static uint32_t lowest_pending(struct hostbm_hart *h) {
   uint64_t m = h->irq_pending & h->irq_enabled;
   if (!m)
-    return 1023;
+    return IRQ_NONE;
   uint32_t id = 0;
   while (!(m & 1))
     m >>= 1, id++;
@@ -240,7 +254,7 @@ void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc) {
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   (void)h;
   switch ((uint64_t)fn) {
-  case 0xC4000003: { /* CPU_ON(target_mpidr, entry, context) */
+  case PSCI_FN_CPU_ON: { /* (target_mpidr, entry, context) */
     for (unsigned i = 0; i < hostbm_nharts; i++) {
       if (hostbm_harts[i].mpidr == (uint64_t)a1) {
         hostbm_secondary_start(&hostbm_harts[i], (uintptr_t)a2, (uint64_t)a3);
@@ -249,8 +263,8 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
     }
     return -1; /* no such hart */
   }
-  case 0x84000008: /* SYSTEM_OFF */
-  case 0x84000009: /* SYSTEM_RESET */
+  case PSCI_FN_SYSTEM_OFF:
+  case PSCI_FN_SYSTEM_RESET:
     hostbm_stop = 1;
     hostbm_wake_all();
     return 0;
@@ -304,8 +318,8 @@ static const struct sysreg SYSREGS[] = {
     SR_STORE(0xd5386000, far),
     SR_STORE(0xd53b4400, fpcr),
     SR_STORE(0xd53b4420, fpsr),
-    SR_STORE(0xd51be220, cntp_ctl), /* CNTP_CTL_EL0 */
-    SR_STORE(0xd51be200, cntp_tval), /* CNTP_TVAL_EL0 */
+    SR_STORE(0xd51be220, cntp_ctl),       /* CNTP_CTL_EL0 */
+    SR_STORE(0xd51be200, cntp_tval),      /* CNTP_TVAL_EL0 */
     SR_EXC_STORE(0xd5384020, elr_stack),  /* ELR_EL1 */
     SR_EXC_STORE(0xd5384000, spsr_stack), /* SPSR_EL1 */
     SR_EXC_STORE(0xd5385200, esr_stack),  /* ESR_EL1 */
@@ -429,7 +443,7 @@ static void sigill_handler_impl(int sig, siginfo_t *si, void *vuc) {
   struct hostbm_hart *h = tl_hart;
   uint32_t insn = *(uint32_t *)get_pc(uc);
   switch (insn) {
-  case 0xd69f03e0: { /* eret: pop the emulated exception state */
+  case INSN_ERET: { /* pop the emulated exception state */
     unsigned i = cur_exc(h);
     uint64_t spsr = h->spsr_stack[i], elr = h->elr_stack[i];
     if ((spsr & 0xf) == 0) {
@@ -449,12 +463,12 @@ static void sigill_handler_impl(int sig, siginfo_t *si, void *vuc) {
       deliver_now(h, uc); /* pending irq taken before resuming (may nest) */
     return;
   }
-  case 0xd503207f: /* wfi */
-  case 0xd503205f: /* wfe */
+  case INSN_WFI:
+  case INSN_WFE:
     do_wfi(h, uc);
     return;
-  case 0xd4000002:   /* hvc #0: PSCI */
-  case 0xd4000003: { /* smc #0 */
+  case INSN_HVC0: /* PSCI */
+  case INSN_SMC0: {
     long r = hostbm_psci(h, (long)get_reg(uc, 0), (long)get_reg(uc, 1),
                          (long)get_reg(uc, 2), (long)get_reg(uc, 3));
     emulate_reg_write(uc, 0, (uint64_t)r);
@@ -529,8 +543,9 @@ static void sigsegv_handler_impl(int sig, siginfo_t *si, void *vuc) {
        a < HOSTBM_PCIE_ECAM_BASE + HOSTBM_PCIE_ECAM_SIZE)) {
     uint64_t v = store ? get_reg(uc, rt) & mask : 0;
     if (!hostbm_mmio(store, a, width, &v))
-      dump_and_die(h, uc, store ? "mmio write to unknown device"
-                                : "mmio read from unknown device",
+      dump_and_die(h, uc,
+                   store ? "mmio write to unknown device"
+                         : "mmio read from unknown device",
                    insn);
     if (store)
       skip_insn(uc);
@@ -542,8 +557,7 @@ static void sigsegv_handler_impl(int sig, siginfo_t *si, void *vuc) {
     /* guest RAM the host never mapped: hand the kernel a data abort so its
      * own fault path runs (loud, not silent) */
     h->far = a;
-    hostbm_enter_exception(h, uc,
-                           h->cur_el == 0 ? VEC_SYNC_EL0 : VEC_SYNC_EL1,
+    hostbm_enter_exception(h, uc, h->cur_el == 0 ? VEC_SYNC_EL0 : VEC_SYNC_EL1,
                            get_pc(uc), guest_spsr(h), ESR_EC_DATA_ABORT);
     return;
   }
@@ -619,7 +633,7 @@ static void sigfatal_handler_impl(int sig, siginfo_t *si, void *vuc) {
   struct hostbm_hart *h = tl_hart;
   uint32_t insn = uc ? *(uint32_t *)get_pc(uc) : 0;
   fprintf(stderr, "moos-host: hart %u signal %d addr=%p pc=%llx insn=%08x\n",
-          h ? h->id : 0xffu, sig, si ? si->si_addr : NULL,
+          h ? h->id : HART_UNKNOWN, sig, si ? si->si_addr : NULL,
           uc ? (unsigned long long)get_pc(uc) : 0, insn);
   abort();
 }
@@ -629,8 +643,8 @@ static void sigfatal_handler_impl(int sig, siginfo_t *si, void *vuc) {
  * (pending ones re-deliver on handler exit) */
 static void trap_signal_set(sigset_t *set) {
   sigemptyset(set);
-  static const int sigs[] = {SIGILL, SIGSEGV, SIGBUS,  SIGPROF,
-                             SIGUSR1, SIGFPE, SIGTRAP};
+  static const int sigs[] = {SIGILL,  SIGSEGV, SIGBUS, SIGPROF,
+                             SIGUSR1, SIGFPE,  SIGTRAP};
   for (int s : sigs)
     sigaddset(set, s);
 }
@@ -649,7 +663,7 @@ void hostbm_install_handlers(void) {
     void (*handler)(int, siginfo_t *, void *);
   } HANDLERS[] = {
       {SIGILL, sigill_handler},   {SIGSEGV, sigsegv_handler},
-      {SIGBUS, sigsegv_handler},  /* same dispatch: unmapped device pages */
+      {SIGBUS, sigsegv_handler}, /* same dispatch: unmapped device pages */
       {SIGPROF, sigprof_handler}, {SIGUSR1, sigusr1_handler},
       {SIGFPE, sigfatal_handler}, {SIGTRAP, sigtrap_handler},
   };

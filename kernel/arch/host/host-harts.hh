@@ -1,6 +1,7 @@
 /* host-harts.hh — shared state between the host runner's emulator TUs
  * (host-harts.cc, host-trap.cc, host-devices.cc). Helper-internal, not part
- * of the guest kernel. */#ifndef HOST_HARTS_HH
+ * of the guest kernel. */                                                     \
+#ifndef HOST_HARTS_HH
 #define HOST_HARTS_HH
 
 #if defined(__APPLE__) && defined(__aarch64__)

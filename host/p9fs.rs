@@ -1,9 +1,7 @@
-//! Vendored from ~/dev/projects/050-9p-fs (fs.rs) for the host runner's --9p
-//! virtio-9p device; only module paths adjusted.
-
-//! The runtime-agnostic filesystem trait. Sync and std-only on purpose:
-//! any backend (passthrough, overlay, in-memory) implements this, and async
-//! runtimes (tokio in server.rs) sit on top of it, not inside it.
+//! The runtime-agnostic filesystem trait, vendored from
+//! ~/dev/projects/050-9p-fs (fs.rs) for the host runner's --9p device with only
+//! module paths adjusted. Sync and std-only on purpose: any backend
+//! (passthrough, overlay, in-memory) implements it, async runtimes sit on top.
 
 use std::fmt;
 use std::io;

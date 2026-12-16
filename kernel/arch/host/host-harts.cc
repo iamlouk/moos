@@ -141,7 +141,8 @@ void hostbm_wake_all(void) {
   pthread_mutex_unlock(&g_mu);
   if (g_wake_wr >= 0) {
     char b = 1;
-    ssize_t rc = write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
+    ssize_t rc =
+        write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
     (void)rc;
   }
   hostbm_console_rx_wake(); /* a stdin thread waiting for fifo room */
@@ -203,8 +204,9 @@ static void *timer_main(void *arg) {
     pthread_mutex_unlock(&g_mu);
     for (unsigned i = 0; i < hostbm_nharts; i++) {
       struct hostbm_hart *h = &hostbm_harts[i];
+      /* a deadline is only ever published by a started hart */
       uint64_t seen = __atomic_load_n(&h->timer_deadline_ns, __ATOMIC_ACQUIRE);
-      if (!h->thread_started || !seen || seen > now)
+      if (!seen || seen > now)
         continue;
       /* one-shot: disarm only the deadline we saw expire — a plain store
        * here threw away a rearm the guest had just programmed, and with
@@ -299,8 +301,9 @@ void moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
     g_wake_wr = pipe_fds[1];
     (void)fcntl(g_wake_wr, F_SETFL, O_NONBLOCK);
   } else {
-    fprintf(stderr, "moos-host: no self-pipe (%s): a held-open stdin will "
-                    "hang the run after poweroff\n",
+    fprintf(stderr,
+            "moos-host: no self-pipe (%s): a held-open stdin will "
+            "hang the run after poweroff\n",
             strerror(prc));
   }
   sigset_t set;

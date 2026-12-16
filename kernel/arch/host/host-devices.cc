@@ -49,8 +49,9 @@ struct hostbm_machine moos_host_bm_machine(void) {
 }
 
 uintptr_t moos_host_bm_map_ram(void) {
-  void *p = mmap((void *)HOSTBM_RAM_BASE, HOSTBM_RAM_SIZE, PROT_READ | PROT_WRITE,
-                 MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void *p =
+      mmap((void *)HOSTBM_RAM_BASE, HOSTBM_RAM_SIZE, PROT_READ | PROT_WRITE,
+           MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED)
     return 0;
   hostbm_ram_base = (uintptr_t)p;
@@ -209,9 +210,10 @@ static bool gic_read(uintptr_t reg, unsigned width, uint64_t *val) {
   uintptr_t addr = HOSTBM_GICD_BASE + reg;
   if (addr >= HOSTBM_GICR_BASE) {
     struct hostbm_hart *h = gicr_frame(addr);
-    *val = (h && gicr_isenabler0((addr - HOSTBM_GICR_BASE) % HOSTBM_GICR_STRIDE))
-               ? h->irq_enabled & 0xffffffffu
-               : 0; /* WAKER: ChildrenAsleep clear (awake); rest ignored */
+    *val =
+        (h && gicr_isenabler0((addr - HOSTBM_GICR_BASE) % HOSTBM_GICR_STRIDE))
+            ? h->irq_enabled & 0xffffffffu
+            : 0; /* WAKER: ChildrenAsleep clear (awake); rest ignored */
     return true;
   }
   if (reg >= GICD_ISENABLER && reg < GICD_ISENABLER + 0x80)
@@ -234,7 +236,8 @@ static bool gic_write(uintptr_t reg, unsigned width, uint64_t val) {
   }
   if (reg >= GICD_ISENABLER && reg < GICD_ISENABLER + 0x80) {
     /* SPI enable: routed to all harts (QEMU virt SPIs are not targeted) */
-    uint64_t bits = (uint64_t)(uint32_t)val << (32 * ((reg - GICD_ISENABLER) / 4));
+    uint64_t bits = (uint64_t)(uint32_t)val
+                    << (32 * ((reg - GICD_ISENABLER) / 4));
     for (unsigned i = 0; i < hostbm_nharts; i++)
       hostbm_harts[i].irq_enabled |= bits;
   }
@@ -275,16 +278,24 @@ static uint64_t g_hfs_status;
 static uint64_t g_hfs_ret0, g_hfs_ret1;
 static uint64_t g_hfs_req_addr;
 
+/* host errno -> the moosk code the guest VFS speaks; anything unmapped is a
+ * hard EIO, never a guess */
 static int host_errno(void) {
   switch (errno) {
   case ENOENT:
     return MOOSK_ENOENT;
   case EACCES:
     return MOOSK_EACCES;
+  case EPERM:
+    return MOOSK_EPERM;
   case EISDIR:
     return MOOSK_EISDIR;
   case ENOTEMPTY:
     return MOOSK_ENOTEMPTY;
+  case EEXIST:
+    return MOOSK_EEXIST;
+  case ENAMETOOLONG:
+    return MOOSK_ENAMETOOLONG;
   case ENOSPC:
     return MOOSK_ENOSPC;
   case ENOMEM:
@@ -293,6 +304,10 @@ static int host_errno(void) {
     return MOOSK_EINVAL;
   case EBADF:
     return MOOSK_EBADF;
+  case EROFS:
+    return MOOSK_EROFS;
+  case EMFILE:
+    return MOOSK_EMFILE;
   default:
     return MOOSK_EIO;
   }
@@ -317,9 +332,9 @@ static void hfs_stat_result(struct hostfs_req *r, const struct stat *st) {
 }
 
 static int hfs_open_flags(uint32_t f) {
-  int oflags = ((f & 3) == HFS_VFS_O_RDWR)      ? O_RDWR
-               : ((f & 3) == HFS_VFS_O_WRONLY)  ? O_WRONLY
-                                                : O_RDONLY;
+  int oflags = ((f & 3) == HFS_VFS_O_RDWR)     ? O_RDWR
+               : ((f & 3) == HFS_VFS_O_WRONLY) ? O_WRONLY
+                                               : O_RDONLY;
   if (f & HFS_VFS_O_CREAT)
     oflags |= O_CREAT;
   if (f & HFS_VFS_O_DIRECTORY)
@@ -394,8 +409,9 @@ static void hfs_exec(struct hostfs_req *r) {
     r->ret0 = close((int)r->a0) ? (uint64_t)(int64_t)host_errno() : 0;
     return;
   case HFS_OP_TRUNCATE:
-    r->ret0 =
-        ftruncate((int)r->a0, (off_t)r->a1) ? (uint64_t)(int64_t)host_errno() : 0;
+    r->ret0 = ftruncate((int)r->a0, (off_t)r->a1)
+                  ? (uint64_t)(int64_t)host_errno()
+                  : 0;
     return;
   case HFS_OP_FSTAT: {
     struct stat st;
