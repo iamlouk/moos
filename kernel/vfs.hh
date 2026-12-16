@@ -83,9 +83,9 @@ struct vfs_ops {
   /* open a resolved node. On success CONSUMES the node (its priv moves
    * into the handle); on failure the caller still owns and releases it. */
   int (*open)(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
-  /* create + open a new file at path (VFS_O_CREAT): creation is not a
-   * pure node op (the backend splits parent/leaf itself). */
-  int (*create)(moosk::strref path, uint32_t flags, struct vfs_file *out);
+  /* create + open `leaf` in the resolved parent DIR node (VFS_O_CREAT) */
+  int (*create_at)(struct vfs_node *dir, moosk::strref leaf, uint32_t flags,
+                   struct vfs_file *out);
   /* leaf ops on a resolved parent DIR node (the VFS resolves the parent
    * of the path to a node and passes the last component as leaf) */
   int (*mkdir_at)(struct vfs_node *dir, moosk::strref leaf);
@@ -135,24 +135,59 @@ struct vfs_ops {
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops)
     MOOSK_NONNULL(2) MOOSK_NO_BLOCK;
 
+/* where a relative path resolves from: a resolved directory node plus the
+ * canonical absolute path it stands for (the calling task's cwd). A path
+ * that stays below it in the same mount is walked from the node, so a deep
+ * cwd costs one lookup instead of one per component; everything else (an
+ * absolute path, ".." out of the base, another mount) falls back to the
+ * mount-root walk. */
+struct vfs_base {
+  struct vfs_node *node; /* NULL: resolve every path from the mount root */
+  moosk::strref path;
+};
+
 /* absolute paths only; resolution walks mount table + backend lookup.
  * out is caller-allocated (task fd table, loader, ...); 0 on success.
  * All ops-dispatching calls MAY block: backends sleep (9p waits on its
- * virtqueue via vq_xfer). */
+ * virtqueue via vq_xfer).
+ *
+ * The `_from` forms resolve `path` below `base` when they can (base may be
+ * NULL, which is exactly the plain form); the plain name is the same call
+ * with no base. */
+int vfs_open_from(const struct vfs_base *base, moosk::strref path,
+                  uint32_t flags, struct vfs_file *out)
+    MOOSK_NONNULL(4) MOOSK_MAY_BLOCK;
+int vfs_mkdir_from(const struct vfs_base *base,
+                   moosk::strref path) MOOSK_MAY_BLOCK;
+int vfs_unlink_from(const struct vfs_base *base,
+                    moosk::strref path) MOOSK_MAY_BLOCK;
+int vfs_rmdir_from(const struct vfs_base *base,
+                   moosk::strref path) MOOSK_MAY_BLOCK;
+/* rename oldp to newp: dispatches to the backend's rename_at when both
+ * parents live in one fs that supports it, else streamed copy + unlink.
+ * rename(x, x) is a no-op. */
+int vfs_rename_from(const struct vfs_base *base, moosk::strref oldp,
+                    moosk::strref newp) MOOSK_MAY_BLOCK;
+int vfs_stat_from(const struct vfs_base *base, moosk::strref path,
+                  struct vfs_stat *st) MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
+/* path form of ftruncate: resolves and opens the file for writing */
+int vfs_truncate_from(const struct vfs_base *base, moosk::strref path,
+                      uint64_t size) MOOSK_MAY_BLOCK;
+
 int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out)
     MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
 int vfs_mkdir(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_unlink(moosk::strref path) MOOSK_MAY_BLOCK;
 int vfs_rmdir(moosk::strref path) MOOSK_MAY_BLOCK;
-/* rename oldp to newp: dispatches to the backend's rename_at when both
- * parents live in one fs that supports it, else streamed copy + unlink.
- * rename(x, x) is a no-op. */
 int vfs_rename(moosk::strref oldp, moosk::strref newp) MOOSK_MAY_BLOCK;
 int vfs_stat(moosk::strref path, struct vfs_stat *st)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
+int vfs_truncate(moosk::strref path, uint64_t size) MOOSK_MAY_BLOCK;
 
-/* resolve an absolute path to a node without opening it. The caller owns
- * *out and must vfs_node_release it. */
+/* resolve a path to a node without opening it. The caller owns *out and
+ * must vfs_node_release it. */
+int vfs_lookup_from(const struct vfs_base *base, moosk::strref path,
+                    struct vfs_node *out) MOOSK_NONNULL(3) MOOSK_MAY_BLOCK;
 int vfs_lookup(moosk::strref path, struct vfs_node *out)
     MOOSK_NONNULL(2) MOOSK_MAY_BLOCK;
 int vfs_node_release(struct vfs_node *n) MOOSK_MAY_BLOCK;
@@ -175,8 +210,6 @@ int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
  * is not open for writing, ENOSYS when the backend has no truncate op. */
 int vfs_ftruncate(struct vfs_file *f, uint64_t size)
     MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
-/* path form: resolves and opens the file for writing, then ftruncates */
-int vfs_truncate(moosk::strref path, uint64_t size) MOOSK_MAY_BLOCK;
 int vfs_close(struct vfs_file *f) MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 
 /* poll(2) readiness of an open handle: the ready subset of events

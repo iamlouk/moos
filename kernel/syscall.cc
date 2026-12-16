@@ -127,6 +127,17 @@ long task_path(moosk::string &out, moosk::strref name) {
   return vfs_path_join(out, task_cwd(), name);
 }
 
+void task_vfs_base(struct vfs_base *base) {
+  struct task_fs *fs = fs_init();
+  if (!fs) {
+    base->node = NULL;
+    base->path = moosk::strref();
+    return;
+  }
+  base->node = fs->cwd_node.ops ? &fs->cwd_node : NULL;
+  base->path = fs->cwd.ref();
+}
+
 static long fd_alloc(struct task_fs *fs) {
   /* 0-2 are the implicit console stdio (sys_read/write), never hand
    * them out: a file on fd 0 would shadow stdin and read() would
@@ -215,7 +226,9 @@ static long sys_open(moosk::strref path, long flags) {
   long fd = fd_alloc(fs);
   if (fd < 0)
     return fd;
-  int rc = vfs_open(abs.ref(), (uint32_t)flags, &fs->fd[fd].f);
+  struct vfs_base base;
+  task_vfs_base(&base);
+  int rc = vfs_open_from(&base, abs.ref(), (uint32_t)flags, &fs->fd[fd].f);
   if (rc) {
     fs->fd[fd].inuse = false;
     return rc;
@@ -302,7 +315,9 @@ static long sys_mkdir(moosk::strref path) {
   long n = task_path(abs, path);
   if (n < 0)
     return n;
-  return vfs_mkdir(abs.ref());
+  struct vfs_base base;
+  task_vfs_base(&base);
+  return vfs_mkdir_from(&base, abs.ref());
 }
 
 static long sys_unlink(moosk::strref path) {
@@ -310,7 +325,9 @@ static long sys_unlink(moosk::strref path) {
   long n = task_path(abs, path);
   if (n < 0)
     return n;
-  return vfs_unlink(abs.ref());
+  struct vfs_base base;
+  task_vfs_base(&base);
+  return vfs_unlink_from(&base, abs.ref());
 }
 
 static long sys_rename(moosk::strref oldp, moosk::strref newp) {
@@ -321,7 +338,9 @@ static long sys_rename(moosk::strref oldp, moosk::strref newp) {
   n = task_path(newabs, newp);
   if (n < 0)
     return n;
-  return vfs_rename(oldabs.ref(), newabs.ref());
+  struct vfs_base base;
+  task_vfs_base(&base);
+  return vfs_rename_from(&base, oldabs.ref(), newabs.ref());
 }
 
 /* anonymous mmap: kernel-picked address, eager zero pages */
@@ -413,7 +432,9 @@ int task_chdir(moosk::strref path) {
    * resolved NODE, so cd /nonexistent fails instead of storing a string
    * that never existed */
   struct vfs_node node;
-  int rc = vfs_lookup(abs.ref(), &node);
+  struct vfs_base base;
+  task_vfs_base(&base);
+  int rc = vfs_lookup_from(&base, abs.ref(), &node);
   if (rc)
     return rc;
   struct vfs_stat st;
@@ -488,7 +509,9 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
   if (n < 0)
     return n;
   struct vfs_stat st;
-  rc = vfs_stat(abs.ref(), &st);
+  struct vfs_base base;
+  task_vfs_base(&base);
+  rc = vfs_stat_from(&base, abs.ref(), &st);
   if (rc)
     return rc;
   return stat_copy(&st, ust);

@@ -217,7 +217,14 @@ int rfs_open(struct vfs_node *node, uint32_t flags, struct vfs_file *out) {
   return 0;
 }
 
-int rfs_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+/* create `leaf` in the resolved dir (the crate's C API is path-only, so
+ * the handle path is the node's path joined with the leaf) */
+int rfs_create_at(struct vfs_node *dirn, moosk::strref leaf, uint32_t flags,
+                  struct vfs_file *out) {
+  struct rfs_node *d = (struct rfs_node *)dirn->priv;
+  moosk::string joined;
+  rfs_join(joined, d->path.ref(), leaf);
+  moosk::strref path = joined.ref();
   need_mount();
   /* create + open in one handle-API call */
   int32_t h = moos_fs_open(g_mount, bytes(path), path.size(), 1, ATTR_ARCHIVE);
@@ -343,7 +350,7 @@ const struct vfs_ops rfs_ops = {
     .root = rfs_root,
     .lookup_at = rfs_lookup_at,
     .open = rfs_open,
-    .create = rfs_create,
+    .create_at = rfs_create_at,
     .mkdir_at = rfs_mkdir_at,
     .unlink_at = rfs_unlink_at,
     .rmdir_at = rfs_rmdir_at,

@@ -113,8 +113,11 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags,
   return 0;
 }
 
-static int hostfs_create(moosk::strref path, uint32_t flags,
-                         struct vfs_file *out) {
+/* create `leaf` in the resolved dir node: the host op takes a path */
+static int hostfs_create_at(struct vfs_node *dir, moosk::strref leaf,
+                            uint32_t flags, struct vfs_file *out) {
+  struct hostfs_node *d = (struct hostfs_node *)dir->priv;
+  moosk::string path = hostfs_join(d->path.ref(), leaf);
   struct hostfs_req req = {};
   req.op = HFS_OP_CREATE;
   req.a0 = (uint64_t)(uintptr_t)path.data();
@@ -282,7 +285,7 @@ const struct vfs_ops hostfs_ops = {
     .root = hostfs_root,
     .lookup_at = hostfs_lookup_at,
     .open = hostfs_open,
-    .create = hostfs_create,
+    .create_at = hostfs_create_at,
     .mkdir_at = hostfs_mkdir_at,
     .unlink_at = hostfs_unlink_at,
     .rmdir_at = hostfs_rmdir_at,

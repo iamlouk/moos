@@ -59,6 +59,11 @@ void sys_task_ctx_destroy(void *ctx);
  * MOOSK_E* */
 long task_path(moosk::string &out, moosk::strref name);
 
+/* the current task's cwd as a VFS resolution base: every path op resolves
+ * below this node instead of walking the whole absolute path from the
+ * mount root (see vfs_base in vfs.hh) */
+void task_vfs_base(struct vfs_base *base);
+
 /* change / read the current task's cwd (kernel shell builtins) */
 int task_chdir(moosk::strref path);
 moosk::strref task_cwd(void);
