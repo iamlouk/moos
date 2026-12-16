@@ -19,8 +19,8 @@
 #include "moosk.hh" /* moosk::string (%v test) */
 #include "userlib.hh"
 
-#define PAGE_BYTES 0x1000UL          /* mmap granularity */
-#define THREAD_STACK_BYTES 0x4000UL  /* per-thread user stack */
+#define PAGE_BYTES 0x1000UL         /* mmap granularity */
+#define THREAD_STACK_BYTES 0x4000UL /* per-thread user stack */
 
 /* a page-aligned stack top inside the user window, taken from a live address:
  * the check under test must be what refuses the thread_create call */
@@ -105,9 +105,8 @@ static int t_stat(int argc, const moosk::strref *argv) {
 }
 
 static int t_mm(void) {
-  char *p = (char *)moosk_mmap(NULL, PAGE_BYTES,
-                               MOOSK_PROT_READ | MOOSK_PROT_WRITE,
-                               MOOSK_MAP_ANON);
+  char *p = (char *)moosk_mmap(
+      NULL, PAGE_BYTES, MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
   if ((long)p <= 0) {
     moosk_puts("mm: mmap failed\n");
     return 1;
@@ -301,7 +300,7 @@ static int t_spawn(int argc, const moosk::strref *argv) {
 }
 
 /* mutex/condvar over futexes, single-threaded: the blocking paths are the
- * timeout (ETIMEDOUT) and the value mismatch (EAGAIN); `threads` covers wake. */
+ * timeout (ETIMEDOUT) and the value mismatch (EAGAIN). */
 static int t_mutex(void) {
   moosk::Mutex m;
   m.lock();
@@ -360,9 +359,9 @@ static void thread_fn(uint64_t arg) {
 }
 
 static int t_threads(void) {
-  char *stk = (char *)moosk_mmap(NULL, THREAD_STACK_BYTES,
-                                 MOOSK_PROT_READ | MOOSK_PROT_WRITE,
-                                 MOOSK_MAP_ANON);
+  char *stk =
+      (char *)moosk_mmap(NULL, THREAD_STACK_BYTES,
+                         MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
   if ((long)stk <= 0) {
     moosk_puts("threads: mmap failed\n");
     return 1;
@@ -532,7 +531,8 @@ static int t_echoline(void) {
 }
 
 /* pipe: parent and spawn2 child exchange one line over two pipes (child fd3
- * = req read end, fd4 = resp write end); also write with no readers -> EPIPE. */
+ * = req read end, fd4 = resp write end); also write with no readers -> EPIPE.
+ */
 static int t_pipe(int argc, const moosk::strref *argv) {
   (void)argc;
   long req[2] = {-1, -1}, resp[2] = {-1, -1};
@@ -593,7 +593,8 @@ static bool parse_ipv4(moosk::strref s, uint32_t *out) {
   return true;
 }
 
-/* decimal port 1..65535 (host byte order); false on any non-digit or overflow */
+/* decimal port 1..65535 (host byte order); false on any non-digit or overflow
+ */
 static bool parse_port(moosk::strref s, uint16_t *out) {
   uint32_t v = 0;
   if (!s.size())
@@ -747,9 +748,8 @@ static int t_net(int argc, const moosk::strref *argv) {
 
   /* client leg: connect to the slirp host echo server, send + recv echo */
   long cs = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
-  struct moosk_sockaddr_in haddr = {.sin_family = MOOSK_AF_INET,
-                                    .sin_port = hport,
-                                    .sin_addr = hip};
+  struct moosk_sockaddr_in haddr = {
+      .sin_family = MOOSK_AF_INET, .sin_port = hport, .sin_addr = hip};
   if (cs < 0 || moosk_connect(cs, &haddr)) {
     moosk_puts("net: connect failed\n");
     return 1;
@@ -812,7 +812,8 @@ static int t_badptr(void) {
       {"config-set", moosk_config_set(moosk::strref(low, 4), "1")},
       {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
       {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
-      {"thread-create", moosk_thread_create((void *)low, 0, probe_stack_top(&st))},
+      {"thread-create",
+       moosk_thread_create((void *)low, 0, probe_stack_top(&st))},
       {"pipe", moosk_pipe((long *)low)},
       {"bind-bad", moosk_bind(3, (const struct moosk_sockaddr_in *)low)},
       {"connect-bad", moosk_connect(3, (const struct moosk_sockaddr_in *)low)},

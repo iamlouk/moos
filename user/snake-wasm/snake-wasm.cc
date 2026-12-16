@@ -1,25 +1,15 @@
-/* snake-wasm — snake rendering colored blocks to the virtio-gpu framebuffer
- * through the wasm "moos" host module (fb_map/fb_dims/fb_flush): fb_map grows
- * the linear memory by the fb size and returns its byte offset, pixels are
- * written with plain i32 stores, fb_flush pushes the frame to the display.
- *
- * Freestanding wasm32 (clang --target=wasm32-unknown-unknown -nostdlib, no
- * crt/libc); WASI preview1 imports for stdout/args/clock. argv "step N" runs
- * N deterministic input-free ticks and exits (for lit tests); no args runs
- * the interactive loop (wasd/hjkl to steer, q quits, clock-paced ticks). */
+/* snake-wasm — snake as colored blocks on the virtio-gpu framebuffer, through
+ * the wasm "moos" host module (fb_map/fb_dims/fb_flush; see wasm-common.hh).
+ * argv "step N" runs N deterministic input-free ticks and exits (lit tests);
+ * no args runs the interactive loop (wasd/hjkl, q quits, clock-paced ticks). */
 
 #include "../wasm-common.hh"
 
 #define CELL 16 /* px per grid cell */
 #define MAXLEN 128
 #define TICK_MS 120
-#define MAX_ARGS 8
-
-static i32 arg_ptrs[MAX_ARGS];
-static char arg_buf[256];
 
 /* LE u32 pixels, 0x00RRGGBB */
-#define COLOR_BG 0x00101418u
 #define COLOR_FOOD 0x00e02020u
 #define COLOR_BODY 0x001f9e2eu
 #define COLOR_HEAD 0x0040ff50u
@@ -34,8 +24,6 @@ static struct pt dir;
 static struct pt food;
 static int score;
 
-static u32 fb_w, fb_h;
-static u8 *fb;     /* linear-memory offset of the framebuffer */
 static int gw, gh; /* grid size in cells */
 
 static u32 rng_state;
@@ -72,13 +60,6 @@ static void place_food(void) {
   }
 }
 
-static void fill_cell(int cx, int cy, u32 color) {
-  u32 *px = (u32 *)(fb + (u32)(cy * CELL) * fb_w * 4);
-  for (int y = 0; y < CELL; y++)
-    for (int x = 0; x < CELL; x++)
-      px[(u32)y * fb_w + (u32)(cx * CELL + x)] = color;
-}
-
 static void draw(void) {
   for (int gy = 0; gy < gh; gy++)
     for (int gx = 0; gx < gw; gx++) {
@@ -90,7 +71,7 @@ static void draw(void) {
           c = i == 0 ? COLOR_HEAD : COLOR_BODY;
           break;
         }
-      fill_cell(gx, gy, c);
+      fill_cell(gx, gy, CELL, c);
     }
   moos_fb_flush();
 }
@@ -120,25 +101,8 @@ static void turn(struct pt d) {
     dir = d;
 }
 
-/* non-blocking single char read, -1 if none */
-static int key_read(void) {
-  i32 iov[2] = {0, 0};
-  i32 n = 0;
-  u8 c = 0;
-  iov[0] = (i32)(unsigned long)&c;
-  iov[1] = 1;
-  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) !=
-          0 ||
-      n != 1)
-    return -1;
-  return c;
-}
-
-static i64 now_ms(void);
-
-/* key_read that briefly waits: ESC [ X arrives as one burst but the byte
- * ring can hand the bytes out one at a time (SMP) — don't lose the
- * sequence. Waits in poll-oneoff, not a spin. */
+/* key_read that briefly waits: ESC [ X can arrive one byte at a time (SMP),
+ * and the wait is a poll-oneoff sleep, not a spin. */
 static int key_wait(void) {
   i64 deadline = now_ms() + 20;
   for (;;) {
@@ -198,78 +162,22 @@ static bool handle_key(int c) {
   }
 }
 
-static i64 now_ms(void) {
-  i64 t = 0;
-  wasi_clock_time_get(0, 1000000, (i32)(unsigned long)&t);
-  return t / 1000000;
-}
-
-static void print_len(const char *s, int l) {
-  i32 iov[2];
-  i32 n = 0;
-  iov[0] = (i32)(unsigned long)s;
-  iov[1] = l;
-  wasi_fd_write(1, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n);
-}
-
-static void print(const char *s) {
-  int l = 0;
-  while (s[l])
-    l++;
-  print_len(s, l);
-}
-
-static int arg_eq(int i, const char *s) {
-  const char *a = (const char *)(unsigned long)arg_ptrs[i];
-  while (*a && *s && *a == *s) {
-    a++;
-    s++;
-  }
-  return *a == *s;
-}
-
-static int arg_num(int i) {
-  const char *a = (const char *)(unsigned long)arg_ptrs[i];
-  int v = 0;
-  while (*a >= '0' && *a <= '9')
-    v = v * 10 + (*a++ - '0');
-  return v;
-}
-
-static void print_num(int v) {
-  char buf[12];
-  int i = 12;
-  if (v == 0)
-    buf[--i] = '0';
-  while (v > 0) {
-    buf[--i] = (char)('0' + v % 10);
-    v /= 10;
-  }
-  print_len(buf + i, 12 - i);
-}
-
 /* WASI entry point (the engine invokes "_start") */
 extern "C" int _start(void) {
-  i32 argc = 0, buf_size = 0;
-  wasi_args_sizes_get((i32)(unsigned long)&argc, (i32)(unsigned long)&buf_size);
-  if (argc > MAX_ARGS)
-    argc = MAX_ARGS;
-  wasi_args_get((i32)(unsigned long)arg_ptrs, (i32)(unsigned long)arg_buf);
-
+  i32 argc = args_init();
+  if (argc < 0 || fb_init("snake-wasm")) {
+    print("snake-wasm: bad args or no framebuffer\n");
+    return 1;
+  }
   step_mode = argc >= 3 && arg_eq(1, "step");
   int steps = step_mode ? arg_num(2) : 0;
 
-  i32 off = moos_fb_map();
-  if (off < 0) {
-    print("snake-wasm: no framebuffer (moos.fb_map failed)\n");
+  gw = (int)(g_fb_w / CELL);
+  gh = (int)(g_fb_h / CELL);
+  if (!grid_ok(gw, gh, MAXLEN, MAXLEN)) {
+    print("snake-wasm: fb too small or too big\n");
     return 1;
   }
-  fb = (u8 *)(unsigned long)(u32)off;
-  i64 dims = moos_fb_dims();
-  fb_w = (u32)(u64)(dims >> 32);
-  fb_h = (u32)(u64)dims;
-  gw = (int)(fb_w / CELL);
-  gh = (int)(fb_h / CELL);
 
   len = 3;
   body[0] = (struct pt){.x = 4, .y = 6};
@@ -296,8 +204,7 @@ extern "C" int _start(void) {
   print("snake-wasm: playing (arrow key to start, q quits)\n");
   bool started = false;
   bool over = false;
-  /* pace by poll-oneoff: block until a key arrives (fd event) or the tick
-   * clock fires (clock event) — no clock spin */
+  /* poll-oneoff: block on a key (fd event) or the tick clock, never spin */
   while (!over) {
     i32 nev = poll_wait(TICK_MS);
     if (nev <= 0) { /* host-call error: bail out */
