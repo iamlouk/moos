@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn poll_oneoff_subs_in_events_out() {
         use crate::wasi::poll;
-        use crate::wasi::{poll_rd_u16, poll_rd_u64, poll_wr_u16, poll_wr_u32, poll_wr_u64};
+        use crate::wasi::{poll_rd_u16, poll_rd_u64, poll_wr_u32, poll_wr_u64};
         let inst = mem_instance();
         let mut be = Mock::new();
         // subs at 1024 (3 x 48): fd_write fd=1 ud=0xAAAA, clock mono ud=0xBBBB,

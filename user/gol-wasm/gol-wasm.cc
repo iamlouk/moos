@@ -11,64 +11,15 @@
  * ticks).
  *
  * Freestanding wasm32 (clang --target=wasm32-unknown-unknown -nostdlib, no
- * crt/libc); WASI preview1 imports for stdout/args/clock. */
+ * crt/libc); WASI preview1 imports for stdout/args/clock plus wasi:io/poll
+ * poll-oneoff for key/tick pacing. */
 
-typedef int i32;
-typedef long long i64;
-typedef unsigned int u32;
-typedef unsigned long long u64;
-typedef unsigned char u8;
-
-__attribute__((import_module("moos"), import_name("fb_map"))) extern i32
-moos_fb_map(void);
-__attribute__((import_module("moos"), import_name("fb_dims"))) extern i64
-moos_fb_dims(void);
-__attribute__((import_module("moos"), import_name("fb_flush"))) extern i32
-moos_fb_flush(void);
-
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("fd_write"))) extern i32
-wasi_fd_write(i32 fd, i32 iovs, i32 iovs_len, i32 nwritten);
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("fd_read"))) extern i32
-wasi_fd_read(i32 fd, i32 iovs, i32 iovs_len, i32 nread);
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("clock_time_get"))) extern i32
-wasi_clock_time_get(i32 clock_id, i64 precision, i32 time_ptr);
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("args_sizes_get"))) extern i32
-wasi_args_sizes_get(i32 argc_ptr, i32 buf_size_ptr);
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("args_get"))) extern i32
-wasi_args_get(i32 argv_ptr, i32 argv_buf);
-__attribute__((import_module("wasi_snapshot_preview1"),
-               import_name("proc_exit"))) extern void
-wasi_proc_exit(i32 code) __attribute__((noreturn));
-
-/* clang may emit calls to these even with -nostdlib (zero-init etc.) */
-void *memset(void *dst, int c, unsigned long n) {
-  u8 *d = (u8 *)dst;
-  for (unsigned long i = 0; i < n; i++)
-    d[i] = (u8)c;
-  return dst;
-}
-void *memcpy(void *dst, const void *src, unsigned long n) {
-  u8 *d = (u8 *)dst;
-  const u8 *s = (const u8 *)src;
-  for (unsigned long i = 0; i < n; i++)
-    d[i] = s[i];
-  return dst;
-}
-extern "C" unsigned long strlen(const char *s) {
-  unsigned long n = 0;
-  while (s[n])
-    n++;
-  return n;
-}
+#include "../wasm-common.hh"
 
 #define CELL 8 /* px per grid cell */
 #define MAXGW 128
 #define MAXGH 128
+#define PAUSED_WAIT_MS 3600000 /* 1 h: while paused only keys are awaited */
 #define TICK_MS 150
 #define MAX_ARGS 8
 
@@ -260,33 +211,45 @@ extern "C" int _start(void) {
   print("gol-wasm: playing (q quits, space pauses, r resets)\n");
   int paused = 0;
   i64 last = now_ms();
+  /* pace by poll-oneoff: block until a key arrives (fd event) or the tick
+   * clock fires (clock event) — no clock spin */
   for (;;) {
-    int c = key_read();
-    while (c >= 0) {
-      if (c == 'q') {
-        print("gol-wasm: quit at gen ");
-        print_num(gen);
-        print(" alive ");
-        print_num(alive_count());
-        print("\n");
-        wasi_proc_exit(0);
-      } else if (c == ' ')
-        paused = !paused;
-      else if (c == 'r') {
-        init_pattern();
-        draw();
+    i64 now = now_ms();
+    i64 remaining = paused ? PAUSED_WAIT_MS : last + TICK_MS - now;
+    if (remaining < 0)
+      remaining = 0;
+    i32 nev = poll_wait(remaining);
+    if (nev <= 0)
+      break; /* host-call error: bail out */
+    for (i32 i = 0; i < nev; i++) {
+      if (g_poll_events[i].userdata != POLL_SUB_FD)
+        continue;
+      int c = key_read();
+      while (c >= 0) {
+        if (c == 'q') {
+          print("gol-wasm: quit at gen ");
+          print_num(gen);
+          print(" alive ");
+          print_num(alive_count());
+          print("\n");
+          wasi_proc_exit(0);
+        } else if (c == ' ')
+          paused = !paused;
+        else if (c == 'r') {
+          init_pattern();
+          draw();
+        }
+        c = key_read();
       }
-      c = key_read();
     }
     if (!paused) {
-      i64 now = now_ms();
+      now = now_ms();
       if (now - last >= TICK_MS) {
         last = now;
         generation();
         draw();
       }
     }
-    /* HACK: no WASI poll_oneoff in the engine yet, pace by clock spin */
   }
   return 0;
 }

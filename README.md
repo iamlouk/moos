@@ -50,7 +50,7 @@ make gol-vnc gol-curses  # same for gol
 Agents may tick off TODO items in this file. Keep this list SHORT — completed
 work and its details live in the git history (round merges), not here.
 
-- [ ] Build/test infra cleanups: move inline python invocations into `utils/`
+- [x] Build/test infra cleanups: move inline python invocations into `utils/`
       helper scripts (dhall/json driven; no custom `build/testenv` format).
 - [ ] Address `FIXME`/`TODO` comments left in the sources.
 - [ ] Shell improvements (drive-by cleanups only).

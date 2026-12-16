@@ -771,7 +771,8 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     if (rc)
       return rc;
     uintptr_t top = (uintptr_t)a2;
-    if ((top & 15) || uvirt_check((void *)(top - 0x1000), 0x1000))
+    if ((top & hal::page_mask) ||
+        uvirt_check((void *)(top - hal::page_size), hal::page_size))
       return MOOSK_EINVAL; /* misaligned or outside the user window */
     if (!(sched_current()->caps & MOOSK_CAP_THREAD))
       return MOOSK_EPERM;
