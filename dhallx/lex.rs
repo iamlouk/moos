@@ -263,12 +263,14 @@ impl Tok {
 }
 
 /// A comment captured by the lexer (used by `dhall --format` to re-emit
-/// comments the AST itself does not carry): byte offset and 1-based line of
-/// the comment start, plus the full text including `--` / `{- -}` delimiters.
+/// comments the AST itself does not carry): byte offset and 1-based line and
+/// column of the comment start, plus the full text including `--` / `{- -}`
+/// delimiters.
 #[derive(Clone, Debug)]
 pub struct Comment {
     pub offset: usize,
     pub line: usize,
+    pub col: usize,
     pub text: String,
 }
 
@@ -442,6 +444,16 @@ pub struct Lexer {
 }
 
 impl File {
+    /// Record the comment spanning `start..end` (starting at `line`/`col`).
+    fn push_comment(&mut self, start: usize, line: usize, col: usize, end: usize) {
+        self.comments.push(Comment {
+            offset: start,
+            line,
+            col,
+            text: String::from_utf8_lossy(&self.data[start..end]).into_owned(),
+        });
+    }
+
     fn skip_whitespace(&mut self) -> bool {
         while self.pos < self.data.len() {
             match self.data[self.pos] {
@@ -461,6 +473,7 @@ impl File {
                 b'-' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
                     let start = self.pos;
                     let line = self.sloc.line as usize;
+                    let col = self.sloc.col as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     // count characters, not bytes: `sloc.col` is a column
@@ -477,38 +490,30 @@ impl File {
                     } else {
                         self.pos
                     };
-                    self.comments.push(Comment {
-                        offset: start,
-                        line,
-                        text: String::from_utf8_lossy(&self.data[start..end]).into_owned(),
-                    });
+                    self.push_comment(start, line, col, end);
                     continue;
                 }
                 // Multi-line comments: {- -} or /* */
                 b'{' if self.data.get(self.pos + 1).cloned() == Some(b'-') => {
                     let start = self.pos;
                     let line = self.sloc.line as usize;
+                    let col = self.sloc.col as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     self.skip_block_comment(b"{-", b"-}");
-                    self.comments.push(Comment {
-                        offset: start,
-                        line,
-                        text: String::from_utf8_lossy(&self.data[start..self.pos]).into_owned(),
-                    });
+                    let end = self.pos;
+                    self.push_comment(start, line, col, end);
                     continue;
                 }
                 b'/' if self.data.get(self.pos + 1).cloned() == Some(b'*') => {
                     let start = self.pos;
                     let line = self.sloc.line as usize;
+                    let col = self.sloc.col as usize;
                     self.pos += 2;
                     self.sloc.col += 2;
                     self.skip_block_comment(b"/*", b"*/");
-                    self.comments.push(Comment {
-                        offset: start,
-                        line,
-                        text: String::from_utf8_lossy(&self.data[start..self.pos]).into_owned(),
-                    });
+                    let end = self.pos;
+                    self.push_comment(start, line, col, end);
                     continue;
                 }
                 _ => return false,
