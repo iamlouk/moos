@@ -23,6 +23,11 @@ let cfg : Schema =
               [ "--target=aarch64-unknown-elf"
               , "-march=armv8-a+fp"
               , "-mstrict-align"
+                -- reserve x18 like rv64 reserves tp (-ffixed-x4): on an
+                -- arm64 macOS host the host kernel zeroes x18 on
+                -- preemption/signal resume, so no moosk code may keep
+                -- live state in it (mirrors the rv64 pattern)
+              , "-ffixed-x18"
               ]
             , ldarchflags =
               -- --emit-relocs keeps the static relocs in the ELF (non-alloc
