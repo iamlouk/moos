@@ -99,9 +99,39 @@ static int lookup_node(moosk::strref path, struct mount **m_out,
   return 0;
 }
 
-int vfs_lookup(moosk::strref path, struct vfs_node *out) {
+/* resolve `path`, walking only the components below `base` when the path
+ * extends it inside the same mount (the fast path for a deep cwd) */
+static int lookup_path(const struct vfs_base *base, moosk::strref path,
+                       struct mount **m_out, struct vfs_node *n) {
+  if (!base || !base->node || !base->node->ops)
+    return lookup_node(path, m_out, n);
+  moosk::strref rest;
+  struct mount *m = find_mount(path, &rest);
+  struct mount *bm = find_mount(base->path, &rest);
+  if (!m || m != bm)
+    return lookup_node(path, m_out, n);
+  if (!path.starts_with(base->path))
+    return lookup_node(path, m_out, n);
+  unsigned off = base->path.size();
+  if (off > 1 && off < path.size() && path[off] != '/')
+    return lookup_node(path, m_out, n); /* a sibling, not a child */
+  while (off < path.size() && path[off] == '/')
+    off++;
+  int rc = base->node->ops->lookup_at(base->node, path.slice(off), n);
+  if (rc)
+    return rc;
+  *m_out = m;
+  return 0;
+}
+
+int vfs_lookup_from(const struct vfs_base *base, moosk::strref path,
+                    struct vfs_node *out) {
   struct mount *m;
-  return lookup_node(path, &m, out);
+  return lookup_path(base, path, &m, out);
+}
+
+int vfs_lookup(moosk::strref path, struct vfs_node *out) {
+  return vfs_lookup_from(NULL, path, out);
 }
 
 int vfs_node_release(struct vfs_node *n) {
@@ -120,34 +150,11 @@ int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st) {
  * silently ignoring it (e.g. O_TRUNC) changes what the caller asked for */
 #define VFS_O_ALL (VFS_O_ACCMODE | VFS_O_CREAT | VFS_O_DIRECTORY)
 
-int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
-  /* 3 is not an access mode: reject it instead of guessing RDWR */
-  if ((flags & VFS_O_ACCMODE) == VFS_O_ACCMODE || (flags & ~VFS_O_ALL))
-    return MOOSK_EINVAL;
+/* pick the mount for a path without resolving it (callers that only need
+ * the ops table for the path's fs) */
+static struct mount *mount_for(moosk::strref path) {
   moosk::strref rest;
-  struct mount *m = find_mount(path, &rest);
-  if (!m)
-    return MOOSK_ENOENT;
-  memset(out, 0, sizeof(*out));
-  int rc;
-  if (flags & VFS_O_CREAT) { /* creation splits parent/leaf in the backend */
-    if (!m->ops->create)
-      return MOOSK_ENOSYS;
-    rc = m->ops->create(rest, flags, out);
-  } else {
-    /* resolve to a node first; the fd holds the node via the handle's priv */
-    struct vfs_node n;
-    rc = lookup_node(path, &m, &n);
-    if (rc)
-      return rc;
-    rc = m->ops->open(&n, flags, out);
-    if (rc) /* open failed: the node is still ours to release */
-      m->ops->release(&n);
-  }
-  if (!rc)
-    out->access =
-        flags & VFS_O_ACCMODE; /* the mode every op is checked against */
-  return rc;
+  return find_mount(path, &rest);
 }
 
 /* split an absolute path into (parent absolute path, leaf) at the last
@@ -169,14 +176,15 @@ static int split_leaf(moosk::strref path, moosk::strref *parent,
 
 /* run a leaf op (mkdir_at/unlink_at/rmdir_at) on a path: resolve the
  * parent to a dir node, dispatch the leaf to it, release the node */
-static int leaf_op(moosk::strref path,
+static int leaf_op(const struct vfs_base *base, moosk::strref path,
                    int (*op)(struct vfs_node *, moosk::strref)) {
   moosk::strref parent, leaf;
   int rc = split_leaf(path, &parent, &leaf);
   if (rc)
     return rc;
+  struct mount *m;
   struct vfs_node dir;
-  rc = vfs_lookup(parent, &dir);
+  rc = lookup_path(base, parent, &m, &dir);
   if (rc)
     return rc;
   if (!op) {
@@ -188,53 +196,94 @@ static int leaf_op(moosk::strref path,
   return rc;
 }
 
-int vfs_mkdir(moosk::strref path) {
-  moosk::strref rest;
-  struct mount *m = find_mount(path, &rest);
-  if (!m)
-    return MOOSK_ENOENT;
-  return leaf_op(path, m->ops->mkdir_at);
+int vfs_open_from(const struct vfs_base *base, moosk::strref path,
+                  uint32_t flags, struct vfs_file *out) {
+  /* 3 is not an access mode: reject it instead of guessing RDWR */
+  if ((flags & VFS_O_ACCMODE) == VFS_O_ACCMODE || (flags & ~VFS_O_ALL))
+    return MOOSK_EINVAL;
+  memset(out, 0, sizeof(*out));
+  int rc;
+  if (flags & VFS_O_CREAT) {
+    /* creation is a leaf op on the resolved parent dir (the backend makes
+     * the leaf), so no backend splits a path itself */
+    moosk::strref parent, leaf;
+    rc = split_leaf(path, &parent, &leaf);
+    if (rc)
+      return rc;
+    struct mount *m;
+    struct vfs_node dir;
+    rc = lookup_path(base, parent, &m, &dir);
+    if (rc)
+      return rc;
+    rc = m->ops->create_at ? m->ops->create_at(&dir, leaf, flags, out)
+                           : MOOSK_ENOSYS;
+    vfs_node_release(&dir);
+  } else {
+    /* resolve to a node first; the fd holds the node via the handle's priv */
+    struct mount *m;
+    struct vfs_node n;
+    rc = lookup_path(base, path, &m, &n);
+    if (rc)
+      return rc;
+    rc = m->ops->open(&n, flags, out);
+    if (rc) /* open failed: the node is still ours to release */
+      m->ops->release(&n);
+  }
+  if (!rc)
+    out->access =
+        flags & VFS_O_ACCMODE; /* the mode every op is checked against */
+  return rc;
 }
 
-int vfs_unlink(moosk::strref path) {
-  moosk::strref rest;
-  struct mount *m = find_mount(path, &rest);
-  if (!m)
-    return MOOSK_ENOENT;
-  return leaf_op(path, m->ops->unlink_at);
+int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+  return vfs_open_from(NULL, path, flags, out);
 }
 
-int vfs_rmdir(moosk::strref path) {
-  moosk::strref rest;
-  struct mount *m = find_mount(path, &rest);
-  if (!m)
-    return MOOSK_ENOENT;
-  return leaf_op(path, m->ops->rmdir_at);
+int vfs_mkdir_from(const struct vfs_base *base, moosk::strref path) {
+  struct mount *m = mount_for(path);
+  return m ? leaf_op(base, path, m->ops->mkdir_at) : MOOSK_ENOENT;
 }
+
+int vfs_mkdir(moosk::strref path) { return vfs_mkdir_from(NULL, path); }
+
+int vfs_unlink_from(const struct vfs_base *base, moosk::strref path) {
+  struct mount *m = mount_for(path);
+  return m ? leaf_op(base, path, m->ops->unlink_at) : MOOSK_ENOENT;
+}
+
+int vfs_unlink(moosk::strref path) { return vfs_unlink_from(NULL, path); }
+
+int vfs_rmdir_from(const struct vfs_base *base, moosk::strref path) {
+  struct mount *m = mount_for(path);
+  return m ? leaf_op(base, path, m->ops->rmdir_at) : MOOSK_ENOENT;
+}
+
+int vfs_rmdir(moosk::strref path) { return vfs_rmdir_from(NULL, path); }
 
 /* rename fallback for backends without rename_at (or cross-mount):
  * streamed copy + unlink, same semantics as before. Not atomic. */
 #define VFS_RENAME_CHUNK cfg::fs_rename_chunk
-static int vfs_rename_fallback(moosk::strref oldp, moosk::strref newp) {
+static int vfs_rename_fallback(const struct vfs_base *base, moosk::strref oldp,
+                               moosk::strref newp) {
   struct vfs_stat st;
-  int rc = vfs_stat(oldp, &st);
+  int rc = vfs_stat_from(base, oldp, &st);
   if (rc)
     return rc;
   if ((st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
     return MOOSK_ENOSYS; /* dirs: no rename without a backend op */
   struct vfs_stat st2;
-  if (vfs_stat(newp, &st2) == 0) {
+  if (vfs_stat_from(base, newp, &st2) == 0) {
     if ((st2.mode & VFS_S_IFMT) == VFS_S_IFDIR)
       return MOOSK_EISDIR;
-    rc = vfs_unlink(newp); /* TRUNC semantics: replace the dest */
+    rc = vfs_unlink_from(base, newp); /* TRUNC semantics: replace the dest */
     if (rc)
       return rc;
   }
   struct vfs_file in, out;
-  rc = vfs_open(oldp, VFS_O_RDONLY, &in);
+  rc = vfs_open_from(base, oldp, VFS_O_RDONLY, &in);
   if (rc)
     return rc;
-  rc = vfs_open(newp, VFS_O_WRONLY | VFS_O_CREAT, &out);
+  rc = vfs_open_from(base, newp, VFS_O_WRONLY | VFS_O_CREAT, &out);
   if (rc) {
     vfs_close(&in);
     return rc;
@@ -264,12 +313,13 @@ out:
   if (!rc)
     rc = rc2;
   if (!rc)
-    rc = vfs_unlink(oldp);
+    rc = vfs_unlink_from(base, oldp);
   return rc;
 #undef VFS_RENAME_CHUNK
 }
 
-int vfs_rename(moosk::strref oldp, moosk::strref newp) {
+int vfs_rename_from(const struct vfs_base *base, moosk::strref oldp,
+                    moosk::strref newp) {
   if (oldp == newp)
     return 0; /* rename(x, x) is a no-op */
   moosk::strref old_parent, old_leaf, new_parent, new_leaf;
@@ -279,33 +329,43 @@ int vfs_rename(moosk::strref oldp, moosk::strref newp) {
   rc = split_leaf(newp, &new_parent, &new_leaf);
   if (rc)
     return rc;
+  struct mount *om, *nm;
   struct vfs_node old_dir, new_dir;
-  rc = vfs_lookup(old_parent, &old_dir);
+  rc = lookup_path(base, old_parent, &om, &old_dir);
   if (rc)
     return rc;
-  rc = vfs_lookup(new_parent, &new_dir);
+  rc = lookup_path(base, new_parent, &nm, &new_dir);
   if (rc) {
     vfs_node_release(&old_dir);
     return rc;
   }
-  if (old_dir.ops == new_dir.ops && new_dir.ops->rename_at)
-    rc = old_dir.ops->rename_at(&old_dir, old_leaf, &new_dir, new_leaf);
+  if (om == nm && new_dir.ops->rename_at)
+    rc = new_dir.ops->rename_at(&old_dir, old_leaf, &new_dir, new_leaf);
   else
-    rc = vfs_rename_fallback(oldp, newp); /* no op or cross-mount */
+    rc = vfs_rename_fallback(base, oldp, newp); /* no op or cross-mount */
   vfs_node_release(&old_dir);
   vfs_node_release(&new_dir);
   return rc;
 }
 
-int vfs_stat(moosk::strref path, struct vfs_stat *st) {
+int vfs_rename(moosk::strref oldp, moosk::strref newp) {
+  return vfs_rename_from(NULL, oldp, newp);
+}
+
+int vfs_stat_from(const struct vfs_base *base, moosk::strref path,
+                  struct vfs_stat *st) {
   struct mount *m;
   struct vfs_node n;
-  int rc = lookup_node(path, &m, &n);
+  int rc = lookup_path(base, path, &m, &n);
   if (rc)
     return rc;
   rc = m->ops->stat(&n, st);
   m->ops->release(&n);
   return rc;
+}
+
+int vfs_stat(moosk::strref path, struct vfs_stat *st) {
+  return vfs_stat_from(NULL, path, st);
 }
 
 /* a handle's open mode decides whether an op may touch it at all;
@@ -377,14 +437,19 @@ int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
   return f->ops->truncate(f, size);
 }
 
-int vfs_truncate(moosk::strref path, uint64_t size) {
+int vfs_truncate_from(const struct vfs_base *base, moosk::strref path,
+                      uint64_t size) {
   struct vfs_file f;
-  int rc = vfs_open(path, VFS_O_WRONLY, &f);
+  int rc = vfs_open_from(base, path, VFS_O_WRONLY, &f);
   if (rc)
     return rc;
   rc = vfs_ftruncate(&f, size);
   int rc2 = vfs_close(&f);
   return rc ? rc : rc2;
+}
+
+int vfs_truncate(moosk::strref path, uint64_t size) {
+  return vfs_truncate_from(NULL, path, size);
 }
 
 int vfs_close(struct vfs_file *f) {

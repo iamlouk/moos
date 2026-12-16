@@ -35,8 +35,8 @@ static int tmpfs_root(struct vfs_node *out);
 static int tmpfs_lookup_at(struct vfs_node *base, moosk::strref rel,
                            struct vfs_node *out);
 static int tmpfs_open(struct vfs_node *n, uint32_t flags, struct vfs_file *out);
-static int tmpfs_create(moosk::strref path, uint32_t flags,
-                        struct vfs_file *out);
+static int tmpfs_create_at(struct vfs_node *dir, moosk::strref leaf,
+                           uint32_t flags, struct vfs_file *out);
 static int tmpfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf);
 static int tmpfs_unlink_at(struct vfs_node *dir, moosk::strref leaf);
 static int tmpfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf);
@@ -58,7 +58,7 @@ static const struct vfs_ops tmpfs_ops = {
     .root = tmpfs_root,
     .lookup_at = tmpfs_lookup_at,
     .open = tmpfs_open,
-    .create = tmpfs_create,
+    .create_at = tmpfs_create_at,
     .mkdir_at = tmpfs_mkdir_at,
     .unlink_at = tmpfs_unlink_at,
     .rmdir_at = tmpfs_rmdir_at,
@@ -119,25 +119,6 @@ static struct tnode *resolve_from(struct tnode *start, moosk::strref path) {
     off = slash + 1;
   }
   return cur;
-}
-
-/* resolve a mount-relative path from the mount root */
-static struct tnode *resolve(moosk::strref path) {
-  return resolve_from(root, path);
-}
-
-/* resolve the parent dir of path; *leaf gets the last component. A
- * single-component path's parent is the mount root (resolve("") = root) */
-static struct tnode *resolve_parent(moosk::strref path, moosk::strref *leaf) {
-  unsigned last = path.size();
-  while (last > 0 && path[last - 1] != '/')
-    last--;
-  struct tnode *dir =
-      resolve(last > 0 ? path.slice(0, last - 1) : moosk::strref());
-  if (!dir || !dir->is_dir)
-    return NULL;
-  *leaf = path.slice(last);
-  return dir;
 }
 
 static struct tnode *node_new(moosk::strref name, bool is_dir) {
@@ -201,17 +182,16 @@ static int tmpfs_open(struct vfs_node *node, uint32_t flags,
   return 0;
 }
 
-static int tmpfs_create(moosk::strref path, uint32_t flags,
-                        struct vfs_file *out) {
+/* create `leaf` in the resolved dir (open(O_CREAT): an existing leaf is
+ * opened, a missing one is made) */
+static int tmpfs_create_at(struct vfs_node *dirn, moosk::strref leaf,
+                           uint32_t flags, struct vfs_file *out) {
   moosk::guard<sleep_lock> g(&tmpfs_lock);
-  struct tnode *n = resolve(path);
+  struct tnode *dir = (struct tnode *)dirn->priv;
+  if (!dir->is_dir || leaf.empty())
+    return MOOSK_ENOENT;
+  struct tnode *n = find_kid(dir, leaf, NULL);
   if (!n) {
-    moosk::strref leaf;
-    struct tnode *dir = resolve_parent(path, &leaf);
-    if (!dir || leaf.empty())
-      return MOOSK_ENOENT;
-    if (find_kid(dir, leaf, NULL))
-      return MOOSK_EEXIST; /* O_CREAT on a dir is not supported */
     n = node_new(leaf, false);
     if (!n)
       return MOOSK_ENOMEM;
@@ -222,7 +202,7 @@ static int tmpfs_create(moosk::strref path, uint32_t flags,
     return MOOSK_EINVAL; /* no ENOTDIR in the moosk errno set */
   if (!(flags & VFS_O_DIRECTORY) && n->is_dir)
     return MOOSK_EISDIR;
-  n->refs++; /* the handle takes one ref (resolve() took none) */
+  n->refs++; /* the handle holds its own ref */
   out->ops = &tmpfs_ops;
   out->priv = n;
   return 0;
@@ -388,7 +368,7 @@ static long tmpfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name,
     return 0;
   struct tnode *kid = n->kids[(unsigned)*cookie];
   if (kid->name.size() > cap)
-    return MOOSK_ERANGE;
+    return MOOSK_ENAMETOOLONG;
   memcpy(name, kid->name.data(), kid->name.size());
   (*cookie)++;
   return (long)kid->name.size();

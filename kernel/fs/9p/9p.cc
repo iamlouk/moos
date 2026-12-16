@@ -268,6 +268,11 @@ static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
     for (unsigned i = 0; i < n; i++)
       wstr(comps[i]);
     rc = p9_rpc(P9_TWALK, 9);
+    /* 9P reports "the path stopped resolving here" as a SHORT walk, not an
+     * error: a reply with fewer qids than names did not reach the target, and
+     * using its fid would silently resolve to some ancestor */
+    if (!rc && (unsigned)(rb(7) | ((unsigned)rb(8) << 8)) != n)
+      rc = MOOSK_ENOENT;
 
     if (tmp) { /* the fid we just walked from is no longer needed */
       p9_clunk(tmp);
@@ -287,11 +292,6 @@ static int p9_walk_from(uint32_t start, moosk::strref path, uint32_t newfid)
     fid_free_locked(tmp);
   }
   return rc;
-}
-
-/* walk from the root (the old p9_walk) */
-static int p9_walk(moosk::strref path, uint32_t newfid) MOOSK_REQUIRES(p9_lk) {
-  return p9_walk_from(P9_ROOT_FID, path, newfid);
 }
 
 static int p9_lopen(uint32_t fid, uint32_t flags) {
@@ -354,30 +354,6 @@ static int p9_write(uint32_t fid, uint64_t off, const void *buf,
     return rc;
   uint32_t w = r32(7); /* bytes written; untrusted: clamp to the request */
   return (int)(w > count ? count : w);
-}
-
-/* split path into parent ("" = root/cwd) + name at the last '/'.
- * Shared by p9_mkdir and the p9_open create path. Both results are
- * slices of path, so the caller must keep path alive for as long as it
- * uses them — no copy, no length cap. */
-static int split_parent(moosk::strref path, moosk::strref *parent,
-                        moosk::strref *name) {
-  unsigned slash = path.size();
-  for (unsigned i = path.size(); i > 0; i--)
-    if (path[i - 1] == '/') {
-      slash = i - 1;
-      break;
-    }
-  if (slash == path.size()) { /* single component: parent is the root */
-    *parent = moosk::strref();
-    *name = path;
-    return 0;
-  }
-  if (slash + 1 == path.size())
-    return MOOSK_EINVAL; /* trailing '/' */
-  *parent = path.slice(0, slash);
-  *name = path.slice(slash + 1);
-  return 0;
 }
 
 /* Tmkdir on an already-walked dir fid (the VFS resolved the parent to a
@@ -571,7 +547,13 @@ static int p9_open_node(struct vfs_node *node, uint32_t flags,
   return 0;
 }
 
-static int p9_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+/* create `leaf` in the resolved dir fid: clone the dir fid, then lcreate
+ * on the clone (9P2000.L turns that fid into the open file) */
+static int p9_create_at(struct vfs_node *dirn, moosk::strref leaf,
+                        uint32_t flags, struct vfs_file *out) {
+  struct p9node *d = (struct p9node *)dirn->priv;
+  if (leaf.empty())
+    return MOOSK_EINVAL;
   uint32_t fid = fid_alloc();
   if (!fid)
     return MOOSK_EMFILE;
@@ -580,50 +562,27 @@ static int p9_create(moosk::strref path, uint32_t flags, struct vfs_file *out) {
     fid_free(fid);
     return MOOSK_ENOMEM;
   }
-
   int rc;
-  bool split_failed = false;
-  { /* the walk/create rpcs are one critical section: unlocked, they
-     * race another task's rpc (e.g. the shell clunking the ELF fd) and
+  { /* the clone walk and the lcreate are one critical section: unlocked,
+     * they race another task's rpc (e.g. the shell clunking the ELF fd) and
      * replies get cross-matched */
     moosk::guard<sleep_lock> g(&p9_lk);
-    /* split parent/name, walk parent, create+open */
-    moosk::strref parent, name;
-    rc = split_parent(path, &parent, &name);
-    if (rc) {
-      split_failed = true; /* fid never attached server-side */
-    } else {
-      /* walk the PARENT into our own fid, then lcreate on it: 9P2000.L
-       * turns that fid into the open file, so `fid` ends up being the
-       * handle we hand out. (Creating on a throwaway fid and clunking
-       * it left the returned handle unattached, so every write on a
-       * freshly created file failed with EINVAL.) */
-      rc = p9_walk(parent, fid);
-      if (!rc)
-        rc = p9_lcreate(fid, name, flags & P9_O_ACCMODE);
-    }
+    rc = p9_walk_from(d->fid, moosk::strref(), fid);
+    if (!rc)
+      rc = p9_lcreate(fid, leaf, flags & P9_O_ACCMODE);
   }
-
-  if (split_failed) {
-    fid_free(fid);
-    mm_free(f);
-    return rc;
-  }
-  if (rc)
-    goto err;
-  out->ops = &p9_ops;
-  out->priv = f;
-  return 0;
-err:
-  /* the walk may have attached fid server-side (lcreate failed after
-   * it): clunk to avoid leaking the server-side fid */
-  {
+  if (rc) {
+    /* the clone may have attached fid server-side (lcreate failed after
+     * it): clunk to avoid leaking the server-side fid */
     moosk::guard<sleep_lock> g(&p9_lk);
     p9_clunk(fid);
     fid_free_locked(fid);
+    mm_free(f);
+    return rc;
   }
-  mm_free(f);
-  return rc;
+  out->ops = &p9_ops;
+  out->priv = f;
+  return 0;
 }
 
 static long p9_vfs_read(struct vfs_file *vf, void *buf, size_t len,
@@ -687,7 +646,7 @@ static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
     /* the caller's buffer must hold the whole name: a truncated name would
      * be silently wrong, and the record is not consumed by an error */
     if (nl > cap)
-      return MOOSK_ERANGE;
+      return MOOSK_ENAMETOOLONG;
     /* advance by the ON-WIRE name length, never by what was copied, else the
      * next call parses mid-record */
     f->rdpos = i + 24 + nl;
@@ -852,7 +811,7 @@ const struct vfs_ops p9_ops = {
     .root = p9_root,
     .lookup_at = p9_lookup_at,
     .open = p9_open_node,
-    .create = p9_create,
+    .create_at = p9_create_at,
     .mkdir_at = p9_vfs_mkdir_at,
     .unlink_at = p9_vfs_unlink_at,
     .rmdir_at = p9_vfs_rmdir_at,

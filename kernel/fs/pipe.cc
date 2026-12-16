@@ -58,7 +58,8 @@ static int pipe_no_lookup_at(struct vfs_node *, moosk::strref,
 static int pipe_no_open(struct vfs_node *, uint32_t, struct vfs_file *) {
   return MOOSK_ENOSYS;
 }
-static int pipe_no_create(moosk::strref, uint32_t, struct vfs_file *) {
+static int pipe_no_create(struct vfs_node *, moosk::strref, uint32_t,
+                          struct vfs_file *) {
   return MOOSK_ENOSYS;
 }
 static int pipe_no_leaf(struct vfs_node *, moosk::strref) {
@@ -81,7 +82,7 @@ static const struct vfs_ops pipe_ops = {
     .root = pipe_no_root,
     .lookup_at = pipe_no_lookup_at,
     .open = pipe_no_open,
-    .create = pipe_no_create,
+    .create_at = pipe_no_create,
     .mkdir_at = pipe_no_leaf,
     .unlink_at = pipe_no_leaf,
     .rmdir_at = pipe_no_leaf,
