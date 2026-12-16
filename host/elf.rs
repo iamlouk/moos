@@ -149,7 +149,13 @@ impl<'a> Elf<'a> {
     fn symbol(&self, name: &str) -> Option<u64> {
         let i = self.find_section(".symtab")?;
         let sh = self.shdr(i);
-        let strtab = rd64(self.shdr(rd32(sh, SH_LINK) as usize), SH_OFFSET) as usize;
+        // sh_link names the strtab section: an out-of-range index would make
+        // shdr() index past the table
+        let strndx = rd32(sh, SH_LINK) as usize;
+        if strndx >= self.shnum {
+            return None;
+        }
+        let strtab = rd64(self.shdr(strndx), SH_OFFSET) as usize;
         let size = rd64(sh, SH_SIZE) as usize;
         let data = self.b.get(rd64(sh, SH_OFFSET) as usize..)?.get(..size)?;
         data.as_chunks::<ENTRY_SIZE>()
@@ -172,109 +178,130 @@ pub struct Loaded {
     pub image_start: u64,
 }
 
-/// Runtime address of symbol `name` in `elf` once loaded (link value + delta).
-pub fn symbol_addr(elf: &[u8], m: &Machine, name: &str) -> Option<u64> {
-    let e = Elf::parse(elf).ok()?;
-    let delta = m.ram_base.wrapping_sub(m.ram_link_base);
-    e.symbol(name).map(|v| v.wrapping_add(delta))
+/// A parsed kernel image, loaded at the emulated RAM base.
+pub struct Kernel<'a> {
+    elf: Elf<'a>,
+    m: &'a Machine,
+    delta: u64,
 }
 
-/// Load `elf` into the emulated RAM window.
-pub fn load(elf: &[u8], m: &Machine) -> Result<Loaded, String> {
-    let e = Elf::parse(elf)?;
-    let delta = m.ram_base.wrapping_sub(m.ram_link_base);
-    let ram_end = m.ram_base + m.ram_size;
-
-    let mut text: Vec<(u64, u64)> = Vec::new();
-    let mut lowest = u64::MAX;
-    for i in 0..e.phnum {
-        let ph = e.phdr(i);
-        if rd32(ph, PH_TYPE) != PT_LOAD {
-            continue;
-        }
-        let (off, filesz, memsz) = (
-            rd64(ph, PH_OFFSET) as usize,
-            rd64(ph, PH_FILESZ) as usize,
-            rd64(ph, PH_MEMSZ) as usize,
-        );
-        let vaddr = rd64(ph, PH_VADDR);
-        let dst = vaddr.wrapping_add(delta);
-        if filesz > memsz {
-            return Err(format!("segment {:#x}: filesz > memsz", vaddr));
-        }
-        if off.checked_add(filesz).is_none_or(|end| end > elf.len()) {
-            return Err(format!("segment {:#x}: file range out of bounds", vaddr));
-        }
-        if dst < m.ram_base || dst.saturating_add(memsz as u64) > ram_end {
-            return Err(format!("segment {:#x} outside the emulated RAM", vaddr));
-        }
-        let dst = dst as *mut u8;
-        unsafe {
-            std::ptr::copy_nonoverlapping(elf.as_ptr().add(off), dst, filesz);
-            std::ptr::write_bytes(dst.add(filesz), 0, memsz - filesz);
-        }
-        lowest = lowest.min(dst as u64);
-        if rd32(ph, PH_FLAGS) & PF_X != 0 {
-            text.push((vaddr.wrapping_add(delta), memsz as u64));
-        }
+impl<'a> Kernel<'a> {
+    pub fn open(bytes: &'a [u8], m: &'a Machine) -> Result<Kernel<'a>, String> {
+        let elf = Elf::parse(bytes)?;
+        let delta = m.ram_base.wrapping_sub(m.ram_link_base);
+        Ok(Kernel { elf, m, delta })
     }
 
-    for i in 0..e.shnum {
-        if rd32(e.shdr(i), SH_TYPE) != SHT_RELA || !e.sh_name(i).starts_with(".rela") {
-            continue;
-        }
-        let sh = e.shdr(i);
-        let size = rd64(sh, SH_SIZE) as usize;
-        let Some(data) =
-            e.b.get(rd64(sh, SH_OFFSET) as usize..)
-                .and_then(|d| d.get(..size))
-        else {
-            return Err(format!(".rela section {} out of bounds", e.sh_name(i)));
-        };
-        for r in data.as_chunks::<ENTRY_SIZE>().0 {
-            let r = &r[..];
-            let offset = rd64(r, 0);
-            // Only fix up what lands inside the loaded image; the stored value is
-            // already resolved by lld --emit-relocs, so add the delta alone.
-            if offset < m.ram_link_base || offset + 8 > m.ram_link_base + m.ram_size {
+    /// Runtime address of symbol `name` (link value + load delta).
+    pub fn addr(&self, name: &str) -> Option<u64> {
+        self.elf.symbol(name).map(|v| v.wrapping_add(self.delta))
+    }
+
+    /// Copy the PT_LOAD segments into the emulated RAM, relocate and make the
+    /// text segments executable.
+    pub fn load(&self) -> Result<Loaded, String> {
+        let e = &self.elf;
+        let m = self.m;
+        let mut text: Vec<(u64, u64)> = Vec::new();
+        let mut lowest = u64::MAX;
+        for i in 0..e.phnum {
+            let ph = e.phdr(i);
+            if rd32(ph, PH_TYPE) != PT_LOAD {
                 continue;
             }
-            let addr = offset.wrapping_add(delta) as *mut u8;
-            match rd32(r, 8) {
-                R_AARCH64_ABS64 => unsafe {
-                    let cur = std::ptr::read_unaligned(addr as *const u64);
-                    std::ptr::write_unaligned(addr as *mut u64, cur.wrapping_add(delta));
-                },
-                R_AARCH64_ABS32 => unsafe {
-                    let cur = std::ptr::read_unaligned(addr as *const u32);
-                    std::ptr::write_unaligned(addr as *mut u32, cur.wrapping_add(delta as u32));
-                },
-                // PC-relative relocs (call/jump/adrp): both sides move by delta
-                _ => {}
+            let (off, filesz, memsz) = (
+                rd64(ph, PH_OFFSET) as usize,
+                rd64(ph, PH_FILESZ) as usize,
+                rd64(ph, PH_MEMSZ) as usize,
+            );
+            let vaddr = rd64(ph, PH_VADDR);
+            let dst = vaddr.wrapping_add(self.delta);
+            if filesz > memsz {
+                return Err(format!("segment {vaddr:#x}: filesz > memsz"));
+            }
+            if off.checked_add(filesz).is_none_or(|end| end > e.b.len()) {
+                return Err(format!("segment {vaddr:#x}: file range out of bounds"));
+            }
+            if dst < m.ram_base || dst.saturating_add(memsz as u64) > m.ram_base + m.ram_size {
+                return Err(format!("segment {vaddr:#x} outside the emulated RAM"));
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(e.b.as_ptr().add(off), dst as *mut u8, filesz);
+                std::ptr::write_bytes((dst as *mut u8).add(filesz), 0, memsz - filesz);
+            }
+            lowest = lowest.min(dst);
+            if rd32(ph, PH_FLAGS) & PF_X != 0 {
+                text.push((dst, memsz as u64));
             }
         }
-    }
-
-    for (base, len) in text {
-        let start = base & !(PAGE_SIZE - 1);
-        let end = (base + len).div_ceil(PAGE_SIZE) * PAGE_SIZE;
-        let rc = unsafe {
-            mprotect(
-                start as *mut c_void,
-                (end - start) as usize,
-                PROT_READ | PROT_EXEC,
-            )
-        };
-        if rc != 0 {
-            return Err(format!("mprotect {:#x}+{:#x} failed", start, end - start));
+        if lowest == u64::MAX {
+            return Err("no PT_LOAD segment".into());
         }
+        self.relocate()?;
+        for (base, len) in text {
+            let start = base & !(PAGE_SIZE - 1);
+            let end = (base + len).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+            let rc = unsafe {
+                mprotect(
+                    start as *mut c_void,
+                    (end - start) as usize,
+                    PROT_READ | PROT_EXEC,
+                )
+            };
+            if rc != 0 {
+                return Err(format!("mprotect {start:#x}+{:#x} failed", end - start));
+            }
+        }
+        let entry = e
+            .symbol("_entry")
+            .ok_or_else(|| "no _entry symbol".to_string())?;
+        Ok(Loaded {
+            entry: entry.wrapping_add(self.delta),
+            image_start: lowest,
+        })
     }
 
-    let entry = e
-        .symbol("_entry")
-        .ok_or_else(|| "no _entry symbol".to_string())?;
-    Ok(Loaded {
-        entry: entry.wrapping_add(delta),
-        image_start: lowest,
-    })
+    /// Add the load delta to every absolute relocation inside the image. The
+    /// stored value is already resolved by lld --emit-relocs, so the delta is
+    /// all that is missing; PC-relative relocs need nothing (both sides move).
+    fn relocate(&self) -> Result<(), String> {
+        let e = &self.elf;
+        let m = self.m;
+        let delta = self.delta;
+        for i in 0..e.shnum {
+            if rd32(e.shdr(i), SH_TYPE) != SHT_RELA || !e.sh_name(i).starts_with(".rela") {
+                continue;
+            }
+            let sh = e.shdr(i);
+            let size = rd64(sh, SH_SIZE) as usize;
+            let Some(data) = e
+                .b
+                .get(rd64(sh, SH_OFFSET) as usize..)
+                .and_then(|d| d.get(..size))
+            else {
+                return Err(format!(".rela section {} out of bounds", e.sh_name(i)));
+            };
+            for r in data.as_chunks::<ENTRY_SIZE>().0 {
+                let r = &r[..];
+                let offset = rd64(r, 0);
+                // skip what lands outside the loaded image
+                if offset < m.ram_link_base || offset + 8 > m.ram_link_base + m.ram_size {
+                    continue;
+                }
+                let addr = offset.wrapping_add(delta) as *mut u8;
+                match rd32(r, 8) {
+                    R_AARCH64_ABS64 => unsafe {
+                        let cur = std::ptr::read_unaligned(addr as *const u64);
+                        std::ptr::write_unaligned(addr as *mut u64, cur.wrapping_add(delta));
+                    },
+                    R_AARCH64_ABS32 => unsafe {
+                        let cur = std::ptr::read_unaligned(addr as *const u32);
+                        std::ptr::write_unaligned(addr as *mut u32, cur.wrapping_add(delta as u32));
+                    },
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
 }

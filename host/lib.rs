@@ -6,8 +6,7 @@
 //! timer IRQs at any instruction boundary, signal IPIs, EL1
 //! sysregs/privileged instructions emulated from SIGILL, device MMIO from
 //! SIGSEGV. The machine differs from QEMU only in the synthesized DTB: console
-//! on host stdin/stdout, direct hostfs device by default, virtio-9p with
-//! --9p.
+//! on host stdin/stdout, direct hostfs device by default, virtio-9p with --9p.
 //!
 //! Flat crate root, Error enum at the root, acronyms capitalized (CLI, FFI,
 //! DTB, MMIO), like the other moos(k) Rust crates.
@@ -30,9 +29,6 @@ pub enum Error {
     Host(String),
     /// The kernel image could not be read.
     Io(std::io::Error),
-    /// The guest kernel powered off with this exit code (not a failure; the
-    /// CLI turns it into the process exit code).
-    Exit(u32),
 }
 
 impl std::fmt::Display for Error {
@@ -40,7 +36,6 @@ impl std::fmt::Display for Error {
         match self {
             Error::Host(msg) => write!(f, "host error: {}", msg),
             Error::Io(e) => write!(f, "io error: {}", e),
-            Error::Exit(code) => write!(f, "exit {}", code),
         }
     }
 }
@@ -65,17 +60,21 @@ extern "C" {
         use_9p: i32,
         guard_lo: u64,
         guard_hi: u64,
-    ) -> i32;
+    );
 }
 
-/// The guest's trap-entry sp guard window `[begin, end)` as runtime addresses.
-fn guard_range(kernel: &[u8], m: &dtb::Machine) -> Result<(u64, u64), Error> {
-    let sym = |name: &str| {
-        elf::symbol_addr(kernel, m, name)
-            .ok_or_else(|| Error::Host(format!("kernel image has no {} symbol", name)))
-    };
-    // the boot call validates the window against the emulated RAM
-    Ok((sym("trap_sp_guard_begin")?, sym("trap_sp_guard_end")?))
+/// Runtime address of kernel symbol `name`, which must lie inside the emulated
+/// RAM: the runner dereferences it in this process.
+fn ram_slot(k: &elf::Kernel, m: &dtb::Machine, name: &str, len: u64) -> Result<u64, Error> {
+    let addr = k
+        .addr(name)
+        .ok_or_else(|| Error::Host(format!("kernel image has no {name} symbol")))?;
+    if addr < m.ram_base || addr + len > m.ram_base + m.ram_size {
+        return Err(Error::Host(format!(
+            "kernel symbol {name} at {addr:#x} is outside the emulated RAM"
+        )));
+    }
+    Ok(addr)
 }
 
 /// Boot-load the kernel image in-process. `kernel` are the raw ELF bytes of
@@ -94,19 +93,20 @@ pub fn boot(
     if ram_base == 0 {
         return Err(Error::Host("mapping emulated RAM failed".into()));
     }
-    let image = elf::load(kernel, &m).map_err(Error::Host)?;
+    let k = elf::Kernel::open(kernel, &m).map_err(Error::Host)?;
+    let image = k.load().map_err(Error::Host)?;
     let user = dtb::user_window().map_err(Error::Host)?;
-    // The guest kernel has no MMU to switch, so user pages are mapped by
-    // this process: hand the loaded image the runner's backend before boot.
-    let slot = elf::symbol_addr(kernel, &m, "user_pages")
-        .ok_or_else(|| Error::Host("kernel image has no user_pages symbol".into()))?;
+    // The guest kernel has no MMU to switch, so user pages are mapped by this
+    // process: hand the loaded image the runner's backend before boot.
+    let slot = ram_slot(&k, &m, "user_pages", size_of::<u64>() as u64)?;
     unsafe {
         *(slot as *mut *const c_void) = moos_host_bm_user_pages();
     }
     // Darwin zeroes x18 on signal resume, so the runner needs the guest's
     // restartable trap-entry sp guard (trap_entry.S) to re-enter it instead of
     // resuming inside it: resolve it from the symbol table, never guess.
-    let (guard_lo, guard_hi) = guard_range(kernel, &m)?;
+    let guard_lo = ram_slot(&k, &m, "trap_sp_guard_begin", 1)?;
+    let guard_hi = ram_slot(&k, &m, "trap_sp_guard_end", 1)?;
     let blob = dtb::DtbBuilder::new().build(&m, cpus, use_9p, bootargs, user);
     // start.S takes the DTB in x0 at the RAM base, i.e. below the kernel image
     if blob.len() as u64 > image.image_start - ram_base {
@@ -123,7 +123,8 @@ pub fn boot(
     if use_9p {
         p9srv::init(share).map_err(Error::Host)?;
     }
-    let rc = unsafe {
+    // the guest powers off via PSCI; a runner failure aborts the process
+    unsafe {
         moos_host_bm_boot(
             image.entry,
             ram_base as *const c_void,
@@ -135,10 +136,7 @@ pub fn boot(
             if use_9p { 1 } else { 0 },
             guard_lo,
             guard_hi,
-        )
-    };
-    if rc < 0 {
-        return Err(Error::Host(format!("boot failed: {}", rc)));
+        );
     }
     Ok(())
 }

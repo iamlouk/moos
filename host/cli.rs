@@ -41,7 +41,6 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Error::Exit(code)) => ExitCode::from(code as u8),
         Err(e) => {
             eprintln!("{}", e);
             ExitCode::FAILURE
