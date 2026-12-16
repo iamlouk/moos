@@ -78,6 +78,17 @@ static char con_rx[CON_RXFIFO];
 static unsigned con_rx_head, con_rx_tail;
 static unsigned con_imsc; /* the guest's interrupt mask, as PL011 IMSC */
 static pthread_mutex_t con_mu = PTHREAD_MUTEX_INITIALIZER;
+/* the stdin thread waits here while the fifo is full; the guest's DR reads
+ * make room. Dropping instead loses input silently: a truncated command line
+ * is indistinguishable from a wrong one, so the fifo has no drop path. */
+static pthread_cond_t con_rx_cv = PTHREAD_COND_INITIALIZER;
+
+/* poweroff: release a stdin thread that is waiting for fifo room */
+void hostbm_console_rx_wake(void) {
+  pthread_mutex_lock(&con_mu);
+  pthread_cond_broadcast(&con_rx_cv);
+  pthread_mutex_unlock(&con_mu);
+}
 
 /* true if the console rx fifo has unread bytes */
 int hostbm_console_rx_pending(void) {
@@ -88,16 +99,20 @@ int hostbm_console_rx_pending(void) {
 }
 
 /* called by the stdin reader thread: queue bytes, then raise the console
- * irq on hart 0 (the boot hart services external I/O) */
+ * irq on hart 0 (the boot hart services external I/O). Blocks while the fifo
+ * is full — the guest (or this process's own stdin pipe) is the throttle. */
 void hostbm_console_rx_push(const char *buf, size_t n) {
   pthread_mutex_lock(&con_mu);
   for (size_t i = 0; i < n; i++) {
-    unsigned next = (con_rx_head + 1) % CON_RXFIFO;
-    if (next == con_rx_tail)
-      break; /* drop on full, like a uart fifo */
+    while ((con_rx_head + 1) % CON_RXFIFO == con_rx_tail) {
+      if (__atomic_load_n(&hostbm_stop, __ATOMIC_ACQUIRE))
+        goto out; /* powering off: input is moot */
+      pthread_cond_wait(&con_rx_cv, &con_mu);
+    }
     con_rx[con_rx_head] = buf[i];
-    con_rx_head = next;
+    con_rx_head = (con_rx_head + 1) % CON_RXFIFO;
   }
+out:;
   int rx_pending = con_rx_head != con_rx_tail && (con_imsc & CON_IMSC_RXIM);
   pthread_mutex_unlock(&con_mu);
   /* Raise the rx IRQ only once the guest has armed the console interrupt
@@ -115,6 +130,7 @@ static bool console_read(uintptr_t off, unsigned width, uint64_t *val) {
     if (con_rx_head != con_rx_tail) {
       v = (unsigned char)con_rx[con_rx_tail];
       con_rx_tail = (con_rx_tail + 1) % CON_RXFIFO;
+      pthread_cond_signal(&con_rx_cv); /* room: wake the stdin thread */
     }
     pthread_mutex_unlock(&con_mu);
     break;
@@ -380,7 +396,10 @@ static void hfs_exec(struct hostfs_req *r) {
   case HFS_OP_READDIR: {
     /* a0=fd a1=cookie* a2=name buf a3=cap; cookie is the 1-based entry index.
      * fdopendir takes ownership of the fd, so operate on a dup and let
-     * closedir close only the dup — the guest's fd stays open. */
+     * closedir close only the dup — the guest's fd stays open. The dup shares
+     * the guest fd's directory offset, so rewind: the cookie is the position,
+     * and without this every readdir after the first started where the last
+     * one stopped and the listing silently ended at ".". */
     int fd = dup((int)r->a0);
     if (fd < 0) {
       r->ret0 = (uint64_t)(int64_t)host_errno();
@@ -393,6 +412,7 @@ static void hfs_exec(struct hostfs_req *r) {
       r->ret0 = (uint64_t)(int64_t)e;
       break;
     }
+    rewinddir(d);
     uint64_t *cookie = (uint64_t *)(uintptr_t)r->a1;
     char *name = (char *)(uintptr_t)r->a2;
     uint64_t i = 0;
