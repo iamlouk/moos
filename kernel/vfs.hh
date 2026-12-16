@@ -184,10 +184,9 @@ void vfs_poll_link_push(struct vfs_poll_link **head, struct vfs_poll_link *l)
 void vfs_poll_link_remove(struct vfs_poll_link **head, struct vfs_poll_link *l)
     MOOSK_NONNULL(1, 2);
 
-/* join base (cwd) and name into out, normalized: '/'-rooted, '.'/'..'
- * resolved (a '..' at the root stays at the root), duplicate slashes
- * collapsed. out is replaced, not appended to. Returns the resulting
- * length, or a negative MOOSK_E*. Pure string work, never blocks. */
+/* join base (cwd) and name into out, normalized ('/'-rooted, '.'/'..'
+ * resolved, duplicate slashes collapsed); returns the length or a
+ * negative MOOSK_E*. Pure string work, never blocks. */
 long vfs_path_join(moosk::string &out, moosk::strref base,
                    moosk::strref name) MOOSK_NO_BLOCK;
 

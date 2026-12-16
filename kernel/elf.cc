@@ -68,14 +68,10 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
 
 #define USTACK_PAS_MAX 8 /* pas[] capacity in elf_run */
 
-/* per-load page cache: segments may share a page (lld emits overlapping
- * PT_LOADs), so a VA mapped twice must reuse its page. The cache is
- * heap-allocated in elf_run and sized to the load's actual page
- * footprint (sum of PT_LOAD pages + stack pages), capped at LPAGE_MAX.
- * The cap is checked UPFRONT and fails loudly: with a fixed-size cache
- * that silently stopped caching past its end, a large binary failed
- * later with a confusing EEXIST from aspace_map on the first revisited
- * page (round-1 finding F4). */
+/* per-load page cache: lld emits overlapping PT_LOADs, so a VA mapped
+ * twice must reuse its page. Sized to the load's footprint, capped at
+ * LPAGE_MAX, checked UPFRONT so a big binary fails loudly here instead
+ * of later with a confusing EEXIST from aspace_map (round-1 finding F4). */
 #define LPAGE_MAX 4096 /* cap: 16 MiB of user pages per load */
 
 struct lpage {
@@ -234,13 +230,10 @@ static int map_stack(void *as, struct lpage_cache *c, uintptr_t top,
   return 0;
 }
 
-/* pack argv onto the user stack: the argument bytes down from the top,
- * then [argc][argv[0..n-1]][{0,0}] glued at sp. Each argv entry is a
- * moosk::strref (ptr + len, 16 bytes) — the guest ABI is length-prefixed
- * too, so no argument is NUL-terminated and nothing scans for one. crt0
- * derives argv from sp, so the array must stay adjacent to the argc slot;
- * sp stays 16-aligned (realignment is safe because arr is derived from
- * the FINAL sp, not from an intermediate cursor). */
+/* pack argv onto the user stack: argument bytes down from the top, then
+ * [argc][argv[0..n-1]][{0,0}] glued at sp, each entry a moosk::strref
+ * (length-prefixed, like the guest ABI). crt0 derives argv from sp, so
+ * the array must stay adjacent to the argc slot and sp 16-aligned. */
 #define ARGV_MAX 32          /* strva[] capacity below */
 #define USTACK_RESERVE 0x400 /* stack headroom below the argv area */
 #define ARGV_ENTRY 16        /* sizeof(moosk::strref) on LP64 */
@@ -377,8 +370,8 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto fail;
 
-  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true,
-                       dup_fd, dup_file);
+  t = task_create_user(argv[0], as, eh.e_entry, sp, narg, sp + 8, true, dup_fd,
+                       dup_file);
   if (!t) {
     rc = MOOSK_ENOMEM; /* task or stack allocation failed */
     goto fail;

@@ -8,6 +8,7 @@
  * AND wrfds == 0; write() returns -MOOSK_EPIPE when rdfds == 0. */
 #include <stdint.h>
 
+#include "config.hh" /* cfg::fs_pipe_size */
 #include "fs/pipe.hh"
 #include "hal.hh"
 #include "moosk/moosk.hh"
@@ -16,7 +17,7 @@
 #include "vfs.hh"
 namespace moos {
 
-#define PIPE_SIZE 4096
+static constexpr unsigned PIPE_SIZE = cfg::fs_pipe_size;
 
 struct pipe {
   struct waitq rq, wq;           /* readers wait for data, writers for space */

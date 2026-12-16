@@ -56,8 +56,8 @@ void sh_printf_locked(struct console *con, const char *fmt, ...) {
   va_end(ap);
 }
 
-#define LINE_MAX 256
-#define MAX_ARGS 16
+static constexpr unsigned LINE_MAX = cfg::shell_line_max;
+static constexpr unsigned MAX_ARGS = cfg::shell_max_args;
 
 /* linker-provided symbol table bounds
  * NOLINTBEGIN(bugprone-reserved-identifier) */
@@ -205,7 +205,7 @@ static void run_cmd(struct console *con, moosk::strref line) {
   moosk::strref argv[MAX_ARGS];
   int argc = 0;
   moosk::strref p = line;
-  while (!p.empty() && argc < MAX_ARGS) {
+  while (!p.empty() && argc < (int)MAX_ARGS) {
     while (!p.empty() && p[0] == ' ')
       p = p.slice(1);
     if (p.empty())
