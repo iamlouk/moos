@@ -151,6 +151,7 @@ int net_sock_create(struct vfs_file *out) {
   registry_push(s);
   out->ops = &sock_ops;
   out->priv = s;
+  out->access = VFS_O_RDWR; /* a TCP socket is read and written */
   return 0;
 }
 
@@ -217,6 +218,7 @@ int net_sock_accept(struct vfs_file *listen_f, struct vfs_file *out,
   }
   out->ops = &sock_ops;
   out->priv = s;
+  out->access = VFS_O_RDWR;
   return 0;
 }
 

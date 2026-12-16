@@ -27,7 +27,8 @@ namespace moos {
 #define VFS_O_RDONLY 0x00u
 #define VFS_O_WRONLY 0x01u
 #define VFS_O_RDWR 0x02u
-#define VFS_O_CREAT 0x40u /* 0100 */
+#define VFS_O_ACCMODE 0x03u /* the access-mode bits; 3 is invalid */
+#define VFS_O_CREAT 0x40u   /* 0100 */
 #define VFS_O_DIRECTORY 0x10000u
 
 struct vfs_stat {
@@ -62,6 +63,9 @@ struct vfs_poll_link {
 struct vfs_file {
   const struct vfs_ops *ops;
   void *priv;
+  /* the open access mode (VFS_O_ACCMODE): vfs_read/vfs_write/ftruncate
+   * enforce it here once, so no backend has to know the open flags */
+  uint32_t access;
 };
 
 struct vfs_ops {
@@ -156,7 +160,8 @@ int vfs_node_release(struct vfs_node *n) MOOSK_MAY_BLOCK;
 int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 
-/* handle wrappers (dispatch through the file's ops) */
+/* handle wrappers (dispatch through the file's ops). read/write/readdir
+ * return EBADF when the handle's open mode forbids the operation. */
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off)
@@ -166,8 +171,8 @@ long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap)
 int vfs_fstat(struct vfs_file *f, struct vfs_stat *st)
     MOOSK_NONNULL(1, 2) MOOSK_MAY_BLOCK;
 /* set a file's size. Both forms leave the caller's offset untouched and
- * report EISDIR on a directory (checked here, once), ENOSYS when the
- * backend has no truncate op. */
+ * report EISDIR on a directory (checked here, once), EINVAL when the handle
+ * is not open for writing, ENOSYS when the backend has no truncate op. */
 int vfs_ftruncate(struct vfs_file *f, uint64_t size)
     MOOSK_NONNULL(1) MOOSK_MAY_BLOCK;
 /* path form: resolves and opens the file for writing, then ftruncates */

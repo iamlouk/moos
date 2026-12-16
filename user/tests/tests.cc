@@ -1079,6 +1079,30 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   if (drc != MOOSK_EISDIR)
     return step_fail("truncate dir", drc);
   moosk_puts("fs: truncate errors ok\n");
+  /* open modes are per fd: writing or truncating a read-only fd and reading
+   * a write-only one fail instead of reaching the backend */
+  fd = moosk_open(tr.ref(), MOOSK_O_RDONLY);
+  if (fd < 0)
+    return step_fail("open-ro", fd);
+  if (moosk_write(fd, "x", 1) != MOOSK_EBADF)
+    return step_fail("write on a read-only fd", -1);
+  if (moosk_truncate(fd, 0) != MOOSK_EINVAL)
+    return step_fail("truncate on a read-only fd", -1);
+  if (moosk_read(fd, buf, sizeof(buf)) != 3)
+    return step_fail("read on a read-only fd", -1);
+  moosk_close(fd);
+  fd = moosk_open(tr.ref(), MOOSK_O_WRONLY);
+  if (fd < 0)
+    return step_fail("open-wo", fd);
+  if (moosk_read(fd, buf, sizeof(buf)) != MOOSK_EBADF)
+    return step_fail("read on a write-only fd", -1);
+  if (moosk_write(fd, "Z", 1) != 1) /* now "Zel": 1-byte overwrite */
+    return step_fail("write on a write-only fd", -1);
+  moosk_close(fd);
+  /* 3 (RDWR|WRONLY) is not an access mode: rejected at open */
+  if (moosk_open(tr.ref(), MOOSK_O_RDWR | MOOSK_O_WRONLY) != MOOSK_EINVAL)
+    return step_fail("open with access mode 3", -1);
+  moosk_puts("fs: open modes ok\n");
   if (moosk_unlink(tr.ref()))
     return step_fail("unlink-trunc", -1);
 
@@ -1140,11 +1164,23 @@ static int t_fs_ro(int argc, const moosk::strref *argv) {
       moosk_unlink(file.ref()) != MOOSK_EROFS ||
       moosk_rename(file.ref(), freshref) != MOOSK_EROFS)
     return step_fail("read-only fs accepted a write op", 0);
+  /* a read-only fd has no write access (EINVAL) and a writable one on a
+   * read-only fs gets the fs error (EROFS) from both write and truncate */
   fd = moosk_open(file.ref(), MOOSK_O_RDONLY);
   if (fd < 0)
     return step_fail("reopen", fd);
   long trc = moosk_truncate(fd, 0);
   moosk_close(fd);
+  if (trc != MOOSK_EINVAL)
+    return step_fail("truncate on a read-only fd", trc);
+  fd = moosk_open(file.ref(), MOOSK_O_RDWR);
+  if (fd < 0)
+    return step_fail("reopen-rw", fd);
+  trc = moosk_truncate(fd, 0);
+  long wrc = moosk_write(fd, "x", 1);
+  moosk_close(fd);
+  if (wrc != MOOSK_EROFS)
+    return step_fail("write on a read-only fs", wrc);
   if (trc != MOOSK_EROFS)
     return step_fail("truncate on a read-only fs", trc);
   moosk_puts("fs-ro: write ops EROFS ok\n");

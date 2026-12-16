@@ -156,6 +156,8 @@ static void pipe_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
 }
 
 static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
+  if (!len)
+    return 0; /* a zero-byte read must not park on the waitq */
   struct pipe_end *e = (struct pipe_end *)f->priv;
   /* save/restore, not disable/enable: the wait needs irqs off, but a caller
    * that already had them off must not get them re-enabled on return */
@@ -181,6 +183,8 @@ static long pipe_read(struct vfs_file *f, void *buf, size_t len, uint64_t) {
 
 static long pipe_write(struct vfs_file *f, const void *buf, size_t len,
                        uint64_t) {
+  if (!len)
+    return 0; /* a zero-byte write never blocks and never reports EPIPE */
   struct pipe_end *e = (struct pipe_end *)f->priv;
   uint64_t ie = hal::hal_irq_save();
   struct pipe *p = e->p;
@@ -250,6 +254,7 @@ static int pipe_dup(struct vfs_file *f, struct vfs_file *out) {
   ne->wr = e->wr;
   out->ops = &pipe_ops;
   out->priv = ne;
+  out->access = f->access; /* the duplicate keeps the end's direction */
   return 0;
 }
 
@@ -272,8 +277,10 @@ int pipe_create(struct vfs_file *r, struct vfs_file *w) {
   we->wr = true;
   r->ops = &pipe_ops;
   r->priv = re;
+  r->access = VFS_O_RDONLY;
   w->ops = &pipe_ops;
   w->priv = we;
+  w->access = VFS_O_WRONLY;
   return 0;
 }
 

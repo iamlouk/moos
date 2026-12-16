@@ -46,6 +46,9 @@
 # CHECK: fs: grew to 12
 # CHECK: fs: mid cut [hel]
 # CHECK: fs: truncate errors ok
+# open-mode tracking: a read-only fd refuses write/truncate, a
+# write-only fd refuses read, access mode 3 is not a mode
+# CHECK: fs: open modes ok
 # CHECK: fs: ok
 # CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye
