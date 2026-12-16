@@ -232,7 +232,11 @@ SHELL_CMD("run-js", "run a JS file in kernel space (QuickJS)",
               sh_printf(con, "run-js: bad file size\n");
               goto out;
             }
-            buf = (uint8_t *)malloc((size_t)st.size);
+            /* one byte MORE than the file: the vendored lexer reads
+             * buf[input_len] before its buf_end check, so the byte past the
+             * source must be a readable NUL (engine-internal buffer, not a
+             * moosk API boundary) */
+            buf = (uint8_t *)malloc((size_t)st.size + 1);
             if (!buf) {
               sh_printf(con, "run-js: out of memory\n");
               goto out;
@@ -250,6 +254,7 @@ SHELL_CMD("run-js", "run a JS file in kernel space (QuickJS)",
               sh_printf(con, "run-js: short read\n");
               goto out;
             }
+            buf[total] = 0;
 
             /* run the script in its own kernel task and wait for it */
             run.con = con;
