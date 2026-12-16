@@ -43,6 +43,18 @@ static uint64_t now_ns(void) {
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/* pthread_cond_timedwait takes an ABSOLUTE deadline on the condvar's clock
+ * (CLOCK_REALTIME), while the timer deadlines are CLOCK_MONOTONIC: handing it
+ * `now_ns() + wait` made every wait expire instantly, so the timer thread
+ * busy-spun on g_mu and starved the harts' rearm path. */
+static void deadline_after(uint64_t wait_ns, struct timespec *ts) {
+  struct timespec rt;
+  clock_gettime(CLOCK_REALTIME, &rt);
+  uint64_t nsec = (uint64_t)rt.tv_nsec + wait_ns;
+  ts->tv_sec = rt.tv_sec + (time_t)(nsec / 1000000000ull);
+  ts->tv_nsec = (long)(nsec % 1000000000ull);
+}
+
 /* call into the guest with x0 = arg0 (the kernel never returns) */
 static void hart_call(uintptr_t entry, uint64_t arg0) {
   register uint64_t r0 __asm__("x0") = arg0;
@@ -124,6 +136,10 @@ void hostbm_timer_rearm(struct hostbm_hart *h) {
   if ((h->cntp_ctl & 1) && h->cntp_tval)
     deadline = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
   __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
+  /* A disarm needs no wakeup: the timer thread re-scans at the deadline it
+   * already holds, and an unarmed hart has no tick to deliver. */
+  if (!deadline)
+    return;
   pthread_mutex_lock(&g_mu);
   pthread_cond_broadcast(&g_cv); /* wake the timer thread to recompute */
   pthread_mutex_unlock(&g_mu);
@@ -144,10 +160,11 @@ static void *timer_main(void *arg) {
     }
     uint64_t now = now_ns();
     if (!deadline || deadline > now) {
+      /* unconditional waits are woken by hostbm_timer_rearm/hostbm_stop */
+      static constexpr uint64_t IDLE_WAIT_NS = 3600ull * 1000000000ull;
+      uint64_t wait = deadline ? deadline - now : IDLE_WAIT_NS;
       struct timespec ts;
-      uint64_t wait = deadline ? deadline : now + 3600ull * 1000000000ull;
-      ts.tv_sec = (time_t)(wait / 1000000000ull);
-      ts.tv_nsec = (long)(wait % 1000000000ull);
+      deadline_after(wait, &ts);
       pthread_cond_timedwait(&g_cv, &g_mu, &ts);
       continue;
     }
