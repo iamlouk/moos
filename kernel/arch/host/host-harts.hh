@@ -15,7 +15,6 @@
 #include <ucontext.h>
 
 #include "host-bm.hh"
-#include "host-trapframe.hh"
 
 #define HOSTBM_MAX_HARTS 8
 #define HOSTBM_EXC_DEPTH 4
@@ -31,15 +30,14 @@ struct hostbm_hart {
   uint64_t entry_ctx;
   /* emulated EL1/EL0 register file */
   uint64_t daif, spsel, cpacr, tpidr_el1, vbar, sctlr, mair, tcr, ttbr0;
-  uint64_t sp_el0, far, fpcr, fpsr;
+  uint64_t sp_el0, sp_el1, far, fpcr, fpsr;
   uint64_t cntp_ctl, cntp_tval;
   /* exception state is a STACK: the guest may unmask DAIF.I inside a handler
-   * and take a nested IRQ (real hardware does), so elr/spsr/esr/tf are
+   * and take a nested IRQ (real hardware does), so elr/spsr/esr are
    * per-level, indexed by in_exception */
   uint64_t elr_stack[HOSTBM_EXC_DEPTH];
   uint64_t spsr_stack[HOSTBM_EXC_DEPTH];
   uint64_t esr_stack[HOSTBM_EXC_DEPTH];
-  struct host_trapframe tf_stack[HOSTBM_EXC_DEPTH];
   int cur_el;       /* 0 = running guest EL0, 1 = EL1 (kernel) */
   int in_exception; /* current nesting depth (0 = not in a handler) */
   /* the interrupted context (ucontext) is GUEST code, not host runner code:
@@ -50,8 +48,6 @@ struct hostbm_hart {
   /* interrupt state: pending/enabled bitmaps (intids < 64) */
   uint64_t irq_pending;
   uint64_t irq_enabled;
-  /* the register context saved on preemption (timer IRQ entry) */
-  struct host_trapframe tf;
   /* idle (wfi) */
   pthread_mutex_t mu;
   pthread_cond_t cv;

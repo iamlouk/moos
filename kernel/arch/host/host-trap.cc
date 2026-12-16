@@ -3,8 +3,9 @@
  * macOS arm64 EL0) and are emulated here; device MMIO faults (SIGSEGV on the
  * unmapped low device window) dispatch to the device models; SIGPROF is the
  * per-hart timer IRQ (timeslice) and SIGUSR1 carries cross-hart IPIs / device
- * IRQs. The generic host_trapframe is the register context saved on every
- * exception entry (preemption point). */
+ * IRQs. The guest's own trap frame is the register context: the ucontext of
+ * the interrupting signal is the preemption point, and exception entry only
+ * redirects pc into the guest's vector table. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define _XOPEN_SOURCE 700
 #endif
@@ -120,11 +121,13 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
   if (h->in_exception >= HOSTBM_EXC_DEPTH)
     dump_and_die(h, uc, "exception nesting exceeds HOSTBM_EXC_DEPTH", 0);
   unsigned i = (unsigned)h->in_exception;
-  /* the register context at the preemption point */
-  host_trapframe_save(&h->tf_stack[i], uc);
   h->elr_stack[i] = elr;
   h->spsr_stack[i] = spsr;
   h->esr_stack[i] = esr;
+  /* an exception from EL0 runs on SP_EL1, never on the user stack (the
+   * kernel's own stack is only reachable through the banked pointer) */
+  if (h->cur_el == 0)
+    set_sp(uc, h->sp_el1);
   h->cur_el = 1;
   h->in_exception++;
   /* architecturally, taking an exception to EL1h masks DAIF */
@@ -148,18 +151,13 @@ static bool irqs_deliverable(struct hostbm_hart *h) {
 }
 
 /* deliver the lowest pending enabled IRQ right now (uc = the interrupted
- * guest context) */
+ * guest context); a tick may preempt the guest at any instruction boundary,
+ * exactly like the timer irq on qemu/virt */
 static void deliver_now(struct hostbm_hart *h, ucontext_t *uc) {
   if (h->in_exception >= HOSTBM_EXC_DEPTH)
-    return; /* nesting depth cap; elr/spsr/tf are per-level stacks */
+    return; /* nesting depth cap; the irq stays pending for the next unmask */
   uint32_t intid = lowest_pending(h);
   if (intid >= 1020)
-    return;
-  /* Timer ticks are delivered at the wfi idle boundary only. Mid-run
-   * delivery (via the signal path) works after the boot-context fixups
-   * (cur_el/x18), but still preempts rarely-timed guest windows, so keep
-   * ticks at the boundary for determinism. */
-  if (intid == HOSTBM_TIMER_PPI && !h->in_wfi)
     return;
   uint64_t elr = get_pc(uc);
   /* SPSR = pre-exception pstate: old DAIF field + EL1h mode */
@@ -414,6 +412,8 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
     unsigned i = cur_exc(h);
     uint64_t spsr = h->spsr_stack[i], elr = h->elr_stack[i];
     if ((spsr & 0xf) == 0) {
+      /* returning to EL0: SP_EL1 keeps the kernel stack, SP_EL0 the user one */
+      h->sp_el1 = get_sp(uc);
       set_sp(uc, h->sp_el0);
       h->cur_el = 0;
     } else {
@@ -468,6 +468,11 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   if ((insn & 0xFFFFF0FFu) == 0xD50340FFu) {
     h->daif &= ~((uint64_t)((insn >> 8) & 0xf) << 6);
     set_pc(uc, get_pc(uc) + 4);
+    /* unmasking DAIF.I takes a pending irq at once: the guest re-arms its
+     * one-shot timer inside the handler, so a tick pended while masked
+     * would otherwise never be taken in a compute loop without an eret */
+    if (irqs_deliverable(h))
+      deliver_now(h, uc);
     return;
   }
   /* msr SPSel, #imm (immediate form, e.g. 0xd50041bf = SPSel #1) */
