@@ -175,24 +175,26 @@ static int split_leaf(moosk::strref path, moosk::strref *parent,
   return 0;
 }
 
-/* run a leaf op (mkdir_at/unlink_at/rmdir_at) on a path: resolve the
- * parent to a dir node, dispatch the leaf to it, release the node */
+/* resolve the PARENT of path to a dir node and split off its leaf: the
+ * starting point of every leaf op (mkdir/unlink/rmdir/create) */
+static int parent_node(const struct vfs_base *base, moosk::strref path,
+                       struct mount **m, struct vfs_node *dir,
+                       moosk::strref *leaf) {
+  moosk::strref parent;
+  int rc = split_leaf(path, &parent, leaf);
+  return rc ? rc : lookup_path(base, parent, m, dir);
+}
+
+/* run a leaf op (mkdir_at/unlink_at/rmdir_at) on a path */
 static int leaf_op(const struct vfs_base *base, moosk::strref path,
                    int (*op)(struct vfs_node *, moosk::strref)) {
-  moosk::strref parent, leaf;
-  int rc = split_leaf(path, &parent, &leaf);
-  if (rc)
-    return rc;
   struct mount *m;
   struct vfs_node dir;
-  rc = lookup_path(base, parent, &m, &dir);
+  moosk::strref leaf;
+  int rc = parent_node(base, path, &m, &dir, &leaf);
   if (rc)
     return rc;
-  if (!op) {
-    vfs_node_release(&dir);
-    return MOOSK_ENOSYS;
-  }
-  rc = op(&dir, leaf);
+  rc = op ? op(&dir, leaf) : MOOSK_ENOSYS;
   vfs_node_release(&dir);
   return rc;
 }
@@ -205,22 +207,19 @@ int vfs_open_from(const struct vfs_base *base, moosk::strref path,
   memset(out, 0, sizeof(*out));
   int rc;
   if (flags & VFS_O_CREAT) {
-    /* creation is a leaf op on the resolved parent dir (the backend makes
-     * the leaf), so no backend splits a path itself */
-    moosk::strref parent, leaf;
-    rc = split_leaf(path, &parent, &leaf);
-    if (rc)
-      return rc;
+    /* creation is a leaf op on the resolved parent dir: no backend splits a
+     * path itself */
     struct mount *m;
     struct vfs_node dir;
-    rc = lookup_path(base, parent, &m, &dir);
+    moosk::strref leaf;
+    rc = parent_node(base, path, &m, &dir, &leaf);
     if (rc)
       return rc;
     rc = m->ops->create_at ? m->ops->create_at(&dir, leaf, flags, out)
                            : MOOSK_ENOSYS;
     vfs_node_release(&dir);
   } else {
-    /* resolve to a node first; the fd holds the node via the handle's priv */
+    /* the fd holds the node via the handle's priv */
     struct mount *m;
     struct vfs_node n;
     rc = lookup_path(base, path, &m, &n);
