@@ -466,6 +466,21 @@ static int t_tmpfs(void) {
     return 1;
   }
   moosk_printf("tmpfs: truncate kept 5 of %ld bytes\n", n);
+  /* an offset past the representable file size is a checked error, never a
+   * silent truncation of the size or an allocation failure in the kernel */
+  fd = moosk_open(moosk::strref("/tmp/d/f"), MOOSK_O_RDWR);
+  if (fd < 0) {
+    moosk_printf("tmpfs: reopen-big: %ld\n", fd);
+    return 1;
+  }
+  long big = moosk_seek(fd, 0x100000000L, MOOSK_SEEK_SET);
+  long wrc = big < 0 ? big : moosk_write(fd, "x", 1);
+  moosk_close(fd);
+  if (wrc != MOOSK_ENOSPC) {
+    moosk_printf("tmpfs: huge offset: %ld\n", wrc);
+    return 1;
+  }
+  moosk_puts("tmpfs: huge offset ENOSPC ok\n");
   moosk_puts("tmpfs: ok\n");
   return 0;
 }

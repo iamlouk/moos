@@ -13,6 +13,7 @@
 #include "hal.hh"
 #include "moosk/moosk.hh"
 #include "moosk/syscall.hh" /* MOOSK_POLL* event bits */
+#include "printk.hh"        /* panic */
 #include "sched.hh"
 #include "vfs.hh"
 namespace moos {
@@ -222,6 +223,11 @@ static int pipe_close(struct vfs_file *f) {
   struct pipe_end *e = (struct pipe_end *)f->priv;
   uint64_t ie = hal::hal_irq_save();
   struct pipe *p = e->p;
+  /* an end count can only fall for an end that is still open: a second
+   * close of the same handle is a kernel bug, not a user error */
+  if (e->wr ? !p->wrfds : !p->rdfds)
+    panic("pipe: close of an already closed %s end (rdfds %u, wrfds %u)\n",
+          e->wr ? "write" : "read", p->rdfds, p->wrfds);
   if (e->wr)
     p->wrfds--;
   else

@@ -2,6 +2,8 @@
  * (moosk/string.h + lib/moosk/string.c, compiled into the kernel). */
 #include <stdint.h>
 
+#include "moosk/moosk.hh"
+#include "printk.hh"
 #include "util.hh"
 namespace moos {
 
@@ -21,3 +23,10 @@ int u32_parse(moosk::strref s, uint32_t *out) {
   return 0;
 }
 } /* namespace moos */
+
+/* strong override of the shared container OOM hook (moosk/new.cc has the
+ * weak trap): a grow that cannot be served is a named kernel panic, never a
+ * silent write through a NULL allocation */
+[[noreturn]] void moosk_oom_violation(unsigned long bytes) {
+  moos::panic("moosk: out of memory growing a container by %lu bytes\n", bytes);
+}

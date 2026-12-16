@@ -30,6 +30,10 @@ static unsigned nmounts;
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
+  /* a mount without an ops table (or the ops the resolution walk needs)
+   * would be a NULL call later: reject it at mount time by name */
+  if (!ops || !ops->root || !ops->lookup_at || !ops->open || !ops->release)
+    return MOOSK_EINVAL;
   /* validate BEFORE claiming the slot: a failed mount must not leave an
    * empty entry that find_mount matches against every path */
   if (path.empty() || path[0] != '/')
@@ -391,19 +395,22 @@ int vfs_close(struct vfs_file *f) {
 /* default poll for backends without a poll op: regular files and the
  * like are always readable/writable */
 unsigned vfs_poll(struct vfs_file *f, unsigned events) {
-  if (!f->ops->poll)
+  const struct vfs_ops *o = file_ops(f, "poll");
+  if (!o->poll)
     return events & (MOOSK_POLLIN | MOOSK_POLLOUT);
-  return f->ops->poll(f, events);
+  return o->poll(f, events);
 }
 
 void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
-  if (f->ops->poll_arm)
-    f->ops->poll_arm(f, l);
+  const struct vfs_ops *o = file_ops(f, "poll_arm");
+  if (o->poll_arm)
+    o->poll_arm(f, l);
 }
 
 void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
-  if (f->ops->poll_disarm)
-    f->ops->poll_disarm(f, l);
+  const struct vfs_ops *o = file_ops(f, "poll_disarm");
+  if (o->poll_disarm)
+    o->poll_disarm(f, l);
 }
 
 /* shared poller-list ops for backends that keep a `vfs_poll_link *` head
