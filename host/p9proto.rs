@@ -19,6 +19,8 @@ pub mod tag {
     pub const R_LOPEN: u8 = 13;
     pub const T_LCREATE: u8 = 14;
     pub const R_LCREATE: u8 = 15;
+    pub const T_MKDIR: u8 = 72;
+    pub const R_MKDIR: u8 = 73;
     pub const T_GETATTR: u8 = 24;
     pub const R_GETATTR: u8 = 25;
     pub const T_SETATTR: u8 = 26;
@@ -51,6 +53,8 @@ pub mod oflag {
     pub const O_RDONLY: u32 = 0;
     pub const O_WRONLY: u32 = 1;
     pub const O_RDWR: u32 = 2;
+    /// access-mode bits of a Tlopen/Tlcreate flags word
+    pub const O_ACCMODE: u32 = 0o3;
     pub const O_CREAT: u32 = 0o100;
     pub const O_EXCL: u32 = 0o200;
     pub const O_TRUNC: u32 = 0o1000;
@@ -112,19 +116,12 @@ pub mod getattr_valid {
 
 /// qid.type bit: entry is a directory.
 pub const QT_DIR: u8 = 0x80;
-/// qid.type bit: file is append-only.
-pub const QT_APPEND: u8 = 0x40;
-/// qid.type bit: exclusive-use file.
-pub const QT_EXCL: u8 = 0x20;
-/// qid.type bit: temporary file.
-pub const QT_TMP: u8 = 0x04;
 /// getattr.mode carries unix S_IFMT type bits (what the Linux v9fs client
 /// expects), plus permission bits — NOT the Plan 9 DM* high bits.
-pub const MODE_TYPE_MASK: u32 = 0o170_000;
 /// mode bit in getattr.mode: directory (unix S_IFDIR).
 pub const MODE_DIR: u32 = 0o040_000;
-/// mode bit in getattr.mode: regular file (unix S_IFREG).
-pub const MODE_REG: u32 = 0o100_000;
+/// All unix mode bits a Tlcreate/lcreate mode or a chmod may set.
+pub const MODE_MASK: u32 = 0o7777;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Qid {
@@ -252,6 +249,17 @@ pub enum Msg {
         qid: Qid,
         iounit: u32,
     },
+    TMkdir {
+        tag: u16,
+        fid: u32,
+        name: String,
+        mode: u32,
+        gid: u32,
+    },
+    RMkdir {
+        tag: u16,
+        qid: Qid,
+    },
     TGetattr {
         tag: u16,
         fid: u32,
@@ -334,6 +342,8 @@ impl Msg {
             Msg::RLOpen { .. } => tag::R_LOPEN,
             Msg::TLCreate { .. } => tag::T_LCREATE,
             Msg::RLCreate { .. } => tag::R_LCREATE,
+            Msg::TMkdir { .. } => tag::T_MKDIR,
+            Msg::RMkdir { .. } => tag::R_MKDIR,
             Msg::TGetattr { .. } => tag::T_GETATTR,
             Msg::RGetattr { .. } => tag::R_GETATTR,
             Msg::TSetattr { .. } => tag::T_SETATTR,
@@ -369,6 +379,8 @@ impl Msg {
             | Msg::RLOpen { tag, .. }
             | Msg::TLCreate { tag, .. }
             | Msg::RLCreate { tag, .. }
+            | Msg::TMkdir { tag, .. }
+            | Msg::RMkdir { tag, .. }
             | Msg::TGetattr { tag, .. }
             | Msg::RGetattr { tag, .. }
             | Msg::TSetattr { tag, .. }
@@ -646,6 +658,19 @@ pub fn encode(msg: &Msg) -> Vec<u8> {
             w.u32(*mode);
             w.u32(*gid);
         }
+        Msg::TMkdir {
+            fid,
+            name,
+            mode,
+            gid,
+            ..
+        } => {
+            w.u32(*fid);
+            w.str(name);
+            w.u32(*mode);
+            w.u32(*gid);
+        }
+        Msg::RMkdir { qid, .. } => w.qid(qid),
         Msg::TGetattr { fid, mask, .. } => {
             w.u32(*fid);
             w.u64(*mask);
@@ -783,6 +808,14 @@ pub fn decode(body: &[u8]) -> PResult<Msg> {
             qid: r.qid()?,
             iounit: r.u32()?,
         },
+        tag::T_MKDIR => Msg::TMkdir {
+            tag,
+            fid: r.u32()?,
+            name: r.str()?,
+            mode: r.u32()?,
+            gid: r.u32()?,
+        },
+        tag::R_MKDIR => Msg::RMkdir { tag, qid: r.qid()? },
         tag::T_GETATTR => Msg::TGetattr {
             tag,
             fid: r.u32()?,
@@ -865,15 +898,6 @@ pub fn encode_dir_entry_into(buf: &mut Vec<u8>, e: &DirEntry) {
     w.u8(e.ty);
     w.str(&e.name);
     *buf = w.buf;
-}
-
-/// Encode a list of directory entries the way Rreaddir carries them.
-pub fn encode_dir_entries(entries: &[DirEntry]) -> Vec<u8> {
-    let mut buf = Vec::new();
-    for e in entries {
-        encode_dir_entry_into(&mut buf, e);
-    }
-    buf
 }
 
 /// Decode directory entries from an Rreaddir payload (used by clients/tests).
@@ -1001,6 +1025,14 @@ mod tests {
             qid,
             iounit: 0,
         });
+        roundtrip(Msg::TMkdir {
+            tag: 5,
+            fid: 0,
+            name: "dir".into(),
+            mode: 0o755,
+            gid: 0,
+        });
+        roundtrip(Msg::RMkdir { tag: 5, qid });
         roundtrip(Msg::TGetattr {
             tag: 4,
             fid: 0,
@@ -1092,7 +1124,10 @@ mod tests {
                 name: "f.txt".into(),
             },
         ];
-        let enc = encode_dir_entries(&entries);
+        let mut enc = Vec::new();
+        for e in &entries {
+            encode_dir_entry_into(&mut enc, e);
+        }
         assert_eq!(decode_dir_entries(&enc).unwrap(), entries);
     }
 

@@ -37,22 +37,8 @@ struct Cli {
     bootargs: Option<String>,
 }
 
-fn env_or(name: &str, def: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| def.to_string())
-}
-
 fn main() -> ExitCode {
-    let mut cli = Cli::parse();
-    // env fallbacks (used by tests/debuggers that cannot pass argv easily)
-    if std::env::var("MOOS_HOST_KERNEL").is_ok() {
-        cli.kernel = PathBuf::from(env_or("MOOS_HOST_KERNEL", ""));
-    }
-    if std::env::var("MOOS_HOST_SHARE").is_ok() {
-        cli.share = PathBuf::from(env_or("MOOS_HOST_SHARE", ""));
-    }
-    if let Ok(v) = std::env::var("MOOS_HOST_CPUS") {
-        cli.cpus = v.parse().unwrap_or(cli.cpus);
-    }
+    let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Error::Exit(code)) => ExitCode::from(code as u8),

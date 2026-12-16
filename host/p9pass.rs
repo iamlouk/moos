@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use std::fs::{self, File as HostFile, Metadata};
 use std::io;
 use std::os::unix::fs::{chown, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::p9fs::{Error, File, Fs, Result};
-use crate::p9proto::{oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, QT_DIR};
+use crate::p9proto::{oflag, setattr_valid, DirEntry, GetAttr, Qid, SetAttr, MODE_MASK, QT_DIR};
 
 pub struct Passthrough {
     root: PathBuf,
@@ -124,25 +124,22 @@ impl File for HostFileHandle {
     }
 }
 
-fn open_host(path: &Path, flags: u32) -> io::Result<HostFile> {
-    let accmode = flags & 0o3;
+/// Host open options for 9P `flags` (O_RDONLY and O_EXEC both map to read-only).
+fn host_opts(flags: u32) -> fs::OpenOptions {
     let mut opts = fs::OpenOptions::new();
-    match accmode {
+    match flags & oflag::O_ACCMODE {
         oflag::O_WRONLY => {
             opts.write(true);
         }
         oflag::O_RDWR => {
             opts.read(true).write(true);
         }
-        // O_RDONLY and O_EXEC (path lookup only) both map to read-only here
         _ => {
             opts.read(true);
         }
     }
-    if flags & oflag::O_TRUNC != 0 {
-        opts.truncate(true);
-    }
-    opts.open(path)
+    opts.truncate(flags & oflag::O_TRUNC != 0);
+    opts
 }
 
 impl Fs for Passthrough {
@@ -199,7 +196,7 @@ impl Fs for Passthrough {
             let file = fs::File::open(&path)?;
             return Ok(Box::new(HostFileHandle { file }));
         }
-        let file = open_host(&path, flags)?;
+        let file = host_opts(flags).open(&path)?;
         Ok(Box::new(HostFileHandle { file }))
     }
 
@@ -209,7 +206,6 @@ impl Fs for Passthrough {
         name: &str,
         flags: u32,
         mode: u32,
-        gid: u32,
     ) -> Result<(Qid, Box<dyn File>)> {
         let dir = self.path_of(qid)?;
         let md = fs::metadata(&dir)?;
@@ -217,34 +213,32 @@ impl Fs for Passthrough {
             return Err(Error::new("lcreate in non-directory"));
         }
         let path = dir.join(name);
-        let mut opts = fs::OpenOptions::new();
-        opts.read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode & 0o7777);
+        // Tlcreate always creates; whether an existing file keeps its contents
+        // is up to O_TRUNC (an unconditional truncate lost data on touch).
+        let mut opts = host_opts(flags);
+        opts.create(true).mode(mode & MODE_MASK);
         if flags & oflag::O_EXCL != 0 {
             opts.create_new(true);
         }
         let file = opts.open(&path)?;
-        if flags & oflag::O_TRUNC == 0 {
-            // O_CREAT without O_TRUNC must not clobber an existing file's data
-            let cur = fs::metadata(&path)?.len();
-            if cur > 0 && flags & oflag::O_CREAT != 0 && flags & oflag::O_EXCL == 0 {
-                // created-or-opened existing file; keep contents unless O_TRUNC
-            }
-        }
-        let _ = gid; // chown to gid is applied via setattr by real clients
         let md = file.metadata()?;
         let qid = self.remember(&md, path);
         Ok((qid, Box::new(HostFileHandle { file })))
+    }
+
+    fn mkdir(&self, qid: &Qid, name: &str, mode: u32) -> Result<Qid> {
+        let dir = self.path_of(qid)?;
+        let path = dir.join(name);
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode & MODE_MASK))?;
+        Ok(self.remember(&fs::metadata(&path)?, path))
     }
 
     fn setattr(&self, qid: &Qid, attr: &SetAttr) -> Result<()> {
         let path = self.path_of(qid)?;
         let v = attr.valid;
         if v & setattr_valid::MODE != 0 {
-            fs::set_permissions(&path, fs::Permissions::from_mode(attr.mode & 0o7777))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(attr.mode & MODE_MASK))?;
         }
         if v & setattr_valid::UID != 0 || v & setattr_valid::GID != 0 {
             let md = fs::metadata(&path)?;
@@ -269,6 +263,9 @@ impl Fs for Passthrough {
     }
 
     fn remove(&self, qid: &Qid) -> Result<()> {
+        if qid.path == self.root_qid.path {
+            return Err(Error::new("cannot remove the share root"));
+        }
         let path = self.path_of(qid)?;
         let md = fs::metadata(&path)?;
         if md.is_dir() {

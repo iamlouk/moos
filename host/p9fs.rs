@@ -61,14 +61,10 @@ pub trait Fs: Send + Sync {
     /// Open `qid` for I/O. `flags` are proto::oflag bits.
     fn lopen(&self, qid: &Qid, flags: u32) -> Result<Box<dyn File>>;
     /// Create `name` inside directory `qid` and return it open.
-    fn lcreate(
-        &self,
-        qid: &Qid,
-        name: &str,
-        flags: u32,
-        mode: u32,
-        gid: u32,
-    ) -> Result<(Qid, Box<dyn File>)>;
+    fn lcreate(&self, qid: &Qid, name: &str, flags: u32, mode: u32)
+        -> Result<(Qid, Box<dyn File>)>;
+    /// Create the directory `name` inside directory `qid`.
+    fn mkdir(&self, qid: &Qid, name: &str, mode: u32) -> Result<Qid>;
     /// Apply the fields selected by `attr.valid` (proto::setattr_valid bits).
     fn setattr(&self, qid: &Qid, attr: &SetAttr) -> Result<()>;
     fn remove(&self, qid: &Qid) -> Result<()>;

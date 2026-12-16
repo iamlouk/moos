@@ -10,7 +10,7 @@
 //! handler): all pointers are guest-physical == host addresses.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use crate::p9fs::{File, Fs};
@@ -21,6 +21,8 @@ use crate::p9proto::{self as proto, Msg};
 pub const PROTOCOL_VERSION: &str = "9P2000.L";
 /// Default msize the server offers before/without negotiation.
 pub const SERVER_MSIZE: u32 = 64 * 1024;
+/// -EIO: returned to the device model when no reply can be produced.
+const EIO: i64 = -5;
 
 struct Fid {
     qid: proto::Qid,
@@ -68,22 +70,31 @@ fn err_reply(req_tag: u16, msg: impl Into<String>) -> Msg {
     }
 }
 
-/* one message dispatch: req is the full wire frame (size[4] included) */
+/// One message dispatch: `raw` is the full wire frame (size[4] included).
 fn handle(st: &mut State, raw: &[u8]) -> Vec<u8> {
-    let size = u32::from_le_bytes(raw[..proto::SIZE_LEN].try_into().unwrap()) as usize;
-    let req = match proto::decode(&raw[proto::SIZE_LEN..size]) {
-        Ok(m) => m,
-        Err(e) => {
-            let tag = if raw.len() >= proto::MSG_HEADER_LEN {
-                u16::from_le_bytes(raw[5..7].try_into().unwrap())
-            } else {
-                proto::NOTAG
-            };
-            return proto::encode(&err_reply(tag, e.to_string()));
+    let size = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    // the declared size is untrusted: it must fit the descriptor we were given
+    let body = match proto::check_msg_size(size as u32) {
+        Ok(()) if size <= raw.len() => &raw[proto::SIZE_LEN..size],
+        _ => {
+            return proto::encode(&err_reply(
+                request_tag(raw),
+                format!("bad frame size {size}"),
+            ))
         }
     };
-    let reply = dispatch(st, req);
-    proto::encode(&reply)
+    match proto::decode(body) {
+        Ok(req) => proto::encode(&dispatch(st, req)),
+        Err(e) => proto::encode(&err_reply(request_tag(raw), e.to_string())),
+    }
+}
+
+/// The tag of a request frame, for error replies (best effort).
+fn request_tag(raw: &[u8]) -> u16 {
+    match raw.get(5..7) {
+        Some(t) => u16::from_le_bytes([t[0], t[1]]),
+        None => proto::NOTAG,
+    }
 }
 
 fn dispatch(st: &mut State, req: Msg) -> Msg {
@@ -135,6 +146,10 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                     Err(_) => break, // partial walk: report how far we got
                 }
             }
+            if qids.is_empty() && !names.is_empty() {
+                // spec: a walk that visits nothing leaves newfid unattached
+                return err_reply(t, "no such file or directory");
+            }
             let entry = Fid {
                 qid: cur,
                 file: None,
@@ -147,18 +162,15 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             Msg::RWalk { tag: t, qids }
         }
         Msg::TLOpen { fid, flags, .. } => {
-            let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
+            let Some(entry) = st.fids.get_mut(&fid) else {
                 return err_reply(t, "unknown fid");
             };
-            match fs.lopen(&qid, flags) {
+            match fs.lopen(&entry.qid, flags) {
                 Ok(file) => {
-                    if let Some(f) = st.fids.get_mut(&fid) {
-                        f.file = Some(file);
-                    }
-                    let attr = fs.getattr(&qid).map(|a| a.qid).unwrap_or(qid);
+                    entry.file = Some(file);
                     Msg::RLOpen {
                         tag: t,
-                        qid: attr,
+                        qid: entry.qid,
                         iounit: st.msize.saturating_sub(proto::IOUNIT_SLACK),
                     }
                 }
@@ -170,13 +182,12 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
             name,
             flags,
             mode,
-            gid,
             ..
         } => {
             let Some(dir_qid) = st.fids.get(&fid).map(|f| f.qid) else {
                 return err_reply(t, "unknown fid");
             };
-            match fs.lcreate(&dir_qid, &name, flags, mode, gid) {
+            match fs.lcreate(&dir_qid, &name, flags, mode) {
                 Ok((qid, file)) => {
                     if let Some(f) = st.fids.get_mut(&fid) {
                         f.qid = qid;
@@ -188,6 +199,17 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                         iounit: st.msize.saturating_sub(proto::IOUNIT_SLACK),
                     }
                 }
+                Err(e) => err_reply(t, e.msg),
+            }
+        }
+        Msg::TMkdir {
+            fid, name, mode, ..
+        } => {
+            let Some(qid) = st.fids.get(&fid).map(|f| f.qid) else {
+                return err_reply(t, "unknown fid");
+            };
+            match fs.mkdir(&qid, &name, mode) {
+                Ok(qid) => Msg::RMkdir { tag: t, qid },
                 Err(e) => err_reply(t, e.msg),
             }
         }
@@ -292,10 +314,7 @@ fn dispatch(st: &mut State, req: Msg) -> Msg {
                 Err(e) => err_reply(t, e.msg),
             }
         }
-        Msg::TFlush { oldtag, .. } => {
-            let _ = oldtag;
-            Msg::RFlush { tag: t }
-        }
+        Msg::TFlush { .. } => Msg::RFlush { tag: t },
         other => err_reply(t, format!("unexpected message type {}", other.type_byte())),
     }
 }
@@ -315,18 +334,18 @@ pub unsafe extern "C" fn moos_host_p9_rpc(
     resp_cap: u32,
 ) -> i64 {
     if req.is_null() || resp.is_null() || req_len < proto::MSG_HEADER_LEN as u32 {
-        return -5; // -EIO
+        return EIO;
     }
     let raw = std::slice::from_raw_parts(req, req_len as usize);
     let reply = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
         match g.as_mut() {
             Some(st) => handle(st, raw),
-            None => return -5, // server not initialized (--9p not given)
+            None => return EIO, // server not initialized (--9p not given)
         }
     };
     if reply.len() as u32 > resp_cap {
-        return -5; // reply does not fit the descriptor
+        return EIO; // reply does not fit the descriptor
     }
     std::ptr::copy_nonoverlapping(reply.as_ptr(), resp, reply.len());
     reply.len() as i64
@@ -346,10 +365,4 @@ pub unsafe extern "C" fn moos_host_p9_tag(buf: *mut u8, cap: u32) -> u32 {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
     }
     n as u32
-}
-
-/// The share root path, for the CLI to pass to init (kept as a PathBuf so
-/// tests can construct it without C strings).
-pub fn share_path(p: &Path) -> PathBuf {
-    p.to_path_buf()
 }
