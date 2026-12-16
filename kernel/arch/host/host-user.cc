@@ -1,25 +1,13 @@
-/* host-user.cc — the host runner's user-page backend. The guest kernel runs
- * natively in this process and has no MMU to switch, so a guest user VA *is*
- * an address in this process: the runner maps it here (the kernel-side
- * allocation path would write the page somewhere the guest never looks).
- *
- * The window is one PROT_NONE reservation (placed above macOS's 4 GiB
- * __PAGEZERO and kept, so no other host allocation can take those VAs) and
- * split into per-load slots: one address space cannot hold two images at
- * the same VAs, which is exactly what spawning a second user process needs.
- *
- * macOS maps in 16 KiB host pages while the guest uses 4 KiB pages, so a
- * host page is the unit for mapping, protecting and dropping: a page is
- * mapped once (never re-mapped under a live neighbour), and its final
- * permissions cover every guest page in it — which is why user.ld puts every
- * segment on a 16 KiB boundary. */
+/* host-user.cc — the host runner's user-page backend: the guest kernel has no
+ * MMU to switch, so a guest user VA is mapped in this very process. The window
+ * is one PROT_NONE reservation above macOS's 4 GiB __PAGEZERO, split into
+ * per-load slots (one address space cannot hold two images at the same VAs).
+ * macOS maps 16 KiB host pages against the guest's 4 KiB, so a host page is
+ * the unit for mapping/protecting/dropping and its final permissions must
+ * cover every guest page in it — hence user.ld's 16 KiB segment alignment. */
 #if defined(__APPLE__) && defined(__aarch64__)
-#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE 1 /* MAP_ANONYMOUS et al. under a POSIX default */
 #endif
-#ifndef MAP_ANON
-#define MAP_ANON 0x1000 /* macOS */
-#endif
-
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +36,6 @@ unsigned g_npages;
 /* slot ownership: a load's placement base comes from here */
 struct host_slot {
   void *as;
-  unsigned index;
 };
 struct host_slot g_slots[HOSTBM_USER_SLOTS];
 unsigned g_nslots;
@@ -95,7 +82,6 @@ uint64_t reserve_base_cb(void *as) {
   if (g_nslots >= HOSTBM_USER_SLOTS)
     die("no free user window slot", HOSTBM_USER_SLOTS);
   g_slots[g_nslots].as = as;
-  g_slots[g_nslots].index = g_nslots;
   return (uint64_t)(uintptr_t)(g_window_base +
                                (uint64_t)g_nslots++ * HOSTBM_USER_SLOT_STRIDE);
 }
@@ -144,17 +130,19 @@ int protect_cb(void *as, uint64_t va, unsigned prot) {
 
 void unmap_cb(void *as, uint64_t va) { drop_page(as, va); }
 
+/* every page and every slot of `as` goes back: a slot left behind would leak
+ * a window range for the rest of the run */
 void release_cb(void *as) {
   for (unsigned i = 0; i < g_npages;)
     if (g_pages[i].as == as)
       drop_page(as, g_pages[i].va);
     else
       i++;
-  for (unsigned i = 0; i < g_nslots; i++)
-    if (g_slots[i].as == as) {
+  for (unsigned i = 0; i < g_nslots;)
+    if (g_slots[i].as == as)
       g_slots[i] = g_slots[--g_nslots];
-      return;
-    }
+    else
+      i++;
 }
 
 const struct hostbm_user_page_ops g_ops = {
@@ -169,7 +157,7 @@ const struct hostbm_user_page_ops g_ops = {
  * taken, and clobbering a live host mapping would corrupt the runner) */
 bool reserve_at(uint64_t hint) {
   void *p = mmap((void *)(uintptr_t)hint, HOSTBM_USER_WINDOW_SIZE, PROT_NONE,
-                 MAP_PRIVATE | MAP_ANON, -1, 0);
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (p == MAP_FAILED)
     return false;
   if ((uint64_t)(uintptr_t)p != hint) {

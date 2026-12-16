@@ -1,8 +1,7 @@
-/* host-console — kernel-side driver for the host runner's console device.
- * The register layout is PL011's (DR/FR/CR/IMSC/ICR), so the host runner can
- * emulate one UART model and wire it to host stdin/stdout; this driver is
- * only ever selected when the dtb has a "moos,host-console" node, i.e.
- * when running in host userspace. See host-console.hh. */
+/* host-console — kernel-side driver for the host runner's console device: the
+ * PL011 register layout (DR/FR/CR/IMSC/ICR), emulated onto host
+ * stdin/stdout. Selected only by a "moos,host-console" dtb node. See
+ * host-console.hh. */
 #include <stdint.h>
 
 #include "drivers/rxring.hh"
@@ -51,9 +50,11 @@ static bool tx_not_full(void *ctx) {
   return false;
 }
 
+/* TODO: pl011/pl011.cc carries the same rx/tx handling (~80 lines); hoist it
+ * into one shared driver object. */
 static void uart_putc(uintptr_t base, char c) {
   /* same discipline as pl011: task context sleeps on the tx waitq, irq
-   * context polls (bounded) */
+   * context polls (the host drains the fifo at once) */
   if (sched_may_block()) {
     hal_irq_disable();
     sched_wait_until(&tx_wq, tx_not_full, (void *)base);
@@ -62,7 +63,7 @@ static void uart_putc(uintptr_t base, char c) {
     return;
   }
   while (hal_read32(base + FR) & FR_TXFF)
-    ;
+    ; /* never taken on the host model */
   hal_write32(base + DR, (uint8_t)c);
 }
 

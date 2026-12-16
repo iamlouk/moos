@@ -1,11 +1,8 @@
-//! dtb.rs — the synthesized FDT blob for the emulated machine. This is the
-//! ONLY thing that differs from a QEMU boot of the same kernel binary:
-//! QEMU supplies its virt DTB (pl011 uart, virtio-mmio transports); the
-//! host runner supplies this one (host-console on stdin/stdout + hostfs,
-//! or a virtio-mmio 9p transport with --9p). RAM sits at the host-mappable
-//! base (macOS arm64: MAP_FIXED only >= 1 TiB); device MMIO stays at the low
-//! QEMU-virt addresses, unmapped on the host, so guest accesses fault into
-//! the emulated devices.
+//! dtb.rs — the synthesized FDT for the emulated machine, the ONLY difference
+//! from a QEMU boot of the same kernel binary (host-console on stdin/stdout +
+//! hostfs, or a virtio-mmio 9p transport with --9p). RAM sits at the
+//! host-mappable base; device MMIO stays at the low QEMU-virt addresses,
+//! unmapped, so guest accesses fault into the emulated devices.
 
 /// The machine geometry, mirroring host-bm.hh (queried via FFI so the two
 /// sides cannot drift).
@@ -60,9 +57,12 @@ const FDT_MEM_RSV_ENTRY_LEN: u32 = 16;
 const GIC_SPI_BASE: u32 = 32;
 const GIC_LEVEL_HIGH: u32 = 4;
 
-/// Emulated device MMIO window sizes (kernel/arch/host dispatches on these).
+/// Emulated device MMIO window sizes; mirrors host-bm.hh, which dispatches
+/// on them (they cannot be shared across the two languages).
 const GICD_SIZE: u64 = 0x10000;
-const GICR_SIZE: u64 = 0x80000;
+const GICR_STRIDE: u64 = 0x20000; // per-hart redistributor frame
+const HARTS: u64 = 8; // HOSTBM_MAX_HARTS
+const GICR_SIZE: u64 = GICR_STRIDE * HARTS;
 const HOSTDEV_REG_SIZE: u64 = 0x1000; // host-console / hostfs
 const VIRTIO_MMIO_REG_SIZE: u64 = 0x200;
 const CONSOLE_CLOCK_HZ: u32 = 24_000_000;
@@ -178,7 +178,7 @@ impl DtbBuilder {
         bootargs: Option<&str>,
         user: (u64, u64),
     ) -> Vec<u8> {
-        let hex = |v: u64| format!("{:x}", v);
+        let hex = |v: u64| format!("{v:x}");
         self.begin_node("");
         self.prop_str("model", "moos,virt");
         self.prop_str("compatible", "moos,moosk");

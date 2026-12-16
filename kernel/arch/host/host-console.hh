@@ -1,9 +1,8 @@
-/* host-console — the host runner's console device (kernel side).
- * A PL011-register-compatible MMIO device at the dtb node's base; the host
- * runner (the moos-host process) emulates it onto host stdin/stdout.
- * DTB-gated via compatible "moos,host-console" and config-gated via
- * drivers.uart_host_console, so the same kernel binary boots under QEMU
- * (PL011 node) and in host userspace (this node) unchanged. */
+/* host-console — the host runner's console device (kernel side): a
+ * PL011-register-compatible MMIO device that the moos-host process emulates
+ * onto stdin/stdout. DTB-gated ("moos,host-console") and config-gated
+ * (drivers.uart_host_console), so the same kernel binary boots under QEMU
+ * (PL011 node) and in host userspace (this node). */
 #ifndef HOST_CONSOLE_HH
 #define HOST_CONSOLE_HH
 

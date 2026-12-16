@@ -17,6 +17,8 @@ enum : uintptr_t {
 };
 #define HFS_IDLE 0u
 #define HFS_DONE 1u
+/* host path buffer: share dir + "/" + mount-relative path + NUL */
+#define HFS_PATH_MAX 4096u
 
 /* request op codes (hostfs_req::op) */
 enum : uint64_t {

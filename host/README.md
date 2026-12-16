@@ -11,7 +11,8 @@ stdin/stdout.
 moos-host [--kernel build/aarch64-qemu/moosk] [--share DIR] [--cpus N] [--no-threads] [--9p] [--bootargs STR]
 ```
 
-The process exit code is the guest kernel's exit code (poweroff).
+The runner exits 0 when the guest powers off (PSCI SYSTEM_OFF carries no exit
+code) and non-zero when it could not load or boot the image.
 
 ## Map
 
