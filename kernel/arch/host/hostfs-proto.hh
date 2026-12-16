@@ -33,6 +33,8 @@ enum : uint64_t {
                         *cookie updated in place */
   HFS_OP_FSTAT = 11, /* a0=fd                     -> ret0=size|err ret1=mode */
   HFS_OP_DUP = 12,   /* a0=fd                     -> ret0=newfd|err */
+  HFS_OP_RENAME =
+      13, /* a0=oldpath a1=oldlen a2=newpath a3=newlen -> ret0=0|err */
 };
 
 /* one request; posted at HFS_REQ, executed on the HFS_DOORBELL write.

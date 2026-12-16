@@ -261,16 +261,30 @@ static const char *hfs_path(const char *rel, size_t rel_len, char *buf,
 
 static void hfs_exec(struct hostfs_req *r) {
   char pbuf[4096];
+  char pbuf2[4096];
   const char *p;
   r->ret0 = (uint64_t)(int64_t)MOOSK_EINVAL;
   r->ret1 = 0;
+  if (r->op == HFS_OP_RENAME) {
+    const char *oldp = hfs_path((const char *)(uintptr_t)r->a0, (size_t)r->a1,
+                                pbuf, sizeof(pbuf));
+    const char *newp = hfs_path((const char *)(uintptr_t)r->a2, (size_t)r->a3,
+                                pbuf2, sizeof(pbuf2));
+    if (!oldp || !newp) {
+      r->ret0 = (uint64_t)(int64_t)MOOSK_ENAMETOOLONG;
+      return;
+    }
+    r->ret0 = rename(oldp, newp) ? (uint64_t)(int64_t)host_errno() : 0;
+    return;
+  }
   switch (r->op) {
   case HFS_OP_STAT:
   case HFS_OP_OPEN:
   case HFS_OP_CREATE:
   case HFS_OP_MKDIR:
   case HFS_OP_UNLINK:
-  case HFS_OP_RMDIR: {
+  case HFS_OP_RMDIR:
+  case HFS_OP_RENAME: {
     p = hfs_path((const char *)(uintptr_t)r->a0, (size_t)r->a1, pbuf,
                  sizeof(pbuf));
     if (!p) {
