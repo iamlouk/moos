@@ -9,7 +9,7 @@ use smoltcp::iface::{
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, PacketMeta, RxToken, TxToken};
 use smoltcp::socket::{icmp, tcp, udp};
 use smoltcp::storage::{PacketBuffer, RingBuffer};
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{
     EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint, Ipv4Address,
     Ipv4Cidr,
@@ -64,6 +64,15 @@ pub trait NetOps {
     fn tx_emit(&mut self, frame: &[u8]);
     /// Monotonic clock in milliseconds.
     fn now_ms(&mut self) -> u64;
+    /// TCP socket timeout in ms (0 = never give up); the kernel supplies the
+    /// `net.tcp_timeout_ms` runtime knob here.
+    fn tcp_timeout_ms(&mut self) -> u32 {
+        0
+    }
+    /// TCP keep-alive interval in ms (0 = off), i.e. `net.tcp_keepalive_ms`.
+    fn tcp_keepalive_ms(&mut self) -> u32 {
+        0
+    }
 }
 
 /// Fixed-size storage for the whole engine (socket set + per-socket buffers).
@@ -642,15 +651,30 @@ impl<O: NetOps> NetStack<O> {
         p
     }
 
-    /// Open a TCP connection to `dst:dst_port`; returns the socket slot
-    /// (handle). The SYN goes out on the next [`NetStack::poll`].
-    pub fn tcp_open(&mut self, dst: Ipv4Address, dst_port: u16) -> Result<usize, Error> {
-        let i = self.free_tcp_slot()?;
+    /// Fresh socket over slot `i`'s buffers with the embedder's TCP timeouts
+    /// (the runtime knobs) applied.
+    fn tcp_socket(&mut self, i: usize) -> tcp::Socket<'static> {
+        let timeout = self.device.ops.tcp_timeout_ms();
+        let keepalive = self.device.ops.tcp_keepalive_ms();
         let st = &mut *self.storage;
         // SAFETY: storage is 'static; slot i's buffers are used by one socket only
         let rx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
         let tx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
         let mut sock = tcp::Socket::new(RingBuffer::new(rx), RingBuffer::new(tx));
+        if timeout > 0 {
+            sock.set_timeout(Some(Duration::from_millis(u64::from(timeout))));
+        }
+        if keepalive > 0 {
+            sock.set_keep_alive(Some(Duration::from_millis(u64::from(keepalive))));
+        }
+        sock
+    }
+
+    /// Open a TCP connection to `dst:dst_port`; returns the socket slot
+    /// (handle). The SYN goes out on the next [`NetStack::poll`].
+    pub fn tcp_open(&mut self, dst: Ipv4Address, dst_port: u16) -> Result<usize, Error> {
+        let i = self.free_tcp_slot()?;
+        let mut sock = self.tcp_socket(i);
         let local = IpListenEndpoint {
             addr: None,
             port: self.next_ephemeral(),
@@ -675,10 +699,7 @@ impl<O: NetOps> NetStack<O> {
     /// loopback test leg); returns the socket slot.
     pub fn tcp_listen(&mut self, port: u16, echo: bool) -> Result<usize, Error> {
         let i = self.free_tcp_slot()?;
-        let st = &mut *self.storage;
-        let rx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_rx[i][..] as *mut [u8]) };
-        let tx: &'static mut [u8] = unsafe { &mut *(&mut st.tcp_tx[i][..] as *mut [u8]) };
-        let mut sock = tcp::Socket::new(RingBuffer::new(rx), RingBuffer::new(tx));
+        let mut sock = self.tcp_socket(i);
         sock.listen(port).map_err(|_| Error::InvalidState)?;
         let h = self.sockets.add(sock);
         self.tcp_slots[i] = TcpSlot {

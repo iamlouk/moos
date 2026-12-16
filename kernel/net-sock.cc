@@ -223,7 +223,7 @@ int net_sock_connect(struct vfs_file *f, uint32_t ip, uint16_t port) {
   struct sock *s = (struct sock *)f->priv;
   if (s->handle >= 0 || s->listening)
     return MOOSK_EINVAL; /* already connected/listening */
-  int h = net_tcp_connect_wait(ip, port, NET_TCP_TIMEOUT_MS);
+  int h = net_tcp_connect_wait(ip, port, (uint32_t)tcp_wait_ms);
   if (h < 0)
     return MOOSK_ETIMEDOUT;
   s->handle = h;

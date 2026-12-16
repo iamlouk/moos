@@ -32,7 +32,7 @@ namespace moos {
 #define STACK_HEADER 16
 /* smallest stack a task may be spawned with (a trapframe plus the
  * trampoline frames must fit); spawning below this is a programmer error */
-#define MIN_TASK_STACK (4 * 1024)
+#define MIN_TASK_STACK (cfg::sched_min_task_stack_kib * 1024)
 /* TRAPFRAME_SIZE comes from arch/$(ARCH)/trapframe.hh (static_assert'ed
  * against sizeof(struct trapframe) there) */
 
@@ -139,6 +139,7 @@ static void task_trampoline(void);
 static void idle(struct task *t);
 static void wake_locked(struct waitq *w) MOOSK_REQUIRES(sched_lock);
 long sched_tick_ms = cfg::sched_tick_ms;
+long sched_stall_ms = cfg::sched_stall_ms;
 static uint64_t ticks;
 static bool started;
 static void *boot_sp[SMP_MAX_CPUS];
@@ -405,7 +406,8 @@ static void idle_new(struct per_cpu *pc, struct task *t)
  * lengths as u16, so that is the real (wire format) limit on a key or
  * value — not an arbitrary buffer cap. */
 #define TASK_ENV_LEN_MAX 0xffffu
-#define TASK_ENV_MIN_CAP 4 /* first table size; doubles from there */
+#define TASK_ENV_MIN_CAP                                                       \
+  cfg::sched_env_min_cap /* first size; doubles from there */
 
 /* make room for one more entry; false = out of memory. The table grows
  * on demand (no entry cap), so ENOSPC can only mean "cannot allocate".
@@ -942,7 +944,7 @@ bool sched_aspace_handoff(void *aspace) {
  * The shell commands and the stall dump therefore copy what they print
  * into a bounded snapshot under sched_lock (names copied as strings,
  * not pointers) and print the copy after releasing it. */
-#define SNAP_MAX 64
+#define SNAP_MAX cfg::sched_snap_max
 /* name of a snapshot ref, "-" when it holds no task (never allocates) */
 static moosk::strarg snap_arg(const moosk::refcnt<moosk::string> &r) {
   return r ? r->arg() : moosk::strarg{"-", 1};
@@ -988,13 +990,18 @@ static void sched_snapshot(struct sched_snap *s) {
 
 #if MOOSK_DEBUG
 /* Stall watchdog: a cpu whose current task stays the SAME non-idle RUNNING
- * task for STALL_TICKS in a row is spinning in a leaf with no stack frames
+ * task for `sched.stall_ms` in a row is spinning in a leaf with no stack frames
  * to unwind — the failure mode a stack scan cannot see. The dump is DEFERRED
  * to an idle task: pr_err takes the console tx lock, which an ISR must not
  * take (it can sleep), and printing from the tick interleaved lines across
  * harts (the snake-arm64 flake). */
-#define STALL_TICKS 500   /* 5s at sched_tick_ms */
 static bool dump_pending; /* dump ready to print */
+
+/* stall threshold in ticks, from the sched.stall_ms runtime knob */
+static uint32_t stall_ticks(void) {
+  return ((uint32_t)sched_stall_ms + (uint32_t)sched_tick_ms - 1) /
+         (uint32_t)sched_tick_ms;
+}
 #endif
 
 static moosk::strref state_name(enum tstate s);
@@ -1036,7 +1043,7 @@ static void idle(struct task *t) {
   (void)t;
   for (;;) {
 #if MOOSK_DEBUG
-    /* deferred stall dump (see STALL_TICKS): an idle task is the only
+    /* deferred stall dump (see sched.stall_ms): an idle task is the only
      * context that can print it without sleeping in an ISR */
     if (__atomic_exchange_n(&dump_pending, false, __ATOMIC_ACQ_REL))
       sched_dump_state();
@@ -1413,8 +1420,8 @@ void sched_tick(void) {
     reap_dead_locked(&freelist, gone);
 
 #if MOOSK_DEBUG
-    /* stall watchdog (see STALL_TICKS): a non-idle task that has run
-     * for STALL_TICKS ticks without yielding or blocking is spinning in
+    /* stall watchdog (see sched.stall_ms): a non-idle task that has run
+     * that long without yielding or blocking is spinning in
      * a leaf (spinlock::lock, buddy_lock, sched_lock, ...) with no stack
      * frames to unwind — the failure mode a stack scan cannot see.
      * Counting per TASK, not per cpu: a spinning task is preempted
@@ -1422,7 +1429,8 @@ void sched_tick(void) {
      * accumulates. run_ticks is cleared on yield/block (progress).
      * Only the flag is set here — the dump must not print from irq
      * context (pr_err takes the console tx lock, which can sleep). */
-    if (prev && prev != pc->idle && ++prev->run_ticks == STALL_TICKS)
+    if (sched_stall_ms > 0 && prev && prev != pc->idle &&
+        ++prev->run_ticks == stall_ticks())
       dump_pending = true;
 #endif
 
@@ -1701,6 +1709,19 @@ SHELL_CMD("sleep", "sleep <ms> (blocks the shell task)",
             if (argc < 2 || u32_parse(argv[1], &ms))
               return -1;
             sched_sleep_ms(ms);
+            return 0;
+          });
+
+/* The stall watchdog only sees a task that burns CPU without yielding, so
+ * exercising it needs exactly that; the uptime read keeps the loop alive. */
+SHELL_CMD("spin", "busy-wait <ms> without yielding (stall watchdog test)",
+          [](struct console *, int argc, const moosk::strref *argv) -> int {
+            uint32_t ms;
+            if (argc < 2 || u32_parse(argv[1], &ms))
+              return -1;
+            uint64_t deadline = time_uptime_ms() + ms;
+            while (time_uptime_ms() < deadline)
+              ;
             return 0;
           });
 } /* namespace moos */

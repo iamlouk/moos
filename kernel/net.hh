@@ -14,8 +14,16 @@
 namespace moos {
 namespace net {
 
-/* default timeout for blocking TCP connect/send/recv waits */
-#define NET_TCP_TIMEOUT_MS 5000
+/* runtime knobs (rt_table in kernel/config.cc), ms; the defaults come from
+ * the dhall `net` record (see configs/schema.dhall) */
+extern long tcp_wait_ms;      /* blocking TCP connect/send/recv waits */
+extern long tcp_timeout_ms;   /* smoltcp socket timeout, 0 = never */
+extern long tcp_keepalive_ms; /* smoltcp keep-alive interval, 0 = off */
+extern long arp_ms;
+extern long ping_ms;
+extern long udp_ms;
+extern long engine_max_wait_ms;  /* cap on one net-task timer wait */
+extern long engine_idle_wait_ms; /* net-task wait with no engine timers */
 
 struct iface_stats {
   uint32_t rx_pkts, tx_pkts, rx_bytes, tx_bytes;
