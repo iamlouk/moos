@@ -5,7 +5,7 @@
 # ~/dev/projects/050-9p-fs). bootargs drive ls/cat over 9p (deterministic:
 # single hart + --no-threads). `bye` on stdin ends the run right after the
 # bootargs ran; `timeout` only backstops a wedged boot.
-# RUN: printf 'bye\\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads --9p --bootargs "ls /; cat /hello.txt" > %t.out 2>%t.err; true
+# RUN: printf 'bye\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads --9p --bootargs "ls /; cat /hello.txt" > %t.out 2>%t.err; true
 # RUN: %{FileCheck} %s < %t.out
 # CHECK: Hello from MOOS!
 # CHECK: virtio devices: 1

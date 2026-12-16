@@ -8,7 +8,7 @@
 # wedged guest into a prompt FileCheck failure — lit here has no per-test
 # timeout (psutil is missing), so without it a hang would hold a worker
 # forever. Pass/fail is the FileCheck below, never the timeout's status.
-# RUN: printf 'bye\\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.out 2>%t.err; true
+# RUN: printf 'bye\n' | timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.out 2>%t.err; true
 # RUN: %{FileCheck} %s < %t.out
 # CHECK: Hello from MOOS!
 # CHECK: mmu: stage-1, 1:1 enabled
@@ -32,3 +32,15 @@
 # cat prints no newline, so "bb" running straight into the next error line is
 # what proves the file is exactly 2 bytes and not "bbaaaaaaaa"
 # TRUNC: {{^}}bbE: cat: open '/nope.txt': -2
+# The runner's input and exit handshakes: stdin that never closes must neither
+# wedge the guest (an unbounded rx-isr drain spun inside the guest mid-banner
+# under bulk input) nor hang the runner after poweroff (its stdin thread
+# blocked in poll(2) and the exit handshake waited for it). `yes` is the
+# harshest case: an endless writer, so EOF never arrives; the runner must
+# still power off and return, which the RUN's exit status checks — a wedge
+# makes `timeout` fail the RUN instead of passing it.
+# RUN: timeout 60 sh -c 'yes bye | %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads' > %t.flood.out 2>%t.flood.err
+# RUN: %{FileCheck} %s --check-prefix=FLOOD < %t.flood.out
+# FLOOD: moosk: shell, 'help' lists commands
+# FLOOD: moosk:/> bye
+# FLOOD: moosk: bye
