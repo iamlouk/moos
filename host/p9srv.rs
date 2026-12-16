@@ -333,6 +333,9 @@ pub unsafe extern "C" fn moos_host_p9_rpc(
 }
 
 /// FFI: copy the mount tag (config space) into `buf`, return its length.
+///
+/// # Safety
+/// `buf` must be valid for `cap` bytes when non-null.
 #[no_mangle]
 pub unsafe extern "C" fn moos_host_p9_tag(buf: *mut u8, cap: u32) -> u32 {
     let g = state().lock().unwrap_or_else(|e| e.into_inner());

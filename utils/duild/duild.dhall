@@ -11,11 +11,11 @@ let Toolchains =
       , Rust : Optional Rust
       , QEMU : Optional { binary : Text, flags : List Text }
       , llvm : Optional { prefix : Text, build : Text }
-      -- dtc binary for dts -> dtb; None = the project default (see ctx)
       , dtc : Optional Text
       }
 let Step = { exe : Text, args : List Text, dir : Optional Text }
 let step =
+      -- dtc binary for dts -> dtb; None = the project default (see ctx)
       -- host LLVM: `prefix` = installed LLVM (clang/lld/llvm-*/clang-tidy/lldb),
       -- `build` = an llvm-project build tree (lit/FileCheck/not live in
       -- <build>/bin). Needed by test harnesses, not by compile steps.
@@ -81,6 +81,7 @@ let Cargo =
       , noDefaultFeatures : Bool
       , triple : Optional Text
       , rustflags : List Text
+      , extraEnv : List { mapKey : Text, mapValue : Text }
       }
 let cargoDefaults : Cargo =
       { exe = "cargo"
@@ -91,6 +92,7 @@ let cargoDefaults : Cargo =
       , noDefaultFeatures = False
       , triple = None Text
       , rustflags = [] : List Text
+      , extraEnv = [] : List { mapKey : Text, mapValue : Text }
       }
 let profileDir =
       \p : <Debug | Release> -> merge { Debug = "debug", Release = "release" } p
@@ -127,9 +129,10 @@ let cargoStep =
 let cargoEnv =
       λ(c : Cargo) ->
         Map/fromList Text Text
-          [ { mapKey = "CARGO_TARGET_DIR", mapValue = c.targetDir }
-          , { mapKey = "RUSTFLAGS", mapValue = joinText c.rustflags }
-          ]
+          (List/append { mapKey : Text, mapValue : Text }
+            [ { mapKey = "CARGO_TARGET_DIR", mapValue = c.targetDir }
+            , { mapKey = "RUSTFLAGS", mapValue = joinText c.rustflags }
+            ] c.extraEnv)
 let glob = duild/fs/glob
 let sources = \dir : Text -> glob (dir ++ "/*.cc")
 in

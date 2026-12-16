@@ -9,7 +9,6 @@ let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let append = C.append
 let join = C.join
-
 in
    λ(ctx : C.Ctx) ->
      let bmSrcs =
@@ -33,14 +32,15 @@ in
              , outputs = ["../../build/host/bm/libmoos_host_bm.a"]
              , cmd =
                [ C.sh
-                   ("mkdir -p ../../build/host/bm/obj; for s in " ++ join bmSrcs ++ "; do " ++
-                     C.hostCxx ctx ++
+                   ("mkdir -p ../../build/host/bm/obj; for s in " ++ join bmSrcs ++
+                     "; do " ++ C.hostCxx ctx ++
                      -- -ffixed-x18: keep x18 out of host-compiled code
                      -- (Darwin reserves it by default; explicit so a future
                      -- non-Darwin arm64 host cannot use it either)
                      " -std=c++23 -O2 -g -DMOOSK_NATIVE -fno-exceptions -fno-rtti -ffixed-x18 -Wall -Wextra -Werror -Wno-unused-parameter -I" ++
                      C.src ctx "kernel/arch/host" ++ " -I" ++ C.src ctx "lib/moosk" ++
-                     " -c " ++ C.src ctx "$s" ++ " -o ../../build/host/bm/obj/$(basename $s).o || exit 1; done; " ++
+                     " -c " ++ C.src ctx "\$s" ++
+                     " -o ../../build/host/bm/obj/\$(basename \$s).o || exit 1; done; " ++
                      "ar rcs ../../build/host/bm/libmoos_host_bm.a ../../build/host/bm/obj/*.o")
                ]
              }
@@ -51,16 +51,21 @@ in
                , "host/Cargo.toml"
                , "host/Cargo.lock"
                , "host/build.rs"
-               ])
-             (append Text bmSrcs bmHeaders)
-     let host = C.hostCargo ctx "host" "../host/host"
+               ]) (append Text bmSrcs bmHeaders)
+     let host =
+           -- extraEnv feeds build.rs from duild-generated config: the bmLib
+           -- archive path (relative to the manifest dir, same as the
+           -- fallback build.rs uses for standalone cargo runs)
+           C.hostCargo ctx "host" "../host/host" //
+             { extraEnv =
+               [ { mapKey = "MOOS_HOST_BM_LIB"
+                 , mapValue = "../build/host/bm/libmoos_host_bm.a"
+                 }
+               ]
+             }
      let cliBase =
            C.cargoTarget host (duild.cargoArtifact host "moos-host") inputs
              (duild.cargoArtifact host "moos-host") "moos-host"
-     let cli =
-           cliBase //
-             { deps = [C.dep bmLib]
-               -- build.rs links the machine-emulation archive (bmLib)
-               , inputs = cliBase.inputs
-               }
+     let cli = cliBase // { deps = [C.dep bmLib], inputs = cliBase.inputs }
      in { targets = [bmLib, cli], cli = cli }
+-- build.rs links the machine-emulation archive (bmLib)
