@@ -59,11 +59,12 @@ SHELL_CMD("preempt", "preemption self-test: spin without yielding",
               done = round;
             }
             if (done == SPIN_ROUNDS) {
-              sh_printf(con, "preempt: sibling task ran in %u/%u rounds\n", done,
-                        SPIN_ROUNDS);
+              sh_printf(con, "preempt: sibling task ran in %u/%u rounds\n",
+                        done, SPIN_ROUNDS);
               return 0;
             }
-            sh_printf(con, "preempt: NO PREEMPTION, sibling ran in %u/%u rounds\n",
+            sh_printf(con,
+                      "preempt: NO PREEMPTION, sibling ran in %u/%u rounds\n",
                       done, SPIN_ROUNDS);
             return 1;
           });

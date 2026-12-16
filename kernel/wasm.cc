@@ -541,7 +541,8 @@ uint32_t k_wasi_fd_filestat_get(uint32_t fd, MoosWASMFilestat *out)
  * is the VFS's real truncate op (vfs_ftruncate). Only an fd that names no open
  * file is EBADF; a descriptor that is valid but has no size (stdio, a socket)
  * is ENOSYS and the preopen is EISDIR, because EBADF would name the wrong
- * condition. A backend without a truncate op (a pipe) is ENOSYS from the VFS. */
+ * condition. A backend without a truncate op (a pipe) is ENOSYS from the VFS.
+ */
 uint32_t k_wasi_fd_filestat_set_size(uint32_t fd, uint64_t size)
     MOOSK_REQUIRES(&g_wasm_args_lock) {
 #if MOOSK_CFG_DRIVERS_NET
