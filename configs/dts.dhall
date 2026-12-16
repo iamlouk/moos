@@ -58,15 +58,7 @@ in
                d.virtio)
      let earlycon = merge { Some = \t : Text -> t, None = "" } d.earlycon
      let earlycon_line = "        moos,earlycon = \"${earlycon}\";\n"
-     -- x86 has no DT interrupt controller (APIC is programmed directly), so
-     -- its uart node must not carry an `interrupts` property (dtc warns)
-     let uart_irq_line =
-           merge
-             { X86_64 = \_ : T.ArchDtsX86_64 -> ""
-             , AArch64 = \_ : T.ArchDtsAArch64 -> "        interrupts = ${irq u.irq};\n"
-             , Riscv = \_ : T.ArchDtsRiscv -> "        interrupts = ${irq u.irq};\n"
-             }
-             d.archdts
+     let uart_irq_line = "        interrupts = ${irq u.irq};\n"
      let chosen_props_lines =
            Text/concat
              (List/map { key : Text, value : Text } Text
@@ -74,4 +66,4 @@ in
                  "        ${p.key} = \"${p.value}\";\n")
                d.chosen_props)
      in
-        "// moosk boot dtb (generated from a configs/*.dhall file by `dhall text` — do not edit)\n/dts-v1/;\n\n/ {\n    model = \"${d.model}\";\n    compatible = \"moos,moosk\";\n    #address-cells = <2>;\n    #size-cells = <2>;\n${render_arch d.archdts}\n    chosen {\n        moos,default-mount = \"share\";\n${chosen_props_lines}${earlycon_line}        stdout-path = \"${d.stdout}\";\n    };\n\n    memory@${Natural/toHex d.memory_base} {\n        device_type = \"memory\";\n        reg = <${hex 0} ${hex d.memory_base} ${hex 0} ${hex d.memory_size}>;\n    };\n\n    uart@${Natural/toHex u.base} {\n        compatible = \"${u.compatible}\";\n        clock-frequency = <${Natural/show u.clock}>;\n        reg = <${hex 0} ${hex u.base} ${hex 0} ${hex u.size}>;\n${uart_irq_line}    };\n${virtio_nodes}};\n"
+        "// moosk boot dtb (generated from a configs/*.dhall file by `dhall text` — do not edit)\n/dts-v1/;\n\n/ {\n    model = \"${d.model}\";\n    compatible = \"moos,moosk\";\n    #address-cells = <2>;\n    #size-cells = <2>;\n${render_arch d.archdts}\n    chosen {\n        moos,default-mount = \"share\";\n${chosen_props_lines}${earlycon_line}        stdout-path = \"${d.stdout}\";\n    };\n\n    memory@${Natural/toHex d.memory_base} {\n        device_type = \"memory\";\n        reg = <${hex 0} ${hex d.memory_base} ${hex 0} ${hex d.memory_size}>;\n    };\n\n    uart@${Natural/toHex u.base} {\n        compatible = \"${u.compatible}\";\n        clock-frequency = <${Natural/show u.clock}>;\n        reg = <${hex 0} ${hex u.base} ${hex 0} ${hex u.size}>;\n        interrupts = ${irq u.irq};\n    };\n${virtio_nodes}};\n"
