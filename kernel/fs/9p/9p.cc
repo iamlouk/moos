@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "drivers/virtio/virtio.hh"
 #include "dtb.hh"
@@ -24,14 +25,14 @@ namespace moos {
 
 /* requested msize; the server may lower it (QEMU local caps at 500K,
  * and warns "degraded performance" when the client asks for <= 8K) */
-#define P9_MSIZE (512u * 1024u)
-#define P9_CHUNK 2048
+#define P9_MSIZE cfg::fs_p9_msize
+#define P9_CHUNK cfg::fs_p9_chunk
 #define P9_ROOT_FID 0
 #define P9_NOFID 0xffffffffu
 #define P9_TWALK_MAX_NAMES                                                     \
   16 /* 9p protocol: one Twalk carries at most 16 names */
 #define P9_FIRST_FID 2
-#define P9_LAST_FID 255
+#define P9_LAST_FID cfg::fs_p9_last_fid
 
 enum {
   P9_RLERROR = 7,

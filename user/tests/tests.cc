@@ -873,29 +873,62 @@ extern "C" int main(int argc, const moosk::strref *argv) {
   return 1;
 }
 
-static int t_config(void) {
-  char val[32] = {}; /* the syscall fills it; the analyzer cannot see that */
-  long rc = moosk_config_get("sched.tick_ms", val, sizeof(val));
-  if (rc < 0) {
-    moosk_printf("config: get failed: %ld\n", rc);
+/* get `name` into buf, 0 when it holds `want` */
+static int config_expect(moosk::strref name, moosk::strref want) {
+  char buf[32] = {}; /* the syscall fills it; the analyzer cannot see that */
+  long n = moosk_config_get(name, buf, sizeof(buf));
+  if (n < 0 || moosk::strref(buf, (unsigned)n) != want) {
+    moosk_printf("config: %v: expected %v, got %v (rc %ld)\n", name.arg(),
+                 want.arg(), moosk::strref(buf, n > 0 ? (unsigned)n : 0).arg(),
+                 n);
     return 1;
   }
-  moosk_printf("config: sched.tick_ms = %v\n",
-               moosk::strarg{val, (unsigned)rc});
+  return 0;
+}
 
-  /* out of range and unknown names must fail cleanly */
-  if (moosk_config_set("sched.tick_ms", "0") != MOOSK_ERANGE ||
-      moosk_config_set("sched.tick_ms", "999") != MOOSK_ERANGE ||
-      moosk_config_set("nope.nada", "1") != MOOSK_ENOENT) {
-    moosk_puts("config: validation failed\n");
+/* set `name` and require `rc` */
+static int config_set_rc(moosk::strref name, moosk::strref value, long rc) {
+  long got = moosk_config_set(name, value);
+  if (got != rc) {
+    moosk_printf("config: set %v=%v: expected rc %ld, got %ld\n", name.arg(),
+                 value.arg(), rc, got);
     return 1;
   }
-  if (moosk_config_set("sched.tick_ms", "5") ||
-      moosk_config_get("sched.tick_ms", val, sizeof(val)) != 1 ||
-      val[0] != '5') {
-    moosk_puts("config: set failed\n");
+  return 0;
+}
+
+static int t_config(void) {
+  /* every runtime knob is gettable; the defaults come from the dhall config */
+  if (config_expect("sched.tick_ms", "10") ||
+      config_expect("sched.stall_ms", "5000") ||
+      config_expect("net.tcp_keepalive_ms", "0") ||
+      config_expect("net.tcp_timeout_ms", "0") ||
+      config_expect("net.tcp_wait_ms", "5000"))
     return 1;
-  }
+
+  /* out of range, unknown names and read-only knobs must fail cleanly: a
+   * CONFIG_SET may never wedge the kernel (no 0 ms tick, no 0 ms wait) */
+  if (config_set_rc("sched.tick_ms", "0", MOOSK_ERANGE) ||
+      config_set_rc("sched.tick_ms", "999", MOOSK_ERANGE) ||
+      config_set_rc("sched.stall_ms", "600001", MOOSK_ERANGE) ||
+      config_set_rc("net.tcp_wait_ms", "9", MOOSK_ERANGE) ||
+      config_set_rc("net.tcp_keepalive_ms", "3600001", MOOSK_ERANGE) ||
+      config_set_rc("net.arp_ms", "60001", MOOSK_ERANGE) ||
+      config_set_rc("nope.nada", "1", MOOSK_ENOENT) ||
+      /* compile-time limits are read-only */
+      config_set_rc("fs.pipe_size", "1", MOOSK_EPERM))
+    return 1;
+
+  /* a set is visible from the next get, in the kernel and across tasks */
+  if (config_set_rc("sched.tick_ms", "5", 0) ||
+      config_expect("sched.tick_ms", "5") ||
+      config_set_rc("sched.tick_ms", "10", 0) ||
+      config_set_rc("net.tcp_keepalive_ms", "30000", 0) ||
+      config_expect("net.tcp_keepalive_ms", "30000") ||
+      config_set_rc("net.tcp_keepalive_ms", "0", 0) ||
+      config_set_rc("sched.stall_ms", "0", 0) ||
+      config_set_rc("sched.stall_ms", "5000", 0))
+    return 1;
   moosk_puts("config: ok\n");
   return 0;
 }

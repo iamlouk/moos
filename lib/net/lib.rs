@@ -13,6 +13,9 @@
 
 #[cfg(feature = "kernel")]
 pub mod kernel;
+/* first: its cfg_usize! macro must be in scope for the modules below */
+#[macro_use]
+pub mod cfg;
 pub mod stack;
 
 use core::fmt;

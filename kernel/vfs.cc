@@ -198,7 +198,7 @@ int vfs_rmdir(moosk::strref path) {
 
 /* rename fallback for backends without rename_at (or cross-mount):
  * streamed copy + unlink, same semantics as before. Not atomic. */
-#define VFS_RENAME_CHUNK 4096u
+#define VFS_RENAME_CHUNK cfg::fs_rename_chunk
 static int vfs_rename_fallback(moosk::strref oldp, moosk::strref newp) {
   struct vfs_stat st;
   int rc = vfs_stat(oldp, &st);

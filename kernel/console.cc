@@ -1,6 +1,7 @@
 /* Console channels: boot uart (0) + extra registered channels. */
 #include <stddef.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "hal.hh"
 #include "printk.hh"
@@ -9,7 +10,7 @@
 #include "trap.hh"
 namespace moos {
 
-#define NCONSOLES 2
+#define NCONSOLES cfg::con_nconsoles
 
 static struct console consoles[NCONSOLES];
 static unsigned nconsoles;

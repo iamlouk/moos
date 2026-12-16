@@ -150,7 +150,7 @@ int vq_xfer(struct virtqueue *q, void *req, uint32_t req_len, void *resp,
 
 /* per-dev registration: ack the DEV, then wake each of its queues'
  * waitq (the per-queue preds filter spurious wakes) */
-#define VIRTIO_IRQ_DEVS 4
+#define VIRTIO_IRQ_DEVS cfg::virtio_irq_devs
 static struct virtio_dev *irq_devs[VIRTIO_IRQ_DEVS];
 
 static void virtio_isr(struct virtio_dev *dev) {

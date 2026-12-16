@@ -4,6 +4,7 @@
  * (sp points at argc, then argv[] pointers, then NULL). */
 #include <stdint.h>
 
+#include "config.hh"
 #include "elf.hh"
 #include "hal.hh"
 #include "mm.hh"
@@ -31,7 +32,8 @@ namespace moos {
 #define PF_R 4u
 #define E_TYPE_EXEC 2
 #define ELF_MAGIC 0x7f /* e_ident[0] of every ELF file */
-#define PHDR_MAX 64    /* e_phnum cap; phs[] in elf_run is sized to this */
+/* e_phnum cap; phs[] in elf_run is sized to this */
+#define PHDR_MAX cfg::elf_phdr_max
 
 struct elf64_ehdr {
   uint8_t e_ident[16];
@@ -48,7 +50,8 @@ struct elf64_phdr {
   uint64_t p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align;
 };
 
-#define RD_CHUNK 1024 /* vfs backends cap reads; read in chunks of this */
+/* vfs backends cap reads; read in chunks of this */
+#define RD_CHUNK cfg::elf_rd_chunk
 
 /* read exactly len bytes at file offset off (vfs backends cap reads) */
 static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
@@ -67,13 +70,13 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
   return 0;
 }
 
-#define USTACK_PAS_MAX 8 /* pas[] capacity in elf_run */
+#define USTACK_PAS_MAX cfg::elf_ustack_pas_max /* pas[] capacity in elf_run */
 
 /* per-load page cache: lld emits overlapping PT_LOADs, so a VA mapped
  * twice must reuse its page. Sized to the load's footprint, capped at
  * LPAGE_MAX, checked UPFRONT so a big binary fails loudly here instead
  * of later with a confusing EEXIST from aspace_map (round-1 finding F4). */
-#define LPAGE_MAX 4096 /* cap: 16 MiB of user pages per load */
+#define LPAGE_MAX cfg::elf_lpage_max /* cap: 16 MiB of user pages per load */
 
 struct lpage {
   uintptr_t va;
@@ -235,14 +238,14 @@ static int map_stack(void *as, struct lpage_cache *c, uintptr_t top,
  * [argc][argv[0..n-1]][{0,0}] glued at sp, each entry a moosk::strref
  * (length-prefixed, like the guest ABI). crt0 derives argv from sp, so
  * the array must stay adjacent to the argc slot and sp 16-aligned. */
-#define ARGV_MAX 32          /* strva[] capacity below */
-#define USTACK_RESERVE 0x400 /* stack headroom below the argv area */
-#define ARGV_ENTRY 16        /* sizeof(moosk::strref) on LP64 */
+#define ARGV_MAX cfg::elf_argv_max /* strva[] capacity below */
+#define USTACK_RESERVE 0x400       /* stack headroom below the argv area */
+#define ARGV_ENTRY 16              /* sizeof(moosk::strref) on LP64 */
 
 static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
                       const moosk::strref *argv, uintptr_t *sp_out,
                       int *narg_out) {
-  if (argc > ARGV_MAX)
+  if (argc < 0 || (unsigned)argc > ARGV_MAX)
     return MOOSK_E2BIG; /* no silent truncation */
   uintptr_t cursor = top;
   uintptr_t strva[ARGV_MAX];

@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "../block/block.hh"
+#include "config.hh"
 #include "virtio.hh"
 
 #include "../../hal.hh"
@@ -23,7 +24,7 @@
 #define VIRTIO_BLK_T_OUT 1
 #define VIRTIO_BLK_T_FLUSH 4
 
-#define VBLK_QUEUE_SIZE 32
+#define VBLK_QUEUE_SIZE cfg::virtio_blk_queue
 #define VBLK_SECTOR 512u
 
 struct virtio_blk_outhdr {

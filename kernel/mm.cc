@@ -3,6 +3,7 @@
  * (lib/moosk/alloc.cc) and hands out pages for page tables etc. */
 #include <stdint.h>
 
+#include "config.hh"
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
@@ -14,7 +15,7 @@
 namespace moos {
 #define PAGE hal::page_size
 /* default buddy arena: 4 MiB, the smallest run worth carving */
-#define ARENA_PAGES (1024UL)
+#define ARENA_PAGES ((unsigned long)cfg::mm_arena_pages)
 
 /* linker-provided symbol
  * NOLINTNEXTLINE(bugprone-reserved-identifier) */
@@ -32,7 +33,7 @@ static struct pg *freelist MOOSK_GUARDED_BY(page_lock);
 static unsigned long npages_free MOOSK_GUARDED_BY(page_lock);
 
 /* ranges the allocator must not hand out (dtb blob, later reserved mem) */
-#define MM_MAX_RESERVED 4
+#define MM_MAX_RESERVED cfg::mm_max_reserved
 static struct {
   uintptr_t start, end;
 } reserved[MM_MAX_RESERVED];
@@ -187,7 +188,7 @@ SHELL_CMD("mem", "memory stats",
           });
 
 #if MOOSK_DEBUG
-#define HEAP_TOP_MAX 16
+#define HEAP_TOP_MAX cfg::mm_heap_top_max
 SHELL_CMD("heap", "heap allocation stats (debug builds)",
           [](struct console *con, int argc, const moosk::strref *argv) {
             if (argc >= 2 && argv[1] == "top") {

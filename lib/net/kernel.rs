@@ -8,7 +8,7 @@ use smoltcp::wire::Ipv4Address;
 use crate::stack::{EngineStorage, NetOps, NetStack};
 
 /// Version of the [`MoosNetOps`] table layout.
-pub const MOOS_NET_OPS_VERSION: u32 = 1;
+pub const MOOS_NET_OPS_VERSION: u32 = 2;
 
 /// Embedder ops table filled in by kernel/net.cc: frame rx/tx + clock.
 #[repr(C)]
@@ -22,6 +22,11 @@ pub struct MoosNetOps {
     pub tx_emit: extern "C" fn(frame: *const u8, len: u32),
     /// Monotonic clock in milliseconds.
     pub now_ms: extern "C" fn() -> u64,
+    /// TCP socket timeout in ms (connect give-up / retransmit deadline,
+    /// 0 = never).
+    pub tcp_timeout_ms: extern "C" fn() -> u32,
+    /// TCP keep-alive interval in ms (0 = off).
+    pub tcp_keepalive_ms: extern "C" fn() -> u32,
 }
 
 struct COps {
@@ -37,6 +42,12 @@ impl NetOps for COps {
     }
     fn now_ms(&mut self) -> u64 {
         unsafe { ((*self.ops).now_ms)() }
+    }
+    fn tcp_timeout_ms(&mut self) -> u32 {
+        unsafe { ((*self.ops).tcp_timeout_ms)() }
+    }
+    fn tcp_keepalive_ms(&mut self) -> u32 {
+        unsafe { ((*self.ops).tcp_keepalive_ms)() }
     }
 }
 

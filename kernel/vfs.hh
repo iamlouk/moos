@@ -16,11 +16,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "moosk/attrs.hh"
 #include "moosk/moosk.hh"
 namespace moos {
 
-#define VFS_NOFILE 8
+#define VFS_NOFILE cfg::fs_max_fds
 
 /* open(2)-ish flags shared by the syscall layer and backends */
 #define VFS_O_RDONLY 0x00u

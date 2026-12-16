@@ -94,9 +94,14 @@ SHELL_CMD("config", "list or set kernel tunables",
               return 0;
             }
             for (const cfg::rt_entry *e = cfg::rt_first(); e < cfg::rt_end();
-                 e++)
-              sh_printf(con, "%v.%v - %v\n", e->sec.arg(), e->name.arg(),
-                        e->desc.arg());
+                 e++) {
+              char val[32];
+              long n = cfg::rt_read(e, val, sizeof(val));
+              if (n < 0)
+                continue;
+              sh_printf(con, "%v.%v = %v - %v\n", e->sec.arg(), e->name.arg(),
+                        moosk::strarg{val, (unsigned)n}, e->desc.arg());
+            }
             for (const moosk_cfg_static_ent *e = cfg::ct_first();
                  e < cfg::ct_end(); e++)
               sh_printf(con, "%v.%v = %v (compile-time)\n", e->sec.arg(),

@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "config.hh"
 #include "console.hh"
 #include "drivers/virtio/virtio.hh"
 #include "hal.hh"
@@ -35,9 +36,9 @@ struct virtio_input_event {
   uint32_t value; /* le */
 } __attribute__((packed));
 
-#define N_EVENTS 64 /* events per posted buffer */
-
-#define KEYMAP_SIZE 128     /* linux keycodes below this are mapped */
+/* events per posted buffer / linux keycodes below this are mapped */
+#define N_EVENTS cfg::virtio_kbd_events
+#define KEYMAP_SIZE cfg::virtio_kbd_keymap
 #define KEY_ARROW_FIRST 103 /* KEY_UP */
 #define KEY_ARROW_LAST 108  /* KEY_DOWN */
 

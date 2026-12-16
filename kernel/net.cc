@@ -46,15 +46,21 @@ namespace net {
 #define IP_PROTO_UDP 17
 #define PORT_MAX 0xffffu /* valid TCP/UDP port range is 1..=PORT_MAX */
 
-/* frames queued for the device, flushed after waits */
-#define NET_TX_PENDING 8
-#define NET_LB_PENDING 4 /* frames looped back to our own mac */
-#define NET_ARP_TIMEOUT_MS 2000
-#define NET_PING_TIMEOUT_MS 2000
-#define NET_UDP_TIMEOUT_MS 1000
-#define NET_TASK_MAX_WAIT_MS 1000   /* cap for the engine timer wait */
-#define NET_TASK_IDLE_WAIT_MS 60000 /* when the engine has no timers */
-#define NET_TCP_RECV_BUF 512
+/* frames queued for the device (flushed after waits) / looped back to our
+ * own mac */
+#define NET_TX_PENDING cfg::net_tx_pending
+#define NET_LB_PENDING cfg::net_lb_pending
+
+/* runtime knobs (rt_table in kernel/config.cc), ms budgets; the defaults
+ * come from the dhall `net` record */
+long tcp_wait_ms = cfg::net_tcp_wait_ms;
+long tcp_timeout_ms = cfg::net_tcp_timeout_ms;
+long tcp_keepalive_ms = cfg::net_tcp_keepalive_ms;
+long arp_ms = cfg::net_arp_ms;
+long ping_ms = cfg::net_ping_ms;
+long udp_ms = cfg::net_udp_ms;
+long engine_max_wait_ms = cfg::net_engine_max_wait_ms;
+long engine_idle_wait_ms = cfg::net_engine_idle_wait_ms;
 
 static bool up;
 static uint8_t mac[hal::virtio_net::VNET_MAC_LEN];
@@ -321,13 +327,13 @@ static bool net_task_pred(void *ctx) {
 static void net_task(struct task *t) {
   (void)t;
   for (;;) {
-    uint32_t timeout = NET_TASK_IDLE_WAIT_MS;
+    uint32_t timeout = (uint32_t)engine_idle_wait_ms;
     {
       net_lock nl;
       uint32_t delay = moos_net_poll_delay_ms();
+      uint32_t cap = (uint32_t)engine_max_wait_ms;
       if (delay != UINT32_MAX)
-        timeout = delay > NET_TASK_MAX_WAIT_MS ? NET_TASK_MAX_WAIT_MS
-                                               : (delay ? delay : 1);
+        timeout = delay > cap ? cap : (delay ? delay : 1);
     }
     /* the net task stays on vnet's rx_wq: the device isr wakes it; it then
      * pumps and tx_flush() broadcasts net_wq for the helper waiters */
@@ -634,8 +640,7 @@ SHELL_CMD(
         tx_flush();
         struct arp_wait_ctx c = {};
         c.ip = ip;
-        bool ok =
-            hal::virtio_net::vnet_rx_wait(arp_pred, &c, NET_ARP_TIMEOUT_MS);
+        bool ok = hal::virtio_net::vnet_rx_wait(arp_pred, &c, (uint32_t)arp_ms);
         tx_flush();
         sh_printf(con, "net: arp ");
         print_ip(con, ip);
@@ -668,7 +673,7 @@ SHELL_CMD(
           }
           tx_flush();
           bool ok = hal::virtio_net::vnet_rx_wait(ping_pred, nullptr,
-                                                  NET_PING_TIMEOUT_MS);
+                                                  (uint32_t)ping_ms);
           tx_flush();
           sh_printf(con, "net: ping ");
           print_ip(con, ip);
@@ -719,7 +724,7 @@ SHELL_CMD(
         if (rc)
           sh_printf(con, "send failed\n");
         else if (hal::virtio_net::vnet_rx_wait(udp_pred, &c,
-                                               NET_UDP_TIMEOUT_MS)) {
+                                               (uint32_t)udp_ms)) {
           tx_flush();
           sh_printf(con, "reply ok\n");
         } else {
@@ -753,7 +758,8 @@ SHELL_CMD(
             sh_printf(con, "moosk: net: bad addr/port\n");
             return 0;
           }
-          int h = net_tcp_connect_wait(ip, (uint16_t)port, NET_TCP_TIMEOUT_MS);
+          int h =
+              net_tcp_connect_wait(ip, (uint16_t)port, (uint32_t)tcp_wait_ms);
           if (h < 0) {
             sh_printf(con, "net: tcp connect ");
             print_ip(con, ip);
@@ -787,9 +793,9 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          int n =
-              net_tcp_send_wait(h, (const uint8_t *)argv[4].data(),
-                                (uint32_t)argv[4].size(), NET_TCP_TIMEOUT_MS);
+          int n = net_tcp_send_wait(h, (const uint8_t *)argv[4].data(),
+                                    (uint32_t)argv[4].size(),
+                                    (uint32_t)tcp_wait_ms);
           if (n < 0)
             sh_printf(con, "net: tcp %d tx failed\n", h);
           else
@@ -803,8 +809,8 @@ SHELL_CMD(
             return 0;
           }
           int h = (int)h32;
-          uint8_t buf[NET_TCP_RECV_BUF];
-          int n = net_tcp_recv_wait(h, buf, sizeof(buf), NET_TCP_TIMEOUT_MS);
+          uint8_t buf[cfg::net_recv_buf];
+          int n = net_tcp_recv_wait(h, buf, sizeof(buf), (uint32_t)tcp_wait_ms);
           if (n > 0)
             sh_printf(con, "net: tcp %d rx %d bytes: %v\n", h, n,
                       moosk::strarg{(const char *)buf, (unsigned)n});
@@ -830,6 +836,14 @@ SHELL_CMD(
       return 0;
     });
 
+/* TCP timeouts are runtime knobs (net.tcp_timeout_ms / net.tcp_keepalive_ms),
+ * read by the Rust stack whenever it creates a socket: hand them over through
+ * the ops table rather than copying the values anywhere. */
+static uint32_t ops_tcp_timeout_ms(void) { return (uint32_t)tcp_timeout_ms; }
+static uint32_t ops_tcp_keepalive_ms(void) {
+  return (uint32_t)tcp_keepalive_ms;
+}
+
 int net_init(void) {
   if (!hal::virtio_net::vnet_up())
     return -1;
@@ -839,6 +853,8 @@ int net_init(void) {
       .rx_pop = ops_rx_pop,
       .tx_emit = ops_tx_emit,
       .now_ms = ops_now_ms,
+      .tcp_timeout_ms = ops_tcp_timeout_ms,
+      .tcp_keepalive_ms = ops_tcp_keepalive_ms,
   };
   if (moos_net_init(&ops, mac) != 0)
     return -1;

@@ -27,7 +27,7 @@ namespace moos {
 /* user VA layout: code from ELF p_vaddr (user.ld 0x50000000), stack top
  * at 0x60000000 (down), anonymous mmap from 0x70000000 (up) */
 #define USTACK_TOP 0x60000000UL
-#define USTACK_PAGES 4
+#define USTACK_PAGES cfg::syscall_ustack_pages
 #define MMAP_BASE 0x70000000UL
 #define MMAP_MAX 0x10000000UL
 
@@ -40,7 +40,7 @@ namespace moos {
 
 /* SPAWN argv cap: the kernel copies the user argv array into a stack
  * array of strref pairs (16 B each) before handing it to the loader */
-#define SPAWN_ARGV_MAX 32
+#define SPAWN_ARGV_MAX cfg::syscall_spawn_argv_max
 
 /* TRUST BOUNDARY: validate [p, p+len) against the user window before
  * the kernel dereferences a user pointer. Overflow-safe (len is checked

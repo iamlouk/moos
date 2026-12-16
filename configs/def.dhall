@@ -41,15 +41,26 @@ in
                λ(acc : Text) ->
                  flag "DRIVERS_${Text/asciiUpper d.mapKey}" d.mapValue ++ acc) ""
      let l = cfg.limits
+     -- runtime knobs: defaults only; their `config` table row is hand-written
+     -- in kernel/config.cc, so they get no moosk_cfg_static[] entry
+     let tunables =
+           merge2 (foldGroup "sched" (toMap cfg.sched))
+             (foldGroup "net" (toMap cfg.net))
      let limits =
            List/fold { macros : Text, rows : Text }
              [ foldGroup "fs" (toMap l.fs)
              , foldGroup "sched" (toMap l.sched)
+             , foldGroup "elf" (toMap l.elf)
+             , foldGroup "syscall" (toMap l.syscall)
+             , foldGroup "mm" (toMap l.mm)
+             , foldGroup "dtb" (toMap l.dtb)
+             , foldGroup "printk" (toMap l.printk)
              , foldGroup "wasm" (toMap l.wasm)
              , foldGroup "shell" (toMap l.shell)
              , foldGroup "net" (toMap l.net)
              , foldGroup "con" (toMap l.con)
              , foldGroup "rng" (toMap l.rng)
+             , foldGroup "virtio" (toMap l.virtio)
              ] { macros : Text, rows : Text } merge2 { macros = "", rows = "" }
      in
-        "// generated from a dhall config file by `dhall text` — do not edit\n#define MOOSK_CFG_ARCH \"${cfg.arch}\"\n#define MOOSK_CFG_DEBUG ${if b.debug then "true" else "false"}\n#define MOOSK_CFG_SCHED_TICK_HZ ${Natural/show cfg.sched.tick_hz}\n${flag "KERNEL_SHELL2" cfg.kernel.shell2}${drivers}${limits.macros}#define MOOSK_CFG_EXTRA_N ${Natural/show (List/length KeyValue cfg.extra)}\ninline constexpr moosk::strref moosk_cfg_extra[][2] = {\n${List/fold KeyValue cfg.extra Text (\e : KeyValue -> \acc : Text -> "  { moosk::strref(\"" ++ e.key ++ "\"), moosk::strref(\"" ++ e.value ++ "\\\") },\n" ++ acc) ""}\n};\nstruct moosk_cfg_static_ent { moosk::strref sec; moosk::strref name; moosk::strref value; };\ninline constexpr moosk_cfg_static_ent moosk_cfg_static[] = {\n${limits.rows}};\n"
+        "// generated from a dhall config file by `dhall text` — do not edit\n#define MOOSK_CFG_ARCH \"${cfg.arch}\"\n#define MOOSK_CFG_DEBUG ${if b.debug then "true" else "false"}\n${tunables.macros}${flag "KERNEL_SHELL2" cfg.kernel.shell2}${drivers}${limits.macros}#define MOOSK_CFG_EXTRA_N ${Natural/show (List/length KeyValue cfg.extra)}\ninline constexpr moosk::strref moosk_cfg_extra[][2] = {\n${List/fold KeyValue cfg.extra Text (\e : KeyValue -> \acc : Text -> "  { moosk::strref(\"" ++ e.key ++ "\"), moosk::strref(\"" ++ e.value ++ "\\\") },\n" ++ acc) ""}\n};\nstruct moosk_cfg_static_ent { moosk::strref sec; moosk::strref name; moosk::strref value; };\ninline constexpr moosk_cfg_static_ent moosk_cfg_static[] = {\n${limits.rows}};\n"
