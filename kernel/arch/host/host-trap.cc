@@ -473,14 +473,8 @@ static void sigprof_handler(int sig, siginfo_t *si, void *vuc) {
   ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
   /* timer IRQ (PPI 30) when the emulated timer is enabled */
-  if (h->cntp_ctl & 1) {
-    static unsigned n;
-    if (++n < 3 || (n % 1000) == 0)
-      fprintf(stderr, "moos-host: timer irq #%u hart=%u pending=%llx en=%llx daif=%lx\n",
-              n, h->id, (unsigned long long)h->irq_pending,
-              (unsigned long long)h->irq_enabled, (unsigned long)h->daif);
+  if (h->cntp_ctl & 1)
     hostbm_inject_irq(h, HOSTBM_TIMER_PPI, uc);
-  }
 }
 
 static void sigusr1_handler(int sig, siginfo_t *si, void *vuc) {

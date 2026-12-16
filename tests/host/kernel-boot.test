@@ -1,0 +1,18 @@
+# Boot-load the standard arm64 moosk kernel in-process on the host runner
+# (moos-host) and check the boot banner through the shell prompt: ELF load at
+# the high RAM base, synthesized DTB, host-console on stdout, direct hostfs
+# mount. Single hart + --no-threads for determinism; no input, so the shell
+# idles at the prompt and the timeout backstop ends the run (boot output is
+# produced in well under a second; the budget only bounds the idle tail).
+# RUN: timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads < /dev/null > %t.out 2>%t.err; true
+# RUN: %{FileCheck} %s < %t.out
+# CHECK: Hello from MOOS!
+# CHECK: mmu: stage-1, 1:1 enabled
+# CHECK: model: moos,virt
+# CHECK: cpus: 1, ram: 128 MiB
+# CHECK: uart: host-console
+# CHECK: virtio devices: 0
+# CHECK: mem: {{[0-9]+}} free pages
+# CHECK: mount: hostfs (host runner share)
+# CHECK: moosk: shell, 'help' lists commands
+# CHECK: moosk:/>
