@@ -12,6 +12,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -34,6 +35,9 @@ static uintptr_t g_entry; /* hart 0 entry (load-delta adjusted) */
 static const void *g_dtb;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER; /* stop / timer / wake */
+/* self-pipe: wakes the stdin thread, which blocks in poll(2) and cannot see
+ * hostbm_stop (a run whose stdin never closes hung here after poweroff) */
+static int g_wake_rd = -1, g_wake_wr = -1;
 
 /* tl_hart lives in host-trap.cc */
 
@@ -121,6 +125,12 @@ void hostbm_wake_all(void) {
   pthread_mutex_lock(&g_mu);
   pthread_cond_broadcast(&g_cv);
   pthread_mutex_unlock(&g_mu);
+  if (g_wake_wr >= 0) {
+    char b = 1;
+    ssize_t rc =
+        write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
+    (void)rc;
+  }
   for (unsigned i = 0; i < hostbm_nharts; i++) {
     pthread_mutex_lock(&hostbm_harts[i].mu);
     hostbm_harts[i].stop = true;
@@ -207,13 +217,16 @@ static void *stdin_main(void *arg) {
    * push bytes into the fifo only (the IRQ fires once the guest arms it and
    * idles, via hostbm_console_rx_push's raise when armed). */
   for (;;) {
-    struct pollfd pfd = {.fd = 0, .events = POLLIN, .revents = 0};
-    int rc = poll(&pfd, 1, hostbm_stop ? 0 : -1);
-    if (rc <= 0) {
-      if (hostbm_stop)
-        break;
-      continue;
+    struct pollfd pfd[2] = {{.fd = 0, .events = POLLIN, .revents = 0},
+                            {.fd = g_wake_rd, .events = POLLIN, .revents = 0}};
+    int rc = poll(pfd, g_wake_rd >= 0 ? 2 : 1, -1);
+    if (rc < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
     }
+    if (rc == 0 || pfd[1].revents)
+      break; /* guest powered off: nothing left to feed */
     char buf[256];
     ssize_t n = read(0, buf, sizeof(buf));
     if (n <= 0)
@@ -254,6 +267,12 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
   }
 
   hostbm_install_handlers();
+  int pipe_fds[2];
+  if (pipe(pipe_fds) == 0) {
+    g_wake_rd = pipe_fds[0];
+    g_wake_wr = pipe_fds[1];
+    (void)fcntl(g_wake_wr, F_SETFL, O_NONBLOCK);
+  }
   sigset_t set;
   hostbm_block_signals(&set);
 
