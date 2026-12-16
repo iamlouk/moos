@@ -294,8 +294,8 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
     set_pc(uc, get_pc(uc) + 4);
     if (dst == &h->cntp_ctl || dst == &h->cntp_tval)
       hostbm_timer_rearm(h);
-    if (dst == &h->daif && !wr && irqs_deliverable(h))
-      deliver_now(h, uc); /* msr daif unmasking with a pending irq */
+    if (dst == &h->daif && wr && irqs_deliverable(h))
+      deliver_now(h, uc); /* msr daif unmasking takes a pending irq */
     return;
   }
   switch (key) {
