@@ -30,6 +30,10 @@ static unsigned nmounts;
 int vfs_mount(moosk::strref path, const struct vfs_ops *ops) {
   if (nmounts >= NMOUNTS)
     return MOOSK_ENOMEM;
+  /* a mount without an ops table (or the ops the resolution walk needs)
+   * would be a NULL call later: reject it at mount time by name */
+  if (!ops || !ops->root || !ops->lookup_at || !ops->open || !ops->release)
+    return MOOSK_EINVAL;
   /* validate BEFORE claiming the slot: a failed mount must not leave an
    * empty entry that find_mount matches against every path */
   if (path.empty() || path[0] != '/')
@@ -112,25 +116,37 @@ int vfs_node_stat(struct vfs_node *n, struct vfs_stat *st) {
   return n->ops->stat(n, st);
 }
 
+/* every open flag we implement: an unknown one must fail the open, since
+ * silently ignoring it (e.g. O_TRUNC) changes what the caller asked for */
+#define VFS_O_ALL (VFS_O_ACCMODE | VFS_O_CREAT | VFS_O_DIRECTORY)
+
 int vfs_open(moosk::strref path, uint32_t flags, struct vfs_file *out) {
+  /* 3 is not an access mode: reject it instead of guessing RDWR */
+  if ((flags & VFS_O_ACCMODE) == VFS_O_ACCMODE || (flags & ~VFS_O_ALL))
+    return MOOSK_EINVAL;
   moosk::strref rest;
   struct mount *m = find_mount(path, &rest);
   if (!m)
     return MOOSK_ENOENT;
   memset(out, 0, sizeof(*out));
+  int rc;
   if (flags & VFS_O_CREAT) { /* creation splits parent/leaf in the backend */
     if (!m->ops->create)
       return MOOSK_ENOSYS;
-    return m->ops->create(rest, flags, out);
+    rc = m->ops->create(rest, flags, out);
+  } else {
+    /* resolve to a node first; the fd holds the node via the handle's priv */
+    struct vfs_node n;
+    rc = lookup_node(path, &m, &n);
+    if (rc)
+      return rc;
+    rc = m->ops->open(&n, flags, out);
+    if (rc) /* open failed: the node is still ours to release */
+      m->ops->release(&n);
   }
-  /* resolve to a node first; the fd holds the node via the handle's priv */
-  struct vfs_node n;
-  int rc = lookup_node(path, &m, &n);
-  if (rc)
-    return rc;
-  rc = m->ops->open(&n, flags, out);
-  if (rc) /* open failed: the node is still ours to release */
-    m->ops->release(&n);
+  if (!rc)
+    out->access =
+        flags & VFS_O_ACCMODE; /* the mode every op is checked against */
   return rc;
 }
 
@@ -292,20 +308,58 @@ int vfs_stat(moosk::strref path, struct vfs_stat *st) {
   return rc;
 }
 
+/* a handle's open mode decides whether an op may touch it at all;
+ * VFS_O_RDONLY is 0, so a zero-initialized handle reads as read-only */
+static bool acc_readable(const struct vfs_file *f) {
+  return f->access != VFS_O_WRONLY;
+}
+
+static bool acc_writable(const struct vfs_file *f) {
+  return f->access == VFS_O_WRONLY || f->access == VFS_O_RDWR;
+}
+
+/* every handle comes from vfs_open/create or a backend constructor, so an
+ * unset ops table or op is a kernel bug, not something a user can cause */
+static const struct vfs_ops *file_ops(const struct vfs_file *f,
+                                      const char *what) {
+  if (!f->ops)
+    panic("vfs: %s on an uninitialised vfs_file (no ops)\n", what);
+  return f->ops;
+}
+
+static void need_op(bool present, const struct vfs_ops *o, const char *what) {
+  if (!present)
+    panic("vfs: '%v' has no %s op\n", o->name.arg(), what);
+}
+
 long vfs_read(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
-  return f->ops->read(f, buf, len, off);
+  const struct vfs_ops *o = file_ops(f, "read");
+  need_op(o->read != nullptr, o, "read");
+  if (!acc_readable(f))
+    return MOOSK_EBADF;
+  return o->read(f, buf, len, off);
 }
 
 long vfs_write(struct vfs_file *f, const void *buf, size_t len, uint64_t off) {
-  return f->ops->write(f, buf, len, off);
+  const struct vfs_ops *o = file_ops(f, "write");
+  need_op(o->write != nullptr, o, "write");
+  if (!acc_writable(f))
+    return MOOSK_EBADF;
+  return o->write(f, buf, len, off);
 }
 
 long vfs_readdir(struct vfs_file *f, uint64_t *cookie, char *name, size_t cap) {
-  return f->ops->readdir(f, cookie, name, cap);
+  const struct vfs_ops *o = file_ops(f, "readdir");
+  need_op(o->readdir != nullptr, o, "readdir");
+  if (!acc_readable(f))
+    return MOOSK_EBADF;
+  return o->readdir(f, cookie, name, cap);
 }
 
 int vfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
-  return f->ops->fstat(f, st);
+  const struct vfs_ops *o = file_ops(f, "fstat");
+  need_op(o->fstat != nullptr, o, "fstat");
+  return o->fstat(f, st);
 }
 
 int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
@@ -316,8 +370,10 @@ int vfs_ftruncate(struct vfs_file *f, uint64_t size) {
   /* one type check for every backend: a directory is EISDIR everywhere,
    * instead of whatever the backend's own truncate would report */
   struct vfs_stat st;
-  if (f->ops->fstat(f, &st) == 0 && (st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
+  if (vfs_fstat(f, &st) == 0 && (st.mode & VFS_S_IFMT) == VFS_S_IFDIR)
     return MOOSK_EISDIR;
+  if (!acc_writable(f))
+    return MOOSK_EINVAL; /* POSIX ftruncate: "not open for writing" */
   return f->ops->truncate(f, size);
 }
 
@@ -332,27 +388,33 @@ int vfs_truncate(moosk::strref path, uint64_t size) {
 }
 
 int vfs_close(struct vfs_file *f) {
-  if (!f)
+  if (!f || !f->ops)
     return MOOSK_EBADF;
-  return f->ops->close(f);
+  need_op(f->ops->close != nullptr, f->ops, "close");
+  int rc = f->ops->close(f);
+  f->ops = nullptr; /* a closed handle must not be used again */
+  return rc;
 }
 
 /* default poll for backends without a poll op: regular files and the
  * like are always readable/writable */
 unsigned vfs_poll(struct vfs_file *f, unsigned events) {
-  if (!f->ops->poll)
+  const struct vfs_ops *o = file_ops(f, "poll");
+  if (!o->poll)
     return events & (MOOSK_POLLIN | MOOSK_POLLOUT);
-  return f->ops->poll(f, events);
+  return o->poll(f, events);
 }
 
 void vfs_poll_arm(struct vfs_file *f, struct vfs_poll_link *l) {
-  if (f->ops->poll_arm)
-    f->ops->poll_arm(f, l);
+  const struct vfs_ops *o = file_ops(f, "poll_arm");
+  if (o->poll_arm)
+    o->poll_arm(f, l);
 }
 
 void vfs_poll_disarm(struct vfs_file *f, struct vfs_poll_link *l) {
-  if (f->ops->poll_disarm)
-    f->ops->poll_disarm(f, l);
+  const struct vfs_ops *o = file_ops(f, "poll_disarm");
+  if (o->poll_disarm)
+    o->poll_disarm(f, l);
 }
 
 /* shared poller-list ops for backends that keep a `vfs_poll_link *` head

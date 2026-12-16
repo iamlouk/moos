@@ -35,6 +35,17 @@ typedef int64_t ssize_t;
  * would self-deadlock). */
 const void *moosk_spinlock_owner(void);
 [[noreturn]] void moosk_lock_violation(const char *what, const void *lock);
+/* Out-of-memory hook for the shared containers (moosk::buf::resize): the
+ * weak default traps, the kernel overrides it to panic naming the size. A
+ * native build of the containers links no lib/moosk object, so it carries
+ * the trap itself. */
+#ifdef MOOSK_NATIVE
+[[noreturn]] inline void moosk_oom_violation(unsigned long) {
+  __builtin_trap();
+}
+#else
+[[noreturn]] void moosk_oom_violation(unsigned long bytes);
+#endif
 /* Irq-masking hooks used by moosk::spinlock so a lock is never HELD across
  * a preemption (the owner token is the per-cpu pointer, only valid while
  * irqs are off). Weak no-op defaults live in alloc.cc (host/userspace,
@@ -747,18 +758,30 @@ template <typename T> struct buf {
 
   ~buf() { destroy(); }
 
-  void resize(unsigned ncap) {
+  /// grow the allocation to ncap elements; false = out of memory, buffer
+  /// unchanged. Callers that must report OOM use this, not resize().
+  bool try_resize(unsigned ncap) {
     if (ncap < length)
       ncap = length;
     if (ncap == capacity)
-      return;
+      return true;
 
     T *nptr = ncap > 0 ? new T[ncap] : nullptr;
+    if (ncap > 0 && !nptr)
+      return false;
     for (unsigned i = 0; i < length; ++i)
       nptr[i] = move(pointer[i]);
     delete[] pointer;
     pointer = nptr;
     capacity = ncap;
+    return true;
+  }
+
+  /// grow or die: the push()/bitset() primitives have no way to report OOM,
+  /// so a caller holding a size it got from elsewhere must check first
+  void resize(unsigned ncap) {
+    if (!try_resize(ncap))
+      moosk_oom_violation(sizeof(T) * (unsigned long)ncap);
   }
 
   void push(const T &val) {

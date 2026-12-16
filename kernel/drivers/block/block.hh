@@ -30,6 +30,13 @@ int block_register(struct block_dev *d);          /* 0 ok, -1 full/dup */
 struct block_dev *block_find(moosk::strref name); /* NULL if absent */
 struct block_dev *block_first(void);              /* any registered dev */
 
+/* bounds-checked wrappers: a request that leaves the device (or a NULL
+ * buffer) is rejected here with a named message instead of reaching the
+ * driver. 0 on success, -1 on a bad request or a device error. */
+int block_read(struct block_dev *d, uint64_t lba, void *buf, uint32_t nsec);
+int block_write(struct block_dev *d, uint64_t lba, const void *buf,
+                uint32_t nsec);
+
 } /* namespace hal */
 } /* namespace moos */
 

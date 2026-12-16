@@ -684,8 +684,12 @@ static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
     uint16_t nl = (uint16_t)(f->rdbuf[i + 22] | (f->rdbuf[i + 23] << 8));
     if (i + 24 + nl > f->rdlen)
       return MOOSK_EIO;
-    /* advance by the ON-WIRE name length; clamp only what is copied, else
-     * the next call parses mid-record */
+    /* the caller's buffer must hold the whole name: a truncated name would
+     * be silently wrong, and the record is not consumed by an error */
+    if (nl > cap)
+      return MOOSK_ERANGE;
+    /* advance by the ON-WIRE name length, never by what was copied, else the
+     * next call parses mid-record */
     f->rdpos = i + 24 + nl;
     f->cookie = 0;
     for (unsigned k = 0; k < 8; k++)
@@ -695,8 +699,6 @@ static long p9_vfs_readdir(struct vfs_file *vf, uint64_t *cookie, char *name,
     if ((nl == 1 && f->rdbuf[i + 24] == '.') ||
         (nl == 2 && f->rdbuf[i + 24] == '.' && f->rdbuf[i + 25] == '.'))
       continue;
-    if (nl > cap)
-      nl = (uint16_t)cap;
     memcpy(name, f->rdbuf + i + 24, nl);
     *cookie = f->cookie; /* mirrors the per-file iteration state */
     return (long)nl;

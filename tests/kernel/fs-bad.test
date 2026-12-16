@@ -1,0 +1,20 @@
+# Negative mount tests: an unusable image must fail with a distinct, named
+# error instead of a generic EIO or a panic, and a missing device must name
+# the device that was asked for. tests/mkbadfs.py writes both images: one
+# with no filesystem at all (unformatted) and one whose FAT32 boot sector
+# claims a data region past the end of the volume (corrupt geometry).
+# RUN: python3 %S/../mkbadfs.py %t.unformatted.img %t.corrupt.img
+# RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
+# RUN: printf 'block\nmountfs /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.unformatted.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} --check-prefix=UNFORMATTED %s
+# RUN: printf 'mountfs /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.corrupt.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} --check-prefix=CORRUPT %s
+# RUN: printf 'mountfs /disk nosuchdev\nblock\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} --check-prefix=NODEV %s
+# a zeroed image carries no filesystem we know: ENODATA, named by the crate
+# UNFORMATTED: block vblk0: 512 B sectors, 2048 sectors
+# UNFORMATTED: mountfs: vblk0: unsupported file system
+# a FAT32 boot sector with impossible geometry: EUCLEAN, named by the crate
+# CORRUPT: mountfs: vblk0: corrupt on-disk structure
+# CORRUPT: moosk: bye
+# a mount of a device that does not exist names the device, and the
+# unformatted/failed mount left no /disk behind
+# NODEV: mountfs: no block device named 'nosuchdev'
+# NODEV: moosk: bye

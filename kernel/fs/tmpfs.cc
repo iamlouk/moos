@@ -6,7 +6,8 @@
 
 #include "fs/tmpfs.hh"
 #include "moosk/moosk.hh"
-#include "sched.hh" /* sleep_lock */
+#include "printk.hh" /* panic */
+#include "sched.hh"  /* sleep_lock */
 #include "vfs.hh"
 namespace moos {
 
@@ -157,6 +158,9 @@ static void node_free(struct tnode *n) {
 /* drop one ref (tree link, handle or looked-up node); frees at 0.
  * Callers hold tmpfs_lock. */
 static void node_unref(struct tnode *n) {
+  if (!n->refs)
+    panic("tmpfs: unref of '%v' with no refs (double release)\n",
+          n->name.ref().arg());
   if (--n->refs == 0)
     node_free(n);
 }
@@ -363,8 +367,11 @@ static long tmpfs_write(struct vfs_file *f, const void *buf, size_t len,
    * represented — fail loudly instead of truncating (off + len) */
   if (off > TMPFS_MAX_SIZE || len > TMPFS_MAX_SIZE - off)
     return MOOSK_ENOSPC;
-  if (off + len > n->data.capacity)
-    n->data.resize((unsigned)(off + len));
+  /* a user-chosen offset can ask for more memory than exists: report it
+   * instead of taking the grow-or-die path */
+  if (off + len > n->data.capacity &&
+      !n->data.try_resize((unsigned)(off + len)))
+    return MOOSK_ENOMEM;
   memcpy(n->data.data() + off, buf, len);
   if (off + len > n->data.size())
     n->data.length = (unsigned)(off + len);
@@ -404,8 +411,8 @@ static int tmpfs_truncate(struct vfs_file *f, uint64_t size) {
     return MOOSK_ENOSPC;
   unsigned old = n->data.size();
   if (size > old) {
-    if (size > n->data.capacity)
-      n->data.resize((unsigned)size);
+    if (size > n->data.capacity && !n->data.try_resize((unsigned)size))
+      return MOOSK_ENOMEM;
     memset(n->data.data() + old, 0, (size_t)(size - old));
     n->data.length = (unsigned)size;
   } else if (size < old) {

@@ -13,6 +13,8 @@
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
 # RUN: printf 'run /bin/arm64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\nwrite /tmp/sd/f short\ncat /tmp/sd/f\nwrite /tmp/sd/t pathform\ntruncate /tmp/sd/t 3\ncat /tmp/sd/t\ncd /nonexistent\ncd /tmp/sd\npwd\nwrite g rel-ok\nmv /tmp/sd/f /tmp/sd/f2\ncat /tmp/sd/f2\ncat /tmp/sd/f\nmv /tmp/sd/g /tmp/sd/f2\ncat /tmp/sd/f2\nrm /tmp/sd/f2\nrm /tmp/sd/t\nrm /tmp/sd\ncd /\ncat /tmp/sd/f2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 # CHECK: tmpfs: truncate kept 5 of 9 bytes
+# a user offset past the representable size is ENOSPC, not a panic
+# CHECK: tmpfs: huge offset ENOSPC ok
 # CHECK: tmpfs: ok
 # CHECK: write: 8 bytes to /tmp/sd/f
 # CHECK: shell-ok

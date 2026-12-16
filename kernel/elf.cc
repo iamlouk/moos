@@ -103,8 +103,11 @@ static int rd(struct vfs_file *f, void *buf, size_t len, uint64_t off) {
     long n = vfs_read(f, p, chunk, off);
     if (n < 0)
       return (int)n;
-    if (n != (long)chunk)
-      return MOOSK_EIO; /* short read */
+    if (n != (long)chunk) {
+      pr_err("elf: truncated image: wanted %zu bytes at offset %llu, got %ld\n",
+             chunk, (unsigned long long)off, n);
+      return MOOSK_EIO;
+    }
     p += chunk;
     off += chunk;
     len -= chunk;
@@ -242,6 +245,58 @@ static int elf_check_pie(const struct elf64_ehdr *eh,
          " (user images must be ET_DYN=%u linked at base 0)\n",
          (unsigned)eh->e_type, (unsigned long long)first, (unsigned)E_TYPE_DYN);
   return MOOSK_ENOEXEC;
+}
+
+/* The largest PT_LOAD alignment the placement layers honour; in-tree images
+ * ask for 64 KiB, and a wild p_align must fail the load, not the base
+ * alignment tripwire in elf_run (which is a kernel-bug panic). */
+#define ELF_P_ALIGN_MAX (256u * 1024u)
+
+/* p_align must be 0, 1 or a power of two (ELF gABI) and within reach */
+static int elf_check_align(const struct elf64_phdr *phs, unsigned n) {
+  for (unsigned i = 0; i < n; i++) {
+    uint64_t a = phs[i].p_align;
+    if (phs[i].p_type != PT_LOAD || a <= 1)
+      continue;
+    if ((a & (a - 1)) || a > ELF_P_ALIGN_MAX) {
+      pr_err("elf: bad PT_LOAD p_align %llx (must be 0, 1 or a power of two "
+             "<= %u)\n",
+             (unsigned long long)a, ELF_P_ALIGN_MAX);
+      return MOOSK_ENOEXEC;
+    }
+  }
+  return 0;
+}
+
+/* Overlapping PT_LOADs are legal (the end of one segment and the start of the
+ * next can share a page) only while they agree on which file bytes land
+ * where, i.e. off - vaddr matches over the shared range. */
+static int elf_check_overlap(const struct elf64_phdr *phs, unsigned n) {
+  for (unsigned i = 0; i < n; i++) {
+    if (phs[i].p_type != PT_LOAD || !phs[i].p_filesz)
+      continue;
+    uint64_t i_end = phs[i].p_vaddr + phs[i].p_filesz;
+    if (i_end < phs[i].p_vaddr)
+      continue; /* wraps: phdr_pages rejects that segment */
+    for (unsigned j = i + 1; j < n; j++) {
+      if (phs[j].p_type != PT_LOAD || !phs[j].p_filesz)
+        continue;
+      uint64_t j_end = phs[j].p_vaddr + phs[j].p_filesz;
+      if (j_end < phs[j].p_vaddr)
+        continue;
+      if (phs[j].p_vaddr >= i_end || phs[i].p_vaddr >= j_end)
+        continue; /* disjoint file-backed ranges */
+      if ((int64_t)(phs[i].p_offset - phs[i].p_vaddr) !=
+          (int64_t)(phs[j].p_offset - phs[j].p_vaddr)) {
+        pr_err("elf: overlapping PT_LOADs disagree on file offsets "
+               "(p_vaddr %llx/%llx)\n",
+               (unsigned long long)phs[i].p_vaddr,
+               (unsigned long long)phs[j].p_vaddr);
+        return MOOSK_ENOEXEC;
+      }
+    }
+  }
+  return 0;
 }
 
 /* Untrusted (vaddr, len) placed at `base`: it must land inside the user VA
@@ -539,6 +594,10 @@ int elf_run(moosk::strref path, int argc, const moosk::strref *argv,
   if (rc)
     goto out;
   rc = elf_check_pie(&eh, phs);
+  if (!rc)
+    rc = elf_check_align(phs, eh.e_phnum);
+  if (!rc)
+    rc = elf_check_overlap(phs, eh.e_phnum);
   if (rc)
     goto out;
 

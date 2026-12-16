@@ -45,6 +45,8 @@ namespace moos {
  * pass; on the host runner (which has no MMU and places each load in its
  * own slot) the window spans all slots. */
 static long uvirt_check(const void *p, size_t len) {
+  if (!len) /* a zero-length buffer is dereferenced by nobody */
+    return 0;
   uintptr_t a = (uintptr_t)p;
   uintptr_t top = task_uva_top();
   if (a < task_uva_base() || a >= top || len > (size_t)(top - a))
@@ -121,7 +123,7 @@ static struct task_fs *fs_init(void) {
 long task_path(moosk::string &out, moosk::strref name) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return MOOSK_EINVAL; /* boot ctx: no cwd */
+    return MOOSK_ENOMEM; /* no fs ctx: out of memory */
   return vfs_path_join(out, task_cwd(), name);
 }
 
@@ -144,12 +146,24 @@ static struct ufd *fd_get(struct task_fs *fs, long fd) {
   return &fs->fd[fd];
 }
 
+/* fd -> ufd for a syscall: NULL with *err set to EBADF for a closed or
+ * out-of-range fd, ENOMEM when the task's fs ctx cannot be allocated */
+static struct ufd *fd_ufd(long fd, long *err) {
+  struct task_fs *fs = fs_init();
+  struct ufd *u = fs ? fd_get(fs, fd) : nullptr;
+  if (!u)
+    *err = fs ? MOOSK_EBADF : MOOSK_ENOMEM;
+  return u;
+}
+
 static long sys_write(long fd, const char *buf, size_t len) {
   long rc = uvirt_check(buf, len);
   if (rc)
     return rc;
-  if (fd >= 0 && fd <= 2) { /* console stdio: the task's own console */
+  if (fd == 1 || fd == 2) { /* console stdout/stderr: the task's console */
     struct console *con = sched_con();
+    if (!con || !con->ops)
+      return MOOSK_ENODEV; /* no console channel: writing would vanish */
     { /* whole buffer, not per char: a print region, see console.hh */
       moosk::guard<sleep_lock> g(&con->tx);
       for (size_t i = 0; i < len; i++)
@@ -157,10 +171,10 @@ static long sys_write(long fd, const char *buf, size_t len) {
     }
     return (long)len;
   }
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err); /* fd 0 is read-only: EBADF */
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   long n = vfs_write(&ufd->f, buf, len, ufd->pos);
   if (n > 0)
     ufd->pos += (uint64_t)n;
@@ -173,16 +187,16 @@ static long sys_read(long fd, char *buf, size_t len) {
     return rc;
   if (fd == 0) { /* console stdin: the task's own console */
     struct console *con = sched_con();
+    if (!con || !con->ops)
+      return MOOSK_ENODEV; /* no console channel: nothing to read from */
     for (size_t i = 0; i < len; i++)
       buf[i] = (char)con_getc(con);
     return (long)len;
   }
-  if (fd == 1 || fd == 2)
-    return MOOSK_EBADF;
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err); /* fd 1/2 are write-only: EBADF */
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   long n = vfs_read(&ufd->f, buf, len, ufd->pos);
   if (n > 0)
     ufd->pos += (uint64_t)n;
@@ -192,7 +206,7 @@ static long sys_read(long fd, char *buf, size_t len) {
 static long sys_open(moosk::strref path, long flags) {
   struct task_fs *fs = fs_init();
   if (!fs)
-    return MOOSK_EINVAL;
+    return MOOSK_ENOMEM;
   moosk::string abs;
   long n = task_path(abs, path);
   if (n < 0)
@@ -210,10 +224,10 @@ static long sys_open(moosk::strref path, long flags) {
 }
 
 static long sys_close(long fd) {
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   int rc = vfs_close(&ufd->f);
   ufd->inuse = false;
   return rc;
@@ -222,10 +236,10 @@ static long sys_close(long fd) {
 /* lseek(2)-ish: reposition the fd's offset (ufd->pos), which read/write
  * then consume. Returns the new offset (>= 0) or a negative errno. */
 static long sys_seek(long fd, long off, long whence) {
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   uint64_t base;
   switch (whence) {
   case MOOSK_SEEK_SET:
@@ -257,11 +271,11 @@ static long sys_seek(long fd, long off, long whence) {
  * (the VFS takes an unsigned size) */
 static long sys_truncate(long fd, long size) {
   if (size < 0)
-    return MOOSK_EINVAL;
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+    return MOOSK_EINVAL; /* the VFS takes an unsigned size */
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   return vfs_ftruncate(&ufd->f, (uint64_t)size);
 }
 
@@ -274,10 +288,10 @@ static long sys_readdir(long fd, uint64_t *cookie, char *name, size_t cap) {
   rc = uvirt_check(name, cap);
   if (rc)
     return rc;
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   return vfs_readdir(&ufd->f, cookie, name, cap);
 }
 
@@ -388,7 +402,7 @@ int task_chdir(moosk::strref path) {
    * kernel pointers legitimately. The syscall entry checks instead. */
   struct task_fs *fs = fs_init();
   if (!fs)
-    return MOOSK_EINVAL;
+    return MOOSK_ENOMEM;
   /* join into a temp: vfs_path_join clears its output first, and the
    * base it reads is fs->cwd itself */
   moosk::string abs;
@@ -432,7 +446,7 @@ static long sys_getcwd(char *buf, size_t len) {
     return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
-    return MOOSK_EINVAL;
+    return MOOSK_ENOMEM;
   size_t n = fs->cwd.size();
   if (n > len)
     return MOOSK_ERANGE;
@@ -440,9 +454,8 @@ static long sys_getcwd(char *buf, size_t len) {
   return (long)n;
 }
 
+/* ust is already range-checked by the caller, so no NULL case here */
 static long stat_copy(const struct vfs_stat *st, struct moosk_stat *ust) {
-  if (!ust)
-    return MOOSK_EINVAL;
   ust->size = st->size;
   ust->mode = st->mode;
   return 0;
@@ -452,10 +465,10 @@ static long sys_fstat(long fd, struct moosk_stat *ust) {
   long rc = uvirt_check(ust, sizeof(*ust));
   if (rc)
     return rc;
-  struct task_fs *fs = fs_init();
-  struct ufd *ufd = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *ufd = fd_ufd(fd, &err);
   if (!ufd)
-    return MOOSK_EBADF;
+    return err;
   struct vfs_stat st;
   rc = vfs_fstat(&ufd->f, &st);
   if (rc)
@@ -469,7 +482,7 @@ static long sys_stat(moosk::strref path, struct moosk_stat *ust) {
     return rc;
   struct task_fs *fs = fs_init();
   if (!fs)
-    return MOOSK_EINVAL;
+    return MOOSK_ENOMEM;
   moosk::string abs;
   long n = task_path(abs, path);
   if (n < 0)
@@ -660,12 +673,10 @@ static long sys_ppoll(struct moosk_pollfd *ufds, long nfds,
 /* resolve fd to a socket ufd: fd >= 3 (stdio is never a socket) and the
  * fd's file must be a socket */
 static long sock_ufd(struct ufd **out, long fd) {
-  if (fd < 3)
-    return MOOSK_EBADF;
-  struct task_fs *fs = fs_init();
-  struct ufd *u = fs ? fd_get(fs, fd) : NULL;
+  long err;
+  struct ufd *u = fd_ufd(fd, &err); /* fd 0-2 are stdio, never a socket */
   if (!u)
-    return MOOSK_EBADF;
+    return err;
   if (!net::net_sock_is(&u->f))
     return MOOSK_ENOTSOCK;
   *out = u;
@@ -752,7 +763,7 @@ static long sys_connect(long fd, const struct moosk_sockaddr_in *uaddr) {
 static long sys_send(long fd, const void *buf, size_t len, long flags) {
   if (flags)
     return MOOSK_EINVAL; /* no MSG_* support yet */
-  long rc = len ? uvirt_check(buf, len) : 0;
+  long rc = uvirt_check(buf, len);
   if (rc)
     return rc;
   struct ufd *u;
@@ -765,7 +776,7 @@ static long sys_send(long fd, const void *buf, size_t len, long flags) {
 static long sys_recv(long fd, void *buf, size_t len, long flags) {
   if (flags)
     return MOOSK_EINVAL;
-  long rc = len ? uvirt_check(buf, len) : 0;
+  long rc = uvirt_check(buf, len);
   if (rc)
     return rc;
   struct ufd *u;

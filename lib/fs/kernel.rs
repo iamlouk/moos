@@ -135,6 +135,7 @@ pub const MOOS_FS_EUNSUPPORTED: i32 = -9;
 pub const MOOS_FS_EINVAL: i32 = -10;
 pub const MOOS_FS_ECORRUPT: i32 = -11;
 pub const MOOS_FS_EROFS: i32 = -12;
+pub const MOOS_FS_ERANGE: i32 = -13;
 
 fn err_code(e: Error) -> i32 {
     match e {
@@ -244,16 +245,19 @@ fn str_in<'a>(p: *const u8, len: usize) -> Result<&'a str, i32> {
     core::str::from_utf8(bytes).map_err(|_| MOOS_FS_EINVAL)
 }
 
-/// Copy a name into the caller's buffer and return its length (clamped to
-/// `cap`). No NUL is written: the length is the contract.
+/// Copy a name into the caller's buffer and return its length. No NUL is
+/// written: the length is the contract. A name that does not fit is
+/// [`MOOS_FS_ERANGE`], never a silently truncated name.
 fn copy_name_out(name: &str, buf: *mut u8, cap: usize) -> i32 {
     if buf.is_null() {
         return MOOS_FS_EINVAL;
     }
     let bytes = name.as_bytes();
-    let n = bytes.len().min(cap);
-    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n) };
-    n as i32
+    if bytes.len() > cap {
+        return MOOS_FS_ERANGE;
+    }
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buf, bytes.len()) };
+    bytes.len() as i32
 }
 
 fn entry_info(e: &crate::fs::DirEntry) -> MoosFSEntryInfo {
@@ -900,6 +904,23 @@ mod tests {
         assert_eq!(err_code(Error::NotFound), MOOS_FS_ENOENT);
         assert_eq!(err_code(Error::NoSpace), MOOS_FS_ENOSPC);
         assert_eq!(err_code(Error::IsADirectory), MOOS_FS_EISDIR);
+    }
+
+    #[test]
+    fn name_out_is_erange_when_it_does_not_fit() {
+        let mut buf = [0u8; 4];
+        // a truncated name would be silently wrong: report the short buffer
+        assert_eq!(
+            copy_name_out("HELLO.TXT", buf.as_mut_ptr(), buf.len()),
+            MOOS_FS_ERANGE
+        );
+        assert_eq!(&buf, b"\0\0\0\0");
+        let mut big = [0u8; 8];
+        assert_eq!(copy_name_out("AB.TXT", big.as_mut_ptr(), big.len()), 6);
+        assert_eq!(&big, b"AB.TXT\0\0");
+        // exactly `cap` bytes long fits
+        assert_eq!(copy_name_out("ABCD", buf.as_mut_ptr(), buf.len()), 4);
+        assert_eq!(&buf, b"ABCD");
     }
 
     // Full C-API roundtrip over a real MemDisk wired through a static ops

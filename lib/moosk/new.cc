@@ -33,3 +33,10 @@ void operator delete(void *p, std::align_val_t) noexcept { free(p); }
 void operator delete[](void *p, std::align_val_t) noexcept { free(p); }
 void operator delete(void *p, size_t, std::align_val_t) noexcept { free(p); }
 void operator delete[](void *p, size_t, std::align_val_t) noexcept { free(p); }
+
+/* weak default for the container OOM hook (moosk.hh): outside the kernel
+ * there is nobody to report a failed grow to, so trap. The kernel overrides
+ * this with a panic that names the size (kernel/util.cc). */
+__attribute__((weak, noreturn)) void moosk_oom_violation(unsigned long) {
+  __builtin_trap();
+}
