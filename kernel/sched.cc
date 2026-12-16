@@ -90,8 +90,7 @@ void sched_lock_t::lock() MOOSK_ACQUIRE() {
 void sched_lock_t::unlock() MOOSK_RELEASE() {
   const unsigned slot = this_cpu()->id; /* irqs still off: the section's cpu */
   if (slot >= SMP_MAX_CPUS || !sched_lock_depths[slot])
-    panic("sched: sched_lock release without an open section (cpu %u)\n",
-          slot);
+    panic("sched: sched_lock release without an open section (cpu %u)\n", slot);
   sched_lock_depths[slot]--;
   raw.unlock();
 }
@@ -239,21 +238,23 @@ static void note_switch(moosk::strref where, per_cpu *pc, struct task *prev,
 }
 
 /* Detach every switch-log entry that still observes t's name, so a dead
- * task's name allocation is not kept alive by a debug facility. Called
- * with sched_lock held (note_switch writes the entries there); the
- * detached weak counts are released by the CALLER after unlocking, because
- * release_weak can free and free takes the buddy lock. `out` must have
- * room for 2 * SMP_MAX_CPUS entries and is expected to be default
- * constructed: untouched slots stay empty and release nothing. */
+ * task's name allocation is not kept alive by a debug facility. Called with
+ * sched_lock held (note_switch writes the entries there); the detached weak
+ * counts are released by the CALLER after unlocking, because release_weak
+ * can free and free takes the buddy lock. `out` must have room for
+ * 2 * SMP_MAX_CPUS entries overall and is expected to be default
+ * constructed: untouched slots stay empty and release nothing. `*n` is the
+ * array's write cursor and must be carried ACROSS tasks — restarting it per
+ * task overwrote the previous task's entries, and that release_weak would
+ * have run under the lock. */
 static void sw_log_forget_locked(struct task *t,
-                                 moosk::weakref<moosk::string> *out)
-    MOOSK_REQUIRES(sched_lock) {
-  unsigned n = 0;
+                                 moosk::weakref<moosk::string> *out,
+                                 unsigned *n) MOOSK_REQUIRES(sched_lock) {
   for (unsigned c = 0; c < SMP_MAX_CPUS; c++) {
     if (sw_log[c].prev.a == t->name.a)
-      out[n++] = moosk::move(sw_log[c].prev);
+      out[(*n)++] = moosk::move(sw_log[c].prev);
     if (sw_log[c].next.a == t->name.a)
-      out[n++] = moosk::move(sw_log[c].next);
+      out[(*n)++] = moosk::move(sw_log[c].next);
   }
 }
 
@@ -848,6 +849,7 @@ void task_trampoline(void) {
 static void reap_dead_locked(struct task **freelist,
                              moosk::weakref<moosk::string> *gone)
     MOOSK_REQUIRES(sched_lock) {
+  unsigned ngone = 0; /* gone[] cursor: one array, many tasks */
   struct task **pp = &dead;
   while (*pp) {
     struct task *t = *pp;
@@ -887,7 +889,7 @@ static void reap_dead_locked(struct task **freelist,
      * sched_lock is already held (note_switch writes them under it); the
      * caller releases the weak counts after the lock, because release_weak
      * can free and free takes the buddy lock. */
-    sw_log_forget_locked(t, gone);
+    sw_log_forget_locked(t, gone, &ngone);
     /* chain onto the freelist via ->next (t is off every list now) */
     t->next = *freelist;
     *freelist = t;
