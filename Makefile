@@ -70,14 +70,16 @@ build-%: duild
 	$(DUILD_RUN) build configs/variants/$*.dhall
 
 # ---- test: the one target that cannot be a duild target ----
-# The lit suite covers every variant at once, so it needs all of them built.
+# The lit suite covers every variant at once (incl. tests/host, which boots
+# build/aarch64-qemu/moosk), so it needs ALL variants built — not just CONFIG —
+# otherwise a stale aarch64 kernel binary silently runs old code.
 # Everything after that is duild's: `test` = test-lit + test-cargo.
-test: duild
+test test-lit: duild
 	@for v in $(VARIANTS); do \
 		echo "== building $$v =="; \
 		$(DUILD_RUN) build configs/variants/$$v.dhall all host fs-fixtures || exit 1; \
 	done
-	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall test
+	$(DUILD_RUN) build configs/variants/$(CONFIG).dhall $(if $(filter test-lit,$@),test-lit,test)
 
 # ---- forwarder: every other target is a duild target ----
 # size, disasm, headers, symbols, analyze, tidy, lldb, loc, fmt, fmt-check,
@@ -98,7 +100,7 @@ snake snake-vnc snake-curses gol gol-vnc gol-curses: duild
 run-interactive-rv64 run-interactive-aarch64 run-interactive-x86_64: duild
 	@$(DUILD_RUN) build configs/variants/$(patsubst run-interactive-%,%-qemu,$@).dhall run-interactive
 
-KNOWN := all test clean clean-all compile-commands dhallx duild \
+KNOWN := all test test-lit clean clean-all compile-commands dhallx duild \
          snake snake-vnc snake-curses gol gol-vnc gol-curses \
          run-interactive-rv64 run-interactive-aarch64 run-interactive-x86_64
 FORWARD := $(filter-out $(KNOWN),$(MAKECMDGOALS))
