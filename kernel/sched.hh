@@ -162,6 +162,10 @@ struct task {
    * false whenever a task becomes enqueueable, true by task_switch right
    * after it stores ->sp. */
   bool saved MOOSK_GUARDED_BY(sched_lock) = false;
+  /* cpu whose stack this task is currently executing on, -1 when parked.
+   * Written only at the switch point (switch_to), which runs with irqs off
+   * after the sched_lock section closed — hence no sched_lock guard. */
+  int running_on = -1;
   struct waitq *wq MOOSK_GUARDED_BY(sched_lock) = nullptr;  /* while T_WAIT */
   struct task *next MOOSK_GUARDED_BY(sched_lock) = nullptr; /* list links */
   struct task *allnext MOOSK_GUARDED_BY(sched_lock) = nullptr;
