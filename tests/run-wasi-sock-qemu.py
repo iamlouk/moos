@@ -72,7 +72,10 @@ def host_client(port: int, out: list, done: threading.Event) -> None:
         return
     try:
         conn.sendall(PING)
-        conn.shutdown(socket.SHUT_WR)
+        # read the echo back before closing: an immediate shutdown() would
+        # deliver data+FIN together and the guest's reply can be lost in
+        # the CloseWait transition
+        conn.settimeout(5)
         data = b""
         while len(data) < len(PING):
             chunk = conn.recv(len(PING) - len(data))

@@ -364,13 +364,14 @@ static bool tcp_recv_pred(void *ctx) {
   return c->n != 0;
 }
 
-/* stop waiting once the listener has a connection (Established) or died */
+/* stop waiting once the listener left Listen (the connection arrived — the
+ * handshake + the peer's FIN can complete within one pump, so Established
+ * alone is transient) or the socket died */
 static bool tcp_accept_pred(void *ctx) {
   struct tcp_wait_ctx *c = (struct tcp_wait_ctx *)ctx;
   net_pump_locked();
   int st = moos_net_tcp_state(c->handle);
-  return st == NET_TCP_ESTABLISHED || st == NET_TCP_CLOSED ||
-         st == NET_TCP_TIMEWAIT || st < 0;
+  return st < 0 || st == NET_TCP_CLOSED || st > NET_TCP_LISTEN;
 }
 
 struct tcp_send_ctx {
@@ -460,7 +461,12 @@ int net_tcp_recv_wait(int handle, uint8_t *buf, uint32_t cap,
   c.handle = handle;
   hal::virtio_net::vnet_rx_wait(tcp_recv_pred, &c, timeout_ms);
   tx_flush();
-  return c.n > 0 ? c.n : (c.n < 0 ? -1 : 0);
+  if (c.n <= 0)
+    return c.n < 0 ? -1 : 0;
+  /* the pred received into its own buffer: copy out to the caller's */
+  uint32_t n = (uint32_t)c.n > cap ? cap : (uint32_t)c.n;
+  memcpy(buf, c.buf, n);
+  return c.n;
 }
 
 int net_tcp_close(int handle) {

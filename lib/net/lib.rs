@@ -165,6 +165,31 @@ mod tests {
         let n = r.a.tcp_recv(h, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"hello tcp");
         r.a.tcp_close(h).unwrap();
+        r.a.tcp_close(listener).unwrap(); // both FINs -> TimeWait -> swept
+        r.pump(500);
+        assert_eq!(r.a.tcp_state(h), -1);
+        assert_eq!(r.a.tcp_state(listener), -1);
+    }
+
+    #[test]
+    fn tcp_close_still_emits_queued_data() {
+        let mut r = rig();
+        r.a.set_addr(A_IP, GW, 24);
+        r.b.set_addr(B_IP, GW, 24);
+        let listener = r.b.tcp_listen(9996, false).unwrap();
+        let h = r.a.tcp_open(B_IP, 9996).unwrap();
+        r.pump(500);
+        assert_eq!(r.a.tcp_state(h), TcpState::Established as i32);
+        r.a.tcp_send(h, b"bye").unwrap();
+        // close right after queueing: the data segment and the FIN must both
+        // still be emitted (the socket is swept only once drained)
+        r.a.tcp_close(h).unwrap();
+        r.pump(500);
+        let mut buf = [0u8; 64];
+        let n = r.b.tcp_recv(listener, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"bye");
+        r.b.tcp_close(listener).unwrap();
+        r.pump(500);
         assert_eq!(r.a.tcp_state(h), -1);
     }
 
