@@ -10,6 +10,7 @@
 #include "../printk.hh"
 #include "../shell.hh"
 #include "../syscall.hh"
+#include "../util.hh"
 #include "../vfs.hh"
 namespace moos {
 namespace {
@@ -157,6 +158,31 @@ SHELL_CMD("write", "write text to a file (truncating): write <path> <text...>",
             }
             sh_printf(con, "write: %ld bytes to %v\n", w, absref.arg());
             return 0;
+          });
+
+/* truncate <path> <size>: the path form of the op (open, truncate, close) */
+SHELL_CMD("truncate", "set a file's size: truncate <path> <size>",
+          [](struct console *con, int argc, const moosk::strref *argv) {
+            if (argc < 3) {
+              pr_err("truncate: need a path and a size\n");
+              return -1;
+            }
+            moosk::string path;
+            long n = abs_path(path, argv[1]);
+            if (n < 0)
+              return (int)n;
+            uint32_t size;
+            if (u32_parse(argv[2], &size)) {
+              pr_err("truncate: bad size '%v'\n", argv[2].arg());
+              return -1;
+            }
+            int rc = vfs_truncate(path.ref(), size);
+            if (rc)
+              pr_err("truncate: '%v': %d\n", path.ref().arg(), rc);
+            else
+              sh_printf(con, "truncate: %v -> %u bytes\n", path.ref().arg(),
+                        size);
+            return rc;
           });
 
 SHELL_CMD("mv", "rename a file: mv <old> <new>",
