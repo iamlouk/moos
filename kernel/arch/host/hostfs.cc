@@ -2,7 +2,11 @@
  * device (see hostfs.hh). Every backend op posts one hostfs_req and polls
  * the device status; the host runner executes the op synchronously on the
  * doorbell write. Only ever active in host userspace (dtb node
- * "moos,hostfs" + drivers.hostfs). */
+ * "moos,hostfs" + drivers.hostfs).
+ *
+ * Node model (like tmpfs): a node carries the mount-relative path it
+ * names; lookup_at joins the base node's path with the rest and stats it
+ * on the host, open consumes the node into an fd handle. */
 #include <stdint.h>
 
 #include "dtb.hh"
@@ -38,25 +42,48 @@ static long hostfs_stat_path(moosk::strref path, uint64_t *mode_out) {
 }
 
 struct hostfs_node {
-  moosk::string path; /* mount-relative path, owned */
+  moosk::string path; /* mount-relative path of this node, owned */
 };
 struct hostfs_file {
   long fd;
 };
 
-static int hostfs_lookup(moosk::strref path, struct vfs_node *out) {
-  uint64_t mode;
-  long size = hostfs_stat_path(path, &mode);
-  if (size < 0)
-    return (int)size;
-  struct hostfs_node *n =
-      (struct hostfs_node *)calloc(1, sizeof(struct hostfs_node));
+/* join a node's mount-relative path with a relative rest/leaf into an
+ * owning string ("" + "a/b" = "a/b", "a" + "b" = "a/b") */
+static moosk::string hostfs_join(moosk::strref base, moosk::strref rel) {
+  moosk::string out;
+  out.push(base);
+  if (!base.empty() && !rel.empty() && rel.data()[0] != '/')
+    out.push('/');
+  out.push(rel);
+  return out;
+}
+
+static int hostfs_node_new(moosk::strref path, struct vfs_node *out) {
+  struct hostfs_node *n = new hostfs_node();
   if (!n)
     return MOOSK_ENOMEM;
   n->path = moosk::string(path);
   out->ops = &hostfs_ops;
   out->priv = n;
   return 0;
+}
+
+/* the mount point itself as a node: the share root ("" mount-relative) */
+static int hostfs_root(struct vfs_node *out) {
+  return hostfs_node_new(moosk::strref(), out);
+}
+
+/* resolve rel against the base node: stat the joined path on the host */
+static int hostfs_lookup_at(struct vfs_node *base, moosk::strref rel,
+                            struct vfs_node *out) {
+  struct hostfs_node *b = (struct hostfs_node *)base->priv;
+  moosk::string full = hostfs_join(b->path.ref(), rel);
+  uint64_t mode;
+  long size = hostfs_stat_path(full.ref(), &mode);
+  if (size < 0)
+    return (int)size;
+  return hostfs_node_new(full.ref(), out);
 }
 
 static int hostfs_open(struct vfs_node *n, uint32_t flags,
@@ -68,11 +95,8 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags,
   req.a1 = hn->path.size();
   req.a2 = flags;
   hostfs_xfer(&req);
-  if ((int64_t)req.ret0 < 0) {
-    int rc = (int)(int64_t)req.ret0;
-    free(hn);
-    return rc;
-  }
+  if ((int64_t)req.ret0 < 0)
+    return (int)(int64_t)req.ret0; /* caller still owns and releases the node */
   struct hostfs_file *hf =
       (struct hostfs_file *)calloc(1, sizeof(struct hostfs_file));
   if (!hf) {
@@ -80,13 +104,12 @@ static int hostfs_open(struct vfs_node *n, uint32_t flags,
     cl.op = HFS_OP_CLOSE;
     cl.a0 = req.ret0;
     hostfs_xfer(&cl);
-    free(hn);
-    return MOOSK_ENOMEM;
+    return MOOSK_ENOMEM; /* caller still owns and releases the node */
   }
   hf->fd = (long)(int64_t)req.ret0;
   out->ops = &hostfs_ops;
   out->priv = hf;
-  free(hn); /* consumed */
+  delete hn; /* consumed */
   return 0;
 }
 
@@ -110,23 +133,27 @@ static int hostfs_create(moosk::strref path, uint32_t flags,
   return 0;
 }
 
-static int hostfs_path_op(uint64_t op, moosk::strref path) {
+/* leaf op on a resolved parent dir node: join dir + leaf, post the op */
+static int hostfs_leaf_op(uint64_t op, struct vfs_node *dir,
+                          moosk::strref leaf) {
+  struct hostfs_node *d = (struct hostfs_node *)dir->priv;
+  moosk::string full = hostfs_join(d->path.ref(), leaf);
   struct hostfs_req req = {};
   req.op = op;
-  req.a0 = (uint64_t)(uintptr_t)path.data();
-  req.a1 = path.size();
+  req.a0 = (uint64_t)(uintptr_t)full.data();
+  req.a1 = full.size();
   hostfs_xfer(&req);
   return (int)(int64_t)req.ret0;
 }
 
-static int hostfs_mkdir(moosk::strref path) {
-  return hostfs_path_op(HFS_OP_MKDIR, path);
+static int hostfs_mkdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  return hostfs_leaf_op(HFS_OP_MKDIR, dir, leaf);
 }
-static int hostfs_unlink(moosk::strref path) {
-  return hostfs_path_op(HFS_OP_UNLINK, path);
+static int hostfs_unlink_at(struct vfs_node *dir, moosk::strref leaf) {
+  return hostfs_leaf_op(HFS_OP_UNLINK, dir, leaf);
 }
-static int hostfs_rmdir(moosk::strref path) {
-  return hostfs_path_op(HFS_OP_RMDIR, path);
+static int hostfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf) {
+  return hostfs_leaf_op(HFS_OP_RMDIR, dir, leaf);
 }
 
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
@@ -141,9 +168,7 @@ static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
 }
 
 static int hostfs_release(struct vfs_node *n) {
-  struct hostfs_node *hn = (struct hostfs_node *)n->priv;
-  if (hn)
-    free(hn);
+  delete (struct hostfs_node *)n->priv;
   return 0;
 }
 
@@ -228,12 +253,17 @@ static int hostfs_dup(struct vfs_file *f, struct vfs_file *out) {
 
 const struct vfs_ops hostfs_ops = {
     .name = "hostfs",
-    .lookup = hostfs_lookup,
+    .root = hostfs_root,
+    .lookup_at = hostfs_lookup_at,
     .open = hostfs_open,
     .create = hostfs_create,
-    .mkdir = hostfs_mkdir,
-    .unlink = hostfs_unlink,
-    .rmdir = hostfs_rmdir,
+    .mkdir_at = hostfs_mkdir_at,
+    .unlink_at = hostfs_unlink_at,
+    .rmdir_at = hostfs_rmdir_at,
+    /* the hostfs device protocol (hostfs-proto.hh) has no rename op, so
+     * no rename_at: vfs_rename falls back to streamed copy + unlink,
+     * like 9p (9P2000.L has no rename either) */
+    .rename_at = nullptr,
     .stat = hostfs_stat,
     .release = hostfs_release,
     .read = hostfs_read,
