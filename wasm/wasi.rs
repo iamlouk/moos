@@ -51,6 +51,76 @@ pub mod filetype {
 /// Byte size of a wasip2 `filestat` in guest memory.
 pub const FILESTAT_SIZE: usize = 64;
 
+/// wasip2 `wasi:io/poll` wire layout: byte size and little-endian field
+/// offsets of one `subscription` and one `event` in guest memory. The
+/// kernel C glue mirrors these (kernel/wasm.cc).
+pub mod poll {
+    /// subscription: u64 userdata, u8 kind, pad, 32-byte union
+    pub const SUB_SIZE: usize = 48;
+    /// event: u64 userdata, u16 error, u8 kind, pad, 16-byte fd_readwrite
+    pub const EVENT_SIZE: usize = 32;
+    pub const KIND_CLOCK: u8 = 0;
+    pub const KIND_FD_READ: u8 = 1;
+    pub const KIND_FD_WRITE: u8 = 2;
+    /// subscription flags (clock): bit 0 = timeout is absolute
+    pub const FLAG_CLOCK_ABSTIME: u16 = 1;
+    /// event fd_readwrite flags: bit 0 = hangup
+    pub const FLAG_FD_HANGUP: u16 = 1;
+    pub const SUB_USERDATA: usize = 0;
+    pub const SUB_KIND: usize = 8;
+    /// clock: clock-id u32 @16, timeout u64 @24, precision u64 @32, flags u16 @40
+    pub const SUB_CLOCK_ID: usize = 16;
+    pub const SUB_TIMEOUT: usize = 24;
+    pub const SUB_PRECISION: usize = 32;
+    pub const SUB_FLAGS: usize = 40;
+    /// fd_read/fd_write: fd u32 @16
+    pub const SUB_FD: usize = 16;
+    pub const EVENT_USERDATA: usize = 0;
+    pub const EVENT_ERROR: usize = 8;
+    pub const EVENT_KIND: usize = 10;
+    pub const EVENT_NBYTES: usize = 16;
+    pub const EVENT_FLAGS: usize = 24;
+    /// cap on subscriptions per poll-oneoff call (the kernel poll path has
+    /// the same cap, MOOSK_KPOLL_MAX_ENTS in kernel/syscall.hh)
+    pub const MAX_SUBS: u32 = 64;
+}
+
+/// Read a little-endian u64 at `off` inside one subscription/event blob.
+pub(crate) fn poll_rd_u64(b: &[u8], off: usize) -> u64 {
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&b[off..off + 8]);
+    u64::from_le_bytes(a)
+}
+
+/// Read a little-endian u32 at `off` inside one subscription/event blob.
+pub(crate) fn poll_rd_u32(b: &[u8], off: usize) -> u32 {
+    let mut a = [0u8; 4];
+    a.copy_from_slice(&b[off..off + 4]);
+    u32::from_le_bytes(a)
+}
+
+/// Read a little-endian u16 at `off` inside one subscription/event blob.
+pub(crate) fn poll_rd_u16(b: &[u8], off: usize) -> u16 {
+    let mut a = [0u8; 2];
+    a.copy_from_slice(&b[off..off + 2]);
+    u16::from_le_bytes(a)
+}
+
+/// Write a little-endian u64 at `off` inside one subscription/event blob.
+pub(crate) fn poll_wr_u64(b: &mut [u8], off: usize, v: u64) {
+    b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Write a little-endian u32 at `off` inside one subscription/event blob.
+pub(crate) fn poll_wr_u32(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+/// Write a little-endian u16 at `off` inside one subscription/event blob.
+pub(crate) fn poll_wr_u16(b: &mut [u8], off: usize, v: u16) {
+    b[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+
 /// wasip2 `filestat`: dev/ino/nlink/size/atim/mtim/ctim are u64, filetype
 /// is a u8 at offset 16 (7 bytes padding follow), so the struct is exactly
 /// the 64-byte guest-memory layout.
@@ -249,6 +319,13 @@ pub trait WASIBackend {
         new_path: &[u8],
     ) -> Result<(), u32> {
         let _ = (old_dir_fd, old_path, new_dir_fd, new_path);
+        Err(errno::NOSYS)
+    }
+    /// wasip2 `wasi:io/poll` poll-oneoff: `subs` holds `n * poll::SUB_SIZE`
+    /// canonical subscription bytes (see [`poll`]); returns the ready events
+    /// as `m * poll::EVENT_SIZE` bytes (m >= 1, at most n). Default: ENOSYS.
+    fn poll_oneoff(&mut self, subs: &[u8]) -> Result<Vec<u8>, u32> {
+        let _ = subs;
         Err(errno::NOSYS)
     }
     /// Framebuffer size in bytes (0 = no framebuffer). Default: none.

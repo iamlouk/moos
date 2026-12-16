@@ -59,7 +59,7 @@ work and its details live in the git history (round merges), not here.
       coverage high with fewer, bigger tests.
 - [ ] Config: adopt the `cfg::` knobs in all subsystems ("everything
       configurable" via the dhall config system).
-- [ ] WASI/WASM: remaining p2 surface (poll_oneoff, sockets), wasm spec gaps
+- [ ] WASI/WASM: remaining p2 surface (sockets), wasm spec gaps
       (table imports etc.).
 - [ ] FS: ISO9660 read-only in moos-fs.
 - [x] poll/ppoll syscalls for async I/O, kernel-wide.

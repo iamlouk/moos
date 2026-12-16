@@ -30,8 +30,9 @@ pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
 
 /// Version of the [`MoosWASMWASIOps`] table layout. 2 added `path_open`
 /// (WASI preview2 `wasi:filesystem` surface); 3 added the rest of the
-/// preview2 filesystem surface (readdir, filestat, mkdir, unlink, rename).
-pub const WASI_OPS_VERSION: u32 = 3;
+/// preview2 filesystem surface (readdir, filestat, mkdir, unlink, rename);
+/// 4 added `poll_oneoff` (WASI preview2 `wasi:io/poll`).
+pub const WASI_OPS_VERSION: u32 = 4;
 pub const MOOS_OPS_VERSION: u32 = 1;
 
 /// wasip2 `filestat` as the C side fills it — exactly the 64-byte
@@ -145,6 +146,18 @@ pub struct MoosWASMWASIOps {
         new_dir_fd: u32,
         new_path: *const u8,
         new_path_len: usize,
+    ) -> u32,
+    /// preview2 `wasi:io/poll` poll-oneoff: `subs` holds `n * SUB_SIZE`
+    /// canonical subscription bytes (the `wasi::poll` layout), the ready
+    /// events are written to `events` (cap `events_cap` bytes, at most one
+    /// EVENT_SIZE per subscription) and their count to `*nevents`.
+    /// Returns a WASI errno either way.
+    pub poll_oneoff: extern "C" fn(
+        subs: *const u8,
+        subs_len: usize,
+        events: *mut u8,
+        events_cap: usize,
+        nevents: *mut usize,
     ) -> u32,
 }
 
@@ -341,6 +354,26 @@ impl WASIBackend for KernelWASI {
         } else {
             Err(e)
         }
+    }
+    fn poll_oneoff(&mut self, subs: &[u8]) -> Result<Vec<u8>, u32> {
+        let sub_size = crate::wasi::poll::SUB_SIZE;
+        let ev_size = crate::wasi::poll::EVENT_SIZE;
+        let mut events = alloc::vec![0u8; (subs.len() / sub_size) * ev_size];
+        let mut n = 0usize;
+        let e = unsafe {
+            ((*self.ops).poll_oneoff)(
+                subs.as_ptr(),
+                subs.len(),
+                events.as_mut_ptr(),
+                events.len(),
+                &mut n,
+            )
+        };
+        if e != crate::wasi::errno::SUCCESS {
+            return Err(e);
+        }
+        events.truncate(n * ev_size);
+        Ok(events)
     }
     #[cfg(feature = "kernel")]
     fn fb_dims(&self) -> u64 {
@@ -925,6 +958,38 @@ mod tests {
             8 // EBADF
         }
     }
+    extern "C" fn mock_poll_oneoff(
+        subs: *const u8,
+        subs_len: usize,
+        events: *mut u8,
+        events_cap: usize,
+        nevents: *mut usize,
+    ) -> u32 {
+        use crate::wasi::poll;
+        let subs = unsafe { core::slice::from_raw_parts(subs, subs_len) };
+        if subs_len == 0 || subs_len % poll::SUB_SIZE != 0 || subs_len / poll::SUB_SIZE > 64 {
+            return 28; // EINVAL
+        }
+        let n = subs_len / poll::SUB_SIZE;
+        if events_cap < n * poll::EVENT_SIZE {
+            return 28;
+        }
+        let mut written = 0usize;
+        for i in 0..n {
+            let s = &subs[i * poll::SUB_SIZE..(i + 1) * poll::SUB_SIZE];
+            if s[poll::SUB_KIND] == poll::KIND_CLOCK {
+                continue; // mock: clocks never fire
+            }
+            let e = &mut unsafe { core::slice::from_raw_parts_mut(events, events_cap) }
+                [written * poll::EVENT_SIZE..(written + 1) * poll::EVENT_SIZE];
+            e[poll::EVENT_USERDATA..poll::EVENT_USERDATA + 8]
+                .copy_from_slice(&s[poll::SUB_USERDATA..poll::SUB_USERDATA + 8]);
+            e[poll::EVENT_KIND] = s[poll::SUB_KIND];
+            written += 1;
+        }
+        unsafe { *nevents = written };
+        0
+    }
 
     fn mock_ops() -> MoosWASMWASIOps {
         MoosWASMWASIOps {
@@ -949,6 +1014,7 @@ mod tests {
             path_unlink_file: mock_path_leaf,
             path_remove_directory: mock_path_leaf,
             path_rename: mock_path_rename,
+            poll_oneoff: mock_poll_oneoff,
         }
     }
 
@@ -991,6 +1057,16 @@ mod tests {
         assert_eq!(be.path_remove_directory(3, b"d"), Ok(()));
         assert_eq!(be.path_rename(3, b"a", 3, b"b"), Ok(()));
         assert_eq!(be.path_rename(9, b"a", 3, b"b"), Err(8));
+        // poll_oneoff forwards the subscription blob and unpacks the events
+        use crate::wasi::poll;
+        let mut subs = alloc::vec![0u8; 2 * poll::SUB_SIZE];
+        subs[poll::SUB_KIND] = poll::KIND_FD_WRITE;
+        subs[poll::SUB_FD..poll::SUB_FD + 4].copy_from_slice(&1u32.to_le_bytes());
+        subs[poll::SUB_SIZE + poll::SUB_KIND] = poll::KIND_CLOCK;
+        let events = be.poll_oneoff(&subs).unwrap();
+        assert_eq!(events.len(), poll::EVENT_SIZE); // only the fd sub fired
+        assert_eq!(events[poll::EVENT_KIND], poll::KIND_FD_WRITE);
+        assert_eq!(be.poll_oneoff(&subs[..poll::SUB_SIZE / 2]), Err(28));
     }
 
     extern "C" fn mock_alloc(size: usize, align: usize) -> *mut c_void {

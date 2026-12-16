@@ -24,6 +24,7 @@ pub mod module {
     pub const MONO_CLOCK: &str = "wasi:clocks/monotonic-clock";
     pub const RANDOM: &str = "wasi:random/random";
     pub const FILESYSTEM: &str = "wasi:filesystem/filesystem";
+    pub const POLL: &str = "wasi:io/poll";
 }
 
 /// All known p2 module names (unversioned spelling).
@@ -36,6 +37,7 @@ static MODULES: &[&str] = &[
     module::MONO_CLOCK,
     module::RANDOM,
     module::FILESYSTEM,
+    module::POLL,
 ];
 
 /// fd of the preopen directory (the guest-visible root, "/" in-kernel).
@@ -129,6 +131,8 @@ pub enum WASI2Op {
     PathRemoveDirectory,
     /// path-rename(old-dirfd, old-ptr, old-len, new-dirfd, new-ptr, new-len)
     PathRename,
+    /// wasi:io/poll: poll-oneoff(in, out, nsubscriptions, nevents-out) -> errno
+    PollOneoff,
     /// known module, unknown function: ENOSYS
     Enosys,
 }
@@ -185,6 +189,7 @@ static OPS: &[(&str, &str, WASI2Op)] = &[
         WASI2Op::PathRemoveDirectory,
     ),
     (module::FILESYSTEM, "path-rename", WASI2Op::PathRename),
+    (module::POLL, "poll-oneoff", WASI2Op::PollOneoff),
 ];
 
 /// Strip the `@version` suffix: `wasi:cli/args@0.2.0` -> `wasi:cli/args`.
@@ -240,6 +245,7 @@ pub fn signature(op: WASI2Op) -> (&'static [ValType], &'static [ValType]) {
             (&[I32, I32, I32], &[I32])
         }
         WASI2Op::PathRename => (&[I32, I32, I32, I32, I32, I32], &[I32]),
+        WASI2Op::PollOneoff => (&[I32, I32, I32, I32], &[I32]),
     }
 }
 
@@ -410,6 +416,44 @@ pub fn call(
             };
             match be.path_rename(old_dir_fd, &old, new_dir_fd, &new) {
                 Ok(()) => push_i32(stack, errno::SUCCESS as i32),
+                Err(e) => push_i32(stack, e as i32),
+            }
+        }
+        WASI2Op::PollOneoff => {
+            use wasi::poll;
+            let nevents_ptr = pop_i32(stack) as u32;
+            let nsubs = pop_i32(stack) as u32;
+            let out = pop_i32(stack) as u32;
+            let in_ptr = pop_i32(stack) as u32;
+            if nsubs == 0 || nsubs > poll::MAX_SUBS {
+                push_i32(stack, errno::INVAL as i32);
+                return Ok(());
+            }
+            let subs_len = nsubs as usize * poll::SUB_SIZE;
+            let events_cap = nsubs as usize * poll::EVENT_SIZE;
+            if !wasi::buf_in_bounds(inst, in_ptr, subs_len as u32)
+                || !wasi::buf_in_bounds(inst, out, events_cap as u32)
+            {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            }
+            let Some(subs) = wasi::mem_slice(inst, in_ptr, subs_len as u32) else {
+                push_i32(stack, errno::FAULT as i32);
+                return Ok(());
+            };
+            match be.poll_oneoff(&subs) {
+                Ok(events) => {
+                    let nev = events.len() / poll::EVENT_SIZE;
+                    if events.len() % poll::EVENT_SIZE != 0
+                        || nev > nsubs as usize
+                        || !wasi::mem_write(inst, out, &events)
+                        || !wasi::wr_u32(inst, nevents_ptr, nev as u32)
+                    {
+                        push_i32(stack, errno::FAULT as i32);
+                        return Ok(());
+                    }
+                    push_i32(stack, errno::SUCCESS as i32);
+                }
                 Err(e) => push_i32(stack, e as i32),
             }
         }
@@ -652,6 +696,39 @@ mod tests {
             self.renamed.push((old_path.to_vec(), new_path.to_vec()));
             Ok(())
         }
+        fn poll_oneoff(&mut self, subs: &[u8]) -> Result<Vec<u8>, u32> {
+            use crate::wasi::poll;
+            use crate::wasi::{poll_rd_u32, poll_rd_u64, poll_wr_u16, poll_wr_u64};
+            let mut events = Vec::new();
+            for i in 0..subs.len() / poll::SUB_SIZE {
+                let s = &subs[i * poll::SUB_SIZE..(i + 1) * poll::SUB_SIZE];
+                let userdata = poll_rd_u64(s, poll::SUB_USERDATA);
+                match s[poll::SUB_KIND] {
+                    poll::KIND_CLOCK => {} // never ready in the mock
+                    poll::KIND_FD_READ | poll::KIND_FD_WRITE => {
+                        let fd = poll_rd_u32(s, poll::SUB_FD);
+                        let ready =
+                            (s[poll::SUB_KIND] == poll::KIND_FD_WRITE && fd == 1) || fd == 4;
+                        let mut ev = vec![0u8; poll::EVENT_SIZE];
+                        poll_wr_u64(&mut ev, poll::EVENT_USERDATA, userdata);
+                        ev[poll::EVENT_KIND] = s[poll::SUB_KIND];
+                        if fd == 99 {
+                            poll_wr_u16(&mut ev, poll::EVENT_ERROR, errno::BADF as u16);
+                        } else if ready {
+                            poll_wr_u64(&mut ev, poll::EVENT_NBYTES, 1);
+                        } else {
+                            continue;
+                        }
+                        events.extend_from_slice(&ev);
+                    }
+                    _ => return Err(errno::INVAL),
+                }
+            }
+            if events.is_empty() {
+                return Err(errno::INVAL);
+            }
+            Ok(events)
+        }
     }
 
     fn mem_instance() -> Rc<Instance> {
@@ -697,6 +774,11 @@ mod tests {
             lookup("wasi:filesystem/filesystem@0.2.3", "path-open"),
             WASI2Op::PathOpen
         );
+        assert_eq!(
+            lookup("wasi:io/poll@0.2.0", "poll-oneoff"),
+            WASI2Op::PollOneoff
+        );
+        assert!(is_p2_module("wasi:io/poll"));
     }
 
     #[test]
@@ -1033,6 +1115,86 @@ mod tests {
             &mut be,
         );
         assert_eq!(res, vec![i32v(errno::BADF as i32)]);
+    }
+
+    #[test]
+    fn poll_oneoff_subs_in_events_out() {
+        use crate::wasi::poll;
+        use crate::wasi::{poll_rd_u16, poll_rd_u64, poll_wr_u16, poll_wr_u32, poll_wr_u64};
+        let inst = mem_instance();
+        let mut be = Mock::new();
+        // subs at 1024 (3 x 48): fd_write fd=1 ud=0xAAAA, clock mono ud=0xBBBB,
+        // fd_read fd=99 ud=0xCCCC
+        let mut subs = vec![0u8; 3 * poll::SUB_SIZE];
+        poll_wr_u64(&mut subs, poll::SUB_USERDATA, 0xAAAA);
+        subs[poll::SUB_KIND] = poll::KIND_FD_WRITE;
+        poll_wr_u32(&mut subs, poll::SUB_FD, 1);
+        let s1 = poll::SUB_SIZE;
+        poll_wr_u64(&mut subs[s1..], poll::SUB_USERDATA, 0xBBBB);
+        subs[s1 + poll::SUB_KIND] = poll::KIND_CLOCK;
+        poll_wr_u32(
+            &mut subs[s1..],
+            poll::SUB_CLOCK_ID,
+            crate::wasi2::CLOCK_MONOTONIC,
+        );
+        poll_wr_u64(&mut subs[s1..], poll::SUB_TIMEOUT, 1_000_000);
+        let s2 = 2 * poll::SUB_SIZE;
+        poll_wr_u64(&mut subs[s2..], poll::SUB_USERDATA, 0xCCCC);
+        subs[s2 + poll::SUB_KIND] = poll::KIND_FD_READ;
+        poll_wr_u32(&mut subs[s2..], poll::SUB_FD, 99);
+        assert!(wasi::mem_write(&inst, 1024, &subs));
+        // poll-oneoff(in=1024, out=2048, nsubs=3, nevents=3000)
+        let (res, _) = run(
+            WASI2Op::PollOneoff,
+            &inst,
+            &[i32v(1024), i32v(2048), i32v(3), i32v(3000)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(0)]);
+        assert_eq!(wasi::rd_u32(&inst, 3000), Some(2)); // clock not ready
+                                                        // event 0 at 2048: ud 0xAAAA, error 0, kind fd_write, nbytes 1
+        let e0 = wasi::mem_slice(&inst, 2048, poll::EVENT_SIZE as u32).unwrap();
+        assert_eq!(poll_rd_u64(&e0, poll::EVENT_USERDATA), 0xAAAA);
+        assert_eq!(poll_rd_u16(&e0, poll::EVENT_ERROR), 0);
+        assert_eq!(e0[poll::EVENT_KIND], poll::KIND_FD_WRITE);
+        assert_eq!(poll_rd_u64(&e0, poll::EVENT_NBYTES), 1);
+        // event 1 at 2080: ud 0xCCCC, error EBADF, kind fd_read
+        let e1 = wasi::mem_slice(
+            &inst,
+            2048 + poll::EVENT_SIZE as u32,
+            poll::EVENT_SIZE as u32,
+        )
+        .unwrap();
+        assert_eq!(poll_rd_u64(&e1, poll::EVENT_USERDATA), 0xCCCC);
+        assert_eq!(poll_rd_u16(&e1, poll::EVENT_ERROR), errno::BADF as u16);
+        assert_eq!(e1[poll::EVENT_KIND], poll::KIND_FD_READ);
+        // nsubs 0 / over the cap -> EINVAL; OOB in pointer -> EFAULT
+        let (res, _) = run(
+            WASI2Op::PollOneoff,
+            &inst,
+            &[i32v(1024), i32v(2048), i32v(0), i32v(3000)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::INVAL as i32)]);
+        let (res, _) = run(
+            WASI2Op::PollOneoff,
+            &inst,
+            &[
+                i32v(1024),
+                i32v(2048),
+                i32v(poll::MAX_SUBS as i32 + 1),
+                i32v(3000),
+            ],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::INVAL as i32)]);
+        let (res, _) = run(
+            WASI2Op::PollOneoff,
+            &inst,
+            &[i32v(65530), i32v(2048), i32v(3), i32v(3000)],
+            &mut be,
+        );
+        assert_eq!(res, vec![i32v(errno::FAULT as i32)]);
     }
 
     #[test]
