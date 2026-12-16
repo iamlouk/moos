@@ -850,6 +850,17 @@ static int step_fail(const char *what, long rc) {
   return 1;
 }
 
+/* open + read a whole file into buf; returns the byte count or a negative
+ * errno (the fd is closed either way) */
+static long slurp(moosk::strref path, char *buf, size_t cap) {
+  long fd = moosk_open(path, MOOSK_O_RDONLY);
+  if (fd < 0)
+    return fd;
+  long n = moosk_read(fd, buf, cap);
+  moosk_close(fd);
+  return n;
+}
+
 /* join a path piece onto base with one '/'; the strref points into out */
 static moosk::strref path_join(moosk::string &out, moosk::strref base,
                                moosk::strref name) {
@@ -955,11 +966,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
     return step_fail("stat", (long)st.size);
   moosk_printf("fs: stat size %lu\n", st.size);
 
-  fd = moosk_open(file.ref(), MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("reopen", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(file.ref(), buf, sizeof(buf));
   if (n != payload_len + 1)
     return step_fail("reread", n);
   moosk_printf("fs: reread [%v]\n", moosk::strarg{buf, (unsigned)n});
@@ -976,11 +983,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   moosk_puts("fs: rename ok\n");
   if (moosk_stat(file.ref(), &st) != MOOSK_ENOENT)
     return step_fail("old name survived rename", 0);
-  fd = moosk_open(movedref, MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("open-renamed", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(movedref, buf, sizeof(buf));
   if (n != payload_len + 1)
     return step_fail("renamed content", n);
   moosk_printf("fs: moved [%v]\n", moosk::strarg{buf, (unsigned)n});
@@ -1045,11 +1048,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   moosk_close(fd);
   if (moosk_stat(tr.ref(), &st) || st.size != 3)
     return step_fail("stat-after-mid-truncate", (long)st.size);
-  fd = moosk_open(tr.ref(), MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("reopen-trunc", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(tr.ref(), buf, sizeof(buf));
   if (n != 3)
     return step_fail("reread-after-mid-truncate", n);
   moosk_printf("fs: mid cut [%v]\n", moosk::strarg{buf, (unsigned)n});
