@@ -509,8 +509,8 @@ static struct task *task_create_base(moosk::strref name, bool kernel,
 /* create a plain kernel task; wait=true is for a creator that will
  * sched_wait_task it (born held, exactly like elf_run's user children) */
 static struct task *task_create_fn(moosk::strref name,
-                                   moosk::fn<void(struct task *)> fn,
-                                   bool wait, size_t stack_bytes) {
+                                   moosk::fn<void(struct task *)> fn, bool wait,
+                                   size_t stack_bytes) {
   struct task *t = task_create_base(name, /*kernel=*/true, stack_bytes);
   if (!t)
     return NULL;
@@ -527,8 +527,9 @@ static struct task *task_create_fn(moosk::strref name,
 }
 
 int task_create(moosk::strref name, moosk::fn<void(struct task *)> fn) {
-  return task_create_fn(name, moosk::move(fn), false, STACK_SIZE) ? 0
-                                                                   : MOOSK_ENOMEM;
+  return task_create_fn(name, moosk::move(fn), false, STACK_SIZE)
+             ? 0
+             : MOOSK_ENOMEM;
 }
 
 struct task *task_create_held(moosk::strref name,
@@ -538,8 +539,9 @@ struct task *task_create_held(moosk::strref name,
 
 int task_create_sized(moosk::strref name, moosk::fn<void(struct task *)> fn,
                       size_t stack_bytes) {
-  return task_create_fn(name, moosk::move(fn), false, stack_bytes) ? 0
-                                                                   : MOOSK_ENOMEM;
+  return task_create_fn(name, moosk::move(fn), false, stack_bytes)
+             ? 0
+             : MOOSK_ENOMEM;
 }
 
 /* switch to the picked task. Irqs off, sched_lock NOT held: the lock is

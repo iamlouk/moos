@@ -265,8 +265,8 @@ SHELL_CMD("run-js", "run a JS file in kernel space (QuickJS)",
               moosk::guard<sleep_lock> g(&g_js_lock);
               g_js_run = &run;
               if (task_create_sized("js", js_task,
-                                   (size_t)cfg::sched_js_task_stack_kib *
-                                       1024) != 0) {
+                                    (size_t)cfg::sched_js_task_stack_kib *
+                                        1024) != 0) {
                 g_js_run = NULL;
                 sh_printf(con, "run-js: cannot spawn task\n");
                 goto out;
