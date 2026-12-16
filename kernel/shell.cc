@@ -239,9 +239,19 @@ static void run_cmd(struct console *con, moosk::strref line) {
     con_printf(con, "%v: rc=%d\n", found->name.arg(), rc);
 }
 
+/* lookup takes the first hit, so a duplicate name silently shadows a command */
+static void shell_check_cmds(void) {
+  for (const struct shell_cmd *a = __shell_cmds_start; a != __shell_cmds_end;
+       a++)
+    for (const struct shell_cmd *b = a + 1; b != __shell_cmds_end; b++)
+      if (a->name == b->name)
+        panic("shell: duplicate command name '%v'\n", a->name.arg());
+}
+
 void shell_run(struct console *con) {
   char line[LINE_MAX];
 
+  shell_check_cmds();
   sched_set_con(con);
   con_printf(con, "moosk: shell, 'help' lists commands\n");
   for (;;) {

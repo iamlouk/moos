@@ -47,7 +47,7 @@ bool spin_until(uint32_t want) {
 
 } // namespace
 
-SHELL_CMD("spin", "preemption self-test: spin without yielding",
+SHELL_CMD("preempt", "preemption self-test: spin without yielding",
           [](struct console *con, int, const moosk::strref *) -> int {
             __atomic_store_n(&spin_siblings, 0u, __ATOMIC_RELEASE);
             unsigned done = 0;
@@ -59,11 +59,11 @@ SHELL_CMD("spin", "preemption self-test: spin without yielding",
               done = round;
             }
             if (done == SPIN_ROUNDS) {
-              sh_printf(con, "spin: sibling task ran in %u/%u rounds\n", done,
+              sh_printf(con, "preempt: sibling task ran in %u/%u rounds\n", done,
                         SPIN_ROUNDS);
               return 0;
             }
-            sh_printf(con, "spin: NO PREEMPTION, sibling ran in %u/%u rounds\n",
+            sh_printf(con, "preempt: NO PREEMPTION, sibling ran in %u/%u rounds\n",
                       done, SPIN_ROUNDS);
             return 1;
           });
