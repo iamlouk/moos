@@ -3,11 +3,12 @@
 Boot-loads the arm64 bare-metal moosk kernel image **in-process on an arm64
 host** (no QEMU): one pthread per emulated hart, SIGPROF timeslices delivered
 as timer IRQs at any instruction boundary, signal-based IPIs, a
-synthesized DTB, an emulated virtio-9p device backed by a 9p server, and
-the PL011 console on host stdin/stdout.
+synthesized DTB, the direct hostfs device (or an emulated virtio-9p device
+backed by a 9p server with `--9p`), and the PL011 console on host
+stdin/stdout.
 
 ```
-moos-host [--kernel build/aarch64-qemu/moosk] [--share DIR] [--cpus N] [--no-threads] [--9p]
+moos-host [--kernel build/aarch64-qemu/moosk] [--share DIR] [--cpus N] [--no-threads] [--9p] [--bootargs STR]
 ```
 
 The process exit code is the guest kernel's exit code (poweroff).
@@ -27,7 +28,9 @@ The process exit code is the guest kernel's exit code (poweroff).
   `host-harts.cc` (pthread per hart, per-hart SIGPROF timeslice timer,
   SIGUSR1 resched IPI, condvar idle), `host-trap.cc` (signal-based trap
   emulation: arm64 sysreg/instruction decode, exception entry/eret, MMIO
-  and page-fault dispatch), `host-devices.cc` (RAM map, ELF load, PL011,
-  GIC-lite, virtio-mmio + 9p).
-- `../configs/variants/aarch64-host.dhall` — the arm64 kernel linked at a
-  host-mappable (high) base, boot-loaded by the runner.
+  and page-fault dispatch), `host-devices.cc`, `host-virtio.cc` and
+  `host-user.cc` (RAM map, ELF load, PL011, GIC-lite, virtio-mmio + 9p,
+  hostfs, user-mode guests).
+- the booted image is the plain `aarch64-qemu` variant
+  (`build/aarch64-qemu/moosk`, built with hostfs + host console), not a
+  separate host variant.

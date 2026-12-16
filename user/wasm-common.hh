@@ -1,6 +1,6 @@
 /* Shared boilerplate for the freestanding wasm32 apps (snake-wasm, gol-wasm):
- * fixed-width typedefs, the "moos" host-module fb imports, WASI preview1
- * imports, wasi:io/poll poll-oneoff pacing, and the mem functions plus strlen
+ * typedefs, the "moos" fb and WASI imports, wasi:io/poll pacing, argv access,
+ * stdout helpers, framebuffer cell drawing, and the mem functions plus strlen
  * that clang may emit calls to even with -nostdlib. Include as
  * "../wasm-common.hh". */
 #ifndef MOOS_USER_WASM_COMMON_HH
@@ -70,6 +70,8 @@ static_assert(sizeof(struct poll_event) == 32, "wasip2 event size");
 #define POLL_KIND_CLOCK 0
 #define POLL_KIND_FD_READ 1
 #define POLL_CLOCK_MONOTONIC 1
+#define WASI_CLOCK_REALTIME 0
+#define WASI_CLOCK_MONOTONIC 1
 #define POLL_SUB_FD 1    /* userdata tag of the stdin subscription */
 #define POLL_SUB_CLOCK 2 /* userdata tag of the clock subscription */
 
@@ -95,21 +97,140 @@ static i32 poll_wait(i64 timeout_ms) {
   return nev;
 }
 
-/* clang may emit calls to these even with -nostdlib (zero-init etc.) */
-static void *memset(void *dst, int c, unsigned long n) {
+extern "C" unsigned long strlen(const char *s) {
+  unsigned long n = 0;
+  while (s[n])
+    n++;
+  return n;
+}
+
+#define MAX_ARGS 8
+#define ARG_BUF_CAP 256
+
+static i32 g_arg_ptrs[MAX_ARGS];
+static char g_arg_buf[ARG_BUF_CAP];
+
+/* fetch argv from WASI into g_arg_ptrs/g_arg_buf; returns the clamped argc */
+static i32 args_init(void) {
+  i32 argc = 0, buf_size = 0;
+  wasi_args_sizes_get((i32)(unsigned long)&argc, (i32)(unsigned long)&buf_size);
+  if (argc > MAX_ARGS)
+    argc = MAX_ARGS;
+  if (buf_size > ARG_BUF_CAP)
+    return -1; /* argv does not fit: the caller must not read stale pointers */
+  wasi_args_get((i32)(unsigned long)g_arg_ptrs, (i32)(unsigned long)g_arg_buf);
+  return argc;
+}
+
+static int arg_eq(int i, const char *s) {
+  const char *a = (const char *)(unsigned long)g_arg_ptrs[i];
+  while (*a && *s && *a == *s) {
+    a++;
+    s++;
+  }
+  return *a == *s;
+}
+
+static int arg_num(int i) {
+  const char *a = (const char *)(unsigned long)g_arg_ptrs[i];
+  int v = 0;
+  while (*a >= '0' && *a <= '9')
+    v = v * 10 + (*a++ - '0');
+  return v;
+}
+
+static void print_len(const char *s, int l) {
+  i32 iov[2];
+  i32 n = 0;
+  iov[0] = (i32)(unsigned long)s;
+  iov[1] = l;
+  wasi_fd_write(1, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n);
+}
+
+static void print(const char *s) { print_len(s, (int)strlen(s)); }
+
+static void print_num(int v) {
+  char buf[12];
+  int i = 12;
+  if (v == 0)
+    buf[--i] = '0';
+  while (v > 0) {
+    buf[--i] = (char)('0' + v % 10);
+    v /= 10;
+  }
+  print_len(buf + i, 12 - i);
+}
+
+/* non-blocking single char read, -1 if none */
+static int key_read(void) {
+  i32 iov[2] = {0, 0};
+  i32 n = 0;
+  u8 c = 0;
+  iov[0] = (i32)(unsigned long)&c;
+  iov[1] = 1;
+  if (wasi_fd_read(0, (i32)(unsigned long)iov, 1, (i32)(unsigned long)&n) !=
+          0 ||
+      n != 1)
+    return -1;
+  return c;
+}
+
+static i64 now_ms(void) {
+  i64 t = 0;
+  wasi_clock_time_get(WASI_CLOCK_REALTIME, 1000000, (i32)(unsigned long)&t);
+  return t / 1000000;
+}
+
+/* framebuffer: fb_map grows the linear memory by the fb size and returns its
+ * byte offset; 0 on success, -1 when the host offers no framebuffer */
+static u8 *g_fb;
+static u32 g_fb_w, g_fb_h;
+
+static int fb_init(void) {
+  i32 off = moos_fb_map();
+  if (off < 0)
+    return -1;
+  g_fb = (u8 *)(unsigned long)(u32)off;
+  i64 dims = moos_fb_dims();
+  g_fb_w = (u32)(u64)(dims >> 32);
+  g_fb_h = (u32)(u64)dims;
+  return 0;
+}
+
+/* the app's grid arrays and border logic assume a sane cell count */
+static int grid_ok(int gw, int gh, int maxgw, int maxgh) {
+  return gw >= 8 && gh >= 8 && gw <= maxgw && gh <= maxgh;
+}
+
+/* fill one CELLxCELL grid cell with an 0x00RRGGBB pixel value */
+#define COLOR_BG 0x00101418u
+
+static void fill_cell(int cx, int cy, int cell, u32 color) {
+  u32 *px = (u32 *)(g_fb + (u32)(cy * cell) * g_fb_w * 4);
+  for (int y = 0; y < cell; y++)
+    for (int x = 0; x < cell; x++)
+      px[(u32)y * g_fb_w + (u32)(cx * cell + x)] = color;
+}
+
+/* clang may emit calls to these even with -nostdlib (zero-init etc.); an app
+ * that never triggers one must not warn about the unused definition */
+#define MOOS_WASM_MAYBE_UNUSED __attribute__((unused))
+MOOS_WASM_MAYBE_UNUSED static void *memset(void *dst, int c, unsigned long n) {
   u8 *d = (u8 *)dst;
   for (unsigned long i = 0; i < n; i++)
     d[i] = (u8)c;
   return dst;
 }
-static void *memcpy(void *dst, const void *src, unsigned long n) {
+MOOS_WASM_MAYBE_UNUSED static void *memcpy(void *dst, const void *src,
+                                           unsigned long n) {
   u8 *d = (u8 *)dst;
   const u8 *s = (const u8 *)src;
   for (unsigned long i = 0; i < n; i++)
     d[i] = s[i];
   return dst;
 }
-static void *memmove(void *dst, const void *src, unsigned long n) {
+MOOS_WASM_MAYBE_UNUSED static void *memmove(void *dst, const void *src,
+                                            unsigned long n) {
   u8 *d = (u8 *)dst;
   const u8 *s = (const u8 *)src;
   if (d < s)
@@ -120,11 +241,4 @@ static void *memmove(void *dst, const void *src, unsigned long n) {
       d[i - 1] = s[i - 1];
   return dst;
 }
-extern "C" unsigned long strlen(const char *s) {
-  unsigned long n = 0;
-  while (s[n])
-    n++;
-  return n;
-}
-
 #endif /* MOOS_USER_WASM_COMMON_HH */

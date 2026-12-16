@@ -14,6 +14,7 @@
 #define MAXLEN 128
 #define TICK_MS 100
 #define AUTO_TICK_MS 20
+#define KEY_BURST_MS 20 /* one ESC [ X key sequence */
 
 struct pt {
   int x, y;
@@ -72,6 +73,18 @@ static int key_read(long budget) {
   return (unsigned char)c;
 }
 
+/* key_read within a deadline: ESC [ X can arrive one byte at a time (SMP), so
+ * a non-blocking read alone can split the sequence */
+static int key_wait(long budget) {
+  long deadline = moosk_now_ms() + budget;
+  for (;;) {
+    long left = deadline - moosk_now_ms();
+    int c = key_read(left < 0 ? 0 : left);
+    if (c >= 0 || left < 0)
+      return c;
+  }
+}
+
 static void turn(struct pt d) {
   if (d.x != -dir.x || d.y != -dir.y) /* no 180-degree turns */
     dir = d;
@@ -81,9 +94,9 @@ static void handle_key(int c) {
   if (c == 'q')
     moosk_exit(0);
   if (c == 27) { /* ESC [ X = arrow keys */
-    if (key_read(0) != '[')
+    if (key_wait(KEY_BURST_MS) != '[')
       return;
-    c = key_read(0);
+    c = key_wait(KEY_BURST_MS);
     switch (c) {
     case 'A':
       c = 'k';

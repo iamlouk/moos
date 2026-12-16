@@ -35,6 +35,8 @@ pub const SYS_CAP_GET: i64 = 24;
 pub const SYS_CAP_DROP: i64 = 25;
 pub const SYS_PIPE: i64 = 26;
 pub const SYS_SPAWN2: i64 = 27;
+pub const SYS_SEEK: i64 = 28;
+pub const SYS_READDIR: i64 = 29;
 pub const SYS_PPOLL: i64 = 30;
 pub const SYS_MUNMAP: i64 = 31;
 pub const SYS_SOCKET: i64 = 32;
@@ -44,6 +46,8 @@ pub const SYS_ACCEPT: i64 = 35;
 pub const SYS_CONNECT: i64 = 36;
 pub const SYS_SEND: i64 = 37;
 pub const SYS_RECV: i64 = 38;
+pub const SYS_UNLINK: i64 = 39;
+pub const SYS_RENAME: i64 = 40;
 pub const SYS_TRUNCATE: i64 = 41;
 
 // sockets (IP/TCP only); CLOSE is the shared SYS_CLOSE
@@ -64,6 +68,11 @@ pub const O_WRONLY: i64 = 1;
 pub const O_RDWR: i64 = 2;
 pub const O_CREAT: i64 = 0o100;
 pub const O_DIRECTORY: i64 = 0o200000;
+
+// lseek(2)-ish whence values (MOOSK_SEEK_* in syscall.hh)
+pub const SEEK_SET: i64 = 0;
+pub const SEEK_CUR: i64 = 1;
+pub const SEEK_END: i64 = 2;
 
 // mmap: anonymous only for now; the kernel picks the address
 pub const PROT_READ: i64 = 0x1;
@@ -389,6 +398,30 @@ pub fn raw_spawn2(path: StrRef, args: *const Spawn2Args) -> i64 {
     unsafe { syscall4(SYS_SPAWN2, path.ptr as i64, path.len as i64, args as i64, 0) }
 }
 
+pub fn raw_seek(fd: i64, off: i64, whence: i64) -> i64 {
+    unsafe { syscall4(SYS_SEEK, fd, off, whence, 0) }
+}
+
+pub fn raw_readdir(fd: i64, cookie: *mut u64, name: *mut u8, cap: usize) -> i64 {
+    unsafe { syscall4(SYS_READDIR, fd, cookie as i64, name as i64, cap as i64) }
+}
+
+pub fn raw_unlink(path: StrRef) -> i64 {
+    unsafe { syscall4(SYS_UNLINK, path.ptr as i64, path.len as i64, 0, 0) }
+}
+
+pub fn raw_rename(old: StrRef, new: StrRef) -> i64 {
+    unsafe {
+        syscall4(
+            SYS_RENAME,
+            old.ptr as i64,
+            old.len as i64,
+            new.ptr as i64,
+            new.len as i64,
+        )
+    }
+}
+
 pub fn raw_socket(domain: i64, type_: i64, proto: i64) -> i64 {
     unsafe { syscall4(SYS_SOCKET, domain, type_, proto, 0) }
 }
@@ -440,6 +473,30 @@ pub fn close(fd: i64) -> Result<(), Error> {
 
 pub fn mkdir(path: &str) -> Result<(), Error> {
     lift(raw_mkdir(StrRef::from_str_ref(path))).map(|_| ())
+}
+
+pub fn unlink(path: &str) -> Result<(), Error> {
+    lift(raw_unlink(StrRef::from_str_ref(path))).map(|_| ())
+}
+
+/// Move `old` to `new`, replacing an existing dest where the backend can.
+pub fn rename(old: &str, new: &str) -> Result<(), Error> {
+    lift(raw_rename(
+        StrRef::from_str_ref(old),
+        StrRef::from_str_ref(new),
+    ))
+    .map(|_| ())
+}
+
+/// lseek(2)-ish: returns the new offset.
+pub fn seek(fd: i64, offset: i64, whence: i64) -> Result<i64, Error> {
+    lift(raw_seek(fd, offset, whence))
+}
+
+/// readdir(2)-ish: one entry name into `name` (no NUL), `cookie` is in/out;
+/// returns the name length, 0 at the end of the directory.
+pub fn readdir(fd: i64, cookie: &mut u64, name: &mut [u8]) -> Result<usize, Error> {
+    lift(raw_readdir(fd, cookie, name.as_mut_ptr(), name.len())).map(|n| n as usize)
 }
 
 /// Anonymous mmap; the kernel picks the address.

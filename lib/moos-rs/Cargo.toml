@@ -2,7 +2,7 @@
 name = "moos-rs"
 version = "0.1.0"
 edition = "2021"
-description = "moos(k) Rust user-space support: nostd bindings to the moosk syscall interface + a tiny user ELF (hello-rs)"
+description = "moos(k) Rust user-space support: nostd bindings to the moosk syscall interface, a free-list allocator and the nostd runtime glue"
 license = "BSD-3-Clause"
 
 [lib]

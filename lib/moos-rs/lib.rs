@@ -37,6 +37,7 @@ pub enum Error {
     MFile,
     Range,
     NoSpc,
+    Rofs,
     NoSys,
     NotEmpty,
     TimedOut,
@@ -69,6 +70,7 @@ impl Error {
             24 => Error::MFile,
             32 => Error::Pipe,
             28 => Error::NoSpc,
+            30 => Error::Rofs,
             36 => Error::Range,
             38 => Error::NoSys,
             39 => Error::NotEmpty,
@@ -100,6 +102,7 @@ impl Error {
             Error::Inval => -22,
             Error::MFile => -24,
             Error::NoSpc => -28,
+            Error::Rofs => -30,
             Error::Pipe => -32,
             Error::Range => -36,
             Error::NoSys => -38,
@@ -134,6 +137,7 @@ impl fmt::Display for Error {
             Error::MFile => "EMFILE",
             Error::Range => "ERANGE",
             Error::NoSpc => "ENOSPC",
+            Error::Rofs => "EROFS",
             Error::NoSys => "ENOSYS",
             Error::NotEmpty => "ENOTEMPTY",
             Error::TimedOut => "ETIMEDOUT",
@@ -145,6 +149,14 @@ impl fmt::Display for Error {
             Error::Unknown(c) => return write!(f, "E{}", c),
         };
         f.write_str(name)
+    }
+}
+
+/// Write `s` to fd 1; returns 0, or the raw (negative) error code.
+pub fn puts(s: &str) -> i64 {
+    match syscall::write(1, s.as_bytes()) {
+        Ok(_) => 0,
+        Err(e) => e.code(),
     }
 }
 
@@ -164,8 +176,8 @@ mod tests {
     #[test]
     fn error_roundtrip() {
         for rc in [
-            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -32, -36, -38, -39, -88,
-            -97, -99, -107, -110, -999,
+            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -30, -32, -36, -38, -39,
+            -88, -97, -99, -107, -110, -999,
         ] {
             let e = Error::from_raw(rc);
             assert_eq!(e.code(), rc, "roundtrip of {}", rc);

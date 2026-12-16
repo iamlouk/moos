@@ -24,7 +24,7 @@ ls configs/variants/
 
 # Builds every variant into build/<id>/ (dhall -> build/<id>/build.ninja,
 # ninja executes; kernel, device tree and user binaries in one go).
-# `make CONFIG=rv64-qemu build` narrows it to a single variant.
+# `make CONFIG=rv64-qemu` narrows it to a single variant.
 make
 
 # Boots the thing in QEMU (builds first).

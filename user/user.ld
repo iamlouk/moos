@@ -1,14 +1,11 @@
-/* userspace ELFs: position independent (ET_DYN), linked at base 0; the
- * loader places the image at the platform's user base and applies the
+/* userspace ELFs: position independent (ET_DYN) and linked at base 0; the
+ * loader places the image at the platform's user base, applies the
  * R_*_RELATIVE relocations from .rela.dyn itself (no dynamic linker, no
- * DT_NEEDED). The stack is provided by the kernel below 0x10000000 of the
- * load base.
- * Every segment starts on a 16 KiB boundary (the host runner's page size,
- * the largest one moosk supports): no host page then ever holds pages of
- * two segments with different permissions, and overlapping PT_LOADs can
- * never share a page (the loader maps whole pages with one prot per page).
- * The dynamic sections are named explicitly so the linker cannot place
- * them as orphans in the middle of another segment's page. */
+ * DT_NEEDED) and maps the stack below offset 0x10000000 (kernel USTACK_OFF).
+ * Every segment starts on a 16 KiB boundary (the host runner's page size, the
+ * largest moosk supports) so no host page ever holds two segments with
+ * different permissions; the dynamic sections are named explicitly so the
+ * linker cannot orphan them into another segment's page. */
 ENTRY(_start)
 SECTIONS
 {

@@ -1,42 +1,32 @@
 /* moosk userspace test driver: one binary, subcommand via argv[1].
- *   tests hello            - write to stdout, exit 0
- *   tests cat <path>...   - open + read + write loop
- *   tests mkdir <path>    - moosk_mkdir
- *   tests pwd             - moosk_getcwd
- *   tests stat <path>     - moosk_stat (size + dir bit)
- *   tests mm              - anonymous mmap + mmap-backed malloc
- *   tests poll            - poll/ppoll: POLLNVAL, stdin timeout, POLLOUT,
- *                           pipe read woken by a child writer, ppoll multi-fd
- *   tests printf          - %v length-prefixed string conversion
- *   tests spawn <path>... - moosk_spawn + moosk_wait on another user ELF
- *   tests mutex           - futex syscalls + moosk::Mutex/Condvar
- *   tests threads         - thread in the same aspace: mutex/futex/join
- *   tests tmpfs           - in-memory FS at /tmp: mkdir/write/stat/read
- *   tests caps            - capability mask: inherit, drop, EPERM gates
- *   tests pipe            - pipes + spawn2 fd dup: parent<->child I/O
- *   tests echoline        - read fd 3, write uppercased line to fd 4
- *   tests net <hip> <hport> <lip> <lport>
- *                         - socket syscalls: error legs, an in-guest
- *                           listen/accept leg (spawned net-dial child
- *                           connects over loopback), client leg to the
- *                           slirp host echo server hip:hport
- *   tests net-dial <ip> <port>
- *                         - connect + send ping-sock + recv pong (child)
- *   tests fs-rw <dir>     - writable-VFS workout in <dir> (create/write/
- *                           read/seek/fstat/stat/readdir/rename/unlink):
- *                           point it at a FAT32, ext2 or 9p directory
- *   tests fs-ro <dir>     - read-only-VFS contract on the ISO9660 fixture
- *                           layout: read/stat/readdir, every write -> EROFS
- *   tests tasks           - several tasks in one deterministic order, no
- *                           sleeps: a pipe token chain (3 spawned tasks) and
- *                           a futex ticket handoff between 3 threads
- *   tests task-hop <id>   - one link of the pipe token chain (child)
+ *   hello, cat <path>..., mkdir <path>, pwd, stat <path>, mm, printf, spawn
+ *   <path>..., mutex, threads, tmpfs, caps, pipe
+ *   poll     - poll/ppoll: POLLNVAL, timeout, POLLOUT, pipe wake, multi-fd
+ *   config   - runtime knobs: defaults, ranges, unknown/read-only names
+ *   env      - per-task env: inherit, long key/value, list, remove
+ *   badptr   - every pointer-taking syscall is EFAULT outside the window
+ *   echoline - read fd 3, write the uppercased line to fd 4 (spawn2 child)
+ *   net <hip> <hport> <lip> <lport> - socket syscalls: error legs, in-guest
+ *            loopback listen/accept, client leg to the slirp echo server
+ *   net-dial <ip> <port>      - connect, send ping-sock, expect pong (child)
+ *   fs-rw <dir>               - writable-VFS workout (FAT32, ext2 or 9p dir)
+ *   fs-ro <dir>               - read-only VFS contract (ISO9660): all EROFS
+ *   tasks, task-hop <id>      - deterministic pipe token chain + futex turns
  */
 #include <moosk/sync.hh>
 #include <moosk/syscall.hh>
 
 #include "moosk.hh" /* moosk::string (%v test) */
 #include "userlib.hh"
+
+#define PAGE_BYTES 0x1000UL         /* mmap granularity */
+#define THREAD_STACK_BYTES 0x4000UL /* per-thread user stack */
+
+/* a page-aligned stack top inside the user window, taken from a live address:
+ * the check under test must be what refuses the thread_create call */
+static void *probe_stack_top(const void *anchor) {
+  return (void *)((uintptr_t)anchor & ~(PAGE_BYTES - 1));
+}
 
 static int t_hello(void) {
   moosk_puts("Hello from user!\n");
@@ -55,9 +45,16 @@ static int t_cat(int argc, const moosk::strref *argv) {
     char buf[256];
     for (;;) {
       long n = moosk_read(fd, buf, sizeof(buf));
-      if (n <= 0)
+      if (n < 0) {
+        moosk_printf("cat: read failed: %ld\n", n);
+        return 1;
+      }
+      if (!n)
         break;
-      moosk_write(1, buf, (size_t)n);
+      if (moosk_write(1, buf, (size_t)n) != n) {
+        moosk_puts("cat: write failed\n");
+        return 1;
+      }
     }
     moosk_close(fd);
   }
@@ -71,7 +68,7 @@ static int t_mkdir(int argc, const moosk::strref *argv) {
   }
   long rc = moosk_mkdir(argv[2]);
   if (rc) {
-    moosk_printf("mkdir: failed: %d\n", rc);
+    moosk_printf("mkdir: failed: %ld\n", rc);
     return 1;
   }
   moosk_puts("mkdir: ok\n");
@@ -97,7 +94,7 @@ static int t_stat(int argc, const moosk::strref *argv) {
   struct moosk_stat st = {};
   long rc = moosk_stat(argv[2], &st);
   if (rc) {
-    moosk_printf("stat: failed: %d\n", rc);
+    moosk_printf("stat: failed: %ld\n", rc);
     return 1;
   }
   moosk_printf("stat: %v size %lu", argv[2].arg(), st.size);
@@ -108,8 +105,8 @@ static int t_stat(int argc, const moosk::strref *argv) {
 }
 
 static int t_mm(void) {
-  char *p = (char *)moosk_mmap(NULL, 0x1000, MOOSK_PROT_READ | MOOSK_PROT_WRITE,
-                               MOOSK_MAP_ANON);
+  char *p = (char *)moosk_mmap(
+      NULL, PAGE_BYTES, MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
   if ((long)p <= 0) {
     moosk_puts("mm: mmap failed\n");
     return 1;
@@ -127,6 +124,25 @@ static int t_mm(void) {
   moosk_puts("\n");
   free(q);
   return 0;
+}
+
+/* echoline child over two fresh pipes: req = parent->child, resp =
+ * child->parent; the request is already written and our write ends closed
+ * when this returns the child id (negative on failure) */
+static long spawn_echoline(moosk::strref self, long req[2], long resp[2]) {
+  static const char ping[] = "ping\n";
+  if (moosk_pipe(req) || moosk_pipe(resp))
+    return MOOSK_EMFILE;
+  moosk::strref av[2] = {self, moosk::strref("echoline")};
+  struct moosk_spawn2_args sa = {av, 2, req[0], resp[1]};
+  long id = moosk_spawn2(self, &sa);
+  if (id < 0)
+    return id;
+  moosk_close(resp[1]); /* parent's write end: EOF needs wrfds == 0 */
+  if (moosk_write(req[1], ping, sizeof(ping) - 1) != (long)(sizeof(ping) - 1))
+    return MOOSK_EIO;
+  moosk_close(req[1]); /* our write end; the child still holds one */
+  return id;
 }
 
 static int t_poll(int argc, const moosk::strref *argv) {
@@ -180,23 +196,11 @@ static int t_poll(int argc, const moosk::strref *argv) {
   /* poll on a pipe with a writer task: spawn echoline, write a request,
    * then block in poll on the response pipe until the child answers */
   long req[2] = {-1, -1}, resp[2] = {-1, -1};
-  if (moosk_pipe(req) || moosk_pipe(resp)) {
-    moosk_puts("poll: pipe2 create failed\n");
-    return 1;
-  }
-  moosk::strref av[2] = {argv[0], moosk::strref("echoline")};
-  struct moosk_spawn2_args sa = {av, 2, req[0], resp[1]};
-  long id = moosk_spawn2(argv[0], &sa);
+  long id = spawn_echoline(argv[0], req, resp);
   if (id < 0) {
-    moosk_printf("poll: spawn2 failed: %ld\n", id);
+    moosk_printf("poll: echoline spawn failed: %ld\n", id);
     return 1;
   }
-  moosk_close(resp[1]);
-  if (moosk_write(req[1], "ping\n", 5) != 5) {
-    moosk_puts("poll: write failed\n");
-    return 1;
-  }
-  moosk_close(req[1]);
   fds[0].fd = resp[0];
   fds[0].events = MOOSK_POLLIN;
   fds[0].revents = 0;
@@ -272,9 +276,7 @@ static int t_poll(int argc, const moosk::strref *argv) {
   return 0;
 }
 
-/* spawn: run argv[2] as a child task, wait for its exit code by id.
- * The child inherits cwd/env/console; its stdout lands on the same
- * console between our "id" and "exit" lines. */
+/* spawn: run argv[2] as a child task, wait for its exit code by id. */
 static int t_spawn(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("spawn: need a path\n");
@@ -297,12 +299,8 @@ static int t_spawn(int argc, const moosk::strref *argv) {
   return code < 0 ? 1 : 0;
 }
 
-/* mutex/condvar over the futex syscalls. Single-threaded, so the
- * blocking paths are exercised via the timeout (a futex wait that is
- * never woken must come back ETIMEDOUT after ~timeout) and the
- * value-mismatch path (EAGAIN, no sleeping at all); wake-with-no-
- * waiters must return 0. The woken-by-another-thread path needs
- * threads (README) and is not covered here. */
+/* mutex/condvar over futexes, single-threaded: the blocking paths are the
+ * timeout (ETIMEDOUT) and the value mismatch (EAGAIN). */
 static int t_mutex(void) {
   moosk::Mutex m;
   m.lock();
@@ -345,10 +343,8 @@ static int t_mutex(void) {
   return 0;
 }
 
-/* threads: MOOSK_SYS_THREAD_CREATE shares the address space, so the
- * thread's writes are visible here and futex wake works across threads.
- * Deterministic: main holds the mutex BEFORE creating the thread, so
- * the thread's lock() must block on the futex until main's unlock. */
+/* threads share the address space; main holds the mutex before the create,
+ * so the thread's lock() must block on the futex until the unlock. */
 static moosk::Mutex t_m;
 static volatile uint32_t t_ev, t_shared;
 
@@ -363,14 +359,15 @@ static void thread_fn(uint64_t arg) {
 }
 
 static int t_threads(void) {
-  char *stk = (char *)moosk_mmap(
-      NULL, 0x10000, MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
+  char *stk =
+      (char *)moosk_mmap(NULL, THREAD_STACK_BYTES,
+                         MOOSK_PROT_READ | MOOSK_PROT_WRITE, MOOSK_MAP_ANON);
   if ((long)stk <= 0) {
     moosk_puts("threads: mmap failed\n");
     return 1;
   }
   t_m.lock(); /* held before the create: the thread must block on it */
-  long id = moosk_thread_create((void *)thread_fn, 0, stk + 0x10000);
+  long id = moosk_thread_create((void *)thread_fn, 0, stk + THREAD_STACK_BYTES);
   if (id < 0) {
     moosk_printf("threads: create failed: %ld\n", id);
     return 1;
@@ -397,8 +394,7 @@ static int t_threads(void) {
   return 0;
 }
 
-/* tmpfs: /tmp is an in-memory VFS mount. mkdir + create + write + stat +
- * read-back round-trip. */
+/* tmpfs: /tmp is an in-memory mount; mkdir, create, write, stat, read back. */
 static int t_tmpfs(void) {
   long rc = moosk_mkdir("/tmp/d");
   if (rc && rc != MOOSK_EEXIST) {
@@ -470,9 +466,8 @@ static int t_tmpfs(void) {
   return 0;
 }
 
-/* caps: per-task capability mask inherited from the shell (CAP_ALL=3).
- * spawn allowed -> drop CAP_SPAWN -> spawn EPERM -> drop CAP_THREAD ->
- * thread_create EPERM -> mask is 0 and the drop is irreversible. */
+/* caps: the inherited mask allows spawn and thread_create; each dropped bit
+ * denies its syscall with EPERM and the drop is irreversible. */
 static int t_caps(int argc, const moosk::strref *argv) {
   (void)argc;
   long caps = moosk_cap_get();
@@ -499,7 +494,7 @@ static int t_caps(int argc, const moosk::strref *argv) {
   }
   moosk_puts("caps: spawn-denied=-1\n");
   if (moosk_cap_drop(MOOSK_CAP_THREAD) != 0 ||
-      moosk_thread_create((void *)t_hello, 0, (void *)0x60000000) !=
+      moosk_thread_create((void *)t_hello, 0, probe_stack_top(&caps)) !=
           MOOSK_EPERM) {
     moosk_puts("caps: thread not denied after drop\n");
     return 1;
@@ -513,8 +508,7 @@ static int t_caps(int argc, const moosk::strref *argv) {
   return 0;
 }
 
-/* echoline: reads one line from fd 3, writes it uppercased to fd 4.
- * Spawned via spawn2 with pipe fds at child fds 3/4. */
+/* echoline: uppercase one line from fd 3 to fd 4 (the spawn2 pipe child). */
 static int t_echoline(void) {
   char line[64];
   int n = 0;
@@ -536,33 +530,17 @@ static int t_echoline(void) {
   return 0;
 }
 
-/* pipe: moosk-style pipes — a parent task talks to a spawned child over
- * pipe fds. Parent writes "ping\n" into the write end, the child
- * (spawn2, child fd3 = req read end, fd4 = resp write end) answers
- * "PING\n", the parent reads it back, then sees EOF after the child
- * exits. Also: write with no readers -> MOOSK_EPIPE. */
+/* pipe: parent and spawn2 child exchange one line over two pipes (child fd3
+ * = req read end, fd4 = resp write end); also write with no readers -> EPIPE.
+ */
 static int t_pipe(int argc, const moosk::strref *argv) {
   (void)argc;
-  /* two pipes, POSIX-style: req = parent->child, resp = child->parent */
   long req[2] = {-1, -1}, resp[2] = {-1, -1};
-  if (moosk_pipe(req) || moosk_pipe(resp)) {
-    moosk_puts("pipe: create failed\n");
-    return 1;
-  }
-  moosk::strref av[2] = {argv[0], moosk::strref("echoline")};
-  /* child fd3 = req read end, fd4 = resp write end */
-  struct moosk_spawn2_args sa = {av, 2, req[0], resp[1]};
-  long id = moosk_spawn2(argv[0], &sa);
+  long id = spawn_echoline(argv[0], req, resp);
   if (id < 0) {
-    moosk_printf("pipe: spawn2 failed: %ld\n", id);
+    moosk_printf("pipe: echoline spawn failed: %ld\n", id);
     return 1;
   }
-  moosk_close(resp[1]); /* parent's write end: EOF needs wrfds == 0 */
-  if (moosk_write(req[1], "ping\n", 5) != 5) {
-    moosk_puts("pipe: write failed\n");
-    return 1;
-  }
-  moosk_close(req[1]); /* our write end; the child still holds one */
   char buf[16] = {};
   long n = moosk_read(resp[0], buf, sizeof(buf)); /* blocks for child */
   if (n != 5 || moosk::strref(buf, (unsigned)n) != "PING\n") {
@@ -615,22 +593,41 @@ static bool parse_ipv4(moosk::strref s, uint32_t *out) {
   return true;
 }
 
-/* net-dial <ip> <port>: connect to ip:port (the parent's listener, over
- * the in-guest loopback), send ping-sock, expect pong-sock back */
+/* decimal port 1..65535 (host byte order); false on any non-digit or overflow
+ */
+static bool parse_port(moosk::strref s, uint16_t *out) {
+  uint32_t v = 0;
+  if (!s.size())
+    return false;
+  for (unsigned i = 0; i < s.size(); i++) {
+    if (s.data()[i] < '0' || s.data()[i] > '9')
+      return false;
+    v = v * 10 + (uint32_t)(s.data()[i] - '0');
+    if (v > 0xffff)
+      return false;
+  }
+  if (!v)
+    return false;
+  *out = (uint16_t)v;
+  return true;
+}
+
+/* net-dial <ip> <port>: connect to the parent's loopback listener, send
+ * ping-sock, expect pong-sock back. */
 static int t_net_dial(int argc, const moosk::strref *argv) {
   uint32_t ip;
-  long port = 0;
-  if (argc < 4 || !parse_ipv4(argv[2], &ip))
+  uint16_t port = 0;
+  if (argc < 4 || !parse_ipv4(argv[2], &ip) || !parse_port(argv[3], &port)) {
+    moosk_puts("net-dial: bad address\n");
     return 1;
-  for (unsigned i = 0; i < argv[3].size(); i++)
-    port = port * 10 + (argv[3].data()[i] - '0');
+  }
   long fd = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, MOOSK_IPPROTO_TCP);
   if (fd < 0) {
     moosk_printf("net-dial: socket: %ld\n", fd);
     return 1;
   }
   struct moosk_sockaddr_in addr = {
-      .sin_family = MOOSK_AF_INET, .sin_port = (uint16_t)port, .sin_addr = ip};
+      .sin_family = MOOSK_AF_INET, .sin_port = port, .sin_addr = ip};
   long rc = moosk_connect(fd, &addr);
   if (rc) {
     moosk_printf("net-dial: connect: %ld\n", rc);
@@ -651,25 +648,20 @@ static int t_net_dial(int argc, const moosk::strref *argv) {
   return 0;
 }
 
-/* net <host-ip> <host-port> <loop-ip> <loop-port>: the socket syscalls.
- * Error legs first (cheap, no traffic), then the listen/accept leg over
- * the in-guest loopback (a spawned net-dial child connects to loop-ip),
- * then the client leg against the slirp host echo server. */
+/* net <host-ip> <host-port> <loop-ip> <loop-port>: error legs, then the
+ * in-guest loopback listen/accept leg, then a slirp host echo client leg. */
 static int t_net(int argc, const moosk::strref *argv) {
   if (argc < 6) {
     moosk_puts("net: need <host-ip> <host-port> <loop-ip> <loop-port>\n");
     return 1;
   }
-  uint32_t hip, lip;
-  if (!parse_ipv4(argv[2], &hip) || !parse_ipv4(argv[4], &lip)) {
-    moosk_puts("net: bad ip\n");
+  uint32_t hip = 0, lip = 0;
+  uint16_t hport = 0, lport = 0;
+  if (!parse_ipv4(argv[2], &hip) || !parse_port(argv[3], &hport) ||
+      !parse_ipv4(argv[4], &lip) || !parse_port(argv[5], &lport)) {
+    moosk_puts("net: bad address\n");
     return 1;
   }
-  long hport = 0, lport = 0;
-  for (unsigned i = 0; i < argv[3].size(); i++)
-    hport = hport * 10 + (argv[3].data()[i] - '0');
-  for (unsigned i = 0; i < argv[5].size(); i++)
-    lport = lport * 10 + (argv[5].data()[i] - '0');
 
   /* error legs: bad args, unconnected socket, flags, bad/closed fds */
   char buf[64];
@@ -713,7 +705,7 @@ static int t_net(int argc, const moosk::strref *argv) {
    * message each way — entirely in-guest, deterministic */
   long ls = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
   struct moosk_sockaddr_in laddr = {
-      .sin_family = MOOSK_AF_INET, .sin_port = (uint16_t)lport, .sin_addr = 0};
+      .sin_family = MOOSK_AF_INET, .sin_port = lport, .sin_addr = 0};
   if (ls < 0 || moosk_bind(ls, &laddr) || moosk_listen(ls, 1)) {
     moosk_puts("net: listen setup failed\n");
     return 1;
@@ -756,9 +748,8 @@ static int t_net(int argc, const moosk::strref *argv) {
 
   /* client leg: connect to the slirp host echo server, send + recv echo */
   long cs = moosk_socket(MOOSK_AF_INET, MOOSK_SOCK_STREAM, 0);
-  struct moosk_sockaddr_in haddr = {.sin_family = MOOSK_AF_INET,
-                                    .sin_port = (uint16_t)hport,
-                                    .sin_addr = hip};
+  struct moosk_sockaddr_in haddr = {
+      .sin_family = MOOSK_AF_INET, .sin_port = hport, .sin_addr = hip};
   if (cs < 0 || moosk_connect(cs, &haddr)) {
     moosk_puts("net: connect failed\n");
     return 1;
@@ -792,10 +783,8 @@ static int t_net(int argc, const moosk::strref *argv) {
 static int t_config(void);
 static int t_env(void);
 
-/* badptr: pointers outside the user VA window must come back as
- * MOOSK_EFAULT from every pointer-taking syscall — the kernel map is
- * shared into task spaces, so without the check a kernel VA would be
- * read/written directly */
+/* badptr: every pointer-taking syscall must EFAULT outside the user VA
+ * window (the kernel map is shared into task spaces). */
 static int t_badptr(void) {
   char buf[64];
   struct moosk_stat st = {};
@@ -824,7 +813,7 @@ static int t_badptr(void) {
       {"futex-wait", moosk_futex_wait((volatile uint32_t *)low, 0, 0)},
       {"futex-wake", moosk_futex_wake((volatile uint32_t *)high, 1)},
       {"thread-create",
-       moosk_thread_create((void *)low, 0, (void *)0x60000000)},
+       moosk_thread_create((void *)low, 0, probe_stack_top(&st))},
       {"pipe", moosk_pipe((long *)low)},
       {"bind-bad", moosk_bind(3, (const struct moosk_sockaddr_in *)low)},
       {"connect-bad", moosk_connect(3, (const struct moosk_sockaddr_in *)low)},
@@ -843,8 +832,7 @@ static int t_badptr(void) {
   return 0;
 }
 
-/* %v emits exactly len bytes, so a moosk::string (which is not
- * NUL-terminated) can be printed without a copy. */
+/* %v emits exactly len bytes, so a moosk::string prints with no copy. */
 static int t_printf(void) {
   moosk::string s("hello world");
   moosk_printf("printf: full=[%v] slice=[%v] empty=[%v]\n", s.arg(),
@@ -852,14 +840,25 @@ static int t_printf(void) {
   return 0;
 }
 
-/* directory-listing scratch: names are printed sorted, so the transcript
- * does not depend on a backend's readdir order */
+/* listing scratch: names are sorted, so the transcript never depends on the
+ * backend's readdir order */
 #define LS_MAX 8
 #define LS_NAME_CAP 32
 
 static int step_fail(const char *what, long rc) {
   moosk_printf("step failed: %s: %ld\n", what, rc);
   return 1;
+}
+
+/* open + read a whole file into buf; returns the byte count or a negative
+ * errno (the fd is closed either way) */
+static long slurp(moosk::strref path, char *buf, size_t cap) {
+  long fd = moosk_open(path, MOOSK_O_RDONLY);
+  if (fd < 0)
+    return fd;
+  long n = moosk_read(fd, buf, cap);
+  moosk_close(fd);
+  return n;
 }
 
 /* join a path piece onto base with one '/'; the strref points into out */
@@ -872,9 +871,8 @@ static moosk::strref path_join(moosk::string &out, moosk::strref base,
   return out.ref();
 }
 
-/* open a directory and read every entry name into names[], sorted
- * (insertion sort: the fixture dirs hold a handful of entries); returns
- * the count or a negative errno */
+/* read every entry name into names[], sorted by insertion sort; returns the
+ * count or a negative errno */
 static long dir_names(moosk::strref dir, char names[LS_MAX][LS_NAME_CAP]) {
   long fd = moosk_open(dir, MOOSK_O_RDONLY | MOOSK_O_DIRECTORY);
   if (fd < 0)
@@ -920,10 +918,8 @@ static void print_names(moosk::strref label, char names[LS_MAX][LS_NAME_CAP],
   moosk_printf("%v\n", line.arg());
 }
 
-/* fs-rw <dir>: the writable-VFS contract in one workout — create, write,
- * position bookkeeping (fstat/seek/append), readdir, rename and unlink.
- * 8.3-safe uppercase names, so FAT32, ext2 and 9p all report the same
- * names back. */
+/* fs-rw <dir>: the writable-VFS contract (create, write, seek/fstat, readdir,
+ * rename, unlink, truncate) with 8.3-safe names so every backend agrees. */
 static int t_fs_rw(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("fs-rw: need a directory\n");
@@ -970,11 +966,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
     return step_fail("stat", (long)st.size);
   moosk_printf("fs: stat size %lu\n", st.size);
 
-  fd = moosk_open(file.ref(), MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("reopen", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(file.ref(), buf, sizeof(buf));
   if (n != payload_len + 1)
     return step_fail("reread", n);
   moosk_printf("fs: reread [%v]\n", moosk::strarg{buf, (unsigned)n});
@@ -991,11 +983,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   moosk_puts("fs: rename ok\n");
   if (moosk_stat(file.ref(), &st) != MOOSK_ENOENT)
     return step_fail("old name survived rename", 0);
-  fd = moosk_open(movedref, MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("open-renamed", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(movedref, buf, sizeof(buf));
   if (n != payload_len + 1)
     return step_fail("renamed content", n);
   moosk_printf("fs: moved [%v]\n", moosk::strarg{buf, (unsigned)n});
@@ -1060,11 +1048,7 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   moosk_close(fd);
   if (moosk_stat(tr.ref(), &st) || st.size != 3)
     return step_fail("stat-after-mid-truncate", (long)st.size);
-  fd = moosk_open(tr.ref(), MOOSK_O_RDONLY);
-  if (fd < 0)
-    return step_fail("reopen-trunc", fd);
-  n = moosk_read(fd, buf, sizeof(buf));
-  moosk_close(fd);
+  n = slurp(tr.ref(), buf, sizeof(buf));
   if (n != 3)
     return step_fail("reread-after-mid-truncate", n);
   moosk_printf("fs: mid cut [%v]\n", moosk::strarg{buf, (unsigned)n});
@@ -1086,9 +1070,8 @@ static int t_fs_rw(int argc, const moosk::strref *argv) {
   return 0;
 }
 
-/* fs-ro <dir>: the read-only-VFS contract on the ISO9660 fixture layout
- * (HELLO.TXT + DOCS/A.TXT): positioned reads, stat, readdir, and every
- * write op must fail with EROFS instead of touching the image. */
+/* fs-ro <dir>: the read-only-VFS contract (ISO9660 fixture layout): reads,
+ * stat and readdir work, every write op is EROFS. */
 static int t_fs_ro(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("fs-ro: need a directory\n");
@@ -1152,23 +1135,19 @@ static int t_fs_ro(int argc, const moosk::strref *argv) {
   return 0;
 }
 
-/* scheduler workout: several tasks, one deterministic order, no wall-clock
- * sleep. A pipe token chain proves cross-task ordering (task i+1 can only
- * print after task i forwarded the token) and a futex ticket handoff does
- * the same for threads sharing one address space. */
+/* scheduler workout, no wall-clock sleep: a pipe token chain orders tasks
+ * and a futex ticket handoff orders threads. */
 
 #define HOP_TASKS 3  /* spawned tasks in the pipe token chain */
 #define HOP_ROUNDS 3 /* token rounds through the whole chain */
 #define TICKET_THREADS 3
-#define THREAD_STACK_BYTES 0x4000
 
 static volatile uint32_t ticket; /* whose turn it is in the handoff */
 static moosk::Mutex counter_lock;
 static volatile uint32_t counter;
 
-/* one link of the token chain: fd 3 = token in, fd 4 = token out; every
- * byte is reported and passed on, 'Q' ends the chain (and is passed on
- * too, so the parent sees it come out of the last link) */
+/* one link of the token chain: fd 3 = token in, fd 4 = token out, 'Q' ends
+ * it and still passes on, so the parent sees it out of the last link */
 static int t_task_hop(int argc, const moosk::strref *argv) {
   if (argc < 3) {
     moosk_puts("task-hop: need an id\n");
@@ -1187,9 +1166,8 @@ static int t_task_hop(int argc, const moosk::strref *argv) {
   }
 }
 
-/* the token chain parent -> task0 -> ... -> taskN-1 -> parent. The fd table
- * has five free slots, so each link's parent copy is closed as soon as the
- * spawn has dup'd it into the child. */
+/* the token chain parent -> task0 -> ... -> taskN-1 -> parent; the fd table
+ * has five slots, so each link closes its copy once spawn2 has dup'd it. */
 static int task_chain(const moosk::strref *self) {
   static const moosk::strref hop_ids[HOP_TASKS] = {"0", "1", "2"};
   long task[HOP_TASKS];
@@ -1236,8 +1214,8 @@ static int task_chain(const moosk::strref *self) {
   return 0;
 }
 
-/* thread i runs only while `ticket` == i, so the reported order is fixed
- * however the scheduler picks the threads */
+/* thread i runs only while `ticket` == i, fixing the order the scheduler
+ * cannot */
 static void ticket_thread(uint64_t id) {
   for (;;) {
     uint32_t cur = __atomic_load_n(&ticket, __ATOMIC_ACQUIRE);
@@ -1402,15 +1380,14 @@ static int t_config(void) {
   return 0;
 }
 
-/* longer than the old fixed 32/96 byte env buffers */
+/* a key and a value with no fixed length cap */
 static constexpr moosk::strref env_long_key =
     "MOOSK_TEST_LONG_KEY_ABCDEFGHIJKLMNOP";
 static constexpr moosk::strref env_long_val =
     "012345678901234567890123456789012345678901234567890123456789"
     "012345678901234567890123456789012345678901234567890123456789";
 
-/* walk the [u16 key_len][u16 val_len][key][val] entries moosk_env_list
- * writes and report whether key maps to val */
+/* walk the [u16 key_len][u16 val_len][key][val] entries of moosk_env_list */
 static bool env_list_has(const char *list, size_t len, moosk::strref key,
                          moosk::strref val) {
   size_t off = 0;
@@ -1430,8 +1407,8 @@ static bool env_list_has(const char *list, size_t len, moosk::strref key,
   return false;
 }
 
-/* env: per-task key/value config. MOOSK_TEST_ENV must have been set in
- * the shell before spawning us (inheritance check); LOCAL is set here. */
+/* env: per-task key/value config; MOOSK_TEST_ENV must be inherited from the
+ * shell, LOCAL is set here. */
 static int t_env(void) {
   char val[256] = {};
   long rc = moosk_env_get("MOOSK_TEST_ENV", val, sizeof(val));
@@ -1446,8 +1423,7 @@ static int t_env(void) {
     moosk_puts("env: set/get failed\n");
     return 1;
   }
-  /* no key/value length cap: both are far past the old 32/96 byte
-   * buffers, so this only fits because they are owning strings */
+  /* no key/value length cap: both are owning strings */
   if (moosk_env_set(env_long_key, env_long_val) ||
       moosk_env_get(env_long_key, val, sizeof(val)) !=
           (long)env_long_val.size() ||
@@ -1465,9 +1441,7 @@ static int t_env(void) {
     moosk_printf("env: list failed rc=%ld\n", rc);
     return 1;
   }
-  /* removal from a user task: a NULL/zero-length value means "remove".
-   * This used to return EFAULT because the value's range check ran first
-   * and uvirt_check rejects NULL, so only the shell could remove a key. */
+  /* a NULL/zero-length value removes the key (also from a user task) */
   if (moosk_env_set("LOCAL", moosk::strref()) ||
       moosk_env_get("LOCAL", val, sizeof(val)) != MOOSK_ENOENT) {
     moosk_puts("env: remove failed\n");
