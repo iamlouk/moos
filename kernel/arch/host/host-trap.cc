@@ -12,23 +12,34 @@
 
 #include <signal.h>
 #include <stdint.h>
-#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <ucontext.h>
+#include <unistd.h>
 #include <sys/mman.h>
 
 #include "host-harts.hh"
+
+/* guest vector table offsets: sync/irq taken from EL1 and from EL0 */
+#define VEC_SYNC_EL1 0x200u
+#define VEC_IRQ_EL1 0x280u
+#define VEC_SYNC_EL0 0x600u
+#define VEC_IRQ_EL0 0x680u
+/* pstate bits 9:6 (D,A,I,F) are the DAIF field; 0x3c0 masks all four */
+#define DAIF_MASK 0x3c0u
+#define DAIF_I 0x80u
+/* "no pending interrupt" as reported by the GIC CPU interface */
+#define IRQ_SPURIOUS 1020u
 
 static __thread struct hostbm_hart *tl_hart;
 
 struct hostbm_hart *hostbm_hart_self(void) { return tl_hart; }
 void hostbm_set_tl(struct hostbm_hart *h) { tl_hart = h; }
 
-/* Darwin arm64 thread state: __x[0..28] are x0..x28, then __fp (x29),
- * __lr (x30) — __x has only 29 entries, so map 29/30 explicitly. */
+/* Darwin arm64 thread state: __x[0..28] are x0..x28, then __fp (x29) and
+ * __lr (x30), so 29/30 map explicitly. */
 static inline uint64_t get_reg(ucontext_t *uc, unsigned i) {
   if (i == 31)
     return 0; /* xzr */
@@ -38,7 +49,7 @@ static inline uint64_t get_reg(ucontext_t *uc, unsigned i) {
     return uc->uc_mcontext->__ss.__lr;
   return uc->uc_mcontext->__ss.__x[i];
 }
-static inline void set_reg_raw(ucontext_t *uc, unsigned i, uint64_t v) {
+static inline void set_reg(ucontext_t *uc, unsigned i, uint64_t v) {
   if (i == 31)
     return; /* xzr */
   if (i == 29) {
@@ -58,6 +69,7 @@ static inline uint64_t get_pc(ucontext_t *uc) {
 static inline void set_pc(ucontext_t *uc, uint64_t pc) {
   uc->uc_mcontext->__ss.__pc = pc;
 }
+static inline void skip_insn(ucontext_t *uc) { set_pc(uc, get_pc(uc) + 4); }
 static inline void set_sp(ucontext_t *uc, uint64_t sp) {
   uc->uc_mcontext->__ss.__sp = sp;
 }
@@ -68,21 +80,13 @@ static inline void set_cpsr(ucontext_t *uc, uint32_t cpsr) {
   uc->uc_mcontext->__ss.__cpsr = cpsr;
 }
 
-/* Darwin arm64 zeroes x18 (the platform register) on signal resume, so an
- * emulated write to x18 via the ucontext is lost. The guest kernel never
- * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch, and its
- * sp guard is restarted across a resume — trap_guard_fixup), so a plain raw
- * write suffices; readback of x18 in the same handler is best effort. */
-static inline void set_reg(struct hostbm_hart *h, ucontext_t *uc, unsigned i,
-                           uint64_t v) {
-  (void)h;
-  set_reg_raw(uc, i, v);
-}
-
-static inline void emulate_reg_write(struct hostbm_hart *h, ucontext_t *uc,
-                                     unsigned rt, uint64_t v) {
-  set_reg(h, uc, rt, v);
-  set_pc(uc, get_pc(uc) + 4);
+/* Darwin zeroes x18 (the platform register) on signal resume, so an emulated
+ * write to x18 via the ucontext is lost. The guest is built -ffixed-x18 and
+ * keeps no live state there (its sp guard is restarted after a resume), so a
+ * raw write suffices. */
+static inline void emulate_reg_write(ucontext_t *uc, unsigned rt, uint64_t v) {
+  set_reg(uc, rt, v);
+  skip_insn(uc);
 }
 
 static uint64_t now_ns(void) {
@@ -124,17 +128,35 @@ static void trap_guard_fixup(ucontext_t *uc) {
   }
 }
 
-/* a trap handler's last act: see trap_guard_fixup */
+/* A nested trap signal would run two handlers on one ucontext and corrupt the
+ * redirected guest state (sa_mask already blocks it; this is the tripwire). */
+static __thread int t_in_trap;
+
+/* every trap handler: guard, emulate, then repair a resume inside the guard */
 #define TRAP_HANDLER(name)                                                     \
   static void name##_handler_impl(int sig, siginfo_t *si, void *vuc);          \
   static void name##_handler(int sig, siginfo_t *si, void *vuc) {              \
+    if (t_in_trap) {                                                           \
+      static const char msg[] = "moos-host: NESTED trap signal in handler\n";  \
+      write(2, msg, sizeof(msg) - 1);                                          \
+      _exit(133);                                                              \
+    }                                                                          \
+    t_in_trap = 1;                                                             \
     name##_handler_impl(sig, si, vuc);                                         \
+    t_in_trap = 0;                                                             \
     trap_guard_fixup((ucontext_t *)vuc);                                       \
   }
 
-/* current exception level for guest sysreg reads (ELR/SPSR/ESR_EL1) */
+/* level of the emulated exception stacks an ELR/SPSR/ESR access lands in */
 static inline unsigned cur_exc(struct hostbm_hart *h) {
   return h->in_exception > 0 ? (unsigned)h->in_exception - 1 : 0;
+}
+
+/* SPSR the guest would see for an exception taken right now at this level */
+static uint64_t guest_spsr(struct hostbm_hart *h) {
+  uint64_t spsr = ((h->daif >> 6) & 0xfu) << 6; /* pre-exception DAIF */
+  spsr |= h->cur_el == 0 ? 0 : 0x5;             /* EL1h mode */
+  return spsr;
 }
 
 void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
@@ -149,18 +171,15 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
   h->elr_stack[i] = elr;
   h->spsr_stack[i] = spsr;
   h->esr_stack[i] = esr;
-  /* an exception from EL0 runs on SP_EL1, never on the user stack (the
-   * kernel's own stack is only reachable through the banked pointer) */
+  /* an exception from EL0 runs on SP_EL1, never on the user stack; SP_EL0 is
+   * banked and read back by the guest (msr SP_EL0) before any eret */
   if (h->cur_el == 0) {
-    /* SP_EL0 is banked: the exception leaves the user's sp in it, and the
-     * guest kernel reads it back (msr SP_EL0) before any eret */
     h->sp_el0 = get_sp(uc);
     set_sp(uc, h->sp_el1);
   }
   h->cur_el = 1;
   h->in_exception++;
-  /* architecturally, taking an exception to EL1h masks DAIF */
-  h->daif = 0x3c0;
+  h->daif = DAIF_MASK; /* taking an exception to EL1h masks DAIF */
   set_pc(uc, h->vbar + vec_off);
   set_cpsr(uc, (uint32_t)(spsr & 0xF0000000u)); /* NZCV */
 }
@@ -176,33 +195,29 @@ static uint32_t lowest_pending(struct hostbm_hart *h) {
 }
 
 static bool irqs_deliverable(struct hostbm_hart *h) {
-  return !(h->daif & 0x80u) && (h->irq_pending & h->irq_enabled) != 0;
+  return !(h->daif & DAIF_I) && (h->irq_pending & h->irq_enabled) != 0;
 }
 
 /* deliver the lowest pending enabled IRQ right now (uc = the interrupted
- * guest context); a tick may preempt the guest at any instruction boundary,
+ * guest context): a tick may preempt the guest at any instruction boundary,
  * exactly like the timer irq on qemu/virt */
 static void deliver_now(struct hostbm_hart *h, ucontext_t *uc) {
   if (h->in_exception >= HOSTBM_EXC_DEPTH)
     return; /* nesting depth cap; the irq stays pending for the next unmask */
   uint32_t intid = lowest_pending(h);
-  if (intid >= 1020)
+  if (intid >= IRQ_SPURIOUS)
     return;
-  uint64_t elr = get_pc(uc);
-  /* SPSR = pre-exception pstate: old DAIF field + EL1h mode */
-  uint64_t spsr = ((h->daif >> 6) & 0xfu) << 6;
-  spsr |= h->cur_el == 0 ? 0 : 0x5;
-  hostbm_enter_exception(h, uc, h->cur_el == 0 ? 0x680 : 0x280, elr, spsr, 0);
+  hostbm_enter_exception(h, uc, h->cur_el == 0 ? VEC_IRQ_EL0 : VEC_IRQ_EL1,
+                         get_pc(uc), guest_spsr(h), 0);
 }
 
 void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc) {
-  if (intid >= 64)
+  if (intid >= HOSTBM_IRQ_MAX)
     return;
   if (uc) {
     /* called from the hart's own signal handler: no lock needed (same
-     * thread), just pend and maybe deliver now — only when the interrupted
-     * context is guest code (in_guest); a host-context interrupt must only
-     * pend, else a host pc becomes the guest elr */
+     * thread); deliver only into guest code, because a host-context
+     * interrupt must not record a host pc as the guest's elr */
     h->irq_pending |= 1ull << intid;
     if (h->in_guest && !h->in_wfi && irqs_deliverable(h))
       deliver_now(h, uc);
@@ -211,8 +226,7 @@ void hostbm_inject_irq(struct hostbm_hart *h, uint32_t intid, ucontext_t *uc) {
   /* cross-thread injection: pend under h->mu AND wake the wfi condvar. A
    * bare pthread_kill cannot wake a hart blocked in do_wfi's cond_wait —
    * that wait runs inside the (masked) trap signal handler, so the signal
-   * stays pending and is never delivered; without the cond_signal the hart
-   * would sleep forever with a pending irq (lost stdin / lost IPI). */
+   * stays pending and is never delivered. */
   pthread_mutex_lock(&h->mu);
   h->irq_pending |= 1ull << intid;
   bool in_wfi = h->in_wfi;
@@ -245,9 +259,82 @@ long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3) {
   }
 }
 
-#define K(e)                                                                   \
-  ((uint32_t)((e) & 0xFFDFFFE0u)) /* mrs/msr key: drop bit21 + Rt              \
-                                   */
+/* mrs/msr key: the encoding with bit21 (direction) and Rt masked off */
+#define K(e) ((uint32_t)((e) & 0xFFDFFFE0u))
+
+/* the two registers whose writes rearm the hart's timer signal */
+#define CNTP_CTL_KEY K(0xd51be220)
+#define CNTP_TVAL_KEY K(0xd51be200)
+#define DAIF_KEY K(0xd53b4220)
+
+enum sysreg_kind {
+  SR_RW,       /* plain storage at off */
+  SR_EXC,      /* per-exception-level storage at off */
+  SR_RO_MPIDR, /* read-only, value from the hart */
+  SR_RO_CNTPCT,
+  SR_RO_CNTFRQ,
+  SR_RO_CURRENT_EL,
+  SR_RO_IAR, /* GIC claim: the lowest pending intid */
+  SR_EOIR,   /* GIC complete: clears the pending bit */
+  SR_SGI,    /* GIC send-SGI request */
+  SR_IGNORE, /* accepted and dropped: no hardware behind it */
+};
+
+struct sysreg {
+  uint32_t key;
+  enum sysreg_kind kind;
+  uint16_t off; /* offsetof into struct hostbm_hart (SR_RW / SR_EXC) */
+};
+
+#define SR_STORE(e, member) {K(e), SR_RW, offsetof(struct hostbm_hart, member)}
+#define SR_EXC_STORE(e, member)                                                \
+  {K(e), SR_EXC, offsetof(struct hostbm_hart, member)}
+
+static const struct sysreg SYSREGS[] = {
+    SR_STORE(0xd53b4220, daif),
+    SR_STORE(0xd5384200, spsel),
+    SR_STORE(0xd5381040, cpacr),
+    SR_STORE(0xd538d080, tpidr_el1),
+    SR_STORE(0xd538c000, vbar),
+    SR_STORE(0xd5381000, sctlr),
+    SR_STORE(0xd538a200, mair),
+    SR_STORE(0xd5382040, tcr),
+    SR_STORE(0xd5382000, ttbr0),
+    SR_STORE(0xd5384100, sp_el0),
+    SR_STORE(0xd5386000, far),
+    SR_STORE(0xd53b4400, fpcr),
+    SR_STORE(0xd53b4420, fpsr),
+    SR_STORE(0xd51be220, cntp_ctl), /* CNTP_CTL_EL0 */
+    SR_STORE(0xd51be200, cntp_tval), /* CNTP_TVAL_EL0 */
+    SR_EXC_STORE(0xd5384020, elr_stack),  /* ELR_EL1 */
+    SR_EXC_STORE(0xd5384000, spsr_stack), /* SPSR_EL1 */
+    SR_EXC_STORE(0xd5385200, esr_stack),  /* ESR_EL1 */
+    {K(0xd53800a0), SR_RO_MPIDR, 0},      /* MPIDR_EL1 */
+    {K(0xd53be020), SR_RO_CNTPCT, 0},     /* CNTPCT_EL0 */
+    {K(0xd53be000), SR_RO_CNTFRQ, 0},     /* CNTFRQ_EL0 */
+    {K(0xd5184240), SR_RO_CURRENT_EL, 0}, /* CurrentEL */
+    {K(0xd518cc00), SR_RO_IAR, 0},        /* ICC_IAR1_EL1 */
+    {K(0xd518cc20), SR_EOIR, 0},          /* ICC_EOIR1_EL1 */
+    {K(0xd518cba0), SR_SGI, 0},           /* ICC_SGI1R_EL1 */
+    {K(0xd518cca0), SR_IGNORE, 0},        /* ICC_SRE_EL1 */
+    {K(0xd5184600), SR_IGNORE, 0},        /* ICC_PMR_EL1 */
+    {K(0xd518cce0), SR_IGNORE, 0},        /* ICC_IGRPEN1_EL1 */
+};
+
+static uint64_t ro_sysreg_value(struct hostbm_hart *h, enum sysreg_kind kind) {
+  switch (kind) {
+  case SR_RO_MPIDR:
+    return h->mpidr;
+  case SR_RO_CNTPCT:
+    return now_ns(); /* CNTFRQ is 1 GHz: ticks are host ns */
+  case SR_RO_CNTFRQ:
+    return HOSTBM_CNTFRQ;
+  case SR_RO_CURRENT_EL:
+    return 4; /* EL1 */
+  default:
+    return lowest_pending(h);
+  }
+}
 
 static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
                           uint32_t insn) {
@@ -255,145 +342,62 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
   unsigned rt = insn & 0x1f;
   uint32_t key = K(insn);
   uint64_t v = wr ? get_reg(uc, rt) : 0;
-  uint64_t *dst = NULL;
-  switch (key) {
-  case K(0xd53b4220):
-    dst = &h->daif;
-    break; /* DAIF */
-  case K(0xd5384200):
-    dst = &h->spsel;
-    break; /* SPSel */
-  case K(0xd5381040):
-    dst = &h->cpacr;
-    break; /* CPACR_EL1 */
-  case K(0xd538d080):
-    dst = &h->tpidr_el1;
-    break; /* TPIDR_EL1 */
-  case K(0xd538c000):
-    dst = &h->vbar;
-    break; /* VBAR_EL1 */
-  case K(0xd5381000):
-    dst = &h->sctlr;
-    break; /* SCTLR_EL1 */
-  case K(0xd538a200):
-    dst = &h->mair;
-    break; /* MAIR_EL1 */
-  case K(0xd5382040):
-    dst = &h->tcr;
-    break; /* TCR_EL1 */
-  case K(0xd5382000):
-    dst = &h->ttbr0;
-    break; /* TTBR0_EL1 */
-  case K(0xd5384020):
-    dst = &h->elr_stack[cur_exc(h)];
-    break; /* ELR_EL1 */
-  case K(0xd5384000):
-    dst = &h->spsr_stack[cur_exc(h)];
-    break; /* SPSR_EL1 */
-  case K(0xd5384100):
-    dst = &h->sp_el0;
-    break; /* SP_EL0 */
-  case K(0xd5385200):
-    dst = &h->esr_stack[cur_exc(h)];
-    break; /* ESR_EL1 */
-  case K(0xd5386000):
-    dst = &h->far;
-    break; /* FAR_EL1 */
-  case K(0xd53b4400):
-    dst = &h->fpcr;
-    break; /* FPCR */
-  case K(0xd53b4420):
-    dst = &h->fpsr;
-    break; /* FPSR */
-  case K(0xd51be220):
-    dst = &h->cntp_ctl;
-    break; /* CNTP_CTL_EL0 */
-  case K(0xd51be200):
-    dst = &h->cntp_tval;
-    break; /* CNTP_TVAL_EL0 */
-  default:
-    break;
-  }
-  if (dst) {
-    if (wr)
+  for (const struct sysreg &s : SYSREGS) {
+    if (s.key != key)
+      continue;
+    uint64_t *dst = (uint64_t *)((char *)h + s.off);
+    switch (s.kind) {
+    case SR_RW:
+    case SR_EXC:
+      if (s.kind == SR_EXC)
+        dst += cur_exc(h);
+      if (!wr) {
+        emulate_reg_write(uc, rt, *dst);
+        return;
+      }
       *dst = v;
-    else {
-      set_reg(h, uc, rt, *dst);
+      skip_insn(uc);
+      if (key == CNTP_CTL_KEY || key == CNTP_TVAL_KEY)
+        hostbm_timer_rearm(h);
+      else if (key == DAIF_KEY && irqs_deliverable(h))
+        deliver_now(h, uc); /* unmasking takes a pending irq at once */
+      return;
+    case SR_EOIR:
+      if (wr && (v & 0xffffff) < HOSTBM_IRQ_MAX)
+        h->irq_pending &= ~(1ull << (v & 0xffffff));
+      skip_insn(uc);
+      return;
+    case SR_SGI:
+      if (wr) {
+        uint32_t intid = (uint32_t)((v >> 24) & 0xfu);
+        uint64_t targets = v & 0xffffu; /* Aff0 bitmask (flat mpidrs) */
+        for (unsigned i = 0; i < hostbm_nharts; i++)
+          if (targets & (1ull << (hostbm_harts[i].mpidr & 0xffu)))
+            hostbm_inject_irq(&hostbm_harts[i], intid, NULL);
+      }
+      skip_insn(uc);
+      return;
+    case SR_IGNORE:
+      skip_insn(uc);
+      return;
+    default: /* read-only */
+      if (wr)
+        skip_insn(uc);
+      else
+        emulate_reg_write(uc, rt, ro_sysreg_value(h, s.kind));
+      return;
     }
-    set_pc(uc, get_pc(uc) + 4);
-    if (dst == &h->cntp_ctl || dst == &h->cntp_tval)
-      hostbm_timer_rearm(h);
-    if (dst == &h->daif && wr && irqs_deliverable(h))
-      deliver_now(h, uc); /* msr daif unmasking takes a pending irq */
-    return;
   }
-  switch (key) {
-  case K(0xd53800a0): /* MPIDR_EL1 (read-only) */
-    if (!wr)
-      emulate_reg_write(h, uc, rt, h->mpidr);
-    else
-      set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd53be020): /* CNTPCT_EL0 */
-    if (!wr)
-      emulate_reg_write(h, uc, rt, now_ns());
-    else
-      set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd53be000): /* CNTFRQ_EL0 */
-    if (!wr)
-      emulate_reg_write(h, uc, rt, HOSTBM_CNTFRQ);
-    else
-      set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd5184240): /* CurrentEL: pretend EL1 */
-    if (!wr)
-      emulate_reg_write(h, uc, rt, 4);
-    else
-      set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd518cca0):           /* ICC_SRE_EL1 */
-  case K(0xd5184600):           /* ICC_PMR_EL1 */
-  case K(0xd518cce0):           /* ICC_IGRPEN1_EL1 */
-    set_pc(uc, get_pc(uc) + 4); /* accepted, no hardware behind them */
-    return;
-  case K(0xd518cc00): /* ICC_IAR1_EL1: claim */
-    if (!wr)
-      emulate_reg_write(h, uc, rt, lowest_pending(h));
-    else
-      set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd518cc20): /* ICC_EOIR1_EL1 write: complete */
-    if (wr) {
-      uint32_t id = (uint32_t)(v & 0xffffff);
-      if (id < 64)
-        h->irq_pending &= ~(1ull << id);
-    }
-    set_pc(uc, get_pc(uc) + 4);
-    return;
-  case K(0xd518cba0): /* ICC_SGI1R_EL1 write: send SGI */
-    if (wr) {
-      uint32_t intid = (uint32_t)((v >> 24) & 0xfu);
-      uint64_t targets = v & 0xffffu; /* Aff0 bitmask (flat mpidrs) */
-      for (unsigned i = 0; i < hostbm_nharts; i++)
-        if (targets & (1ull << (hostbm_harts[i].mpidr & 0xffu)))
-          hostbm_inject_irq(&hostbm_harts[i], intid, NULL);
-    }
-    set_pc(uc, get_pc(uc) + 4);
-    return;
-  default:
-    dump_and_die(h, uc, "unemulated sysreg", insn);
-  }
+  dump_and_die(h, uc, "unemulated sysreg", insn);
 }
 
 static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
   /* "scheduler is up" signal: only the boot hart's first wfi counts — it
-   * only reaches wfi via the idle task after sched_run; secondaries can
-   * wfi earlier during bring-up. */
+   * only reaches wfi via the idle task after sched_run. */
   if (!__atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE) && h->id == 0) {
     __atomic_store_n(&hostbm_guest_idled, 1, __ATOMIC_RELEASE);
     /* input may have arrived while the guest was still booting: raise the
-     * console rx irq now that the guest is idling and can take it */
+     * console rx irq now that the guest can take it */
     if (hostbm_console_rx_pending())
       moos_host_bm_raise_irq(0, HOSTBM_CONSOLE_IRQ);
   }
@@ -409,29 +413,16 @@ static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
   if (hostbm_stop || h->stop) {
     h->in_wfi = false;
     pthread_exit(NULL); /* poweroff: wind the hart thread down (from the wfi
-                            signal-handler context — fine for the runner) */
+                           signal-handler context — fine for the runner) */
   }
-  set_pc(uc, get_pc(uc) + 4); /* WFI returns to the next instruction */
+  skip_insn(uc); /* WFI returns to the next instruction */
   if (irqs_deliverable(h))
     deliver_now(h, uc); /* in_wfi still set: the idle-boundary delivery */
   h->in_wfi = false;
 }
 
-static __thread int t_in_trap;
-static void sigill_impl(int sig, siginfo_t *si, void *vuc);
-static void sigill_handler(int sig, siginfo_t *si, void *vuc) {
-  if (t_in_trap) {
-    const char m[] = "moos-host: NESTED SIGILL in handler\n";
-    write(2, m, sizeof(m) - 1);
-    _exit(133);
-  }
-  t_in_trap = 1;
-  sigill_impl(sig, si, vuc);
-  t_in_trap = 0;
-  trap_guard_fixup((ucontext_t *)vuc);
-}
-
-static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
+TRAP_HANDLER(sigill)
+static void sigill_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   (void)si;
   ucontext_t *uc = (ucontext_t *)vuc;
@@ -449,8 +440,7 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
     } else {
       h->cur_el = 1; /* SP_EL1 is the host sp already */
     }
-    h->daif = (spsr >> 6) & 0xfu;
-    h->daif <<= 6; /* DAIF field lives at pstate[9:6] */
+    h->daif = ((spsr >> 6) & 0xfu) << 6; /* DAIF lives at pstate[9:6] */
     if (h->in_exception > 0)
       h->in_exception--; /* clamp: a boot-context eret has no matching entry */
     set_pc(uc, elr);
@@ -467,38 +457,34 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   case 0xd4000003: { /* smc #0 */
     long r = hostbm_psci(h, (long)get_reg(uc, 0), (long)get_reg(uc, 1),
                          (long)get_reg(uc, 2), (long)get_reg(uc, 3));
-    emulate_reg_write(h, uc, 0, (uint64_t)r);
+    emulate_reg_write(uc, 0, (uint64_t)r);
     return;
   }
   default:
     break;
   }
   /* No svc handling: the host kernel owns every SVC instruction and would
-   * run it as a host syscall. Guest syscalls are BRK (SIGTRAP, below). */
+   * run it as a host syscall. Guest syscalls are BRK (SIGTRAP). */
   if ((insn & 0xFFE0001Fu) == 0xD4200000u) /* brk */
     dump_and_die(h, uc, "brk", insn);
-  if ((insn & 0xFFFF0000u) == 0xD5080000u) { /* tlbi/at: host TLB is ours */
-    set_pc(uc, get_pc(uc) + 4);
+  if ((insn & 0xFFFF0000u) == 0xD5080000u || /* tlbi/at: the host TLB is ours */
+      (insn & 0xFFFF0000u) == 0xD50B0000u) { /* dc: cache ops are no-ops */
+    skip_insn(uc);
     return;
   }
-  if ((insn & 0xFFFF0000u) == 0xD50B0000u) { /* dc: cache ops no-op */
-    set_pc(uc, get_pc(uc) + 4);
-    return;
-  }
-  /* DAIFSet/DAIFClr first: they share the MSR class but are not sysregs.
-   * encodings (clang): daifset#i = 0xd50340df | i<<8, daifclr#i = 0xd50340ff |
-   * i<<8 */
+  /* DAIFSet/DAIFClr share the MSR class but are not sysregs;
+   * daifset#i = 0xd50340df | i<<8, daifclr#i = 0xd50340ff | i<<8 */
   if ((insn & 0xFFFFF0FFu) == 0xD50340DFu) {
     h->daif |= (uint64_t)((insn >> 8) & 0xf) << 6;
-    set_pc(uc, get_pc(uc) + 4);
+    skip_insn(uc);
     return;
   }
   if ((insn & 0xFFFFF0FFu) == 0xD50340FFu) {
     h->daif &= ~((uint64_t)((insn >> 8) & 0xf) << 6);
-    set_pc(uc, get_pc(uc) + 4);
+    skip_insn(uc);
     /* unmasking DAIF.I takes a pending irq at once: the guest re-arms its
-     * one-shot timer inside the handler, so a tick pended while masked
-     * would otherwise never be taken in a compute loop without an eret */
+     * one-shot timer inside the handler, so a tick pended while masked would
+     * otherwise never be taken in a compute loop without an eret */
     if (irqs_deliverable(h))
       deliver_now(h, uc);
     return;
@@ -506,7 +492,7 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   /* msr SPSel, #imm (immediate form, e.g. 0xd50041bf = SPSel #1) */
   if ((insn & 0xFFFFFFC0u) == 0xD5004180u) {
     h->spsel = (insn >> 6) & 3;
-    set_pc(uc, get_pc(uc) + 4);
+    skip_insn(uc);
     return;
   }
   if ((insn & 0xFFE00000u) == 0xD5200000u ||
@@ -517,6 +503,9 @@ static void sigill_impl(int sig, siginfo_t *si, void *vuc) {
   dump_and_die(h, uc, "unemulated instruction", insn);
 }
 
+/* ESR_EL1 for a data abort (EC 0x25) the guest kernel has to handle */
+#define ESR_EC_DATA_ABORT (0x25u << 26)
+
 TRAP_HANDLER(sigsegv)
 static void sigsegv_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
@@ -524,61 +513,52 @@ static void sigsegv_handler_impl(int sig, siginfo_t *si, void *vuc) {
   struct hostbm_hart *h = tl_hart;
   uintptr_t a = (uintptr_t)si->si_addr; /* the faulting address */
   uint32_t insn = *(uint32_t *)get_pc(uc);
-  /* unsigned-offset or unscaled ldr/str (int) */
+  /* only the (unscaled) LDR/STR integer forms reach the device models */
   bool unscaled = (insn & 0x3F000000u) == 0x38000000u;
-  if (unscaled || (insn & 0x3F000000u) == 0x39000000u) {
-    unsigned size = (insn >> 30) & 3, opc = (insn >> 22) & 3;
-    unsigned rt = insn & 0x1f;
-    bool store = opc == 0 || opc == 2;
-    /* width in BITS: consumers mask with (1<<(width))-1 / compare == 8 for
-     * byte accesses, so 1<<size (bytes) must become 8<<size */
-    unsigned width = opc == 3 ? 128u : (8u << size);
-    if ((a >= 0x08000000u && a < 0x10000000u) ||         /* low device window */
-        (a >= 0x4000000000ull && a < 0x4100000000ull)) { /* PCIe ECAM: empty */
-      if (store) {
-        uint64_t v = get_reg(uc, rt);
-        if (width < 64)
-          v &= (1ull << width) - 1;
-        if (!hostbm_mmio_write(a, width, v))
-          dump_and_die(h, uc, "mmio write to unknown device", insn);
-      } else {
-        uint64_t v = 0;
-        if (!hostbm_mmio_read(a, width, &v))
-          dump_and_die(h, uc, "mmio read from unknown device", insn);
-        if (width < 64)
-          v &= (1ull << width) - 1;
-        emulate_reg_write(h, uc, rt, v);
-        return;
-      }
-      set_pc(uc, get_pc(uc) + 4);
-      return;
-    }
-    if (a >= hostbm_ram_base && a < hostbm_ram_base + hostbm_ram_size) {
-      /* a guest RAM access to a page the host has not mapped: hand the
-       * kernel a data abort so its fault path runs (loud, not silent) */
-      uint64_t elr = get_pc(uc);
-      uint64_t spsr = ((h->daif >> 6) & 0xfu) << 6;
-      spsr |= h->cur_el == 0 ? 0 : 0x5;
-      h->far = a;
-      hostbm_enter_exception(h, uc, h->cur_el == 0 ? 0x600 : 0x200, elr, spsr,
-                             0x25u << 26);
-      return;
-    }
-    fprintf(stderr, "moos-host: fault addr=%llx\n", (unsigned long long)a);
-    dump_and_die(h, uc, "segv outside RAM/devices", insn);
+  if (!unscaled && (insn & 0x3F000000u) != 0x39000000u)
+    dump_and_die(h, uc, "undecodable faulting instruction", insn);
+
+  unsigned size = (insn >> 30) & 3, opc = (insn >> 22) & 3;
+  unsigned rt = insn & 0x1f;
+  bool store = opc == 0 || opc == 2;
+  /* width in BITS: 1<<size bytes, and opc == 3 is the byte-reversed form */
+  unsigned width = opc == 3 ? 128u : (8u << size);
+  uint64_t mask = width < 64 ? (1ull << width) - 1 : ~0ull;
+  if ((a >= HOSTBM_DEV_WINDOW_BASE && a < HOSTBM_DEV_WINDOW_END) ||
+      (a >= HOSTBM_PCIE_ECAM_BASE &&
+       a < HOSTBM_PCIE_ECAM_BASE + HOSTBM_PCIE_ECAM_SIZE)) {
+    uint64_t v = store ? get_reg(uc, rt) & mask : 0;
+    if (!hostbm_mmio(store, a, width, &v))
+      dump_and_die(h, uc, store ? "mmio write to unknown device"
+                                : "mmio read from unknown device",
+                   insn);
+    if (store)
+      skip_insn(uc);
+    else
+      emulate_reg_write(uc, rt, v & mask);
+    return;
   }
-  dump_and_die(h, uc, "undecodable faulting instruction", insn);
+  if (a >= hostbm_ram_base && a < hostbm_ram_base + HOSTBM_RAM_SIZE) {
+    /* guest RAM the host never mapped: hand the kernel a data abort so its
+     * own fault path runs (loud, not silent) */
+    h->far = a;
+    hostbm_enter_exception(h, uc,
+                           h->cur_el == 0 ? VEC_SYNC_EL0 : VEC_SYNC_EL1,
+                           get_pc(uc), guest_spsr(h), ESR_EC_DATA_ABORT);
+    return;
+  }
+  fprintf(stderr, "moos-host: fault addr=%llx\n", (unsigned long long)a);
+  dump_and_die(h, uc, "segv outside RAM/devices", insn);
 }
 
 TRAP_HANDLER(sigprof)
 static void sigprof_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
   (void)si;
-  ucontext_t *uc = (ucontext_t *)vuc;
   struct hostbm_hart *h = tl_hart;
   /* timer IRQ (PPI 30) when the emulated timer is enabled */
   if (h->cntp_ctl & 1)
-    hostbm_inject_irq(h, HOSTBM_TIMER_PPI, uc); /* inject gates on in_guest */
+    hostbm_inject_irq(h, HOSTBM_TIMER_PPI, (ucontext_t *)vuc);
 }
 
 TRAP_HANDLER(sigusr1)
@@ -609,8 +589,8 @@ static bool guard_inject(void) {
 }
 
 /* Guest syscall trap (kernel/arch/arm64/trap.cc: BRK is the moosk syscall
- * instruction on aarch64). Injects the breakpoint exception the guest
- * kernel expects, with ELR at the BRK itself — the guest skips it. */
+ * instruction on aarch64). Injects the breakpoint exception the guest kernel
+ * expects, with ELR at the BRK itself — the guest skips it. */
 TRAP_HANDLER(sigtrap)
 static void sigtrap_handler_impl(int sig, siginfo_t *si, void *vuc) {
   (void)sig;
@@ -622,7 +602,7 @@ static void sigtrap_handler_impl(int sig, siginfo_t *si, void *vuc) {
                  *(uint32_t *)get_pc(uc));
   uint32_t insn = *(uint32_t *)get_pc(uc);
   uint64_t esr = ((uint64_t)0x3c << 26) | ((insn >> 5) & 0xffffu);
-  hostbm_enter_exception(h, uc, 0x600, get_pc(uc), 0, esr);
+  hostbm_enter_exception(h, uc, VEC_SYNC_EL0, get_pc(uc), 0, esr);
   if (guard_inject()) {
     /* the guard's second instruction needs x18 from the first: the exact
      * spot a Darwin resume zeroes it in */
@@ -644,47 +624,42 @@ static void sigfatal_handler_impl(int sig, siginfo_t *si, void *vuc) {
   abort();
 }
 
+/* every signal the runner traps; masked inside any handler so that nested
+ * delivery on one hart thread cannot corrupt the redirected guest state
+ * (pending ones re-deliver on handler exit) */
+static void trap_signal_set(sigset_t *set) {
+  sigemptyset(set);
+  static const int sigs[] = {SIGILL, SIGSEGV, SIGBUS,  SIGPROF,
+                             SIGUSR1, SIGFPE, SIGTRAP};
+  for (int s : sigs)
+    sigaddset(set, s);
+}
+
 void hostbm_install_handlers(void) {
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
-  /* Mask ALL trap signals inside any trap handler: nested delivery on the
-   * same hart thread would run two handlers on one ucontext and corrupt the
-   * redirected guest state. Pending signals re-deliver on handler exit. */
-  sigemptyset(&sa.sa_mask);
-  sigaddset(&sa.sa_mask, SIGILL);
-  sigaddset(&sa.sa_mask, SIGSEGV);
-  sigaddset(&sa.sa_mask, SIGBUS);
-  sigaddset(&sa.sa_mask, SIGPROF);
-  sigaddset(&sa.sa_mask, SIGUSR1);
-  sigaddset(&sa.sa_mask, SIGFPE);
-  sigaddset(&sa.sa_mask, SIGTRAP);
-  sa.sa_sigaction = sigill_handler;
-  /* SA_ONSTACK: handlers run on the hart's dedicated sigaltstack — the hart
-   * thread's sp while running guest code is a guest stack, and a host
-   * signal frame pushed there can be clobbered by guest data (corrupt
-   * sigreturn). No SA_RESTART: cond waits must see signals. */
+  trap_signal_set(&sa.sa_mask);
+  /* SA_ONSTACK: handlers run on the hart's dedicated sigaltstack, because
+   * the thread's sp while running guest code is a guest stack (a signal
+   * frame pushed there can be clobbered by guest data). No SA_RESTART:
+   * cond waits must see signals. */
   sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-  sigaction(SIGILL, &sa, NULL);
-  sa.sa_sigaction = sigsegv_handler;
-  sigaction(SIGSEGV, &sa, NULL);
-  sigaction(SIGBUS, &sa, NULL); /* same dispatch: unmapped device pages */
-  sa.sa_sigaction = sigprof_handler;
-  sigaction(SIGPROF, &sa, NULL);
-  sa.sa_sigaction = sigusr1_handler;
-  sigaction(SIGUSR1, &sa, NULL);
-  sa.sa_sigaction = sigfatal_handler;
-  sigaction(SIGFPE, &sa, NULL);
-  sa.sa_sigaction = sigtrap_handler;
-  sigaction(SIGTRAP, &sa, NULL);
+  static const struct {
+    int sig;
+    void (*handler)(int, siginfo_t *, void *);
+  } HANDLERS[] = {
+      {SIGILL, sigill_handler},   {SIGSEGV, sigsegv_handler},
+      {SIGBUS, sigsegv_handler},  /* same dispatch: unmapped device pages */
+      {SIGPROF, sigprof_handler}, {SIGUSR1, sigusr1_handler},
+      {SIGFPE, sigfatal_handler}, {SIGTRAP, sigtrap_handler},
+  };
+  for (const auto &h : HANDLERS) {
+    sa.sa_sigaction = h.handler;
+    if (sigaction(h.sig, &sa, NULL) != 0) {
+      fprintf(stderr, "moos-host: sigaction(%d) failed\n", h.sig);
+      abort();
+    }
+  }
 }
 
-void hostbm_block_signals(sigset_t *set) {
-  sigemptyset(set);
-  sigaddset(set, SIGILL);
-  sigaddset(set, SIGSEGV);
-  sigaddset(set, SIGPROF);
-  sigaddset(set, SIGUSR1);
-  sigaddset(set, SIGBUS);
-  sigaddset(set, SIGFPE);
-  sigaddset(set, SIGTRAP);
-}
+void hostbm_block_signals(sigset_t *set) { trap_signal_set(set); }
