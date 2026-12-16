@@ -1,11 +1,9 @@
--- duild.dhall — project-agnostic duild library.
--- `Map` is the dhallx core extension type (Map : Type -> Type -> Type).
+-- duild.dhall — project-agnostic duild library (`Map` is a dhallx extension).
 let Env = Map Text Text
 let Clang = { cc : Text, cxx : Text, ld : Text, ar : Text, flags : List Text }
 let Rust = { cargo : Text, rustc : Text, target : Text }
 let Toolchains =
-      -- A C/C++ toolchain: the driver binaries plus the flags every invocation gets
-      -- A Rust toolchain: `target` is the triple for cross builds ("" = host)
+      -- `Rust.target` is the triple for cross builds ("" = host)
       { clang : Optional Clang
       , GCC : Optional Clang
       , Rust : Optional Rust
@@ -15,13 +13,9 @@ let Toolchains =
       }
 let Step = { exe : Text, args : List Text, dir : Optional Text }
 let step =
-      -- dtc binary for dts -> dtb; None = the project default (see ctx)
-      -- host LLVM: `prefix` = installed LLVM (clang/lld/llvm-*/clang-tidy/lldb),
-      -- `build` = an llvm-project build tree (lit/FileCheck/not live in
-      -- <build>/bin). Needed by test harnesses, not by compile steps.
-      -- working directory for this step, relative to build/<id>/ (or
-      -- absolute); ninja runs everything from build/<id>/, so a step that
-      -- needs another cwd renders as `cd <dir> && <argv>`
+      -- `llvm.prefix` is the installed LLVM, `llvm.build` an llvm-project build
+      -- tree whose bin/ holds lit/FileCheck; a step `dir` is relative to
+      -- build/<id>/ and renders as `cd <dir> && <argv>`.
       λ(exe : Text) ->
         λ(args : List Text) -> ({ exe = exe, args = args, dir = None Text } : Step)
 let stepIn =
@@ -45,7 +39,7 @@ let Target =
       , compileFile : Optional Text
       , interactive : Bool
       }
-let dep = \t : Target -> ({ name = t.name, outputs = t.outputs } : Dep)
+let dep = λ(t : Target) -> ({ name = t.name, outputs = t.outputs } : Dep)
 let targetDefaults : Target =
       { name = ""
       , deps = [] : List Dep
@@ -71,7 +65,7 @@ let joinText =
             (λ(x : Text) ->
               λ(r : Optional Text) ->
                 Some (Optional/fold Text r Text (\s : Text -> x ++ " " ++ s) x))
-            (None Text)) Text (\s : Text -> s) ""
+            (None Text)) Text (λ(s : Text) -> s) ""
 let Cargo =
       { exe : Text
       , dir : Text
@@ -97,7 +91,7 @@ let cargoDefaults : Cargo =
       , extraEnv = [] : List { mapKey : Text, mapValue : Text }
       }
 let profileDir =
-      \p : <Debug | Release> -> merge { Debug = "debug", Release = "release" } p
+      λ(p : <Debug | Release>) -> merge { Debug = "debug", Release = "release" } p
 let cargoArtifact =
       λ(c : Cargo) ->
         λ(rel : Text) ->
@@ -109,10 +103,9 @@ let cargoStep =
         let featureArgs =
               List/fold Text c.features (List Text)
                 (λ(f : Text) ->
-                  \r : List Text -> List/append Text ["--features", f] r)
+                  λ(r : List Text) -> List/append Text ["--features", f] r)
                 ([] : List Text)
-        in
-           ({ exe = c.exe
+        in ({ exe = c.exe
             , args =
               List/append Text ["build"]
                 (List/append Text
@@ -124,7 +117,7 @@ let cargoStep =
                     (List/append Text featureArgs
                       (List/append Text
                         (Optional/fold Text c.triple (List Text)
-                          (\t : Text -> ["--target", t]) ([] : List Text))
+                          (λ(t : Text) -> ["--target", t]) ([] : List Text))
                         (List/append Text c.zflags
                           ["--manifest-path", c.dir ++ "/Cargo.toml"])))))
             , dir = None Text
@@ -137,9 +130,8 @@ let cargoEnv =
             , { mapKey = "RUSTFLAGS", mapValue = joinText c.rustflags }
             ] c.extraEnv)
 let glob = duild/fs/glob
-let sources = \dir : Text -> glob (dir ++ "/*.cc")
-in
-   { Env = Env
+let sources = λ(dir : Text) -> glob (dir ++ "/*.cc")
+in { Env = Env
    , Clang = Clang
    , Rust = Rust
    , Toolchains = Toolchains

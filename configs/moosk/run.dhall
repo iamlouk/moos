@@ -1,12 +1,6 @@
--- configs/moosk/run.dhall — the interactive targets: boot the kernel under
--- QEMU, play a framebuffer wasm app (snake, gol), attach a debugger. These are
--- duild targets like any other (`duild build <variant> snake`), rendered as
--- console-pool edges whose output is never created, so ninja re-runs them
--- every time.
---
--- The QEMU argv comes from the variant's schema (qemu.flags / qemu.smp /
--- qemu.mem / qemu.kernelArgs / qemu.vserialflags), so a variant that changes
--- its machine or devices changes these targets too.
+-- configs/moosk/run.dhall — the interactive targets (run, run-interactive,
+-- gdb, snake/gol), rendered as console-pool edges ninja re-runs every time;
+-- their argv comes from the variant's qemu schema.
 let C = ./ctx.dhall
 let Target = C.Target
 let Dep = C.Dep
@@ -43,8 +37,7 @@ in λ(ctx : C.Ctx) ->
                  (append Text (C.qemuFlags ctx q.smp) ["-dtb", "moos.dtb"])
                  (append Text (C.shareFlags ctx) q.vserialflags))
        let fbAppTargets =
-             -- one fb app auto-run via -append bootargs: <name> runs /bin/<wasm>,
-             -- plus -vnc / -curses alternatives; all three share the same argv shape
+             -- one fb app auto-run via -append, plus -vnc / -curses variants
              λ(name : Text) ->
                λ(wasm : Text) ->
                  let deps = [C.dep boots.kernel, C.dep boots.dtb, C.dep boots.user]

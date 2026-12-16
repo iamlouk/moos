@@ -1,10 +1,6 @@
--- rv64-qemu.dhall — RISC-V QEMU virt (TCG) variant: the schema config
--- (arch, archflags, drivers, device tree, QEMU invocation) + toolchains + the
--- duild build graph. Variant id = build dir name (build/rv64-qemu/).
---
--- machine: imafdc + B bundle, hard-float lp64d kernel ABI, S-mode+MMU on the
--- CPU (trap/switch paths save f0-f31+fcsr, see arch/rv64/switch.S); default
--- bios = OpenSBI fw_dynamic, hart enters moosk at 0x80200000 in S-mode.
+-- rv64-qemu.dhall — RISC-V QEMU virt (TCG): schema config + toolchains + the
+-- duild build graph; machine is imafdc+B, lp64d, OpenSBI fw_dynamic, hart
+-- enters moosk at 0x80200000 in S-mode.
 let duild = ../../utils/duild/duild.dhall
 let moosk = ../../duild.dhall
 let Schema = ../schema.dhall

@@ -1,12 +1,6 @@
--- x86_64-qemu.dhall — x86_64 QEMU pc machine variant (TCG on this Mac): the
--- schema config (arch, archflags, drivers, device tree, QEMU invocation) +
--- toolchains + the duild build graph. Variant id = build dir name
--- (build/x86_64-qemu/).
---
--- boot: flat multiboot image (a.out-kludge header), QEMU -kernel enters it in
--- 32-bit protected mode; the stub raises long mode. No -dtb support on x86
--- machines: the boot dtb rides in fw_cfg (opt/moos-dtb). virtio devices are
--- virtio-*-pci here (no virtio-mmio on x86 machines).
+-- x86_64-qemu.dhall — x86_64 QEMU pc (TCG): schema config + toolchains + the
+-- duild build graph; -kernel takes the flat image, the dtb rides in fw_cfg and
+-- the virtio devices are virtio-*-pci.
 let duild = ../../utils/duild/duild.dhall
 let moosk = ../../duild.dhall
 let Schema = ../schema.dhall
@@ -80,8 +74,7 @@ let cfg : Schema =
                 { archdts =
                   ArchDts.X86_64
                     { cpu_address_cells = 2
-                    -- one cpu node per -smp count; smp_init_count reads
-                    -- reg cell 0 as the hart id (QEMU pc: APIC id = cpu idx)
+                    -- one cpu node per -smp; reg cell 0 is the APIC id
                     , cpus =
                       [ { reg = [0, 0]
                         , compatible = "x86"

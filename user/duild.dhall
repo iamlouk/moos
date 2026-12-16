@@ -1,15 +1,13 @@
 -- user/duild.dhall — guest applications: crt0, one freestanding ELF per
--- user/<app>/<app>.cc, one cargo-built ELF per user/<app>/ with a Cargo.toml
--- (both globbed), the wasm32 snake/gol modules, and hardlinks into the 9p
--- share (QEMU 9p does not follow symlinks).
+-- user/<app>/<app>.cc, one cargo-built ELF per Rust user app, the wasm32
+-- snake/gol modules, and the hardlinks into the 9p share (it ignores symlinks).
 let C = ../configs/moosk/ctx.dhall
 let duild = ../utils/duild/duild.dhall
 let Target = C.Target
 let Dep = C.Dep
 let append = C.append
 let map = C.map
-in
-   λ(ctx : C.Ctx) ->
+in λ(ctx : C.Ctx) ->
      λ(shared : C.Shared) ->
        let arch = C.arch ctx
        let crt0 =
@@ -37,28 +35,25 @@ in
        let apps =
              C.filterOn
                (map Text Text (\x : Text -> Text/replace "user/" "" x) appDirs)
-               (\x : Text -> x != "snake-wasm" && x != "gol-wasm")
+               (λ(x : Text) -> x != "snake-wasm" && x != "gol-wasm")
+       let appObj =
+             λ(app : Text) ->
+               let src = "user/" ++ app ++ "/" ++ app ++ ".cc"
+               in C.obj ctx (C.cxx ctx)
+                    (C.append Text (C.userFlags ctx) ["-MMD", "-MP"])
+                    ([] : List Dep) src ("user/" ++ app ++ ".o")
+                    (Some (C.src ctx src))
        let appElf =
              λ(app : Text) ->
-               let src = app ++ "/" ++ app ++ ".cc"
                let outRel = "user/" ++ app ++ ".elf"
-               in
-                  C.defaults //
+               let obj = appObj app
+               in C.defaults //
                     { name = outRel
-                    , deps = [C.dep shared.libmoosk, C.dep crt0]
-                    , inputs = ["user/" ++ src, "user/user.ld"]
+                    , deps = [C.dep shared.libmoosk, C.dep crt0, C.dep obj]
+                    , inputs = ["user/user.ld"]
                     , outputs = [outRel]
                     , cmd =
-                      [ C.step (C.cxx ctx)
-                          (C.append Text (C.userFlags ctx)
-                            [ "-MMD"
-                            , "-MP"
-                            , "-c"
-                            , C.src ctx ("user/" ++ src)
-                            , "-o"
-                            , "user/" ++ app ++ ".o"
-                            ])
-                      , C.step (C.ld ctx)
+                      [ C.step (C.ld ctx)
                           (C.append Text ctx.cfg.ldarchflags
                             [ "-T" ++ C.src ctx "user/user.ld"
                             , "--pie"
@@ -69,17 +64,14 @@ in
                             , "lib/libmoosk.a"
                             ])
                       ]
-                    , depfile = Some ("user/" ++ app ++ ".d")
-                    , compileFile = Some (C.src ctx ("user/" ++ src))
                     }
        let appElves =
              map Text { app : Text, elf : Target }
-               (\app : Text -> { app = app, elf = appElf app }) apps
+               (λ(app : Text) -> { app = app, elf = appElf app }) apps
        let appLink =
              λ(e : { app : Text, elf : Target }) ->
                let dest = C.src ctx ("tests/fixture/bin/" ++ arch ++ "/" ++ e.app)
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = dest
                     , deps = [C.dep e.elf]
                     , outputs = [dest]
@@ -112,8 +104,7 @@ in
                        }
                let link =
                      let dest = C.src ctx ("tests/fixture/bin/" ++ app ++ ".wasm")
-                     in
-                        C.defaults //
+                     in C.defaults //
                           { name = dest
                           , deps = [C.dep wasm]
                           , outputs = [dest]
@@ -126,9 +117,9 @@ in
                             -- fails with EEXIST when two builds collide)
                             , C.step "/bin/sh"
                                 [ "-c"
-                                , "ln -f " ++ app ++ ".wasm " ++ dest ++ "."
-                                    ++ arch ++ " && mv -f " ++ dest ++ "."
-                                    ++ arch ++ " " ++ dest
+                                , "ln -f " ++ app ++ ".wasm " ++ dest ++ "." ++ arch ++
+                                    " && mv -f " ++ dest ++ "." ++ arch ++ " " ++
+                                    dest
                                 ]
                             ]
                           }
@@ -138,11 +129,10 @@ in
        let golWasm = (wasmApp "gol-wasm").wasm
        let golWasmLink = (wasmApp "gol-wasm").link
        let rustDirs =
-             -- Rust user apps: every user/<app>/ dir with a Cargo.toml builds
-             -- into user/<app>.elf; rustc runs with cwd = the crate dir, so the
-             -- -T path below is relative to it.
+             -- every user/<app>/ with a Cargo.toml builds user/<app>.elf, then
+             -- hardlinks into the 9p share like the C++ apps
              C.filterOn (C.glob "user/*")
-               (\e : Text -> C.exists (e ++ "/Cargo.toml"))
+               (λ(e : Text) -> C.exists (e ++ "/Cargo.toml"))
        let rustApps =
              map Text Text (\x : Text -> Text/replace "user/" "" x) rustDirs
        let rustElf =
@@ -163,9 +153,9 @@ in
                            , "link-arg=-T../../user/user.ld"
                            , "-C"
                            , "link-arg=-pie"
-                           -- the prebuilt rust-std rlibs are not PIC, so their
-                           -- ABS64 data relocations need a textrel; the loader
-                           -- relocates before it sets the final permissions
+                           -- rust-std rlibs are not PIC, so their ABS64 data
+                           -- relocs land in .rodata; the loader relocates before
+                           -- setting permissions, so a textrel is safe
                            , "-C"
                            , "link-arg=-z"
                            , "-C"
@@ -180,14 +170,12 @@ in
                        , "lib/moos-rs/Cargo.toml"
                        , "lib/moos-rs/Cargo.lock"
                        ]
-               in
-                  C.cargoTarget userCargo ("user-rs-" ++ app ++ "/" ++ app)
+               in C.cargoTarget userCargo ("user-rs-" ++ app ++ "/" ++ app)
                     inputs ("user/" ++ app ++ ".elf") app
        let rustLink =
              λ(app : Text) ->
                let dest = C.src ctx ("tests/fixture/bin/" ++ arch ++ "/" ++ app)
-               in
-                  C.defaults //
+               in C.defaults //
                     { name = dest
                     , deps = [C.dep (rustElf app)]
                     , outputs = [dest]
@@ -205,18 +193,18 @@ in
                (append Dep (map Target Dep C.dep links)
                  (append Dep [C.dep snakeWasmLink, C.dep golWasmLink]
                    (map Target Dep C.dep rustLinks)))
-       in
-          { targets =
+       in { targets =
             append Target [crt0]
-              (append Target (map Text Target appElf apps)
-                (append Target links
-                  (append Target rustElves
-                    (append Target rustLinks
-                      [ snakeWasm
-                      , snakeWasmLink
-                      , golWasm
-                      , golWasmLink
-                      , userPhony
-                      ]))))
+              (append Target (map Text Target appObj apps)
+                (append Target (map Text Target appElf apps)
+                  (append Target links
+                    (append Target rustElves
+                      (append Target rustLinks
+                        [ snakeWasm
+                        , snakeWasmLink
+                        , golWasm
+                        , golWasmLink
+                        , userPhony
+                        ])))))
           , user = userPhony
           }

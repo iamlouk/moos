@@ -1,34 +1,26 @@
--- base.dhall — shared defaults for all targets. Per-target configs merge
--- over this with `//` (Dhall record combine = inheritance/specialization).
+-- base.dhall — shared defaults; a variant merges over this with `//`.
 let Schema = ./schema.dhall
 let ArchDts = (./dts-types.dhall).ArchDts
 let base : Schema =
       { toolchain =
         { linux = "../linux"
+        -- every fmt leg fails unless it finds exactly these versions
         , clang_format = "/opt/homebrew/opt/llvm/bin/clang-format"
         , clang_format_version = "21.1.0"
-        , dhallx_format = "e0d3755"
+        , dhallx_format = "e213654"
         , host_cxx = "/opt/homebrew/opt/llvm/bin/clang++"
-        -- pinned reference version (2026-12-15, determinism round): fmt-check
-        -- compares `clang-format --version` against it and skips with a clear
-        -- message on mismatch, e.g. when Homebrew bumps llvm. Install it e.g.
-        -- via `pip install clang-format==21.1.0` to actually run the check.
-        -- dhallx @ e0d3755 (2026-11-30) last formatted the committed dhall
-        -- files; when the in-tree dhallx moves past it, fmt-check-dhall skips
-        -- with a message instead of failing on formatter drift
         , rust =
           { cargo = "cargo"
           , rustc = "rustc"
           , target = ""
-          , fmt_version = "1.8.0"
+          , fmt_version = "1.9.0"
+          , fmt_toolchain = "stable"
           }
         }
       , build = { opt = "O2", debug = True }
       , arch = "unset"
       , archflags = [] : List Text
       , ldarchflags = [] : List Text
-      -- pinned reference rustfmt version (2026-12-15, determinism round);
-      -- install a matching toolchain (rustup) to actually run the check
       , qemu =
         { binary = "qemu"
         , mem = "128M"

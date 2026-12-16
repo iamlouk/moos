@@ -1,16 +1,6 @@
 -- configs/moosk/ctx.dhall — the context every per-directory duild.dhall gets,
--- plus the helpers that turn source lists into targets.
---
--- Split out of configs/moosk.dhall so kernel/, lib/moosk/, user/, wasm/ and
--- lib/fs/ can each own their part of the graph: dhall has no import cycles, so
--- the directory files import this, and configs/moosk.dhall imports both.
---
--- Path convention: ninja runs every command with cwd = build/<id>/, so every
--- path in a recipe is relative to that directory. Repo files are spelled
--- `../../<repo-relative>` (ctx.root ++ "/" ++ p, or C.src), build outputs are
--- bare (`obj/config.o`). Nothing in build.ninja is absolute, so the checkout
--- can be moved and the build still works. The one exception is the host
--- toolchain (clang, ld.lld, cargo, ...), which is a property of the machine.
+-- plus the helpers that turn source lists into targets; nothing in
+-- build.ninja is absolute, so the checkout stays movable.
 let duild = ../../utils/duild/duild.dhall
 let tcLib = ../../utils/duild/toolchains.dhall
 let Schema = ../schema.dhall
@@ -24,8 +14,7 @@ let Ctx =
       , cfg : Schema
       , tc : duild.Toolchains
       , root : Text
-      -- the variant file this build renders (usually configs/variants/<id>.dhall,
-      -- but e.g. the CI variant lives outside that dir)
+      -- the variant file this build renders (not always in configs/variants/)
       , variantFile : Text
       }
 let src = λ(ctx : Ctx) -> λ(p : Text) -> ctx.root ++ "/" ++ p
@@ -147,8 +136,7 @@ let kernelFlags =
           , "-I."
           , "-I" ++ src ctx "lib/moosk"
           ]
--- User-space code is position independent: the loader places the image at
--- the platform's user base (user/user.ld links it at 0).
+-- user images are PIC: the loader places them at the platform user base
 let picFlags = ["-fPIE"]
 let libFlags =
       λ(ctx : Ctx) ->
@@ -163,20 +151,22 @@ let userFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
           (append Text picFlags ["-Wthread-safety", "-I" ++ src ctx "lib/moosk"])
+-- x86_64-unknown-none defaults to +soft-float, which the wasm crate cannot
+-- lower at -O3, so hardware FP (SSE2) must stay enabled for Rust (C keeps
+-- -msoft-float); aarch64-unknown-none needs nothing here.
 let rustflags =
       λ(ctx : Ctx) ->
-        if arch ctx == "x86_64"
-        then [ "-C"
-             , "panic=abort"
-             , "-C"
-             , "target-feature=+sse,+sse2,-soft-float"
-             ]
-        else if arch ctx == "arm64"
-             -- rustc's aarch64-unknown-none does NOT reserve x18 by default
-             -- (only Darwin targets do); reserve it like clang's -ffixed-x18
-             -- so no rust code keeps live state in x18
-             then ["-C", "panic=abort", "-C", "target-feature=+reserve-x18"]
-             else ["-C", "panic=abort"]
+        append Text ["-C", "panic=abort"]
+          (if arch ctx == "x86_64"
+          then ["-C", "target-feature=+sse,+sse2,-soft-float"]
+          else [] : List Text)
+-- keep x18 out of Rust's live state like clang's -ffixed-x18; only nightly
+-- honours that, so this is the kernel legs' flag (they already select nightly)
+let nightlyRustflags =
+      λ(ctx : Ctx) ->
+        if arch ctx == "arm64"
+        then append Text (rustflags ctx) ["-Zfixed-x18"]
+        else rustflags ctx
 let RustTC = { cargo : Text, rustc : Text, target : Text }
 let rustOf =
       λ(ctx : Ctx) ->
@@ -185,8 +175,7 @@ let rustOf =
 let rustTarget = λ(ctx : Ctx) -> (rustOf ctx).target
 let cargo = λ(ctx : Ctx) -> (rustOf ctx).cargo
 let obj =
-      -- One object-file target: compile `srcRepo` (repo-relative) with `compiler`
-      -- and `flags` into `objRel` (build-dir-relative), with a header depfile.
+      -- compile `srcRepo` (repo-relative) into `objRel` with a header depfile
       λ(ctx : Ctx) ->
         λ(compiler : Text) ->
           λ(flags : List Text) ->
@@ -209,7 +198,7 @@ let obj =
                       , compileFile = compileFile
                       }
 let cxxObj =
-      -- A C++ object compiled with the kernel flags
+      -- a C++ object compiled with the kernel flags
       λ(ctx : Ctx) ->
         λ(shared : Shared) ->
           λ(srcRepo : Text) ->
@@ -250,8 +239,7 @@ let generated =
                  , inputs = [duildBin]
                  , outputs = [out]
                  , depfile = Some (out ++ ".d")
-                 -- the generator's and the variant's transitive imports come from
-                 -- the depfile `duild text` writes, not from a hand-kept list
+                 -- `duild text` writes the import list as the depfile
                  , cmd =
                    [ sh
                        (duildCmd ctx ++ " --root " ++ ctx.root ++ " text " ++
@@ -263,27 +251,24 @@ let cbindgenHeader =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(crate : Text) ->
-            λ(out : Text) ->
-              duild.targetDefaults //
-                { name = out
-                , inputs =
-                  [ dir ++ "/kernel.rs"
-                  , dir ++ "/Cargo.toml"
-                  , dir ++ "/cbindgen.toml"
-                  ]
-                , outputs = [out]
-                , cmd =
-                  [ sh
-                      ("cbindgen " ++ src ctx dir ++ " --config " ++
-                        src ctx (dir ++ "/cbindgen.toml") ++ " --crate " ++ crate ++
-                        " --output " ++ out ++ ".raw" ++
-                        " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'" ++
-                        " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' " ++
-                        out ++ ".raw > " ++ out ++
-                        " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++ out ++
-                        " && rm " ++ out ++ ".raw")
-                  ]
-                }
+            λ(srcs : List Text) ->
+              λ(out : Text) ->
+                duild.targetDefaults //
+                  { name = out
+                  , inputs = srcs
+                  , outputs = [out]
+                  , cmd =
+                    [ sh
+                        ("cbindgen " ++ src ctx dir ++ " --config " ++
+                          src ctx (dir ++ "/cbindgen.toml") ++ " --crate " ++ crate ++
+                          " --output " ++ out ++ ".raw" ++
+                          " && sed -e '/#include <stdarg.h>/d' -e '/#include <stdlib.h>/d'" ++
+                          " -e 's|^#include <stdint.h>|#include <stdint.h>\\n#ifdef __cplusplus\\nextern \"C\" {\\n#endif|' " ++
+                          out ++ ".raw > " ++ out ++
+                          " && printf '#ifdef __cplusplus\\n}\\n#endif\\n' >> " ++
+                          out ++ " && rm " ++ out ++ ".raw")
+                    ]
+                  }
 let cargoTarget =
       λ(c : duild.Cargo) ->
         λ(name : Text) ->
@@ -302,8 +287,7 @@ let cargoTarget =
                        else [duild.cargoStep c, duild.step "cp" [artifact, out]]
                      }
 let limitsEnv =
-      -- `limits` knobs the Rust crates read, exported as MOOSK_CFG_<GROUP>_<NAME>
-      -- env vars and parsed at compile time by lib/net/cfg.rs
+      -- `limits` knobs the Rust crates read, as MOOSK_CFG_<GROUP>_<NAME> env
       λ(ctx : Ctx) ->
         [ { mapKey = "MOOSK_CFG_NET_ARP_CACHE"
           , mapValue = Natural/show ctx.cfg.limits.net.arp_cache
@@ -313,11 +297,7 @@ let kernelCargo =
       λ(ctx : Ctx) ->
         λ(dir : Text) ->
           λ(targetDir : Text) ->
-            -- arm64 kernel legs build std from source (nightly -Zbuild-std)
-            -- so core/alloc/compiler_builtins also get +reserve-x18: the
-            -- precompiled aarch64-unknown-none rlibs keep live state in
-            -- x18, which the Darwin kernel zeroes on signal resume — fatal
-            -- under the host runner, where trap signals hit any hart.
+            -- -Zbuild-std so the precompiled rlibs' x18 use is rebuilt away
             let arm64 = arch ctx == "arm64"
             in duild.cargoDefaults //
                  { exe = cargo ctx
@@ -327,7 +307,8 @@ let kernelCargo =
                  , features = ["kernel"]
                  , noDefaultFeatures = True
                  , triple = Some (rustTarget ctx)
-                 , rustflags = rustflags ctx
+                 , rustflags =
+                   if arm64 then nightlyRustflags ctx else rustflags ctx
                  , zflags =
                    if arm64
                    then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
@@ -354,6 +335,11 @@ let globAll =
         List/fold Text globs (List Text)
           (λ(g : Text) -> λ(r : List Text) -> append Text (duild.glob g) r)
           ([] : List Text)
+let crateSrcs =
+      λ(dir : Text) ->
+        λ(globs : List Text) ->
+          append Text (globAll globs)
+            [dir ++ "/Cargo.toml", dir ++ "/Cargo.lock"]
 let defaults = duild.targetDefaults
 let glob = duild.glob
 let exists = duild/fs/exists
@@ -402,6 +388,7 @@ in { Ctx = Ctx
    , libFlags = libFlags
    , userFlags = userFlags
    , rustflags = rustflags
+   , nightlyRustflags = nightlyRustflags
    , rustTarget = rustTarget
    , cargo = cargo
    , obj = obj
@@ -415,5 +402,6 @@ in { Ctx = Ctx
    , kernelCargo = kernelCargo
    , hostCargo = hostCargo
    , globAll = globAll
+   , crateSrcs = crateSrcs
    , phony = phony
    }

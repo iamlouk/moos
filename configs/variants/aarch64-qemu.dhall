@@ -1,11 +1,6 @@
--- aarch64-qemu.dhall — AArch64 QEMU virt variant: the schema config (arch,
--- archflags, drivers, device tree, QEMU invocation) + toolchains + the duild
--- build graph. Variant id = build dir name (build/aarch64-qemu/).
---
--- machine: hvf on this MacBook (native virtualization via
--- Hypervisor.framework, GICv3 only on hvf); virtio-mmio-transports=10 keeps
--- devices in the dtb-listed slots (arm virt attaches to transports in
--- decreasing address order).
+-- aarch64-qemu.dhall — AArch64 QEMU virt (hvf, GICv3): schema config +
+-- toolchains + the duild build graph; virtio-mmio-transports=10 keeps the
+-- devices in the dtb-listed slots.
 let duild = ../../utils/duild/duild.dhall
 let moosk = ../../duild.dhall
 let Schema = ../schema.dhall
@@ -22,17 +17,11 @@ let cfg : Schema =
               [ "--target=aarch64-unknown-elf"
               , "-march=armv8-a+fp"
               , "-mstrict-align"
-              -- reserve x18 like rv64 reserves tp (-ffixed-x4): on an
-              -- arm64 macOS host the host kernel zeroes x18 on
-              -- preemption/signal resume, so no moosk code may keep
-              -- live state in it (mirrors the rv64 pattern)
+              -- no moosk code may keep live state in x18 (host zeroes it)
               , "-ffixed-x18"
               ]
-            -- --emit-relocs keeps the static relocs in the ELF (non-alloc
-            -- sections, invisible to QEMU/hardware loads) so the host
-            -- runner can load this SAME binary at a host-mappable base
-            -- (macOS arm64 only allows MAP_FIXED at >= 1 TiB) and apply
-            -- the load delta itself; QEMU loads the PT_LOADs unchanged.
+            -- --emit-relocs lets the host runner reload this same binary at
+            -- a host-mappable base and apply the load delta itself
             , ldarchflags = ["-m", "aarch64elf", "--emit-relocs"]
             , qemu =
               { binary = "qemu-system-aarch64"

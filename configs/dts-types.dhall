@@ -1,6 +1,5 @@
--- dts-types.dhall — typed device tree scaffolding, shared by schema.dhall
--- (the `dev.archdts` field type) and dts.dhall (the renderer).
--- one cpu node; `isa`/`mmu_type` are riscv-only (Optional), reg is the cell list
+-- dts-types.dhall — typed device tree scaffolding shared by schema.dhall and
+-- dts.dhall; `isa`/`mmu_type` are riscv-only and `reg` is the cell list.
 let Cpu =
       { reg : List Natural
       , compatible : Text
