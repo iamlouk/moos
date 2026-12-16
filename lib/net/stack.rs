@@ -78,6 +78,12 @@ pub struct EngineStorage {
     pub icmp_tx_payload: [u8; ICMP_PACKETS * ICMP_PAYLOAD_SIZE],
 }
 
+impl Default for EngineStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EngineStorage {
     pub const fn new() -> Self {
         EngineStorage {

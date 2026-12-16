@@ -93,8 +93,6 @@ mod tests {
     struct Rig {
         a: NetStack<MockNet>,
         b: NetStack<MockNet>,
-        ab: Frames,
-        ba: Frames,
         now: Rc<RefCell<u64>>,
     }
 
@@ -124,7 +122,7 @@ mod tests {
             Box::leak(Box::new(EngineStorage::new())),
             0,
         );
-        Rig { a, b, ab, ba, now }
+        Rig { a, b, now }
     }
 
     impl Rig {
