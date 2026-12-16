@@ -122,12 +122,14 @@ static int mmio_queue_init(struct virtio_dev *d, unsigned idx,
     return MOOSK_EIO;
 
   hal_write32(base + VMM_QNUM, qsize);
+  /* 64-bit ring addresses in two 32-bit halves; the high half is NOT always
+   * 0 — under the host runner guest physical addresses sit above 4 GiB */
   hal_write32(base + VMM_QDESC, (uint32_t)(uintptr_t)q->desc);
-  hal_write32(base + VMM_QDESC + 4, 0);
+  hal_write32(base + VMM_QDESC + 4, (uint32_t)((uintptr_t)q->desc >> 32));
   hal_write32(base + VMM_QAVAIL, (uint32_t)(uintptr_t)q->avail);
-  hal_write32(base + VMM_QAVAIL + 4, 0);
+  hal_write32(base + VMM_QAVAIL + 4, (uint32_t)((uintptr_t)q->avail >> 32));
   hal_write32(base + VMM_QUSED, (uint32_t)(uintptr_t)q->used);
-  hal_write32(base + VMM_QUSED + 4, 0);
+  hal_write32(base + VMM_QUSED + 4, (uint32_t)((uintptr_t)q->used >> 32));
   hal_write32(base + VMM_QREADY, 1);
   hal_write32(base + VMM_STATUS, VIRTIO_S_ACKNOWLEDGE | VIRTIO_S_DRIVER |
                                      VIRTIO_S_FEATURES_OK | VIRTIO_S_DRIVER_OK);

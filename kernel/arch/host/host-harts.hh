@@ -48,24 +48,6 @@ struct hostbm_hart {
   uint64_t timer_deadline_ns; /* CNTP_TVAL expiry, 0 = disarmed */
 };
 
-/* Darwin arm64 zeroes x18 (the platform register) on signal resume, so an
- * emulated write to x18 through the ucontext is lost. Writes to x18 are
- * instead routed through a per-hart 16-byte trampoline in an RWX page inside
- * emulated RAM (patched by the trap handler, executed natively):
- *   ldr x18, [pc, #8]   ; value slot
- *   b   <ret>           ; patched per use
- *   .quad value
- */
-#define HOSTBM_TRAMP_BASE 0x10100000000UL /* outside guest RAM; needs MAP_JIT  \
-                                           */
-#define HOSTBM_TRAMP_SIZE 16UL
-extern uintptr_t hostbm_tramp_base;
-uintptr_t hostbm_tramp_addr(unsigned hart); /* trampoline base for a hart */
-/* patch hart's trampoline to set x18 = val and branch to ret; returns the
- * trampoline address to resume at */
-uintptr_t hostbm_tramp_set(struct hostbm_hart *h, uint64_t val, uint64_t ret);
-void hostbm_tramp_init(void);
-
 extern struct hostbm_hart hostbm_harts[HOSTBM_MAX_HARTS];
 extern unsigned hostbm_nharts;
 extern uintptr_t hostbm_ram_base;
@@ -87,6 +69,11 @@ void hostbm_enter_exception(struct hostbm_hart *h, ucontext_t *uc,
  * device register (val filled / consumed) */
 bool hostbm_mmio_read(uintptr_t addr, unsigned width, uint64_t *val);
 bool hostbm_mmio_write(uintptr_t addr, unsigned width, uint64_t val);
+/* emulated virtio-mmio 9p device (host-virtio.cc), active only with --9p */
+void hostbm_virtio_init(void);
+bool hostbm_virtio_active(void);
+bool hostbm_virtio_read(uintptr_t off, unsigned width, uint64_t *val);
+bool hostbm_virtio_write(uintptr_t off, unsigned width, uint64_t val);
 /* PSCI call from an hvc/smc emulation: returns the x0 result */
 long hostbm_psci(struct hostbm_hart *h, long fn, long a1, long a2, long a3);
 /* arm/disarm the hart's timer signal from the emulated CNTP regs */

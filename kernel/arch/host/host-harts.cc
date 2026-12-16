@@ -152,33 +152,6 @@ static void *timer_main(void *arg) {
   return NULL;
 }
 
-uintptr_t hostbm_tramp_base;
-void hostbm_tramp_init(void) {
-  /* macOS arm64 enforces W^X: executable+writeable memory must be mapped
-   * MAP_JIT (mprotect cannot add EXEC to a normal mapping). The page lives
-   * outside guest RAM so the guest can never fetch it by accident. */
-  hostbm_tramp_base = HOSTBM_TRAMP_BASE;
-  void *p = mmap((void *)hostbm_tramp_base, 0x1000, PROT_READ | PROT_WRITE,
-                 MAP_FIXED | MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
-  if (p == MAP_FAILED)
-    hostbm_tramp_base = 0;
-}
-uintptr_t hostbm_tramp_addr(unsigned hart) {
-  return hostbm_tramp_base + hart * HOSTBM_TRAMP_SIZE;
-}
-uintptr_t hostbm_tramp_set(struct hostbm_hart *h, uint64_t val, uint64_t ret) {
-  uintptr_t t = hostbm_tramp_addr(h->id);
-  pthread_jit_write_protect_np(0);
-  uint32_t *code = (uint32_t *)t;
-  code[0] = 0x58000052u; /* ldr x18, [pc, #8] -> slot at t+8 */
-  uintptr_t br = t + 4;
-  int64_t off = (int64_t)(ret - br) >> 2;
-  code[1] = 0x14000000u | ((uint32_t)off & 0x3ffffffu); /* b ret */
-  *(uint64_t *)(t + 8) = val;
-  pthread_jit_write_protect_np(1);
-  return t;
-}
-
 extern void hostbm_console_rx_push(const char *buf, size_t n);
 
 static void *stdin_main(void *arg) {
@@ -208,7 +181,8 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
                       unsigned ncpus, int threaded, const char *share_dir,
                       size_t share_len, int use_9p) {
   (void)dtb_len;
-  (void)use_9p;
+  if (use_9p)
+    hostbm_virtio_init(); /* the DTB then has the virtio-mmio 9p node */
   if (ncpus > HOSTBM_MAX_HARTS)
     ncpus = HOSTBM_MAX_HARTS;
   if (!threaded)
@@ -226,6 +200,7 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
     memset(h, 0, sizeof(*h));
     h->id = i;
     h->mpidr = i;    /* QEMU virt: flat mpidrs */
+    h->cur_el = 1;   /* the kernel boots at EL1 (user tasks eret to EL0) */
     h->daif = 0x3c0; /* D,A,I,F masked at entry */
     h->vbar = 0;
     pthread_mutex_init(&h->mu, NULL);
@@ -233,7 +208,6 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
   }
 
   hostbm_install_handlers();
-  hostbm_tramp_init();
   sigset_t set;
   hostbm_block_signals(&set);
 

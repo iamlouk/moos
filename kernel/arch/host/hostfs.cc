@@ -156,6 +156,22 @@ static int hostfs_rmdir_at(struct vfs_node *dir, moosk::strref leaf) {
   return hostfs_leaf_op(HFS_OP_RMDIR, dir, leaf);
 }
 
+static int hostfs_rename_at(struct vfs_node *old_dir, moosk::strref old_leaf,
+                            struct vfs_node *new_dir, moosk::strref new_leaf) {
+  struct hostfs_node *od = (struct hostfs_node *)old_dir->priv;
+  struct hostfs_node *nd = (struct hostfs_node *)new_dir->priv;
+  moosk::string old_full = hostfs_join(od->path.ref(), old_leaf);
+  moosk::string new_full = hostfs_join(nd->path.ref(), new_leaf);
+  struct hostfs_req req = {};
+  req.op = HFS_OP_RENAME;
+  req.a0 = (uint64_t)(uintptr_t)old_full.data();
+  req.a1 = old_full.size();
+  req.a2 = (uint64_t)(uintptr_t)new_full.data();
+  req.a3 = new_full.size();
+  hostfs_xfer(&req);
+  return (int)(int64_t)req.ret0;
+}
+
 static int hostfs_stat(struct vfs_node *n, struct vfs_stat *st) {
   struct hostfs_node *hn = (struct hostfs_node *)n->priv;
   uint64_t mode;
@@ -260,10 +276,7 @@ const struct vfs_ops hostfs_ops = {
     .mkdir_at = hostfs_mkdir_at,
     .unlink_at = hostfs_unlink_at,
     .rmdir_at = hostfs_rmdir_at,
-    /* the hostfs device protocol (hostfs-proto.hh) has no rename op, so
-     * no rename_at: vfs_rename falls back to streamed copy + unlink,
-     * like 9p (9P2000.L has no rename either) */
-    .rename_at = nullptr,
+    .rename_at = hostfs_rename_at, /* HFS_OP_RENAME: a real host rename(2) */
     .stat = hostfs_stat,
     .release = hostfs_release,
     .read = hostfs_read,

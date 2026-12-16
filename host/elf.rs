@@ -125,21 +125,23 @@ pub fn load(elf: &[u8], ram_base: u64, delta: u64) -> Result<u64, String> {
                 }
                 let addr = (r_offset.wrapping_add(delta)) as *mut u8;
                 match rtype {
+                    // lld --emit-relocs leaves the RESOLVED link-time value in
+                    // the section bytes and keeps only the original addend in
+                    // r_addend, so the runtime fixup is the stored value plus
+                    // the load delta — adding r_addend again would double-apply
+                    // it (string-offset refs land mid-garbage, e.g. shell_cmd
+                    // names read as unknown commands).
                     R_AARCH64_ABS64 => unsafe {
-                        let cur = std::ptr::read_unaligned(addr as *const u64) as i64;
-                        std::ptr::write_unaligned(
-                            addr as *mut u64,
-                            (cur + r_addend + delta as i64) as u64,
-                        );
+                        let cur = std::ptr::read_unaligned(addr as *const u64);
+                        std::ptr::write_unaligned(addr as *mut u64, cur.wrapping_add(delta));
                     },
                     R_AARCH64_ABS32 => unsafe {
-                        let cur = std::ptr::read_unaligned(addr as *const u32) as i32;
-                        std::ptr::write_unaligned(
-                            addr as *mut u32,
-                            (cur + r_addend as i32 + delta as i32) as u32,
-                        );
+                        let cur = std::ptr::read_unaligned(addr as *const u32);
+                        std::ptr::write_unaligned(addr as *mut u32, cur.wrapping_add(delta as u32));
                     },
-                    _ => {} // PC-relative (call/jump/adrp): both sides move by delta
+                    _ => {
+                        let _ = r_addend;
+                    } // PC-relative (call/jump/adrp): both sides move by delta
                 }
                 o += 24;
             }

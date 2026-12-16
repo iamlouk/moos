@@ -35,8 +35,11 @@ trap_vectors:
 
 /* regs[0..30] = x0..x30, regs[31] = saved sp, [256]=elr, [264]=spsr,
  * [272..784]=q0..q31 (FP/SIMD), [784]=fpcr, [792]=fpsr; 800B.
- * x18 is NOT preserved across traps: the entry guards use it as scratch
- * before anything is stored (user code must not keep live state in x18). */
+ * x18 is NOT preserved across traps: the entry sp-guard uses it as scratch
+ * before anything is stored (user code must not keep live state in x18).
+ * The mrs/msr scratch below is x0 (saved first / restored last) — x18 is
+ * unusable for emulated sysreg access on Darwin hosts (the signal ucontext
+ * delivers x18 = 0 and resume zeroes it). */
 .macro SAVE_REGS sync=1
 .if \sync
     /* sp guard BEFORE any sp-relative store: a fault in this prologue
@@ -103,17 +106,20 @@ trap_vectors:
      * stack access faulted (far 0x10, elr = the instruction after the
      * svc). Keeping it in the frame makes it part of the task context,
      * which is what the scheduler actually switches. */
-    mrs     x18, spsr_el1
-    and     x18, x18, #0xf
-    cbnz    x18, 3f
-    mrs     x18, sp_el0
+    /* mrs scratch: x0 (saved above), NOT x18 — x18 is the Darwin platform
+     * register: zeroed on every signal resume, so a host-emulated
+     * "mrs x18, sysreg" would read back 0 on a host-OS runner. */
+    mrs     x0, spsr_el1
+    and     x0, x0, #0xf
+    cbnz    x0, 3f
+    mrs     x0, sp_el0
     b       4f
-3:  add     x18, sp, #800
-4:  str     x18,      [sp, #248]
-    mrs     x18, elr_el1
-    str     x18,      [sp, #256]
-    mrs     x18, spsr_el1
-    str     x18,      [sp, #264]
+3:  add     x0, sp, #800
+4:  str     x0,       [sp, #248]
+    mrs     x0, elr_el1
+    str     x0,       [sp, #256]
+    mrs     x0, spsr_el1
+    str     x0,       [sp, #264]
     /* FP/SIMD state: saved unconditionally (CPACR_EL1.FPEN is on
      * kernel-wide) so the C handler may use q0-q31 freely; restored by
      * RESTORE_REGS. x18 is saved above, free as scratch. */
@@ -133,28 +139,31 @@ trap_vectors:
     stp     q26, q27, [sp, #688]
     stp     q28, q29, [sp, #720]
     stp     q30, q31, [sp, #752]
-    mrs     x18, fpcr
-    str     x18,      [sp, #784]
-    mrs     x18, fpsr
-    str     x18,      [sp, #792]
+    mrs     x0, fpcr
+    str     x0,       [sp, #784]
+    mrs     x0, fpsr
+    str     x0,       [sp, #792]
 .endm
 
 .macro RESTORE_REGS
-    ldr     x18,      [sp, #256]
-    msr     elr_el1, x18
-    ldr     x18,      [sp, #264]
-    msr     spsr_el1, x18
+    /* msr scratch: x0 (restored from the frame by the final ldp), NOT x18 —
+     * Darwin delivers x18 = 0 in the signal ucontext, so an emulated
+     * "msr reg, x18" would write 0 on a host-OS runner. */
+    ldr     x0,       [sp, #256]
+    msr     elr_el1, x0
+    ldr     x0,       [sp, #264]
+    msr     spsr_el1, x0
     /* returning to EL0: restore the user sp from the frame (see
-     * SAVE_REGS). x18 is scratch until the ldp below reloads it. */
-    and     x18, x18, #0xf
-    cbnz    x18, 5f
-    ldr     x18,      [sp, #248]
-    msr     sp_el0, x18
-5:  /* FP/SIMD restore: x18 is scratch until the ldp below reloads it */
-    ldr     x18,      [sp, #784]
-    msr     fpcr, x18
-    ldr     x18,      [sp, #792]
-    msr     fpsr, x18
+     * SAVE_REGS). x0 is scratch until the ldp below reloads it. */
+    and     x0, x0, #0xf
+    cbnz    x0, 5f
+    ldr     x0,       [sp, #248]
+    msr     sp_el0, x0
+5:  /* FP/SIMD restore: x0 is scratch until the ldp below reloads it */
+    ldr     x0,       [sp, #784]
+    msr     fpcr, x0
+    ldr     x0,       [sp, #792]
+    msr     fpsr, x0
     ldp     q0, q1,   [sp, #272]
     ldp     q2, q3,   [sp, #304]
     ldp     q4, q5,   [sp, #336]

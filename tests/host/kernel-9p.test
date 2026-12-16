@@ -1,0 +1,15 @@
+# Boot-load the arm64 moosk kernel in-process on the host runner with the
+# --9p option: the synthesized DTB carries a virtio-mmio transport instead of
+# the hostfs device, so the kernel's EXISTING virtio-9p driver mounts the
+# share through the CLI's in-process 9p server (vendored from
+# ~/dev/projects/050-9p-fs). bootargs drive ls/cat over 9p (deterministic:
+# single hart + --no-threads; the timeout only bounds the idle tail).
+# RUN: timeout 15 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads --9p --bootargs "ls /; cat /hello.txt" < /dev/null > %t.out 2>%t.err; true
+# RUN: %{FileCheck} %s < %t.out
+# CHECK: Hello from MOOS!
+# CHECK: virtio devices: 1
+# CHECK: mount: fixture
+# CHECK: moosk: shell, 'help' lists commands
+# CHECK: moosk:/>
+# CHECK: hello.txt
+# CHECK: moosk 9p works

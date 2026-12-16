@@ -67,30 +67,20 @@ static inline void set_cpsr(ucontext_t *uc, uint32_t cpsr) {
   uc->uc_mcontext->__ss.__cpsr = cpsr;
 }
 
-/* Darwin arm64 zeroes x18 on signal resume, so an emulated write to x18
- * must not go through the ucontext: patch the hart's native trampoline to
- * load x18 = v and branch to the next guest instruction, and resume there. */
+/* Darwin arm64 zeroes x18 (the platform register) on signal resume, so an
+ * emulated write to x18 via the ucontext is lost. The guest kernel never
+ * keeps live state in x18 (trap_entry.S uses x0 as its mrs scratch), so a
+ * plain raw write suffices; readback of x18 in the same handler is best
+ * effort. */
 static inline void set_reg(struct hostbm_hart *h, ucontext_t *uc, unsigned i,
                            uint64_t v) {
-  if (i == 18) {
-    uint64_t ret = get_pc(uc) + 4;
-    set_reg_raw(uc, 18, v); /* best effort for in-handler readback */
-    set_pc(uc, hostbm_tramp_set(h, v, ret));
-    return;
-  }
+  (void)h;
   set_reg_raw(uc, i, v);
 }
 
-/* emulate "write register rt, advance pc": for x18 the write must go through
- * the trampoline, which itself branches to pc+4 — so the pc advance must not
- * be applied separately (it would skip the trampoline's ldr). */
 static inline void emulate_reg_write(struct hostbm_hart *h, ucontext_t *uc,
                                      unsigned rt, uint64_t v) {
-  if (rt == 18) {
-    set_reg(h, uc, rt, v); /* sets pc = trampoline (which branches to pc+4) */
-    return;
-  }
-  set_reg_raw(uc, rt, v);
+  set_reg(h, uc, rt, v);
   set_pc(uc, get_pc(uc) + 4);
 }
 
@@ -156,10 +146,10 @@ static void deliver_now(struct hostbm_hart *h, ucontext_t *uc) {
   uint32_t intid = lowest_pending(h);
   if (intid >= 1020)
     return;
-  /* HACK: defer the timer tick while the hart runs guest code; deliver it at
-   * the wfi idle boundary. A tick landing mid-boot (before the scheduler is
-   * up) livelocks the boot context. Device IRQs (console rx) deliver
-   * immediately once input is released (stdin holds it until first wfi). */
+  /* Timer ticks are delivered at the wfi idle boundary only. Mid-run
+   * delivery (via the signal path) works after the boot-context fixups
+   * (cur_el/x18), but still preempts rarely-timed guest windows, so keep
+   * ticks at the boundary for determinism. */
   if (intid == HOSTBM_TIMER_PPI && !h->in_wfi)
     return;
   uint64_t elr = get_pc(uc);
@@ -277,10 +267,6 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
       *dst = v;
     else {
       set_reg(h, uc, rt, *dst);
-      if (dst == &h->elr)
-        fprintf(stderr, "moos-host: mrs elr set x%u -> %llx (readback %llx)\n",
-                rt, (unsigned long long)*dst,
-                (unsigned long long)get_reg(uc, rt));
     }
     set_pc(uc, get_pc(uc) + 4);
     if (dst == &h->cntp_ctl || dst == &h->cntp_tval)
@@ -349,7 +335,10 @@ static void sysreg_access(struct hostbm_hart *h, ucontext_t *uc,
 }
 
 static void do_wfi(struct hostbm_hart *h, ucontext_t *uc) {
-  if (!hostbm_guest_idled) {
+  /* "scheduler is up" signal: only the boot hart's first wfi counts — it
+   * only reaches wfi via the idle task after sched_run; secondaries can
+   * wfi earlier during bring-up. */
+  if (!hostbm_guest_idled && h->id == 0) {
     hostbm_guest_idled = 1;
     /* input may have arrived while the guest was still booting: raise the
      * console rx irq now that the guest is idling and can take it */
@@ -476,13 +465,15 @@ static void sigsegv_handler(int sig, siginfo_t *si, void *vuc) {
     unsigned size = (insn >> 30) & 3, opc = (insn >> 22) & 3;
     unsigned rt = insn & 0x1f;
     bool store = opc == 0 || opc == 2;
-    unsigned width = opc == 3 ? 16 : (1u << size);
+    /* width in BITS: consumers mask with (1<<(width))-1 / compare == 8 for
+     * byte accesses, so 1<<size (bytes) must become 8<<size */
+    unsigned width = opc == 3 ? 128u : (8u << size);
     if ((a >= 0x08000000u && a < 0x10000000u) ||         /* low device window */
         (a >= 0x4000000000ull && a < 0x4100000000ull)) { /* PCIe ECAM: empty */
       if (store) {
         uint64_t v = get_reg(uc, rt);
         if (width < 64)
-          v &= (1ull << (width * 8)) - 1;
+          v &= (1ull << width) - 1;
         if (!hostbm_mmio_write(a, width, v))
           dump_and_die(h, uc, "mmio write to unknown device", insn);
       } else {
@@ -490,7 +481,7 @@ static void sigsegv_handler(int sig, siginfo_t *si, void *vuc) {
         if (!hostbm_mmio_read(a, width, &v))
           dump_and_die(h, uc, "mmio read from unknown device", insn);
         if (width < 64)
-          v &= (1ull << (width * 8)) - 1;
+          v &= (1ull << width) - 1;
         emulate_reg_write(h, uc, rt, v);
         return;
       }

@@ -15,6 +15,10 @@
 
 pub mod dtb;
 pub mod elf;
+pub mod p9fs;
+pub mod p9pass;
+pub mod p9proto;
+pub mod p9srv;
 
 use std::ffi::{c_char, c_void};
 use std::path::Path;
@@ -89,6 +93,9 @@ pub fn boot(
     let share_str = share
         .to_str()
         .ok_or_else(|| Error::Host("share path not utf8".into()))?;
+    if use_9p {
+        p9srv::init(share).map_err(Error::Host)?;
+    }
     let rc = unsafe {
         moos_host_bm_boot(
             entry,
