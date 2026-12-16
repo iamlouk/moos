@@ -36,11 +36,18 @@ const struct uart_ops *platform_uart_ops = &hal::pl011::pl011_uart_ops;
 #else
 #error "no uart driver enabled in the dhall config"
 #endif
-uintptr_t platform_uart_base = 0x10000000;
-uint32_t platform_uart_irq = 10;
-uint32_t platform_uart_clock = 3686400;
-uintptr_t platform_ram_base = 0x80000000;
-size_t platform_ram_size = 128UL << 20;
+/* QEMU virt machine defaults (ns16550a @ 0x10000000, irq 10, 3.6864 MHz) */
+#define QEMU_VIRT_UART_BASE 0x10000000
+#define QEMU_VIRT_UART_IRQ 10
+#define QEMU_VIRT_UART_CLOCK_HZ 3686400
+#define QEMU_VIRT_RAM_BASE 0x80000000
+#define QEMU_VIRT_RAM_DEFAULT_MIB 128
+
+uintptr_t platform_uart_base = QEMU_VIRT_UART_BASE;
+uint32_t platform_uart_irq = QEMU_VIRT_UART_IRQ;
+uint32_t platform_uart_clock = QEMU_VIRT_UART_CLOCK_HZ;
+uintptr_t platform_ram_base = QEMU_VIRT_RAM_BASE;
+size_t platform_ram_size = QEMU_VIRT_RAM_DEFAULT_MIB << 20;
 unsigned platform_ncpus = 1;
 unsigned platform_nvirtio = 0;
 moosk::strref platform_model = "unknown";

@@ -5,6 +5,11 @@
 #include <stdint.h>
 
 #include "moosk/attrs.hh"
+
+#define MSEC_PER_SEC 1000L
+#define NSEC_PER_SEC 1000000000L
+#define NSEC_PER_MSEC 1000000L
+
 namespace moos {
 
 void time_init(void);

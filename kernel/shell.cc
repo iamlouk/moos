@@ -74,8 +74,8 @@ SHELL_CMD("hello", "print hello world",
 SHELL_CMD("uptime", "seconds since boot",
           [](struct console *con, int, const moosk::strref *) -> int {
             uint64_t ms = time_uptime_ms();
-            sh_printf(con, "uptime: %u.%03u s\n", (uint32_t)(ms / 1000),
-                      (uint32_t)(ms % 1000));
+            sh_printf(con, "uptime: %u.%03u s\n", (uint32_t)(ms / MSEC_PER_SEC),
+                      (uint32_t)(ms % MSEC_PER_SEC));
             return 0;
           });
 

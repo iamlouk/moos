@@ -809,8 +809,6 @@ mod tests {
     use crate::block::MemDisk;
     use crate::fat32::mkfs;
     use crate::fs::ATTR_ARCHIVE;
-    use alloc::rc::Rc;
-    use alloc::string::String;
 
     extern "C" fn m_sector_size() -> u32 {
         512
@@ -1166,10 +1164,4 @@ mod tests {
             moos_fs_mount_destroy(m);
         }
     }
-
-    // keep Rc import used even if tests change
-    #[allow(dead_code)]
-    fn _unused(_: Rc<()>) {}
-    #[allow(dead_code)]
-    fn _unused2(_: String) {}
 }

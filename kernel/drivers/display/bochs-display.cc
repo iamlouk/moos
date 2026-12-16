@@ -23,6 +23,14 @@ namespace bochs_display {
 #define PCI_CMD 0x04 /* bit 1 = memory space enable */
 #define PCI_BAR0 0x10
 #define PCI_BAR2 0x18
+#define PCI_BUS0_DEV_MAX 32     /* bus 0: dev 0..31, fn 0 */
+#define PCI_NO_DEVICE 0xffff    /* vendor-id read on an absent slot */
+#define PCI_BAR_ADDR_MASK 0xFUL /* low BAR bits are flags, not address */
+
+/* our own BAR assignment: 32-bit MMIO windows inside the low 1 GiB device
+ * block (already MMU-mapped) — BAR0 = 16 MiB vram, BAR2 = 4 KiB registers */
+#define BOCHS_VRAM_WINDOW 0x10000000UL
+#define BOCHS_REGS_WINDOW 0x11000000UL
 
 /* VBE register indices (bochs-vbe.h) */
 #define VBE_ID 0x0
@@ -79,9 +87,9 @@ int init(void) {
   /* scan bus 0 for bochs-display (QEMU places it at dev 2, but scan all) */
   uint8_t bus = 0, dev = 0, fn = 0;
   bool found = false;
-  for (dev = 0; dev < 32 && !found; dev++) {
+  for (dev = 0; dev < PCI_BUS0_DEV_MAX && !found; dev++) {
     uint32_t id = ecam_read32(bus, dev, 0, 0);
-    if ((id & 0xffff) == 0xffff)
+    if ((id & 0xffff) == PCI_NO_DEVICE)
       continue; /* no device */
     if ((id & 0xffff) == PCI_VENDOR_BOCHS && (id >> 16) == PCI_DEVICE_BOCHS) {
       found = true;
@@ -91,12 +99,10 @@ int init(void) {
   if (!found)
     return -1;
 
-  /* Assign BARs ourselves (no BIOS on aarch64). Use the 32-bit MMIO
-   * window at 0x10000000 (already MMU-mapped via the low 1 GiB device
-   * block). BAR0 = 16 MiB vram, BAR2 = 4 KiB registers. Write BARs
-   * BEFORE enabling memory decode. */
-  uintptr_t vram = 0x10000000;
-  uintptr_t bar2 = 0x11000000;
+  /* Assign BARs ourselves (no BIOS on aarch64); write BARs BEFORE
+   * enabling memory decode. */
+  uintptr_t vram = BOCHS_VRAM_WINDOW;
+  uintptr_t bar2 = BOCHS_REGS_WINDOW;
   /* BAR0 is 64-bit prefetchable: set flag bits 2 (64-bit) and 3 (prefetch) */
   ecam_write32(bus, dev, fn, PCI_BAR0, (uint32_t)vram | 0x4 | 0x8);
   ecam_write32(bus, dev, fn, PCI_BAR0 + 4, 0);
@@ -108,9 +114,9 @@ int init(void) {
   uint32_t bar0_lo = ecam_read32(bus, dev, fn, PCI_BAR0);
   uint32_t bar0_hi = ecam_read32(bus, dev, fn, PCI_BAR0 + 4);
   vram = (uintptr_t)bar0_lo | ((uintptr_t)bar0_hi << 32);
-  vram &= ~0xFUL;
+  vram &= ~PCI_BAR_ADDR_MASK;
   uint32_t bar2_lo = ecam_read32(bus, dev, fn, PCI_BAR2);
-  regs = (uintptr_t)(bar2_lo & ~0xFUL);
+  regs = (uintptr_t)(bar2_lo & ~PCI_BAR_ADDR_MASK);
 
   /* verify VBE ID */
   if (vbe_read16(VBE_ID) < 0xB0C0)

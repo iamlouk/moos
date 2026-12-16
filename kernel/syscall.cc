@@ -581,15 +581,16 @@ static long sys_ppoll(struct moosk_pollfd *ufds, long nfds,
     if (rc)
       return rc;
     int64_t sec = uts->tv_sec, nsec = uts->tv_nsec;
-    if (nsec < 0 || nsec >= 1000000000)
+    if (nsec < 0 || nsec >= NSEC_PER_SEC)
       return MOOSK_EINVAL;
     if (sec < 0)
       return MOOSK_EINVAL;
     /* ceil to ms; saturate at "forever" on overflow */
-    if (sec > (INT64_MAX - 999) / 1000)
+    if (sec > (INT64_MAX - (MSEC_PER_SEC - 1)) / MSEC_PER_SEC)
       timeout_ms = -1;
     else
-      timeout_ms = (long)(sec * 1000 + (nsec + 999999) / 1000000);
+      timeout_ms = (long)(sec * MSEC_PER_SEC +
+                          (nsec + (NSEC_PER_MSEC - 1)) / NSEC_PER_MSEC);
   }
   return sys_poll_common(ufds, nfds, timeout_ms);
 }

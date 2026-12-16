@@ -38,6 +38,13 @@ const FDT_END_NODE: u32 = 2;
 const FDT_PROP: u32 = 3;
 const FDT_END: u32 = 9;
 
+/// Emulated device MMIO window sizes (kernel/arch/host dispatches on these).
+const GICD_SIZE: u64 = 0x10000;
+const GICR_SIZE: u64 = 0x80000;
+const HOSTDEV_REG_SIZE: u64 = 0x1000; // host-console / hostfs
+const VIRTIO_MMIO_REG_SIZE: u64 = 0x200;
+const CONSOLE_CLOCK_HZ: u32 = 24_000_000;
+
 /// Minimal FDT builder (big-endian), same shape the hosted runner used.
 pub struct DtbBuilder {
     strings: Vec<u8>,
@@ -178,28 +185,28 @@ impl DtbBuilder {
         self.begin_node(&format!("interrupt-controller@{:x}", m.gicd_base));
         self.prop_str("compatible", "arm,gic-v3");
         self.prop_u32("#interrupt-cells", 3);
-        self.prop_reg("reg", &[m.gicd_base, 0x10000, m.gicr_base, 0x80000]);
+        self.prop_reg("reg", &[m.gicd_base, GICD_SIZE, m.gicr_base, GICR_SIZE]);
         self.end_node();
         // console on stdin/stdout (host userspace only)
         self.begin_node(&format!("host-console@{}", hex(m.console_base)));
         self.prop_str("compatible", "moos,host-console");
-        self.prop_reg("reg", &[m.console_base, 0x1000]);
+        self.prop_reg("reg", &[m.console_base, HOSTDEV_REG_SIZE]);
         self.prop_cells("interrupts", &[0, m.console_irq - 32, 4]);
-        self.prop_u32("clock-frequency", 24000000);
+        self.prop_u32("clock-frequency", CONSOLE_CLOCK_HZ);
         self.end_node();
         if use_9p {
             // the virtio-9p option: the kernel's EXISTING virtio-mmio + 9p
             // client driver picks this up (same as QEMU's transport slot 0)
             self.begin_node(&format!("virtio_mmio@{}", hex(m.virtio_base)));
             self.prop_str("compatible", "virtio,mmio");
-            self.prop_reg("reg", &[m.virtio_base, 0x200]);
+            self.prop_reg("reg", &[m.virtio_base, VIRTIO_MMIO_REG_SIZE]);
             self.prop_cells("interrupts", &[0, m.virtio_irq - 32, 4]);
             self.end_node();
         } else {
             // default: the direct hosted vfs backend
             self.begin_node(&format!("hostfs@{}", hex(m.hostfs_base)));
             self.prop_str("compatible", "moos,hostfs");
-            self.prop_reg("reg", &[m.hostfs_base, 0x1000]);
+            self.prop_reg("reg", &[m.hostfs_base, HOSTDEV_REG_SIZE]);
             self.end_node();
         }
         self.end_node();
