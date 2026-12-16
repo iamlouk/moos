@@ -28,31 +28,46 @@ _spec.loader.exec_module(qemu_util)
 load_env = qemu_util.load_env
 parse_args = qemu_util.parse_args
 share_flags = qemu_util.share_flags
-v9p_device = qemu_util.v9p_device
 
 
 def wait_log(path, pattern, tenths):
+    """Poll the log for pattern, reading only new bytes since the last poll."""
+    needle = pattern.encode()
     deadline = time.monotonic() + tenths / 10
-    with open(path, "rb") as f:
-        while time.monotonic() < deadline:
-            if pattern.encode() in f.read():
-                return True
-            time.sleep(0.1)
-            f.seek(0)
+    pos = 0
+    while time.monotonic() < deadline:
+        with open(path, "rb") as f:
+            f.seek(pos)
+            data = f.read()
+            pos += len(data)
+        if needle in data:
+            return True
+        time.sleep(0.1)
     return False
 
 
-def drive(sock_path, log, plog):
-    """Wait for boot markers, pace commands, pace against guest progress."""
-    deadline = time.monotonic() + 30
-    while not os.path.exists(sock_path):
-        if time.monotonic() > deadline:
-            return
-        time.sleep(0.1)
-    time.sleep(0.5)
+def connect(sock_path, budget_s=30.0):
+    """Retry the unix socket connect until QEMU's chardev is listening."""
+    deadline = time.monotonic() + budget_s
+    while True:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(sock_path)
+            return s
+        except OSError:
+            s.close()
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.1)
 
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(sock_path)
+
+def drive(sock_path, log, plog):
+    """Wait for boot markers, pace commands, pace against guest progress.
+    Returns the port drain thread so the caller can join it after the guest
+    is dead (socket close ends it) before copying the log."""
+    s = connect(sock_path)
+    if s is None:
+        return None
 
     # drain guest replies into the port log (flushed per chunk) so that
     # wait_log can see the markers
@@ -68,23 +83,31 @@ def drive(sock_path, log, plog):
                 out.write(d)
                 out.flush()
 
-    threading.Thread(target=drain, daemon=True).start()
+    t = threading.Thread(target=drain, daemon=True)
+    t.start()
 
-    def send(line):
-        s.sendall(line.encode() + b"\n")
+    def send_wait(line, marker, tenths, attempts=6):
+        # The port can come up after the main shell banner, and bytes sent
+        # before the guest's virtio-serial driver is ready are dropped, so
+        # a single send can be lost silently: resend (loud note) until the
+        # reply marker shows up. All shell commands used here are idempotent.
+        for a in range(1, attempts + 1):
+            s.sendall(line.encode() + b"\n")
+            if wait_log(plog, marker, tenths):
+                return True
+            print(f"run-vshell: no {marker!r} within {tenths / 10:.0f}s, "
+                  f"resending {line!r} (attempt {a}/{attempts})", file=sys.stderr)
+        return False
 
     # the second shell (and the 9p mount) must be up before 'run'
     if not wait_log(log, "moosk: shell", 300):
-        return
-    send("hello")
-    if not wait_log(plog, "moosk: hello world", 100):
-        return
-    send(f"run /bin/{ARCH}/tests hello")
-    if not wait_log(plog, "Hello from user!", 200):
-        return
-    send("bye")
-    time.sleep(3)  # keep the socket open long enough to see the reply
-    wait_log(plog, "moosk: bye", 100)
+        return None
+    if not send_wait("hello", "moosk: hello world", 100):
+        return t
+    if not send_wait(f"run /bin/{ARCH}/tests hello", "Hello from user!", 200):
+        return t
+    send_wait("bye", "moosk: bye", 100)
+    return t
 
 
 argv = sys.argv[1:]
@@ -101,9 +124,12 @@ vsdev = (
     if ARCH == "x86_64"
     else "virtio-serial-device"
 )
-sock = tempfile.mktemp(prefix="moosk-vs.", suffix=".sock")
-log = tempfile.NamedTemporaryFile(prefix="moosk-vshell.", delete=False).name
-plog = tempfile.NamedTemporaryFile(prefix="moosk-port.", delete=False).name
+# one private dir per run: a fixed /tmp path would collide between parallel
+# lit runs (and across worktrees); the socket path must NOT exist at bind time
+tmpdir = tempfile.mkdtemp(prefix="moosk-vs.")
+sock = os.path.join(tmpdir, "vs.sock")
+log = os.path.join(tmpdir, "qemu.log")
+plog = os.path.join(tmpdir, "port.log")
 
 cmd = (
     [env["qemu"]]
@@ -122,20 +148,18 @@ cmd = (
 
 p = subprocess.Popen(cmd, stdout=open(log, "wb"), stderr=subprocess.STDOUT)
 try:
-    drive(sock, log, plog)
+    drain_t = drive(sock, log, plog)
 finally:
     with open(plog, "ab") as out:
         out.write(b"\n")
-    time.sleep(0.5)
     p.terminate()
-    for _ in range(20):  # an unresponsive guest (hvf spin) must not hang lit
-        if p.poll() is not None:
-            break
-        time.sleep(0.2)
-    p.kill()
-    p.wait()
+    try:
+        p.wait(timeout=4.0)  # an unresponsive guest (hvf spin) must not hang lit
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    if drain_t is not None:
+        drain_t.join(timeout=2.0)  # guest dead => socket closed => drain ends
     shutil.copyfileobj(open(log, "rb"), sys.stdout.buffer)
     shutil.copyfileobj(open(plog, "rb"), sys.stdout.buffer)
-    for f in (sock, log, plog):
-        if os.path.exists(f):
-            os.unlink(f)
+    shutil.rmtree(tmpdir, ignore_errors=True)

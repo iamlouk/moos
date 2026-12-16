@@ -225,22 +225,16 @@ def run_with_timeout(argv, input_lines=None, budget=None,
             daemon=True,
         )
         t.start()
-    deadline = time.monotonic() + budget
-    while time.monotonic() < deadline:
-        if p.poll() is not None:
-            break
-        time.sleep(0.5)
-    if p.poll() is None:
-        p.terminate()
-        for _ in range(20):
-            if p.poll() is not None:
-                break
-            time.sleep(0.1)
-        p.kill()
+    # event-driven: p.wait returns the instant the guest exits, a poll loop
+    # would add up to half a second of latency to every single QEMU test
     try:
-        p.wait(timeout=5)
+        p.wait(timeout=budget)
     except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait()
+        p.terminate()
+        try:
+            p.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
     reader_t.join()  # all child output is on our stdout before we return
     return p.returncode

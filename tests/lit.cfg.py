@@ -10,6 +10,30 @@ from dhallconf import dtb_path, load_target, target_names  # noqa: E402
 
 config.name = "moos"
 config.test_format = lit.formats.ShTest()
+
+
+# Duplicate-discovery trap: lit does NOT dedupe inputs — passing a test file
+# AND a directory that contains it (llvm-lit tests/kernel/kbd.test
+# tests/kernel/) discovers the test twice, two workers race on the same %t
+# paths, and `rm -rf %t.fs` fails with ENOENT/EPERM, which looks exactly like
+# a flake. Fail loudly at config load instead.
+def _check_duplicate_inputs():
+    inputs = [
+        os.path.realpath(a)
+        for a in sys.argv[1:]
+        if not a.startswith("-") and os.path.exists(a)
+    ]
+    for i, a in enumerate(inputs):
+        for b in inputs[i + 1:]:
+            if a == b or a.startswith(b + os.sep):
+                lit_config.fatal(
+                    f"lit inputs {a!r} and {b!r} overlap: lit discovers a test "
+                    "twice when a file and its directory are both passed — "
+                    "pass either the directory or the file, never both"
+                )
+
+
+_check_duplicate_inputs()
 # .test (shell/FileCheck), .wat (kernel run-wasm tests, ;; RUN lines), .dhall
 # .cc: header tests under tests/moosk/ — the file IS the test, its RUN line
 # compiles it for the host and runs it, so moosk.hh gets real asserts
@@ -20,9 +44,9 @@ config.test_exec_root = config.test_source_root
 # A backstop, not the real limit: utils/qemu-util.py kills a wedged guest
 # after MOOS_QEMU_BUDGET (90 s) so FileCheck reports a plain FAIL. This has
 # to sit above the worst case of a test that boots several guests in
-# sequence — fat32.test boots three (rv64, arm64, x86_64) and takes ~60 s
-# even on an idle host, so a 60 s per-test timeout made it flake under
-# parallel load.
+# sequence — crash.test runs three legs at 8 s panic budget each and
+# longpath.test paces ~200 shell commands, so a tight per-test timeout
+# would flake under parallel load.
 config.maxIndividualTestTime = 300
 # 9p share fixtures + dhall import data dirs are not tests
 # lit matches excludes against basenames only
