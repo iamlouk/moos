@@ -151,18 +151,22 @@ let userFlags =
       λ(ctx : Ctx) ->
         append Text (append Text (commonCxx ctx) ctx.cfg.archflags)
           (append Text picFlags ["-Wthread-safety", "-I" ++ src ctx "lib/moosk"])
+-- x86_64-unknown-none defaults to +soft-float, which the wasm crate cannot
+-- lower at -O3, so hardware FP (SSE2) must stay enabled for Rust (C keeps
+-- -msoft-float); aarch64-unknown-none needs nothing here.
 let rustflags =
       λ(ctx : Ctx) ->
-        if arch ctx == "x86_64"
-        then [ "-C"
-             , "panic=abort"
-             , "-C"
-             , "target-feature=+sse,+sse2,-soft-float"
-             ]
-        else if arch ctx == "arm64"
-             -- aarch64-unknown-none does not reserve x18; match clang's -ffixed-x18
-             then ["-C", "panic=abort", "-C", "target-feature=+reserve-x18"]
-             else ["-C", "panic=abort"]
+        append Text ["-C", "panic=abort"]
+          (if arch ctx == "x86_64"
+           then ["-C", "target-feature=+sse,+sse2,-soft-float"]
+           else [] : List Text)
+-- keep x18 out of Rust's live state like clang's -ffixed-x18; only nightly
+-- honours that, so this is the kernel legs' flag (they already select nightly)
+let nightlyRustflags =
+      λ(ctx : Ctx) ->
+        if arch ctx == "arm64"
+        then append Text (rustflags ctx) ["-Zfixed-x18"]
+        else rustflags ctx
 let RustTC = { cargo : Text, rustc : Text, target : Text }
 let rustOf =
       λ(ctx : Ctx) ->
@@ -303,7 +307,8 @@ let kernelCargo =
                  , features = ["kernel"]
                  , noDefaultFeatures = True
                  , triple = Some (rustTarget ctx)
-                 , rustflags = rustflags ctx
+                 , rustflags =
+                   if arm64 then nightlyRustflags ctx else rustflags ctx
                  , zflags =
                    if arm64
                    then [ "-Zbuild-std=core,alloc,compiler_builtins,panic_abort"
@@ -383,6 +388,7 @@ in { Ctx = Ctx
    , libFlags = libFlags
    , userFlags = userFlags
    , rustflags = rustflags
+   , nightlyRustflags = nightlyRustflags
    , rustTarget = rustTarget
    , cargo = cargo
    , obj = obj
