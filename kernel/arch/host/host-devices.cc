@@ -73,8 +73,10 @@ enum {
 #define CON_FR_RXFE 0x10u
 
 #define CON_RXFIFO 4096
+#define CON_IMSC_RXIM 0x10u
 static char con_rx[CON_RXFIFO];
 static unsigned con_rx_head, con_rx_tail;
+static unsigned con_imsc; /* the guest's interrupt mask, as PL011 IMSC */
 static pthread_mutex_t con_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* true if the console rx fifo has unread bytes */
@@ -96,11 +98,12 @@ void hostbm_console_rx_push(const char *buf, size_t n) {
     con_rx[con_rx_head] = buf[i];
     con_rx_head = next;
   }
+  int rx_pending = con_rx_head != con_rx_tail && (con_imsc & CON_IMSC_RXIM);
   pthread_mutex_unlock(&con_mu);
   /* Raise the rx IRQ only once the guest has armed the console interrupt
    * AND idled (wfi): an rx IRQ landing mid-boot livelocks the kernel. The
    * shell polls FR, so input is consumed even without the IRQ. */
-  if (n && __atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE))
+  if (n && rx_pending && __atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE))
     moos_host_bm_raise_irq(0, HOSTBM_CONSOLE_IRQ);
 }
 
@@ -122,9 +125,11 @@ static bool console_read(uintptr_t off, unsigned width, uint64_t *val) {
     pthread_mutex_unlock(&con_mu);
     break; /* tx fifo never full: the host drains instantly */
   case CON_CR:
-  case CON_IMSC:
   case CON_ICR:
     v = 0;
+    break;
+  case CON_IMSC:
+    v = con_imsc;
     break;
   default:
     return false;
@@ -141,9 +146,19 @@ static bool console_write(uintptr_t off, unsigned width, uint64_t val) {
     (void)rc;
     return true;
   }
+  case CON_IMSC: {
+    pthread_mutex_lock(&con_mu);
+    con_imsc = (unsigned)val;
+    /* level-triggered rx: unmasking with bytes waiting raises it again, which
+     * is what resumes a driver that masked the source at a full rx ring */
+    int rx_pending = con_rx_head != con_rx_tail && (con_imsc & CON_IMSC_RXIM);
+    pthread_mutex_unlock(&con_mu);
+    if (rx_pending && __atomic_load_n(&hostbm_guest_idled, __ATOMIC_ACQUIRE))
+      moos_host_bm_raise_irq(0, HOSTBM_CONSOLE_IRQ);
+    return true;
+  }
   case CON_ICR:
   case CON_CR:
-  case CON_IMSC:
     return true;
   default:
     return false;

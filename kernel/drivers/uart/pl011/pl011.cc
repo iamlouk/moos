@@ -35,6 +35,7 @@ enum {
 static uintptr_t rx_base;
 static volatile char rxbuf[RXRING];
 static struct rxring rx;
+static bool rx_masked;
 static struct waitq tx_wq;
 
 static void init(uintptr_t base, uint32_t clock_hz) {
@@ -90,9 +91,26 @@ static void irq_enable(uintptr_t base) {
   hal_write32(base + IMSC, hal_read32(base + IMSC) | IMSC_RXIM);
 }
 
+/* A full ring masks the rx source: the irq is level-triggered, so leaving it
+ * armed would re-enter this isr forever while the ring has no room. */
+static void rx_mask(bool mask) {
+  if (rx_masked == mask)
+    return;
+  rx_masked = mask;
+  uint32_t v = hal_read32(rx_base + IMSC);
+  hal_write32(rx_base + IMSC, mask ? (v & ~IMSC_RXIM) : (v | IMSC_RXIM));
+}
+
 static void rx_isr(void) {
-  while (!(hal_read32(rx_base + FR) & FR_RXFE))
+  for (;;) {
+    if (hal_read32(rx_base + FR) & FR_RXFE)
+      break;
+    if (rx.full()) {
+      rx_mask(true); /* resumed by getc_nb once the reader made room */
+      break;
+    }
     rx.push((char)hal_read32(rx_base + DR));
+  }
   if (!(hal_read32(rx_base + FR) & FR_TXFF)) {
     hal_write32(rx_base + IMSC,
                 hal_read32(rx_base + IMSC) & ~IMSC_TXIM); /* + wake */
@@ -100,7 +118,14 @@ static void rx_isr(void) {
   }
 }
 
-static int getc_nb(void) { return rx.pop(); }
+static int getc_nb(void) {
+  int c = rx.pop();
+  /* Unmask at empty, not at the first free slot: unmasking with a full-ish
+   * ring turns one input burst into one interrupt per byte. */
+  if (!rx.pending())
+    rx_mask(false);
+  return c;
+}
 
 static bool rx_pending(void) { return rx.pending(); }
 

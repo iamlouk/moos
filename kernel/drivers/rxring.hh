@@ -45,6 +45,10 @@ struct rxring {
   }
 
   bool pending(void) const { return tail != head; }
+
+  /* no room for another byte: an rx isr must stop draining here, because a
+   * producer that refills its fifo while we drain would keep it looping */
+  bool full(void) const { return (head + 1) % cap == tail; }
 };
 
 } /* namespace hal */
