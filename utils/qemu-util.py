@@ -67,6 +67,14 @@ DEFAULT_BUDGET_S = 90.0
 # PROMPT_RESYNC_ATTEMPTS times before giving up and sending anyway — under
 # host load the prompt can be arbitrarily late, and sending on a fixed timer
 # is exactly what used to lose input.
+# A panicked guest is halted for good (printk.cc `panic` disables irqs and
+# spins in hal_idle), so the runner ends the VM on the completed panic line
+# instead of burning the whole budget: crash.test/earlycon.test exist to check
+# that line and nothing can follow it.
+HALT_RE = re.compile(rb"PANIC: [^\n]*\n")
+# the marker is short; a partial line is rescanned from at most this far back
+HALT_MAX = 256
+
 PROMPT_WAIT_S = 5.0
 PROMPT_RESYNC_ATTEMPTS = 12
 PROMPT_RE = re.compile(rb"moosk:[^\n>]*> ")
@@ -189,8 +197,8 @@ def run_with_timeout(argv, input_lines=None, budget=None,
                      wait_marker=BOOT_MARKER):
     """Run argv, pacing input_lines onto its stdin; stream output to ours.
     Kills the child after `budget` seconds (MOOS_QEMU_BUDGET overrides) so a
-    wedged guest makes FileCheck report a plain FAIL instead of a lit
-    TIMEOUT."""
+    wedged guest makes FileCheck report a plain FAIL instead of a lit TIMEOUT,
+    and as soon as the guest panicked (nothing can follow that line)."""
     if budget is None:
         budget = float(os.environ.get("MOOS_QEMU_BUDGET", DEFAULT_BUDGET_S))
     p = subprocess.Popen(
@@ -201,19 +209,39 @@ def run_with_timeout(argv, input_lines=None, budget=None,
     )
     out_buf = bytearray()
     out_lock = threading.Lock()
+    halted = threading.Event()
+
+    # only new bytes are scanned for the halt marker (a partial line is
+    # rescanned from its start on the next chunk), so a huge boot log costs
+    # nothing
+    halt_pos = 0
 
     def reader():
+        nonlocal halt_pos
         while True:
             b = p.stdout.read1(65536)  # returns what's available, no fill wait
             if not b:
                 break
             with out_lock:
                 out_buf.extend(b)
+                if not halted.is_set() and HALT_RE.search(out_buf, halt_pos):
+                    halted.set()
+                    print("qemu-util: guest panicked and halted, ending it",
+                          file=sys.stderr)
+                elif not halted.is_set():
+                    window = out_buf[max(0, len(out_buf) - HALT_MAX) :]
+                    newline = window.rfind(b"\n")
+                    halt_pos = len(out_buf) - len(window) + newline + 1
             sys.stdout.buffer.write(b)
             sys.stdout.buffer.flush()
 
     reader_t = threading.Thread(target=reader, daemon=True)
     reader_t.start()
+    # terminate from here, not from the reader: the reader must keep draining
+    # so the panic line reaches our stdout before QEMU dies
+    halt_t = threading.Thread(target=lambda: halted.wait(budget + 5.0)
+                              and p.terminate(), daemon=True)
+    halt_t.start()
     if input_lines is not None:
         # daemon: a wedged guest stops reading stdin, so the feeder can
         # block in write() forever and would otherwise keep the runner
