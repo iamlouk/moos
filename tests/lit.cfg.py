@@ -10,6 +10,30 @@ from dhallconf import dtb_path, load_target, target_names  # noqa: E402
 
 config.name = "moos"
 config.test_format = lit.formats.ShTest()
+
+
+# Duplicate-discovery trap: lit does NOT dedupe inputs — passing a test file
+# AND a directory that contains it (llvm-lit tests/kernel/kbd.test
+# tests/kernel/) discovers the test twice, two workers race on the same %t
+# paths, and `rm -rf %t.fs` fails with ENOENT/EPERM, which looks exactly like
+# a flake. Fail loudly at config load instead.
+def _check_duplicate_inputs():
+    inputs = [
+        os.path.realpath(a)
+        for a in sys.argv[1:]
+        if not a.startswith("-") and os.path.exists(a)
+    ]
+    for i, a in enumerate(inputs):
+        for b in inputs[i + 1:]:
+            if a == b or a.startswith(b + os.sep):
+                lit_config.fatal(
+                    f"lit inputs {a!r} and {b!r} overlap: lit discovers a test "
+                    "twice when a file and its directory are both passed — "
+                    "pass either the directory or the file, never both"
+                )
+
+
+_check_duplicate_inputs()
 # .test (shell/FileCheck), .wat (kernel run-wasm tests, ;; RUN lines), .dhall
 # .cc: header tests under tests/moosk/ — the file IS the test, its RUN line
 # compiles it for the host and runs it, so moosk.hh gets real asserts
