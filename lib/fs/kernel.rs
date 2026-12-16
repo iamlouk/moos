@@ -134,6 +134,7 @@ pub const MOOS_FS_ENOSPC: i32 = -8;
 pub const MOOS_FS_EUNSUPPORTED: i32 = -9;
 pub const MOOS_FS_EINVAL: i32 = -10;
 pub const MOOS_FS_ECORRUPT: i32 = -11;
+pub const MOOS_FS_EROFS: i32 = -12;
 
 fn err_code(e: Error) -> i32 {
     match e {
@@ -148,6 +149,7 @@ fn err_code(e: Error) -> i32 {
         Error::NotADirectory => MOOS_FS_ENOTDIR,
         Error::IsADirectory => MOOS_FS_EISDIR,
         Error::NoSpace => MOOS_FS_ENOSPC,
+        Error::ReadOnly => MOOS_FS_EROFS,
         Error::Unsupported => MOOS_FS_EUNSUPPORTED,
         Error::Corrupt => MOOS_FS_ECORRUPT,
     }
@@ -706,6 +708,31 @@ pub unsafe extern "C" fn moos_fs_stat_handle(
             *out = entry_info(&e);
             MOOS_FS_OK
         }
+        Err(e) => {
+            set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
+            err_code(e)
+        }
+    }
+}
+
+/// Set the size of the file behind `handle` (shrink frees the tail, grow
+/// zero-fills). Returns a MOOS_FS_* code.
+/// # Safety
+/// `m` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn moos_fs_truncate_handle(
+    m: *mut MoosFSMount,
+    handle: u32,
+    size: u64,
+) -> i32 {
+    let m = &mut *m;
+    let Some(idx) = m.handle_get(handle) else {
+        return MOOS_FS_EINVAL;
+    };
+    let mut handles = m.handles.borrow_mut();
+    let h = handles[idx].as_mut().unwrap();
+    match m.fs.truncate_handle(h, size) {
+        Ok(()) => MOOS_FS_OK,
         Err(e) => {
             set_last_error(m, ptr::null_mut(), 0, &alloc::format!("{}", e));
             err_code(e)

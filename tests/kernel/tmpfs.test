@@ -1,20 +1,31 @@
 # tmpfs: the in-memory VFS backend mounted at /tmp. The test does
-# mkdir /tmp/d, create+write /tmp/d/f, stat (size), read back and compare,
-# and checks that paths outside /tmp still resolve to the 9p share.
+# mkdir /tmp/d, create+write /tmp/d/f, stat (size), read back, truncate it
+# (shrink, then grow with a zero-filled gap) and compare, and checks that
+# paths outside /tmp still resolve to the 9p share.
 # After the user-space round trip, shell-level mkdir/write/cat/rm on /tmp
 # exercises the same node-based resolution (lookup -> open / create) from
-# the kernel shell, including the ENOENT after rm. The shell part also
-# covers cwd-as-node (cd /nonexistent must fail, cd into a dir + relative
-# paths work) and the tmpfs rename op via mv (re-link with replace/TRUNC).
+# the kernel shell, including the ENOENT after rm; a second `write` with
+# different text proves it truncates (shell-ok -> short) instead of
+# appending or recreating, and the shell `truncate` command is the path
+# form of the op (short -> pat). The shell part also covers cwd-as-node
+# (cd /nonexistent must fail, cd into a dir + relative paths work) and the
+# tmpfs rename op via mv (re-link with replace/TRUNC).
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'run /bin/arm64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\ncd /nonexistent\ncd /tmp/sd\npwd\nwrite g rel-ok\nmv /tmp/sd/f /tmp/sd/f2\ncat /tmp/sd/f2\ncat /tmp/sd/f\nmv /tmp/sd/g /tmp/sd/f2\ncat /tmp/sd/f2\nrm /tmp/sd/f2\nrm /tmp/sd\ncd /\ncat /tmp/sd/f2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# RUN: printf 'run /bin/arm64/tests tmpfs\nmkdir /tmp/sd\nwrite /tmp/sd/f shell-ok\ncat /tmp/sd/f\nwrite /tmp/sd/f short\ncat /tmp/sd/f\nwrite /tmp/sd/t pathform\ntruncate /tmp/sd/t 3\ncat /tmp/sd/t\ncd /nonexistent\ncd /tmp/sd\npwd\nwrite g rel-ok\nmv /tmp/sd/f /tmp/sd/f2\ncat /tmp/sd/f2\ncat /tmp/sd/f\nmv /tmp/sd/g /tmp/sd/f2\ncat /tmp/sd/f2\nrm /tmp/sd/f2\nrm /tmp/sd/t\nrm /tmp/sd\ncd /\ncat /tmp/sd/f2\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+# CHECK: tmpfs: truncate kept 5 of 9 bytes
 # CHECK: tmpfs: ok
 # CHECK: write: 8 bytes to /tmp/sd/f
 # CHECK: shell-ok
+# CHECK: write: 5 bytes to /tmp/sd/f
+# CHECK: short
+# path form of the op (open + truncate + close), shrinking pathform to 3
+# CHECK: write: 8 bytes to /tmp/sd/t
+# CHECK: truncate: /tmp/sd/t -> 3 bytes
+# CHECK: pat
 # CHECK: cd: '/nonexistent' failed: -2
 # CHECK: cwd: /tmp/sd
 # CHECK: write: 6 bytes to /tmp/sd/g
-# CHECK: shell-ok
+# CHECK: short
 # CHECK: cat: open '/tmp/sd/f': -2
 # CHECK: rel-ok
 # CHECK: cat: open '/tmp/sd/f2': -2

@@ -2,7 +2,7 @@
 //! Parses the primary volume descriptor (PVD at byte 32768), walks the root
 //! directory record's extent and each directory extent's records. Rock Ridge
 //! / Joliet extensions are not interpreted (plain ISO names, compared ASCII
-//! case-insensitively). Writes are rejected with Error::Unsupported.
+//! case-insensitively). Writes are rejected with Error::ReadOnly.
 //! `mkfs` below builds minimal spec-conformant images (system area, PVD,
 //! L+M path tables, terminator) for fixtures/tests.
 
@@ -345,16 +345,16 @@ impl<B: BlockDevice> crate::fs::FileSystem for Iso9660<B> {
         self.read_record_data(&rec, offset, buf)
     }
     fn write_at(&mut self, _path: &str, _offset: u64, _data: &[u8]) -> Result<usize, Error> {
-        Err(Error::Unsupported) // read-only file system
+        Err(Error::ReadOnly)
     }
     fn create(&mut self, _path: &str, _attr: u8) -> Result<crate::fs::DirEntry, Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
     fn mkdir(&mut self, _path: &str) -> Result<(), Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
     fn unlink(&mut self, _path: &str) -> Result<(), Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
     fn flush(&mut self) -> Result<(), Error> {
         Ok(()) // nothing was ever written
@@ -366,7 +366,7 @@ impl<B: BlockDevice> crate::fs::FileSystem for Iso9660<B> {
         _attr: u8,
     ) -> Result<crate::fs::FileHandle, Error> {
         if create {
-            return Err(Error::Unsupported);
+            return Err(Error::ReadOnly);
         }
         let rec = self.lookup_record(path)?;
         let (parent, name) = split_parent(path);
@@ -398,19 +398,22 @@ impl<B: BlockDevice> crate::fs::FileSystem for Iso9660<B> {
         _offset: u64,
         _data: &[u8],
     ) -> Result<usize, Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
     fn stat_handle(&mut self, h: &crate::fs::FileHandle) -> Result<crate::fs::DirEntry, Error> {
         Ok(h.entry.clone())
+    }
+    fn truncate_handle(&mut self, _h: &mut crate::fs::FileHandle, _size: u64) -> Result<(), Error> {
+        Err(Error::ReadOnly)
     }
     fn close_handle(&mut self, _h: crate::fs::FileHandle) -> Result<(), Error> {
         Ok(())
     }
     fn mark_deleted(&mut self, _path: &str) -> Result<(), Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
     fn free_entry(&mut self, _entry: &crate::fs::DirEntry) -> Result<(), Error> {
-        Err(Error::Unsupported)
+        Err(Error::ReadOnly)
     }
 }
 
@@ -869,11 +872,13 @@ mod tests {
         assert_eq!(&buf[..n], b"Hello, ISO9660!");
         assert_eq!(fs.stat_handle(&h).unwrap().size, 15);
         fs.close_handle(h).unwrap();
-        assert_eq!(fs.open("/X.TXT", true, 0).unwrap_err(), Error::Unsupported);
-        assert_eq!(fs.write_at("/HELLO.TXT", 0, b"z"), Err(Error::Unsupported));
-        assert_eq!(fs.create("/X.TXT", 0), Err(Error::Unsupported));
-        assert_eq!(fs.mkdir("/D"), Err(Error::Unsupported));
-        assert_eq!(fs.unlink("/HELLO.TXT"), Err(Error::Unsupported));
+        assert_eq!(fs.open("/X.TXT", true, 0).unwrap_err(), Error::ReadOnly);
+        assert_eq!(fs.write_at("/HELLO.TXT", 0, b"z"), Err(Error::ReadOnly));
+        assert_eq!(fs.create("/X.TXT", 0), Err(Error::ReadOnly));
+        assert_eq!(fs.mkdir("/D"), Err(Error::ReadOnly));
+        assert_eq!(fs.unlink("/HELLO.TXT"), Err(Error::ReadOnly));
+        let mut h = fs.open("/HELLO.TXT", false, 0).unwrap();
+        assert_eq!(fs.truncate_handle(&mut h, 0), Err(Error::ReadOnly));
         assert_eq!(fs.flush(), Ok(()));
     }
 

@@ -560,10 +560,15 @@ int dup2(int oldfd, int newfd) {
   (void)oldfd;
   return newfd;
 }
+/* The shim opens no regular files (only passwd/shells/urandom, pipes and
+ * sockets), so ftruncate has nothing to truncate: report POSIX's "not a
+ * regular file" instead of the old unconditional success. A VFS-backed fd
+ * would call moos::vfs_ftruncate here. */
 int ftruncate(int fd, off_t length) {
-  (void)fd;
   (void)length;
-  return 0;
+  shim_fd *f = fd_of(fd);
+  errno = f ? EINVAL : EBADF;
+  return -1;
 }
 
 int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,

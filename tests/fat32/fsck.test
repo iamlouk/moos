@@ -15,6 +15,25 @@
 # FSCK: 3 files,
 # FSCK-NOT: Fix?
 # FSCK-NOT: error
+# truncate: shrink the multi-cluster file, then grow it back past the old
+# end -- the freed clusters must go back to the FAT (fsck clean) and the new
+# bytes must read as zeros
+# RUN: %fs truncate %t.img /BIG.BIN 1000
+# RUN: %fs cat %t.img /BIG.BIN | wc -c | %{FileCheck} %s --check-prefix=SHRUNK
+# SHRUNK: 1000
+# RUN: %fs ls %t.img / | %{FileCheck} %s --check-prefix=SIZE
+# SIZE: - 1000 BIG.BIN
+# RUN: %fs truncate %t.img /BIG.BIN 2000
+# RUN: %fs cat %t.img /BIG.BIN | wc -c | %{FileCheck} %s --check-prefix=GROWN
+# GROWN: 2000
+# only the first 1000 bytes are data, the grown tail is zero-filled
+# RUN: %fs cat %t.img /BIG.BIN | tr -d B | wc -c | %{FileCheck} %s --check-prefix=GAP
+# GAP: 1000
+# RUN: %fs truncate %t.img /BIG.BIN 0
+# RUN: %fs cat %t.img /BIG.BIN | wc -c | %{FileCheck} %s --check-prefix=EMPTY
+# EMPTY: 0
+# RUN: sh -c 'fsck_msdos -n %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC3
+# RC3: rc=0
 # RUN: sh -c 'fsck_msdos -n %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RC
 # RC: rc=0
 # RUN: %fs mkfs %t2.img 64

@@ -2,9 +2,9 @@
  * Synchronous RPCs serialized by a sched-friendly lock; one fid per
  * open file (fid table), errors as negative linux errnos.
  * Message ids follow the final 9P2000.L spec (linux net/9p/protocol.h):
- * Tlopen=12, Tlcreate=14, Tgetattr=24, Tmkdir=72, Treaddir=40, plus the
- * classic 9P2000 ids (Tversion=100, Tattach=104, Twalk=110, Tread=116,
- * Twrite=118, Tclunk=120). */
+ * Tlopen=12, Tlcreate=14, Tgetattr=24, Tsetattr=26, Tmkdir=72, Treaddir=40,
+ * plus the classic 9P2000 ids (Tversion=100, Tattach=104, Twalk=110,
+ * Tread=116, Twrite=118, Tclunk=120). */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,6 +42,8 @@ enum {
   P9_RLCREATE = 15,
   P9_TGETATTR = 24,
   P9_RGETATTR = 25,
+  P9_TSETATTR = 26,
+  P9_RSETATTR = 27,
   P9_TREADDIR = 40,
   P9_RREADDIR = 41,
   P9_TMKDIR = 72,
@@ -68,6 +70,9 @@ enum {
 /* Tgetattr request bits (linux P9_STATS_*) */
 #define P9_STATS_MODE 0x001u
 #define P9_STATS_SIZE 0x200u
+
+/* Tsetattr valid bits (9P2000.L P9_ATTR_*): only size is ever set here */
+#define P9_ATTR_SIZE (1u << 3)
 
 static struct hal::virtio::virtio_dev dev;
 static struct hal::virtio::virtqueue vq;
@@ -400,6 +405,23 @@ static int p9_getattr(uint32_t fid, uint32_t *mode, uint64_t *size) {
   return 0;
 }
 
+/* Tsetattr with only the size bit: the server ftruncates (or truncates by
+ * path when the fid has no open file handle). */
+static int p9_setattr_size(uint32_t fid, uint64_t size) {
+  toff = 7;
+  w32(fid);
+  w32(P9_ATTR_SIZE); /* valid */
+  w32(0);            /* mode */
+  w32(0);            /* uid */
+  w32(0);            /* gid */
+  w64(size);
+  w64(0); /* atime_sec */
+  w64(0); /* atime_nsec */
+  w64(0); /* mtime_sec */
+  w64(0); /* mtime_nsec */
+  return p9_rpc(P9_TSETATTR, 7);
+}
+
 /* Treaddir: Rreaddir = count[4] + records qid[13] cookie[8] type[1] name[s] */
 static int p9_readdir(uint32_t fid, uint64_t off, uint32_t count,
                       uint32_t *out) {
@@ -687,6 +709,12 @@ static int p9_vfs_fstat(struct vfs_file *vf, struct vfs_stat *st) {
   return p9_getattr(f->fid, &st->mode, &st->size);
 }
 
+static int p9_vfs_truncate(struct vfs_file *vf, uint64_t size) {
+  struct p9file *f = (struct p9file *)vf->priv;
+  moosk::guard<sleep_lock> g(&p9_lk);
+  return p9_setattr_size(f->fid, size);
+}
+
 static int p9_vfs_close(struct vfs_file *vf) {
   struct p9file *f = (struct p9file *)vf->priv;
   int rc;
@@ -833,6 +861,7 @@ const struct vfs_ops p9_ops = {
     .write = p9_vfs_write,
     .readdir = p9_vfs_readdir,
     .fstat = p9_vfs_fstat,
+    .truncate = p9_vfs_truncate,
     .close = p9_vfs_close,
     .dup = nullptr, /* 9p files are not shareable across tasks */
     /* no poll ops: regular files are always ready (the vfs default) */

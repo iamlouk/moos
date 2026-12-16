@@ -28,6 +28,13 @@
 # CHECK: fs: moved [hello fs!]
 # CHECK: fs: unlink ok
 # CHECK: fs: ls-d [S.TXT]
+# truncate through the fd (user/tests fs-rw): shrink, zero-filled grow and a
+# mid-file cut, plus the EINVAL/EBADF/EISDIR error legs
+# CHECK: fs: truncate shrank to 5
+# CHECK: fs: truncated [hello]
+# CHECK: fs: grew to 12
+# CHECK: fs: mid cut [hel]
+# CHECK: fs: truncate errors ok
 # CHECK: fs: ok
 # CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye

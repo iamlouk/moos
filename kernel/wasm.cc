@@ -407,9 +407,8 @@ static uint8_t vfs_mode_filetype(uint32_t mode) {
 
 /* preview2 path-open: `dir_fd` is the preopen (fd 3 = "/") or any directory
  * fd from a previous path-open with OFLAG_DIRECTORY; the path is resolved
- * against it. EXCL is a pre-check + create (not atomic — pragmatic), TRUNC is
- * unlink + recreate (the VFS has no truncate op), DIRECTORY yields a new
- * dirfd. */
+ * against it. EXCL is a pre-check + create (not atomic — pragmatic), TRUNC
+ * truncates the opened fd to 0, DIRECTORY yields a new dirfd. */
 uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
                           uint32_t oflags, uint64_t rights_base,
                           uint32_t fdflags, uint32_t *out_fd)
@@ -441,16 +440,6 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
       if (vfs_stat(absref, &st) == 0)
         return WASI_EEXIST;
     }
-    if (oflags & WASI2_OFLAG_TRUNC) {
-      /* no truncate op in the VFS: stat (ENOENT without CREAT), then
-       * unlink + recreate empty */
-      struct vfs_stat st;
-      int r = vfs_stat(absref, &st);
-      if (r)
-        return wasi_err_from_vfs(r);
-      vfs_unlink(absref); /* ignore errors: recreate below */
-      flags |= VFS_O_CREAT;
-    }
   }
   int slot = -1;
   for (unsigned i = 0; i < WASM_MAX_FILE_FDS; i++)
@@ -464,6 +453,15 @@ uint32_t k_wasi_path_open(uint32_t dir_fd, const uint8_t *path, size_t path_len,
   int r = vfs_open(absref, flags, &f);
   if (r)
     return wasi_err_from_vfs(r);
+  /* TRUNC truncates the fd we just opened: a missing file without CREAT
+   * already failed in vfs_open */
+  if (oflags & WASI2_OFLAG_TRUNC) {
+    r = vfs_ftruncate(&f, 0);
+    if (r) {
+      vfs_close(&f);
+      return wasi_err_from_vfs(r);
+    }
+  }
   g_wasm_fds[slot].f = f;
   g_wasm_fds[slot].off = 0;
   g_wasm_fds[slot].used = true;

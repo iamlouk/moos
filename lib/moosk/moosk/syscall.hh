@@ -52,6 +52,7 @@
 #define MOOSK_SYS_RECV 38
 #define MOOSK_SYS_UNLINK 39
 #define MOOSK_SYS_RENAME 40
+#define MOOSK_SYS_TRUNCATE 41
 
 /* poll(2)-ish event bits (linux values) */
 #define MOOSK_POLLIN 0x001  /* readable (data or EOF) */
@@ -378,6 +379,14 @@ static inline long moosk_spawn2(moosk::strref path,
                                 const struct moosk_spawn2_args *args) {
   return moosk_syscall4(MOOSK_SYS_SPAWN2, (long)(uintptr_t)path.data(),
                         (long)path.size(), (long)(uintptr_t)args, 0);
+}
+
+/* ftruncate(2)-ish: set an open fd's size (shrink or grow); the fd offset
+ * is left untouched. Returns 0 or a negative MOOSK_E* (EBADF on a bad fd,
+ * EINVAL on a negative size or a directory, ENOSYS when the backend has no
+ * truncate op). */
+static inline long moosk_truncate(long fd, long size) {
+  return moosk_syscall4(MOOSK_SYS_TRUNCATE, fd, size, 0, 0);
 }
 
 /* lseek(2)-ish: reposition the fd's read/write offset. Returns the new

@@ -236,6 +236,16 @@ static int hostfs_fstat(struct vfs_file *f, struct vfs_stat *st) {
   return 0;
 }
 
+static int hostfs_truncate(struct vfs_file *f, uint64_t size) {
+  struct hostfs_file *hf = (struct hostfs_file *)f->priv;
+  struct hostfs_req req = {};
+  req.op = HFS_OP_TRUNCATE;
+  req.a0 = (uint64_t)hf->fd;
+  req.a1 = size;
+  hostfs_xfer(&req);
+  return (int)(int64_t)req.ret0;
+}
+
 static int hostfs_close(struct vfs_file *f) {
   struct hostfs_file *hf = (struct hostfs_file *)f->priv;
   if (!hf)
@@ -283,6 +293,7 @@ const struct vfs_ops hostfs_ops = {
     .write = hostfs_write,
     .readdir = hostfs_readdir,
     .fstat = hostfs_fstat,
+    .truncate = hostfs_truncate, /* HFS_OP_TRUNCATE: a real host ftruncate */
     .close = hostfs_close,
     .dup = hostfs_dup,
     /* no poll ops: regular files are always ready (the vfs default) */

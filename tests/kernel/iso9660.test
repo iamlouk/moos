@@ -2,10 +2,10 @@
 # generated fixture image (tests/iso9660/fixtures/basic.img, built by
 # `make fs-fixtures`) attached as a virtio-blk device, then block/mountfs/
 # ls/cat (the Rust moos-fs crate auto-detects the PVD "CD001" at byte 32768).
-# The write/mkdir/rm shell commands must fail with -38 (ENOSYS): the FS is
+# The write/mkdir/rm shell commands must fail with -30 (EROFS): the FS is
 # read-only. Then the same contract from a USER task: user/tests `fs-ro` reads
 # HELLO.TXT/DOCS/A.TXT through the syscall layer (open/read/seek/fstat/stat/
-# readdir) and every write op it tries comes back ENOSYS.
+# readdir) and every write op it tries, truncate included, comes back EROFS.
 # arm64, the default arch for target-independent tests.
 # RUN: cp %S/../iso9660/fixtures/basic.img %t.img
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
@@ -19,19 +19,19 @@
 # CHECK: A.TXT
 # CHECK: aaaa
 # CHECK: cat: open '/disk/NOPE.TXT': -2
-# CHECK: write: open '/disk/X.TXT': -38
-# CHECK: mkdir: '/disk/D': -38
-# CHECK: rm: '/disk/HELLO.TXT': -38
+# CHECK: write: open '/disk/X.TXT': -30
+# CHECK: mkdir: '/disk/D': -30
+# CHECK: rm: '/disk/HELLO.TXT': -30
 # final ls /disk: the failed rm changed nothing
 # CHECK: HELLO.TXT
-# user-mode leg: positioned reads + readdir, and every write op is ENOSYS
+# user-mode leg: positioned reads + readdir, and every write op is EROFS
 # CHECK: fs-ro: fstat size 15
 # CHECK: fs-ro: read [Hello, ISO9660!]
 # CHECK: fs-ro: tail [ISO9660!]
 # CHECK: fs-ro: ls [DOCS HELLO.TXT]
 # CHECK: fs-ro: ls-docs [A.TXT]
 # CHECK: fs-ro: docs [aaaa]
-# CHECK: fs-ro: write ops ENOSYS ok
+# CHECK: fs-ro: write ops EROFS ok
 # CHECK: fs-ro: ok
 # CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye

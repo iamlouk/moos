@@ -7,7 +7,7 @@
 # /disk from a user task, so the syscall + VFS path is covered too.
 # RUN: cp %S/../fat32/fixtures/basic.img %t.img
 # RUN: rm -rf %t.fs && cp -R %S/../fixture %t.fs
-# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nmv /disk/NEW.TXT /disk/MOVED.TXT\ncat /disk/MOVED.TXT\ncat /disk/NEW.TXT\nrm /disk/MOVED.TXT\nls /disk\nrun /bin/arm64/tests fs-rw /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
+# RUN: printf 'block\nmountfs /disk\nls /disk\ncat /disk/HELLO.TXT\ncat /disk/DOCS/A.TXT\nwrite /disk/NEW.TXT hello from kernel\nmkdir /disk/NEWDIR\nwrite /disk/NEWDIR/B.TXT bbb\ncat /disk/NEW.TXT\nls /disk/NEWDIR\nmv /disk/NEW.TXT /disk/MOVED.TXT\ncat /disk/MOVED.TXT\ncat /disk/NEW.TXT\nrm /disk/MOVED.TXT\nls /disk\nwrite /disk/T.TXT abcdef\ntruncate /disk/T.TXT 3\ncat /disk/T.TXT\nrun /bin/arm64/tests fs-rw /disk\nbye\n' | %{qemu-arm64} -dtb %{dtb-arm64} -share %t.fs -drive file=%t.img,if=none,id=hd0,format=raw -device virtio-blk-device,drive=hd0 | %{FileCheck} %s
 # CHECK: virtio-blk up
 # CHECK: block vblk0: 512 B sectors, 131072 sectors (64 MiB)
 # CHECK: mountfs: vblk0 (moos-fs {{.*}}) at /disk
@@ -24,6 +24,10 @@
 # final ls /disk after rm: HELLO.TXT, DOCS, NEWDIR (MOVED.TXT is gone)
 # CHECK: HELLO.TXT
 # CHECK: NEWDIR
+# path form of the op on the rust-fs backend: abcdef -> abc
+# CHECK: write: 6 bytes to /disk/T.TXT
+# CHECK: truncate: /disk/T.TXT -> 3 bytes
+# CHECK: abc
 # user-mode leg: create/write/read/readdir/rename/unlink from a user task
 # CHECK: fs: mkdir ok
 # CHECK: fs: fstat size 8
@@ -35,6 +39,13 @@
 # CHECK: fs: moved [hello fs!]
 # CHECK: fs: unlink ok
 # CHECK: fs: ls-d [S.TXT]
+# truncate through the fd (user/tests fs-rw): shrink, zero-filled grow and a
+# mid-file cut, plus the EINVAL/EBADF/EISDIR error legs
+# CHECK: fs: truncate shrank to 5
+# CHECK: fs: truncated [hello]
+# CHECK: fs: grew to 12
+# CHECK: fs: mid cut [hel]
+# CHECK: fs: truncate errors ok
 # CHECK: fs: ok
 # CHECK: run: '/bin/arm64/tests' exited (0)
 # CHECK: moosk: bye

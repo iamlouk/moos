@@ -25,6 +25,22 @@
 # POPL-NOT: error
 # RUN: %fs cat %t.img /big.bin | wc -c | %{FileCheck} %s --check-prefix=BIG
 # BIG: 5000
+# truncate: shrink across the direct/single-indirect boundary (5000 -> 1000
+# frees blocks and prunes the indirect block), then grow past the old end;
+# e2fsck must stay clean (rc 0, no Fix?) and the gap must read as zeros
+# RUN: %fs truncate %t.img /big.bin 1000
+# RUN: %fs cat %t.img /big.bin | wc -c | %{FileCheck} %s --check-prefix=SHRUNK
+# SHRUNK: 1000
+# RUN: sh -c '%{e2fsck} -fn %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RCT
+# RCT: rc=0
+# RUN: %fs truncate %t.img /big.bin 3000
+# RUN: %fs cat %t.img /big.bin | wc -c | %{FileCheck} %s --check-prefix=GROWN
+# GROWN: 3000
+# RUN: %fs cat %t.img /big.bin | tr -d A | wc -c | %{FileCheck} %s --check-prefix=GAP
+# GAP: 2000
+# RUN: %fs truncate %t.img /big.bin 0
+# RUN: sh -c '%{e2fsck} -fn %t.img >/dev/null 2>&1; echo rc=$?' | %{FileCheck} %s --check-prefix=RCT2
+# RCT2: rc=0
 # RUN: %{mke2fs} -q -t ext2 -b 1024 %t-h.img 4096
 # RUN: echo host-data > %t-host.txt
 # RUN: %{debugfs} -w -R "write %t-host.txt host.txt" %t-h.img

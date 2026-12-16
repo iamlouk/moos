@@ -46,6 +46,7 @@ typedef int64_t s64;
 #define MOOSK_ERANGE (-36)
 #define MOOSK_ENAMETOOLONG (-36)
 #define MOOSK_ENOSPC (-28)
+#define MOOSK_EROFS (-30)
 #define MOOSK_ENOSYS (-38)
 #define MOOSK_ENOTEMPTY (-39)
 #define MOOSK_ETIMEDOUT (-110)

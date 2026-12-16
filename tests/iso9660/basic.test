@@ -1,7 +1,8 @@
 # Read-only ISO9660 through the hidden CLI helpers on the generated fixture
 # (tests/iso9660/fixtures/basic.img, built by `make fs-fixtures` from
 # tests/iso9660/fixture via mkfs-iso9660): ls/cat of the root and a nested
-# dir, case-insensitive lookup, error paths, and read-only enforcement.
+# dir, case-insensitive lookup, error paths, and read-only enforcement
+# (mutations report EROFS, i.e. "read-only file system").
 # Auto-detected by fs::mount (PVD type 1 + "CD001" at byte 32768).
 # RUN: cp %S/fixtures/basic.img %t.img
 # RUN: %fs ls %t.img / | %{FileCheck} %s --check-prefix=ROOT
@@ -18,4 +19,4 @@
 # ERR: not found
 # RUN: sh -c '! %fs write %t.img /X.TXT nope 2>%t.werr'
 # RUN: cat %t.werr | %{FileCheck} %s --check-prefix=WERR
-# WERR: unsupported file system
+# WERR: read-only file system

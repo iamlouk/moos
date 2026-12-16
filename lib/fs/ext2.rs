@@ -611,6 +611,85 @@ impl<B: BlockDevice> Ext2<B> {
         self.free_block(ptr)
     }
 
+    /// Free the data blocks past the first `keep_data` inside indirect block
+    /// `ptr` and, recursively, the blocks that become empty; true when `ptr`
+    /// itself is empty afterwards (the caller frees it).
+    fn trim_indirect(&mut self, ptr: u32, level: u32, keep_data: u32) -> Result<bool, Error> {
+        let ppb = self.ptrs_per_block();
+        let mut buf = alloc::vec![0u8; self.block_size];
+        self.read_block(ptr, &mut buf)?;
+        let mut empty = true;
+        let mut changed = false;
+        for i in 0..ppb {
+            let slot = i as usize * 4;
+            let child = le_u32(&buf, slot);
+            if child == 0 {
+                continue;
+            }
+            if level == 1 {
+                if i < keep_data {
+                    empty = false;
+                    continue;
+                }
+                self.free_block(child)?;
+            } else {
+                let cap = ppb.pow(level - 1); // data blocks per child subtree
+                let keep = keep_data.saturating_sub(i * cap);
+                if !self.trim_indirect(child, level - 1, keep)? {
+                    empty = false;
+                    continue;
+                }
+                self.free_block(child)?;
+            }
+            buf[slot..slot + 4].fill(0);
+            changed = true;
+        }
+        if changed {
+            self.write_block(ptr, &buf)?;
+        }
+        Ok(empty)
+    }
+
+    /// Free every block of `inode` past the first `keep` data blocks,
+    /// including the indirect blocks that become empty.
+    fn truncate_blocks(&mut self, inode: &mut Inode, keep: u32) -> Result<(), Error> {
+        for i in (keep.min(NDIR_BLOCKS as u32) as usize)..NDIR_BLOCKS {
+            if inode.block[i] != 0 {
+                self.free_block(inode.block[i])?;
+                inode.block[i] = 0;
+            }
+        }
+        let ppb = self.ptrs_per_block();
+        let mut off = NDIR_BLOCKS as u32;
+        for (slot, level) in [(IND_SINGLE, 1u32), (IND_DOUBLE, 2u32), (IND_TRIPLE, 3u32)] {
+            let ptr = inode.block[slot];
+            if ptr != 0 && self.trim_indirect(ptr, level, keep.saturating_sub(off))? {
+                self.free_block(ptr)?;
+                inode.block[slot] = 0;
+            }
+            off += ppb.pow(level);
+        }
+        Ok(())
+    }
+
+    /// Zero `[from, to)` of `inode`, allocating the blocks the range covers.
+    fn zero_inode_range(&mut self, inode: &mut Inode, from: u64, to: u64) -> Result<(), Error> {
+        let bs = self.block_size;
+        let mut pos = from;
+        while pos < to {
+            let logical = (pos / bs as u64) as u32;
+            let start = (pos % bs as u64) as usize;
+            let n = (bs - start).min((to - pos) as usize);
+            let phys = self.block_of_mut(inode, logical)?;
+            let mut b = alloc::vec![0u8; bs];
+            self.read_block(phys, &mut b)?;
+            b[start..start + n].fill(0);
+            self.write_block(phys, &b)?;
+            pos += n as u64;
+        }
+        Ok(())
+    }
+
     /// Free all data + indirect blocks of `inode`.
     fn free_inode_blocks(&mut self, inode: &Inode) -> Result<(), Error> {
         for i in 0..NDIR_BLOCKS {
@@ -899,6 +978,12 @@ impl<B: BlockDevice> Ext2<B> {
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or(Error::NoSpace)?;
+        if offset > inode.size && inode.size % bs as u64 != 0 {
+            // a write past EOF must not expose the old bytes of that block
+            let old = inode.size;
+            let end = ((old / bs as u64 + 1) * bs as u64).min(offset);
+            self.zero_inode_range(&mut inode, old, end)?;
+        }
         let mut pos = offset;
         let mut done = 0usize;
         while done < data.len() {
@@ -922,6 +1007,32 @@ impl<B: BlockDevice> Ext2<B> {
         inode.blocks = self.count_blocks(&inode)?;
         self.write_inode(ino, &inode)?;
         Ok((done, inode.size))
+    }
+
+    /// Set the size of inode `ino`: shrink frees the blocks past the new end,
+    /// grow zero-fills the tail of the block that already held data (blocks
+    /// past it stay holes, which read as zeros). Returns the new size.
+    pub fn truncate_ino(&mut self, ino: u32, size: u64) -> Result<u64, Error> {
+        let mut inode = self.read_inode(ino)?;
+        if inode.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        if size == inode.size {
+            return Ok(size);
+        }
+        let bs = self.block_size as u64;
+        if size < inode.size {
+            self.truncate_blocks(&mut inode, size.div_ceil(bs) as u32)?;
+        } else if inode.size % bs != 0 {
+            // the partial last block keeps its old bytes past the new EOF
+            let old = inode.size;
+            let end = ((old / bs + 1) * bs).min(size);
+            self.zero_inode_range(&mut inode, old, end)?;
+        }
+        inode.size = size;
+        inode.blocks = self.count_blocks(&inode)?;
+        self.write_inode(ino, &inode)?;
+        Ok(size)
     }
 
     /// Create a directory with "." and ".." entries.
@@ -1114,6 +1225,11 @@ impl<B: BlockDevice> crate::fs::FileSystem for Ext2<B> {
         // the inode is kept alive while the handle is open (deferred
         // delete), so stat through the handle never re-resolves the path
         self.entry_of(h.entry.first_cluster, &h.name)
+    }
+    fn truncate_handle(&mut self, h: &mut crate::fs::FileHandle, size: u64) -> Result<(), Error> {
+        let ino = h.entry.first_cluster; // ext2: inode number
+        h.entry.size = self.truncate_ino(ino, size)?;
+        Ok(())
     }
     fn close_handle(&mut self, h: crate::fs::FileHandle) -> Result<(), Error> {
         if h.deleted {
@@ -1482,6 +1598,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// truncate must free the blocks the file no longer needs -- including
+    /// the indirect blocks that become empty -- and grow must zero-fill.
+    #[test]
+    fn truncate_frees_blocks_and_zero_fills() {
+        let mut fs = mounted();
+        fs.create("/t.bin", 0).unwrap();
+        let ino = fs.lookup_ino("/t.bin").unwrap();
+        // 300 KiB: direct + single + double indirect blocks in use
+        let total = 300 * BS;
+        let data: Vec<u8> = (0..total as u32).map(|i| (i % 253) as u8).collect();
+        fs.write_at("/t.bin", 0, &data).unwrap();
+        let used = fs.read_inode(ino).unwrap().blocks;
+        assert!(used > 0);
+        let free_full = fs.sb.free_blocks;
+        let mut h = fs.open("/t.bin", false, 0).unwrap();
+        // shrink into the direct-block region: indirect blocks must go away
+        let spb = fs.sectors_per_block();
+        fs.truncate_handle(&mut h, 2048).unwrap();
+        assert_eq!(h.entry.size, 2048);
+        let inode = fs.read_inode(ino).unwrap();
+        assert_eq!(inode.size, 2048);
+        assert_eq!(inode.block[IND_SINGLE], 0, "empty single indirect kept");
+        assert_eq!(inode.block[IND_DOUBLE], 0, "empty double indirect kept");
+        assert_eq!(inode.blocks, 2 * spb);
+        // sb.free_blocks counts blocks, i_blocks counts 512-byte sectors
+        assert_eq!(fs.sb.free_blocks, free_full + (used - inode.blocks) / spb);
+        // grow again: the gap must read as zeros, not the old bytes
+        fs.truncate_handle(&mut h, 3000).unwrap();
+        let mut buf = alloc::vec![0u8; 4000];
+        let n = fs.read_file("/t.bin", 0, &mut buf).unwrap();
+        assert_eq!(n, 3000);
+        assert_eq!(&buf[..2048], &data[..2048]);
+        assert!(
+            buf[2048..3000].iter().all(|b| *b == 0),
+            "gap not zero-filled"
+        );
+        // truncate to 0 frees every block
+        fs.truncate_handle(&mut h, 0).unwrap();
+        let inode = fs.read_inode(ino).unwrap();
+        assert_eq!(inode.size, 0);
+        assert_eq!(inode.blocks, 0);
+        assert_eq!(fs.sb.free_blocks, free_full + used / spb);
     }
 
     #[test]

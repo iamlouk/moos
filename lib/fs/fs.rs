@@ -83,6 +83,11 @@ pub trait FileSystem {
     ) -> Result<usize, Error>;
     /// Stat through a handle (no path re-resolution).
     fn stat_handle(&mut self, h: &FileHandle) -> Result<DirEntry, Error>;
+    /// Set the size of the file behind a handle: shrinking drops the tail
+    /// and frees the blocks/clusters it no longer needs, growing zero-fills.
+    /// Updates the handle's entry snapshot; `Error::ReadOnly` on a
+    /// read-only FS.
+    fn truncate_handle(&mut self, h: &mut FileHandle, size: u64) -> Result<(), Error>;
     /// Close a handle; when it was unlinked while open, its resources
     /// are freed now (deferred delete).
     fn close_handle(&mut self, h: FileHandle) -> Result<(), Error>;

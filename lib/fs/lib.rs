@@ -32,6 +32,8 @@ pub enum Error {
     NotADirectory,
     IsADirectory,
     NoSpace,
+    /// A read-only file system rejected a mutation.
+    ReadOnly,
     Unsupported,
     /// Malformed on-disk structure (FAT chain out of range, bad geometry,
     /// directory entry past its block, ...).
@@ -52,6 +54,7 @@ impl fmt::Display for Error {
             Error::NotADirectory => "not a directory",
             Error::IsADirectory => "is a directory",
             Error::NoSpace => "no space left on device",
+            Error::ReadOnly => "read-only file system",
             Error::Unsupported => "unsupported file system",
             Error::Corrupt => "corrupt on-disk structure",
         };
