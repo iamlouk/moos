@@ -6,8 +6,9 @@ function fib(n) {
 }
 const square = (x) => x * x;
 print("hello from quickjs");
-/* recursion depth is capped by the 16 KiB kernel task stack (~850 B per JS
- * frame), so keep the demo shallow; recursion.js proves the cap trips */
+/* recursion depth is capped by the run-js task stack
+ * (limits.sched.js_task_stack_kib), so keep the demo shallow;
+ * recursion.js proves the cap trips */
 print("fib(5)=" + fib(5));
 print("square(7)=" + square(7));
 print("sqrt(2)=" + Math.sqrt(2));
