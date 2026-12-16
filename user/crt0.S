@@ -18,7 +18,7 @@ _start:
     add     x1, sp, #8
     bl      main
     mov     w8, #2          /* MOOSK_SYS_EXIT */
-    svc     #0
+    brk     #0              /* syscall trap (see lib/moosk/moosk/syscall.hh) */
 1:  wfi
     b       1b
 #elif defined(__x86_64__)

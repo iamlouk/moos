@@ -44,7 +44,7 @@ global_asm!(
     "  add     x1, sp, #8",
     "  bl      moos_rs_main",
     "  mov     w8, #2",
-    "  svc     #0",
+    "  brk     #0",
     "1: wfi",
     "  b 1b",
 );
