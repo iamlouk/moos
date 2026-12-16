@@ -41,6 +41,13 @@ namespace virtio {
 #define MSI_VEC_LAST 0xF0 /* highest LAPIC vector handed out */
 #define VIRTIO_QUEUE_SIZE_MAX 1024
 
+/* bdf = bus<<8 | dev<<3 | fn, matching pci_addr's bdf<<8 config encoding */
+#define PCI_BDF_BUS(bdf) ((uint16_t)((bdf) >> 8))
+#define PCI_BDF_DEV(bdf) ((uint16_t)(((bdf) >> 3) & 0x1F))
+#define PCI_BDF_FN(bdf) ((uint16_t)((bdf) & 7))
+#define PCI_BUS0_BDFS 256 /* bus 0: 32 devs x 8 fns */
+#define VIRTIO_PCI_DEV_ID_MAX 0x3F /* highest virtio id above VIRTIO_PCI_DEV_BASE */
+
 #define PCI_CAP_VNDR 0x09
 #define PCI_CAP_MSIX 0x11
 
@@ -199,7 +206,7 @@ static int pci_probe(struct pci_state *st, uint16_t bdf) {
 static uint8_t next_vec = hal::vec_msi;
 
 int virtio_pci_find(uint32_t devid, struct virtio_loc *loc) {
-  for (uint16_t bdf = 0; bdf < 256; bdf++) { /* bus 0, dev 0..31, fn 0 */
+  for (uint16_t bdf = 0; bdf < PCI_BUS0_BDFS; bdf++) {
     if (pci_read16(bdf, PCI_VENDOR) != PCI_VENDOR_VIRTIO)
       continue;
     if (pci_read16(bdf, PCI_DEVICE) != VIRTIO_PCI_DEV_BASE + devid)
@@ -307,20 +314,21 @@ const struct virtio_trans virtio_pci_trans = {
 static bool is_virtio(uint16_t bdf) {
   uint16_t dev = pci_read16(bdf, PCI_DEVICE);
   return pci_read16(bdf, PCI_VENDOR) == PCI_VENDOR_VIRTIO &&
-         dev >= VIRTIO_PCI_DEV_BASE && dev <= VIRTIO_PCI_DEV_BASE + 0x3F;
+         dev >= VIRTIO_PCI_DEV_BASE &&
+         dev <= VIRTIO_PCI_DEV_BASE + VIRTIO_PCI_DEV_ID_MAX;
 }
 
 void virtio_pci_dump(struct console *con) {
-  for (uint16_t bdf = 0; bdf < 256; bdf++)
+  for (uint16_t bdf = 0; bdf < PCI_BUS0_BDFS; bdf++)
     if (is_virtio(bdf))
-      sh_printf(con, "virtio: pci %02x:%02x.%u devid %u\n", bdf >> 11,
-                (bdf >> 3) & 7, bdf & 7,
+      sh_printf(con, "virtio: pci %02x:%02x.%u devid %u\n", PCI_BDF_BUS(bdf),
+                PCI_BDF_DEV(bdf), PCI_BDF_FN(bdf),
                 (uint32_t)(pci_read16(bdf, PCI_DEVICE) - VIRTIO_PCI_DEV_BASE));
 }
 
 unsigned virtio_pci_count(void) {
   unsigned n = 0;
-  for (uint16_t bdf = 0; bdf < 256; bdf++)
+  for (uint16_t bdf = 0; bdf < PCI_BUS0_BDFS; bdf++)
     if (is_virtio(bdf))
       n++;
   return n;
