@@ -37,6 +37,18 @@ pub const SYS_PIPE: i64 = 26;
 pub const SYS_SPAWN2: i64 = 27;
 pub const SYS_PPOLL: i64 = 30;
 pub const SYS_MUNMAP: i64 = 31;
+pub const SYS_SOCKET: i64 = 32;
+pub const SYS_BIND: i64 = 33;
+pub const SYS_LISTEN: i64 = 34;
+pub const SYS_ACCEPT: i64 = 35;
+pub const SYS_CONNECT: i64 = 36;
+pub const SYS_SEND: i64 = 37;
+pub const SYS_RECV: i64 = 38;
+
+// sockets (IP/TCP only); CLOSE is the shared SYS_CLOSE
+pub const AF_INET: i64 = 2;
+pub const SOCK_STREAM: i64 = 1;
+pub const IPPROTO_TCP: i64 = 6;
 
 // poll(2)-ish event bits (linux values, MOOSK_POLL* in syscall.hh)
 pub const POLLIN: i16 = 0x001;
@@ -119,6 +131,25 @@ pub struct Spawn2Args {
     pub argc: i64,
     pub src0: i64, // caller fd to dup into the child as fd 3 (-1 = none)
     pub src1: i64, // caller fd to dup into the child as fd 4 (-1 = none)
+}
+
+/// struct moosk_sockaddr_in — fields host byte order, no NULs anywhere.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SockaddrIn {
+    pub sin_family: u16, // AF_INET
+    pub sin_port: u16,   // host byte order
+    pub sin_addr: u32,   // host byte order IPv4; 0 = INADDR_ANY
+}
+
+impl SockaddrIn {
+    pub fn inet(addr: u32, port: u16) -> Self {
+        SockaddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: port,
+            sin_addr: addr,
+        }
+    }
 }
 
 /// The one raw syscall: nr in the arch's syscall-number register, args in
@@ -351,6 +382,34 @@ pub fn raw_spawn2(path: StrRef, args: *const Spawn2Args) -> i64 {
     unsafe { syscall4(SYS_SPAWN2, path.ptr as i64, path.len as i64, args as i64, 0) }
 }
 
+pub fn raw_socket(domain: i64, type_: i64, proto: i64) -> i64 {
+    unsafe { syscall4(SYS_SOCKET, domain, type_, proto, 0) }
+}
+
+pub fn raw_bind(fd: i64, addr: *const SockaddrIn) -> i64 {
+    unsafe { syscall4(SYS_BIND, fd, addr as i64, 0, 0) }
+}
+
+pub fn raw_listen(fd: i64, backlog: i64) -> i64 {
+    unsafe { syscall4(SYS_LISTEN, fd, backlog, 0, 0) }
+}
+
+pub fn raw_accept(fd: i64, peer_addr: *mut SockaddrIn) -> i64 {
+    unsafe { syscall4(SYS_ACCEPT, fd, peer_addr as i64, 0, 0) }
+}
+
+pub fn raw_connect(fd: i64, addr: *const SockaddrIn) -> i64 {
+    unsafe { syscall4(SYS_CONNECT, fd, addr as i64, 0, 0) }
+}
+
+pub fn raw_send(fd: i64, buf: *const u8, len: usize, flags: i64) -> i64 {
+    unsafe { syscall4(SYS_SEND, fd, buf as i64, len as i64, flags) }
+}
+
+pub fn raw_recv(fd: i64, buf: *mut u8, len: usize, flags: i64) -> i64 {
+    unsafe { syscall4(SYS_RECV, fd, buf as i64, len as i64, flags) }
+}
+
 pub fn raw_exit(code: i64) -> ! {
     unsafe { syscall4(SYS_EXIT, code, 0, 0, 0) };
     unreachable!()
@@ -534,6 +593,50 @@ pub fn exit(code: i64) -> ! {
     raw_exit(code)
 }
 
+/// socket(2)-ish: AF_INET + SOCK_STREAM (+ 0 or IPPROTO_TCP). Returns the
+/// new fd, or Err (NoDev without a virtio-net device).
+pub fn socket() -> Result<i64, Error> {
+    lift(raw_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
+}
+
+/// bind(2)-ish: assign the socket a local addr/port (addr 0 = INADDR_ANY).
+pub fn bind(fd: i64, addr: &SockaddrIn) -> Result<(), Error> {
+    lift(raw_bind(fd, addr)).map(|_| ())
+}
+
+/// listen(2)-ish; backlog is accepted but ignored (one connection per
+/// smoltcp listener).
+pub fn listen(fd: i64, backlog: i64) -> Result<(), Error> {
+    lift(raw_listen(fd, backlog)).map(|_| ())
+}
+
+/// accept(2)-ish: blocks until a connection arrives, returns the new fd
+/// (the listening fd is consumed). peer_addr, when given, receives the
+/// peer's address.
+pub fn accept(fd: i64, peer_addr: Option<&mut SockaddrIn>) -> Result<i64, Error> {
+    let p = match peer_addr {
+        Some(a) => a as *mut SockaddrIn,
+        None => core::ptr::null_mut(),
+    };
+    lift(raw_accept(fd, p))
+}
+
+/// connect(2)-ish: blocks until connected to addr (kernel-side timeout).
+pub fn connect(fd: i64, addr: &SockaddrIn) -> Result<(), Error> {
+    lift(raw_connect(fd, addr)).map(|_| ())
+}
+
+/// send(2)-ish on a socket fd; flags must be 0. Returns the byte count.
+pub fn send(fd: i64, buf: &[u8]) -> Result<usize, Error> {
+    lift(raw_send(fd, buf.as_ptr(), buf.len(), 0)).map(|n| n as usize)
+}
+
+/// recv(2)-ish on a socket fd; flags must be 0. Returns the byte count
+/// (0 = the peer closed).
+pub fn recv(fd: i64, buf: &mut [u8]) -> Result<usize, Error> {
+    lift(raw_recv(fd, buf.as_mut_ptr(), buf.len(), 0)).map(|n| n as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +655,16 @@ mod tests {
     #[test]
     fn spawn2_args_layout() {
         assert_eq!(core::mem::size_of::<Spawn2Args>(), 32);
+    }
+
+    #[test]
+    fn sockaddr_in_layout() {
+        // struct moosk_sockaddr_in: u16 family, u16 port, u32 addr = 8 bytes.
+        assert_eq!(core::mem::size_of::<SockaddrIn>(), 8);
+        assert_eq!(core::mem::align_of::<SockaddrIn>(), 4);
+        let a = SockaddrIn::inet(0x0a00020f, 8080); // 10.0.2.15:8080 host order
+        assert_eq!(a.sin_family, AF_INET as u16);
+        assert_eq!(a.sin_port, 8080);
+        assert_eq!(a.sin_addr, 0x0a00020f);
     }
 }

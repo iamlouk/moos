@@ -41,6 +41,10 @@ pub enum Error {
     NotEmpty,
     TimedOut,
     Pipe,
+    AfNoSupport,
+    NotSock,
+    AddrNotAvail,
+    NotConn,
     Unknown(i64),
 }
 
@@ -69,6 +73,10 @@ impl Error {
             38 => Error::NoSys,
             39 => Error::NotEmpty,
             110 => Error::TimedOut,
+            97 => Error::AfNoSupport,
+            88 => Error::NotSock,
+            99 => Error::AddrNotAvail,
+            107 => Error::NotConn,
             other => Error::Unknown(other),
         }
     }
@@ -97,6 +105,10 @@ impl Error {
             Error::NoSys => -38,
             Error::NotEmpty => -39,
             Error::TimedOut => -110,
+            Error::AfNoSupport => -97,
+            Error::NotSock => -88,
+            Error::AddrNotAvail => -99,
+            Error::NotConn => -107,
             Error::Unknown(c) => -c,
         }
     }
@@ -126,6 +138,10 @@ impl fmt::Display for Error {
             Error::NotEmpty => "ENOTEMPTY",
             Error::TimedOut => "ETIMEDOUT",
             Error::Pipe => "EPIPE",
+            Error::AfNoSupport => "EAFNOSUPPORT",
+            Error::NotSock => "ENOTSOCK",
+            Error::AddrNotAvail => "EADDRNOTAVAIL",
+            Error::NotConn => "ENOTCONN",
             Error::Unknown(c) => return write!(f, "E{}", c),
         };
         f.write_str(name)
@@ -148,8 +164,8 @@ mod tests {
     #[test]
     fn error_roundtrip() {
         for rc in [
-            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -32, -36, -38, -39,
-            -110, -999,
+            -1i64, -2, -5, -8, -9, -11, -12, -13, -14, -17, -21, -22, -28, -32, -36, -38, -39, -88,
+            -97, -99, -107, -110, -999,
         ] {
             let e = Error::from_raw(rc);
             assert_eq!(e.code(), rc, "roundtrip of {}", rc);

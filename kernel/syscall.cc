@@ -13,6 +13,7 @@
 #include "hal.hh"
 #include "mm.hh"
 #include "moosk/alloc.hh"
+#include "net.hh"
 #include "moosk/string.hh"
 #include "moosk/syscall.hh"
 #include "printk.hh"
@@ -623,6 +624,130 @@ static long sys_ppoll(struct moosk_pollfd *ufds, long nfds,
   return sys_poll_common(ufds, nfds, timeout_ms);
 }
 
+#if MOOSK_CFG_DRIVERS_NET
+/* socket fds (MOOSK_SYS_SOCKET..RECV, kernel/net-sock.cc): a socket is
+ * an ordinary fd in the task table, so close/read/write/poll already work
+ * on it; SEND/RECV are the socket-only, flag-carrying variants. */
+
+/* resolve fd to a socket ufd: fd >= 3 (stdio is never a socket) and the
+ * fd's file must be a socket */
+static long sock_ufd(struct ufd **out, long fd) {
+  if (fd < 3)
+    return MOOSK_EBADF;
+  struct task_fs *fs = fs_init();
+  struct ufd *u = fs ? fd_get(fs, fd) : NULL;
+  if (!u)
+    return MOOSK_EBADF;
+  if (!net::net_sock_is(&u->f))
+    return MOOSK_ENOTSOCK;
+  *out = u;
+  return 0;
+}
+
+static long sys_socket(long domain, long type, long proto) {
+  if (domain != MOOSK_AF_INET || type != MOOSK_SOCK_STREAM ||
+      (proto != 0 && proto != MOOSK_IPPROTO_TCP))
+    return MOOSK_EINVAL;
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return MOOSK_ENOMEM;
+  long fd = fd_alloc(fs);
+  if (fd < 0)
+    return fd;
+  int rc = net::net_sock_create(&fs->fd[fd].f);
+  if (rc) {
+    fs->fd[fd].inuse = false;
+    return rc;
+  }
+  return fd;
+}
+
+static long sys_bind(long fd, const struct moosk_sockaddr_in *uaddr) {
+  if (uaddr->sin_family != MOOSK_AF_INET)
+    return MOOSK_EAFNOSUPPORT;
+  struct ufd *u;
+  long rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  return net::net_sock_bind(&u->f, uaddr->sin_addr, uaddr->sin_port);
+}
+
+static long sys_listen(long fd, long backlog) {
+  (void)backlog; /* smoltcp: one connection per listener */
+  struct ufd *u;
+  long rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  return net::net_sock_listen(&u->f);
+}
+
+/* accept consumes the listening fd (the engine listener socket becomes the
+ * accepted connection) and returns a NEW fd for the connection */
+static long sys_accept(long fd, struct moosk_sockaddr_in *upeer) {
+  struct ufd *u;
+  long rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  struct task_fs *fs = fs_init();
+  if (!fs)
+    return MOOSK_ENOMEM;
+  long nfd = fd_alloc(fs);
+  if (nfd < 0)
+    return nfd;
+  uint32_t peer_ip = 0;
+  uint16_t peer_port = 0;
+  rc = net::net_sock_accept(&u->f, &fs->fd[nfd].f, &peer_ip, &peer_port);
+  if (rc) {
+    fs->fd[nfd].inuse = false;
+    return rc;
+  }
+  if (upeer) {
+    upeer->sin_family = MOOSK_AF_INET;
+    upeer->sin_port = peer_port;
+    upeer->sin_addr = peer_ip;
+  }
+  return nfd;
+}
+
+static long sys_connect(long fd, const struct moosk_sockaddr_in *uaddr) {
+  if (uaddr->sin_family != MOOSK_AF_INET)
+    return MOOSK_EAFNOSUPPORT;
+  if (!uaddr->sin_port)
+    return MOOSK_EINVAL;
+  struct ufd *u;
+  long rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  return net::net_sock_connect(&u->f, uaddr->sin_addr, uaddr->sin_port);
+}
+
+static long sys_send(long fd, const void *buf, size_t len, long flags) {
+  if (flags)
+    return MOOSK_EINVAL; /* no MSG_* support yet */
+  long rc = len ? uvirt_check(buf, len) : 0;
+  if (rc)
+    return rc;
+  struct ufd *u;
+  rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  return vfs_write(&u->f, buf, len, 0);
+}
+
+static long sys_recv(long fd, void *buf, size_t len, long flags) {
+  if (flags)
+    return MOOSK_EINVAL;
+  long rc = len ? uvirt_check(buf, len) : 0;
+  if (rc)
+    return rc;
+  struct ufd *u;
+  rc = sock_ufd(&u, fd);
+  if (rc)
+    return rc;
+  return vfs_read(&u->f, buf, len, 0);
+}
+#endif /* MOOSK_CFG_DRIVERS_NET */
+
 static long sys_time(void) { return (long)time_uptime_ms(); }
 
 /* a user (ptr, len) pair as a strref (validated by ustr_check first) */
@@ -914,6 +1039,38 @@ long sys_call(long nr, long a0, long a1, long a2, long a3) {
     cur->caps &= ~(uint64_t)a0;
     return (long)cur->caps;
   }
+#if MOOSK_CFG_DRIVERS_NET
+  case MOOSK_SYS_SOCKET:
+    return sys_socket(a0, a1, a2);
+  case MOOSK_SYS_BIND: {
+    long rc = uvirt_check((const void *)a1, sizeof(struct moosk_sockaddr_in));
+    return rc ? rc : sys_bind(a0, (const struct moosk_sockaddr_in *)a1);
+  }
+  case MOOSK_SYS_LISTEN:
+    return sys_listen(a0, a1);
+  case MOOSK_SYS_ACCEPT: {
+    long rc =
+        a1 ? uvirt_check((void *)a1, sizeof(struct moosk_sockaddr_in)) : 0;
+    return rc ? rc : sys_accept(a0, (struct moosk_sockaddr_in *)a1);
+  }
+  case MOOSK_SYS_CONNECT: {
+    long rc = uvirt_check((const void *)a1, sizeof(struct moosk_sockaddr_in));
+    return rc ? rc : sys_connect(a0, (const struct moosk_sockaddr_in *)a1);
+  }
+  case MOOSK_SYS_SEND:
+    return sys_send(a0, (const void *)a1, (size_t)a2, a3);
+  case MOOSK_SYS_RECV:
+    return sys_recv(a0, (void *)a1, (size_t)a2, a3);
+#else
+  case MOOSK_SYS_SOCKET:
+  case MOOSK_SYS_BIND:
+  case MOOSK_SYS_LISTEN:
+  case MOOSK_SYS_ACCEPT:
+  case MOOSK_SYS_CONNECT:
+  case MOOSK_SYS_SEND:
+  case MOOSK_SYS_RECV:
+    return MOOSK_ENODEV; /* built without the net driver */
+#endif
   default:
     pr_err("moosk: unknown syscall %ld\n", nr);
     return MOOSK_ENOSYS;

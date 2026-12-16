@@ -36,6 +36,12 @@ unsigned vnet_rx_drops(void); /* frames dropped (rx ring full) */
  * off (under sched_lock) and must be non-blocking — it typically pops and
  * processes frames via vnet_rx_pop. Returns true when pred held. */
 bool vnet_rx_wait(bool (*pred)(void *ctx), void *ctx, uint32_t timeout_ms);
+/* Wake every vnet_rx_wait waiter. The isr does this on device rx; callers
+ * in task context do it after queueing LOOPBACK frames (injected via the
+ * device's inject queue or an lb ring — no isr fires for those), so
+ * blocked waiters re-run their pred. Task/irq context, never under
+ * sched_lock (the wake takes it). */
+void vnet_rx_kick(void);
 
 } /* namespace virtio_net */
 } /* namespace hal */

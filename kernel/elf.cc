@@ -255,11 +255,17 @@ static int build_argv(uintptr_t top, size_t npages, void **pas, int argc,
     strva[i] = cursor;
     ustack_copy(top, npages, pas, cursor, argv[i].data(), len);
   }
-  /* reserve the argc word + argv[] + terminator BELOW the packed strings,
-   * aligning once after the full block so the array can never overlap them */
-  cursor -= 8 + (uintptr_t)(narg + 1) * ARGV_ENTRY;
-  cursor &= ~0xfUL;
-  uintptr_t sp = cursor;
+  /* layout from the top down: [strings][argv[] + terminator][argc]. sp is
+   * aligned DOWN from (string bottom - array size), so the array can never
+   * reach into the strings — the old code aligned the string bottom down
+   * first and then subtracted, which let the array's end overlap the lowest
+   * string by up to 8 bytes whenever the string bytes mod 16 exceeded 8. */
+  uintptr_t strbot = cursor;
+  size_t arrbytes =
+      8 + (size_t)(narg + 1) * ARGV_ENTRY; /* argc + argv + term */
+  uintptr_t sp = (strbot - arrbytes) & ~0xfUL;
+  if (top - sp > npages * hal::page_size - USTACK_RESERVE)
+    return MOOSK_E2BIG;
   uintptr_t arr = sp + 8;
 
   uint64_t w = (uint64_t)narg;
