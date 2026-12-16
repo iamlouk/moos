@@ -137,13 +137,13 @@ in
        let snakeWasmLink = (wasmApp "snake-wasm").link
        let golWasm = (wasmApp "gol-wasm").wasm
        let golWasmLink = (wasmApp "gol-wasm").link
-       -- Rust user apps: every user/<app>/ dir with a Cargo.toml builds
-       -- into user/<app>.elf (cargo links the bin directly; rustc runs with
-       -- cwd = the crate dir, so the -T path is relative to user/<app>/),
-       -- then hardlinks into the 9p share like the C++ apps.
        let rustDirs =
+             -- Rust user apps: every user/<app>/ dir with a Cargo.toml builds
+             -- into user/<app>.elf (cargo links the bin directly; rustc runs with
+             -- cwd = the crate dir, so the -T path is relative to user/<app>/),
+             -- then hardlinks into the 9p share like the C++ apps.
              C.filterOn (C.glob "user/*")
-               (λ(e : Text) -> C.exists (e ++ "/Cargo.toml"))
+               (\e : Text -> C.exists (e ++ "/Cargo.toml"))
        let rustApps =
              map Text Text (\x : Text -> Text/replace "user/" "" x) rustDirs
        let rustElf =
@@ -195,8 +195,7 @@ in
        let userPhony =
              C.phony "user"
                (append Dep (map Target Dep C.dep links)
-                 (append Dep
-                   [C.dep snakeWasmLink, C.dep golWasmLink]
+                 (append Dep [C.dep snakeWasmLink, C.dep golWasmLink]
                    (map Target Dep C.dep rustLinks)))
        in
           { targets =
@@ -205,6 +204,11 @@ in
                 (append Target links
                   (append Target rustElves
                     (append Target rustLinks
-                      [snakeWasm, snakeWasmLink, golWasm, golWasmLink, userPhony]))))
+                      [ snakeWasm
+                      , snakeWasmLink
+                      , golWasm
+                      , golWasmLink
+                      , userPhony
+                      ]))))
           , user = userPhony
           }
