@@ -1,15 +1,15 @@
-//! Vendored from ~/dev/projects/050-9p-fs (passthrough.rs) for the host
-//! runner's --9p virtio-9p device; adjusted: `crate::proto`/`crate::fs` ->
-//! `crate::p9proto`/`crate::p9fs`, and lopen accepts directories (the moosk
-//! 9p client lopens a directory before Treaddir, like QEMU's server).
-
-//! Passthrough backend: serves a real host directory through the `Fs` trait.
+//! Passthrough backend: serves a real host directory through the `Fs` trait
+//! (vendored from ~/dev/projects/050-9p-fs for the host runner's --9p device;
+//! lopen accepts directories because the moosk client lopens a directory
+//! before Treaddir, like QEMU's server).
+//!
 //! qid.path is the host inode number; a qid -> path map is filled in lazily
-//! as walks and creates resolve names.
+//! as walks and creates resolve names and dropped by `forget` once no fid
+//! references the qid.
 //!
 //! Known limitation: qid.path = inode aliases hard links (two names, one
-//! inode, one remembered path). The map grows with distinct files touched;
-//! only `remove` evicts. TODO: cap/evict the map for long-running servers.
+//! inode, one remembered path). TODO: cap the map if a client ever lists
+//! huge directories, whose entries are remembered but never clunked.
 
 use std::collections::HashMap;
 use std::fs::{self, File as HostFile, Metadata};
@@ -68,6 +68,20 @@ impl Passthrough {
         let qid = qid_of(md);
         self.paths().insert(qid.path, path);
         qid
+    }
+
+    /// Drop the path remembered for `qid`; the caller must ensure no fid can
+    /// still reach it.
+    pub fn forget(&self, qid: &Qid) {
+        if qid.path != self.root_qid.path {
+            self.paths().remove(&qid.path);
+        }
+    }
+
+    /// Number of cached qid -> path entries (tests only).
+    #[cfg(test)]
+    pub fn cached_paths(&self) -> usize {
+        self.paths().len()
     }
 }
 
@@ -273,7 +287,6 @@ impl Fs for Passthrough {
         } else {
             fs::remove_file(&path)?;
         }
-        self.paths().remove(&qid.path);
         Ok(())
     }
 }
