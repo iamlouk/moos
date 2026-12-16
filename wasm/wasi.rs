@@ -349,8 +349,8 @@ pub type SharedBackend = Rc<RefCell<dyn WASIBackend>>;
 // guest memory helpers: bad pointer -> EFAULT, never a trap
 
 pub(crate) fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>> {
-    let mems = inst.mems.borrow();
-    let mem = mems.first()?;
+    let mem = inst.mems.borrow().first()?.clone();
+    let mem = mem.borrow();
     let end = addr as u64 + len as u64;
     if end > mem.data.len() as u64 {
         return None;
@@ -359,10 +359,11 @@ pub(crate) fn mem_slice(inst: &Instance, addr: u32, len: u32) -> Option<Vec<u8>>
 }
 
 pub(crate) fn mem_write(inst: &Instance, addr: u32, bytes: &[u8]) -> bool {
-    let mut mems = inst.mems.borrow_mut();
-    let Some(mem) = mems.first_mut() else {
-        return false;
+    let mem = match inst.mems.borrow().first() {
+        Some(m) => m.clone(),
+        None => return false,
     };
+    let mut mem = mem.borrow_mut();
     let end = addr as u64 + bytes.len() as u64;
     if end > mem.data.len() as u64 {
         return false;
@@ -401,8 +402,10 @@ pub(crate) fn wr_u64(inst: &Instance, addr: u32, v: u64) -> bool {
 
 /// Byte length of mems[0] (0 when the instance has no memory).
 pub(crate) fn mem_len(inst: &Instance) -> u64 {
-    let mems = inst.mems.borrow();
-    mems.first().map(|m| m.data.len() as u64).unwrap_or(0)
+    match inst.mems.borrow().first() {
+        Some(m) => m.borrow().data.len() as u64,
+        None => 0,
+    }
 }
 
 /// In-bounds check for a guest buffer; false = EFAULT. Checked BEFORE any
@@ -707,13 +710,11 @@ pub fn moos_call(
             let mut off = -1i32;
             if fb != 0 {
                 let pages = fb.div_ceil(crate::interp::PAGE_SIZE as u32);
-                let mut mems = inst.mems.borrow_mut();
-                if let Some(m) = mems.first_mut() {
-                    let old_pages = m.grow(pages);
+                if let Some(m) = inst.mems.borrow().first() {
+                    let m = m.clone();
+                    let old_pages = m.borrow_mut().grow(pages);
                     if old_pages >= 0 {
                         off = old_pages * crate::interp::PAGE_SIZE as i32;
-                        inst.mem0_ptr.set(m.data.as_ptr() as *mut u8);
-                        inst.mem0_len.set(m.data.len());
                         inst.fb_off.set(off as u32);
                     }
                 }
@@ -725,18 +726,18 @@ pub fn moos_call(
             let fb = be.fb_size();
             // borrow the fb region in place — copying it would need a
             // fb-sized scratch allocation
-            let mems = inst.mems.borrow();
-            let e = match (mems.first(), off, fb) {
+            let mem = inst.mems.borrow().first().cloned();
+            let e = match (mem, off, fb) {
                 (Some(m), off, fb)
                     if off != crate::interp::FB_NONE
                         && fb != 0
-                        && (off as u64 + fb as u64) <= m.data.len() as u64 =>
+                        && (off as u64 + fb as u64) <= m.borrow().data.len() as u64 =>
                 {
+                    let m = m.borrow();
                     be.fb_flush(&m.data[off as usize..(off + fb) as usize])
                 }
                 _ => NOSYS,
             };
-            drop(mems);
             push_i32(stack, e as i32);
         }
         MoosOp::FbDims => {

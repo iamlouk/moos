@@ -918,7 +918,7 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     /// inline bounds check: addr (zero-ext i32) in MEM_ADDR + static offset +
     /// size; OOB -> block trap path. Leaves mem base+ea in INT_STAGE.
     fn emit_mem_check(&mut self, offset: u64, size: u8) {
-        self.mem_ptrs(); // SCRATCH_A=inst, INT_STAGE=mem base, SCRATCH_C=mem len
+        self.mem_ptrs(); // INT_STAGE=mem base, SCRATCH_C=mem len
         let ea = if offset == 0 {
             B::MEM_ADDR
         } else {
@@ -935,14 +935,18 @@ impl<'a, B: JITBackend> Cx<'a, B> {
     }
 
     /// instance into SCRATCH_A, mem base into INT_STAGE, mem len into SCRATCH_C
+    /// (mem0_ptr now points at the shared MemView, so grows by any instance
+    /// aliasing the memory are picked up: view -> ptr/len)
     fn mem_ptrs(&mut self) {
         self.be.ldr_x(B::SCRATCH_A, B::VM, L::VM_CUR as u32);
         self.be
             .ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::FRAME_INST as u32);
         self.be
-            .ldr_x(B::INT_STAGE, B::SCRATCH_A, L::INST_MEM_PTR as u32);
+            .ldr_x(B::SCRATCH_A, B::SCRATCH_A, L::INST_MEM_PTR as u32);
         self.be
-            .ldr_x(B::SCRATCH_C, B::SCRATCH_A, L::INST_MEM_LEN as u32);
+            .ldr_x(B::SCRATCH_C, B::SCRATCH_A, L::MEM_VIEW_LEN as u32);
+        self.be
+            .ldr_x(B::INT_STAGE, B::SCRATCH_A, L::MEM_VIEW_PTR as u32);
     }
 
     /// globals base pointer into SCRATCH_B
@@ -967,18 +971,29 @@ impl<'a, B: JITBackend> Cx<'a, B> {
         self.push_val(loc, ty);
     }
 
+    /// Global cell into SCRATCH_A: globals_ptr is an array of *mut Global
+    /// (globals are Rc'd so imports can alias another instance's global).
+    fn global_cell(&mut self, i: u32) {
+        self.globals_ptr();
+        self.be.ldr_x(
+            B::SCRATCH_A,
+            B::SCRATCH_B,
+            (i as usize * L::GLOBAL_PTR_SIZE) as u32,
+        );
+    }
+
     /// GlobalGet body (see [`Self::compile_local_get`])
     fn compile_global_get(&mut self, i: u32) {
         let ty = crate::bytecode::global_valtype(self.m, i);
-        self.globals_ptr();
-        let off = (i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+        self.global_cell(i);
+        let off = (L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
         match Kind::of(ty) {
             Kind::Float => {
-                self.be.ldr_d(B::FP_STAGE, B::SCRATCH_B, off);
+                self.be.ldr_d(B::FP_STAGE, B::SCRATCH_A, off);
                 self.push_val(Loc::D(B::FP_STAGE), ty);
             }
             _ => {
-                self.be.ldr_x(B::INT_STAGE, B::SCRATCH_B, off);
+                self.be.ldr_x(B::INT_STAGE, B::SCRATCH_A, off);
                 self.push_val(Loc::X(B::INT_STAGE), ty);
             }
         }
@@ -1008,12 +1023,11 @@ impl<'a, B: JITBackend> Cx<'a, B> {
             Instr::GlobalGet(i) => self.compile_global_get(*i),
             Instr::GlobalSet(i) => {
                 let (loc, _) = self.pop();
-                self.globals_ptr();
-                let off =
-                    (*i as usize * L::GLOBAL_SIZE + L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
+                self.global_cell(*i);
+                let off = (L::GLOBAL_VAL + L::VAL_PAYLOAD_OFF) as u32;
                 match loc {
-                    Loc::X(r) => self.be.str_x(r, B::SCRATCH_B, off),
-                    Loc::D(r) => self.be.str_d(r, B::SCRATCH_B, off),
+                    Loc::X(r) => self.be.str_x(r, B::SCRATCH_A, off),
+                    Loc::D(r) => self.be.str_d(r, B::SCRATCH_A, off),
                     Loc::Mem(_) => unreachable!(),
                 }
             }
@@ -2404,26 +2418,10 @@ pub unsafe extern "C" fn jh_call_indirect(vm: *mut Vm, pc: u32, typeidx: u32, ta
             Some(Val::I32(v)) => v as u32 as usize,
             _ => unreachable!(),
         };
-        let func = {
-            let tables = inst.tables.borrow();
-            let tab = tables.get(table as usize).ok_or(Trap::OutOfBoundsTable)?;
-            match tab.elems.get(i) {
-                None => return Err(Trap::UndefinedElement),
-                Some(Val::FuncRef(Some(f))) => *f,
-                Some(_) => return Err(Trap::UninitializedElement),
-            }
-        };
-        let want = &inst.module.types[typeidx as usize];
-        let got = match &inst.funcs[func as usize] {
-            crate::interp::FuncInst::WASM { typeidx, .. }
-            | crate::interp::FuncInst::Host { typeidx, .. } => {
-                &inst.module.types[*typeidx as usize]
-            }
-        };
-        if want != got {
-            return Err(Trap::IndirectCallTypeMismatch);
-        }
-        match vm.call_pub(inst, func) {
+        // shared with the interpreter: resolves the entry's owning instance
+        // for imported (shared) tables
+        let (owner, func) = crate::interp::call_indirect_target(&inst, table, typeidx, i)?;
+        match vm.call_pub(owner, func) {
             Ok(()) => Ok(()),
             Err(Error::Exit(code)) => {
                 vm.set_exit(code);

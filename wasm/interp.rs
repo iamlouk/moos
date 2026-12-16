@@ -11,8 +11,8 @@ use core::fmt::Display;
 use hashbrown::HashMap;
 
 use crate::binary::{
-    ConstExpr, ConstOp, ElemInit, ExportKind, GlobalType, ImportDesc, Module, RefType, TableType,
-    ValType,
+    ConstExpr, ConstOp, ElemInit, ExportKind, GlobalType, ImportDesc, Limits, MemType, Module,
+    RefType, TableType, ValType,
 };
 use crate::bytecode::{compile_func, Func, Instr, NumOp};
 use crate::Error;
@@ -313,9 +313,11 @@ pub(crate) mod layout {
     pub const FRAME_INST: usize = core::mem::offset_of!(super::Frame, inst_ptr);
     pub const INST_GLOBALS: usize = core::mem::offset_of!(super::Instance, globals_ptr);
     pub const INST_MEM_PTR: usize = core::mem::offset_of!(super::Instance, mem0_ptr);
-    pub const INST_MEM_LEN: usize = core::mem::offset_of!(super::Instance, mem0_len);
+    pub const MEM_VIEW_PTR: usize = core::mem::offset_of!(super::MemView, ptr);
+    pub const MEM_VIEW_LEN: usize = core::mem::offset_of!(super::MemView, len);
     pub const GLOBAL_VAL: usize = core::mem::offset_of!(super::Global, val);
-    pub const GLOBAL_SIZE: usize = core::mem::size_of::<super::Global>();
+    /// stride between entries of the `globals_ptr` array (one pointer each)
+    pub const GLOBAL_PTR_SIZE: usize = core::mem::size_of::<*mut super::Global>();
 }
 
 // Float semantics (spec NaN propagation + toward-zero truncation)
@@ -488,7 +490,19 @@ fn trunc_sat_i64(t: f64, signed: bool) -> i64 {
     }
 }
 
+/// Stable view of a memory's data buffer. JIT code reaches mems[0] through
+/// `Instance::mem0_ptr` -> this view, so a memory shared via a table/memory
+/// import sees grows done by any sharing instance without cache updates.
+#[repr(C)]
+pub struct MemView {
+    pub ptr: *mut u8,
+    pub len: usize,
+}
+
+#[repr(C)]
 pub struct Memory {
+    /// first field: `mem0_ptr` points here (stable while the Rc lives)
+    pub view: MemView,
     pub data: Vec<u8>,
     pub max: Option<u64>,
 }
@@ -503,7 +517,11 @@ impl Memory {
             Error::Host(alloc::format!("memory minimum {min} pages: out of memory"))
         })?;
         data.resize(len, 0);
-        Ok(Memory { data, max })
+        let view = MemView {
+            ptr: data.as_ptr() as *mut u8,
+            len: data.len(),
+        };
+        Ok(Memory { view, data, max })
     }
 
     pub fn size_pages(&self) -> u32 {
@@ -524,12 +542,52 @@ impl Memory {
             return -1;
         }
         self.data.resize(new_len, 0);
+        self.view.ptr = self.data.as_ptr() as *mut u8;
+        self.view.len = self.data.len();
         old as i32
     }
 }
 
+/// One table entry. `owner` is the instance whose funcidx a funcref entry
+/// refers to — entries written through an imported (shared) table keep the
+/// storing instance, so call_indirect dispatches to the right instance.
+#[derive(Clone)]
+pub struct TableElem {
+    pub val: Val,
+    pub owner: Option<Rc<Instance>>,
+}
+
+/// Wrap a value stored into `owner`'s table: funcrefs become owner-relative.
+pub(crate) fn table_elem(val: Val, owner: &Rc<Instance>) -> TableElem {
+    TableElem {
+        val,
+        owner: match val {
+            Val::FuncRef(Some(_)) => Some(owner.clone()),
+            _ => None,
+        },
+    }
+}
+
+/// Table entry for a const-expr result: a funcref from `global.get i` keeps
+/// the imported global's origin instance (not the instantiating one).
+fn const_elem(val: Val, expr: &ConstExpr, inst: &Rc<Instance>) -> TableElem {
+    let owner = match (val, &expr.0[..]) {
+        (Val::FuncRef(Some(_)), [ConstOp::GlobalGet(i)]) => inst.globals.borrow()[*i as usize]
+            .owner
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| inst.clone()),
+        (Val::FuncRef(Some(_)), _) => inst.clone(),
+        _ => return TableElem { val, owner: None },
+    };
+    TableElem {
+        val,
+        owner: Some(owner),
+    }
+}
+
 pub struct Table {
-    pub elems: Vec<Val>,
+    pub elems: Vec<TableElem>,
     pub max: Option<u64>,
     pub elem: RefType,
 }
@@ -544,7 +602,10 @@ impl Table {
                 ty.limits.min
             ))
         })?;
-        elems.resize(ty.limits.min as usize, null);
+        elems.resize_with(ty.limits.min as usize, || TableElem {
+            val: null,
+            owner: None,
+        });
         Ok(Table {
             elems,
             max: ty.limits.max,
@@ -599,40 +660,59 @@ pub enum FuncInst {
 }
 
 /// One global: fixed layout so JIT code can address it via `layout` offsets.
+/// Shared across instances on a global import (the Rc is aliased), so the
+/// val lives in a Cell and mutation is visible to every sharing instance.
+/// `owner` records which instance a funcref value belongs to (a funcref
+/// read out of an imported global keeps its origin, e.g. for elem inits).
 #[repr(C)]
 pub struct Global {
-    pub val: Val,
+    pub val: core::cell::Cell<Val>,
     pub mutable: bool,
+    pub owner: RefCell<Option<Rc<Instance>>>,
 }
 
 pub struct Instance {
     pub module: Rc<Module>,
     /// imported functions first
     pub funcs: Vec<FuncInst>,
-    pub tables: RefCell<Vec<Table>>,
-    pub mems: RefCell<Vec<Memory>>,
-    pub globals: RefCell<Vec<Global>>,
-    /// elem segments; dropped segments are empty
-    pub elems: RefCell<Vec<Vec<Val>>>,
+    /// tables/mems/globals are Rc'd so an import aliases the source's object
+    pub tables: RefCell<Vec<Rc<RefCell<Table>>>>,
+    pub mems: RefCell<Vec<Rc<RefCell<Memory>>>>,
+    pub globals: RefCell<Vec<Rc<Global>>>,
+    /// elem segments (TableElem keeps each funcref's origin instance);
+    /// dropped segments are empty
+    pub elems: RefCell<Vec<Vec<TableElem>>>,
     /// data segments; dropped segments are empty
     pub datas: RefCell<Vec<Vec<u8>>>,
-    // raw caches for JIT code, synced at instantiation and memory.grow
-    /// buffer of `globals` (never resized after instantiation)
-    pub globals_ptr: *mut Global,
-    /// buffer + byte length of mems[0] (updated on grow); Cell so the cache
-    /// can be refreshed through a shared &Instance
+    // raw caches for JIT code, set at instantiation (buffers never resized)
+    /// backing buffer of `globals_ptr` (keeps the pointer array alive)
+    pub globals_raw: Vec<*mut Global>,
+    /// buffer of `*mut Global` (one per global; the Rc target is stable)
+    pub globals_ptr: *mut *mut Global,
+    /// mems[0] as a MemView pointer (grows by any sharing instance are
+    /// visible through it); Cell so the cache can be set through a shared
+    /// &Instance
     pub mem0_ptr: core::cell::Cell<*mut u8>,
-    pub mem0_len: core::cell::Cell<usize>,
     /// byte offset of the framebuffer region in mems[0] (FB_NONE = unmapped)
     pub fb_off: core::cell::Cell<u32>,
 }
 
 // Store: resident instances + the module-name registry (wast `register`)
 
+/// spectest module constants: `(table 10 20 funcref)`, `(memory 1 2)`.
+const SPECTEST_TABLE_MIN: u64 = 10;
+const SPECTEST_TABLE_MAX: u64 = 20;
+const SPECTEST_MEM_MIN: u64 = 1;
+const SPECTEST_MEM_MAX: u64 = 2;
+
 pub struct Store {
     instances: Vec<(String, Rc<Instance>)>,
     registered: HashMap<Rc<str>, Rc<Instance>>,
     wasi: Option<crate::wasi::SharedBackend>,
+    /// shared spectest table/memory (one per store, like the spec's single
+    /// spectest instance): every spectest table/memory import aliases them
+    spectest_table: RefCell<Option<Rc<RefCell<Table>>>>,
+    spectest_mem: RefCell<Option<Rc<RefCell<Memory>>>>,
     /// compile functions with the JIT at instantiation (serve --backend jit)
     use_jit: bool,
 }
@@ -649,6 +729,8 @@ impl Store {
             instances: Vec::new(),
             registered: HashMap::new(),
             wasi: None,
+            spectest_table: RefCell::new(None),
+            spectest_mem: RefCell::new(None),
             use_jit: false,
         }
     }
@@ -723,10 +805,11 @@ impl Store {
     }
 
     pub fn instantiate(&self, module: Rc<Module>) -> Result<Rc<Instance>, Error> {
-        let (n_imp_funcs, _, _, _) = module.import_counts();
+        let (n_imp_funcs, n_imp_tables, _, _) = module.import_counts();
         let mut funcs: Vec<FuncInst> = Vec::new();
-        let mut globals: Vec<Global> = Vec::new();
-        let mut mems: Vec<Memory> = Vec::new();
+        let mut globals: Vec<Rc<Global>> = Vec::new();
+        let mut mems: Vec<Rc<RefCell<Memory>>> = Vec::new();
+        let mut tables: Vec<Rc<RefCell<Table>>> = Vec::new();
         for imp in &module.imports {
             match &imp.desc {
                 ImportDesc::Func(typeidx) => {
@@ -738,29 +821,15 @@ impl Store {
                     });
                 }
                 ImportDesc::Global(gt) => {
-                    let v = self.resolve_global_import(&imp.module, &imp.name, gt);
-                    globals.push(Global {
-                        val: v,
-                        mutable: gt.mutable,
-                    });
+                    globals.push(self.resolve_global_import(&imp.module, &imp.name, gt)?);
                 }
                 ImportDesc::Mem(mt) => {
-                    // spectest memory gets a 1-page host backing even when
-                    // the import declares min 0 (spec-interpreter default)
-                    let min = if imp.module.as_ref() == "spectest" {
-                        mt.limits.min.max(1)
-                    } else {
-                        mt.limits.min
-                    };
                     Self::check_mem_min(mt.limits.min)?;
-                    mems.push(Memory::new(min, mt.limits.max)?);
+                    mems.push(self.resolve_mem_import(&imp.module, &imp.name, mt)?);
                 }
-                ImportDesc::Table(_) => {
-                    return Err(Error::Host(alloc::format!(
-                        "table import \"{}\".\"{}\" is not supported",
-                        imp.module,
-                        imp.name
-                    )));
+                ImportDesc::Table(tt) => {
+                    Self::check_table_min(tt.limits.min)?;
+                    tables.push(self.resolve_table_import(&imp.module, &imp.name, tt)?);
                 }
             }
         }
@@ -768,7 +837,10 @@ impl Store {
         // (imports live in module.imports); funcs[] here is module-wide
         for mt in &module.mems {
             Self::check_mem_min(mt.limits.min)?;
-            mems.push(Memory::new(mt.limits.min, mt.limits.max)?);
+            mems.push(Rc::new(RefCell::new(Memory::new(
+                mt.limits.min,
+                mt.limits.max,
+            )?)));
         }
         for (i, &typeidx) in module.funcs.iter().enumerate() {
             let func = Rc::new(compile_func(&module, n_imp_funcs + i as u32)?);
@@ -780,29 +852,34 @@ impl Store {
         }
         for t in &module.tables {
             Self::check_table_min(t.limits.min)?;
+            tables.push(Rc::new(RefCell::new(Table::new(t)?)));
         }
-        let mut tables: Vec<Table> = Vec::new();
-        for t in &module.tables {
-            let mut tab = Table::new(t)?;
-            if let Some(init) = &t.init {
-                // table init exprs see only imported globals (table section
-                // precedes the global section); `globals` holds those here
-                let v = eval_const(init, &globals)?;
-                tab.elems.fill(v);
-            }
-            tables.push(tab);
-        }
+        let n_imp_globals = module.import_counts().3 as usize;
         for g in &module.globals {
             let v = eval_const(&g.init, &globals)?;
-            globals.push(Global {
-                val: v,
+            globals.push(Rc::new(Global {
+                val: core::cell::Cell::new(v),
                 mutable: g.ty.mutable,
-            });
+                // defined globals are created here; funcrefs in them are
+                // owned by this instance (set below once `inst` exists)
+                owner: RefCell::new(None),
+            }));
         }
-        let globals_ptr = globals.as_ptr() as *mut Global;
-        let (mem0_ptr, mem0_len) = match mems.first() {
-            Some(m) => (m.data.as_ptr() as *mut u8, m.data.len()),
-            None => (core::ptr::null_mut(), 0),
+        // raw pointer array the JIT indexes globals through (stable: the Vec
+        // and the Rc targets never move after instantiation)
+        let mut globals_raw: Vec<*mut Global> = globals
+            .iter()
+            .map(|g| Rc::as_ptr(g) as *mut Global)
+            .collect();
+        let globals_ptr = globals_raw.as_mut_ptr();
+        // point at the Memory inside the Rc<RefCell<_>> (view is its first
+        // field); the heap allocation is stable for the Rc's lifetime
+        let mem0_ptr = match mems.first() {
+            Some(m) => {
+                let m = m.borrow();
+                &*m as *const Memory as *mut u8
+            }
+            None => core::ptr::null_mut(),
         };
         let mut inst = Rc::new(Instance {
             module: module.clone(),
@@ -814,18 +891,36 @@ impl Store {
             datas: RefCell::new(Vec::new()),
             globals_ptr,
             mem0_ptr: core::cell::Cell::new(mem0_ptr),
-            mem0_len: core::cell::Cell::new(mem0_len),
             fb_off: core::cell::Cell::new(FB_NONE),
+            globals_raw,
         });
-        // active elem/data segments: bounds-checked and applied, then
-        // implicitly dropped per spec
-        self.init_elems(&inst)?;
-        self.init_datas(&inst)?;
-        // note: inst is still uniquely owned here (not yet shared)
+        // JIT compile first: inst must still be uniquely owned here (the
+        // owner tags below clone it)
         if self.use_jit {
             let inst_mut = Rc::get_mut(&mut inst).expect("fresh instance");
             crate::jit::compile_module(self, inst_mut)?;
         }
+        // defined globals' funcrefs (ref.func inits) are owned by this inst
+        for g in inst.globals.borrow()[n_imp_globals..].iter() {
+            *g.owner.borrow_mut() = Some(inst.clone());
+        }
+        // table inline-init exprs see only imported globals (the table
+        // section precedes the global section); fill after inst exists so
+        // funcref entries get the right owner
+        for (i, t) in module.tables.iter().enumerate() {
+            if let Some(init) = &t.init {
+                let v = eval_const(init, &inst.globals.borrow())?;
+                let e = const_elem(v, init, &inst);
+                inst.tables.borrow()[n_imp_tables as usize + i]
+                    .borrow_mut()
+                    .elems
+                    .fill(e);
+            }
+        }
+        // active elem/data segments: bounds-checked and applied, then
+        // implicitly dropped per spec
+        self.init_elems(&inst)?;
+        self.init_datas(&inst)?;
         if let Some(start) = module.start {
             self.invoke(&inst, start, &[])?;
         }
@@ -912,49 +1007,198 @@ impl Store {
         Ok(HostFunc::Nop)
     }
 
-    /// spectest globals have the spec-interpreter default values; any other
-    /// global import is zero.
-    fn resolve_global_import(&self, module: &str, name: &str, gt: &GlobalType) -> Val {
-        if module == "spectest" {
-            match (name, gt.val) {
-                ("global_i32", ValType::I32) => return Val::I32(666),
-                ("global_i64", ValType::I64) => return Val::I64(666),
-                ("global_f32", ValType::F32) => return Val::F32(1143383654), // 666.6f
-                ("global_f64", ValType::F64) => return Val::F64(4649074691427585229), // 666.6
-                _ => {}
+    /// spectest globals have the spec-interpreter default values; a global
+    /// import from a registered module aliases the exported global (the
+    /// same Rc, so mutation is shared); anything unresolved is a zero global.
+    fn resolve_global_import(
+        &self,
+        module: &str,
+        name: &str,
+        gt: &GlobalType,
+    ) -> Result<Rc<Global>, Error> {
+        if let Some(src) = self.registered.get(module) {
+            if let Some(e) = src.module.find_export(name) {
+                if e.kind == ExportKind::Global {
+                    let exp_ty = module_global_type(&src.module, e.idx)
+                        .ok_or_else(|| Error::Host("bad global export index".into()))?;
+                    if gt.val == exp_ty.val && gt.mutable == exp_ty.mutable {
+                        return Ok(src.globals.borrow()[e.idx as usize].clone());
+                    }
+                    return Err(Error::Host(alloc::format!(
+                        "incompatible import type for \"{}\".\"{}\"",
+                        module,
+                        name
+                    )));
+                }
             }
         }
-        Val::default(gt.val)
+        let v = if module == "spectest" {
+            match (name, gt.val) {
+                ("global_i32", ValType::I32) => Val::I32(666),
+                ("global_i64", ValType::I64) => Val::I64(666),
+                ("global_f32", ValType::F32) => Val::F32(1143383654), // 666.6f
+                ("global_f64", ValType::F64) => Val::F64(4649074691427585229), // 666.6
+                _ => Val::default(gt.val),
+            }
+        } else {
+            Val::default(gt.val)
+        };
+        Ok(Rc::new(Global {
+            val: core::cell::Cell::new(v),
+            mutable: gt.mutable,
+            owner: RefCell::new(None),
+        }))
+    }
+
+    /// Table import -> the registered instance's same-typed exported table
+    /// (aliased, not copied: grow/set by one side are visible to the other),
+    /// the shared spectest table, or a fresh table (unresolved imports never
+    /// fail linking, matching the func-import policy).
+    fn resolve_table_import(
+        &self,
+        module: &str,
+        name: &str,
+        tt: &TableType,
+    ) -> Result<Rc<RefCell<Table>>, Error> {
+        if module == "spectest" && name == "table" {
+            let mut slot = self.spectest_table.borrow_mut();
+            let tab = match slot.as_ref() {
+                Some(t) => t.clone(),
+                None => {
+                    let t = Rc::new(RefCell::new(Table::new(&TableType {
+                        elem: RefType::Func,
+                        limits: Limits {
+                            min: SPECTEST_TABLE_MIN,
+                            max: Some(SPECTEST_TABLE_MAX),
+                        },
+                        init: None,
+                    })?));
+                    *slot = Some(t.clone());
+                    t
+                }
+            };
+            drop(slot);
+            let ok = {
+                let t = tab.borrow();
+                tt.elem == t.elem && limits_match(&tt.limits, t.elems.len() as u64, t.max)
+            };
+            if !ok {
+                return Err(incompatible_import(module, name));
+            }
+            return Ok(tab);
+        }
+        if let Some(src) = self.registered.get(module) {
+            if let Some(e) = src.module.find_export(name) {
+                if e.kind == ExportKind::Table {
+                    let tab = src.tables.borrow()[e.idx as usize].clone();
+                    let ok = {
+                        let t = tab.borrow();
+                        let (elem, _) = module_table_type(&src.module, e.idx)
+                            .ok_or_else(|| Error::Host("bad table export index".into()))?;
+                        tt.elem == elem
+                            && tt.elem == t.elem
+                            && limits_match(&tt.limits, t.elems.len() as u64, t.max)
+                    };
+                    if !ok {
+                        return Err(incompatible_import(module, name));
+                    }
+                    return Ok(tab);
+                }
+            }
+        }
+        Ok(Rc::new(RefCell::new(Table::new(tt)?)))
+    }
+
+    /// Memory import -> the registered instance's compatible exported memory
+    /// (aliased), the shared spectest memory, or a fresh memory.
+    fn resolve_mem_import(
+        &self,
+        module: &str,
+        name: &str,
+        mt: &MemType,
+    ) -> Result<Rc<RefCell<Memory>>, Error> {
+        if module == "spectest" && name == "memory" {
+            let mut slot = self.spectest_mem.borrow_mut();
+            let mem = match slot.as_ref() {
+                Some(m) => m.clone(),
+                None => {
+                    let m = Rc::new(RefCell::new(Memory::new(
+                        SPECTEST_MEM_MIN,
+                        Some(SPECTEST_MEM_MAX),
+                    )?));
+                    *slot = Some(m.clone());
+                    m
+                }
+            };
+            drop(slot);
+            let ok = {
+                let m = mem.borrow();
+                limits_match(&mt.limits, m.size_pages() as u64, m.max)
+            };
+            if !ok {
+                return Err(incompatible_import(module, name));
+            }
+            return Ok(mem);
+        }
+        if let Some(src) = self.registered.get(module) {
+            if let Some(e) = src.module.find_export(name) {
+                if e.kind == ExportKind::Mem {
+                    let mem = src.mems.borrow()[e.idx as usize].clone();
+                    let ok = {
+                        let m = mem.borrow();
+                        limits_match(&mt.limits, m.size_pages() as u64, m.max)
+                    };
+                    if !ok {
+                        return Err(incompatible_import(module, name));
+                    }
+                    return Ok(mem);
+                }
+            }
+        }
+        Ok(Rc::new(RefCell::new(Memory::new(
+            mt.limits.min,
+            mt.limits.max,
+        )?)))
     }
 
     fn init_elems(&self, inst: &Rc<Instance>) -> Result<(), Error> {
-        let mut elems: Vec<Vec<Val>> = Vec::new();
+        let mut elems: Vec<Vec<TableElem>> = Vec::new();
         for seg in &inst.module.elems {
-            let mut vals: Vec<Val> = Vec::with_capacity(seg.init.len());
+            let mut vals: Vec<TableElem> = Vec::with_capacity(seg.init.len());
             for init in &seg.init {
-                vals.push(match init {
-                    ElemInit::Func(f) => Val::FuncRef(Some(*f)),
-                    ElemInit::Expr(e) => eval_const(e, &inst.globals.borrow())?,
-                });
+                match init {
+                    ElemInit::Func(f) => vals.push(table_elem(Val::FuncRef(Some(*f)), inst)),
+                    ElemInit::Expr(e) => {
+                        let v = eval_const(e, &inst.globals.borrow())?;
+                        vals.push(const_elem(v, e, inst));
+                    }
+                }
             }
+            // active AND declarative (flags 3/7) segments drop at instantiation
+            let declarative = matches!(seg.flags, 3 | 7);
             if let Some(offset_expr) = &seg.offset {
                 let offset = eval_const(offset_expr, &inst.globals.borrow())?;
                 let off = match offset {
                     Val::I32(v) => v as u32 as u64,
                     _ => unreachable!("validated elem offset"),
                 };
-                let mut tables = inst.tables.borrow_mut();
+                let tables = inst.tables.borrow();
                 let table = tables
-                    .get_mut(seg.tableidx as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    .get(seg.tableidx as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                    .clone();
+                drop(tables);
+                let mut table = table.borrow_mut();
                 let end = off + vals.len() as u64;
                 if end > table.elems.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsTable));
                 }
                 for (i, v) in vals.iter().enumerate() {
-                    table.elems[off as usize + i] = *v;
+                    table.elems[off as usize + i] = v.clone();
                 }
                 elems.push(Vec::new()); // implicit elem.drop
+            } else if declarative {
+                elems.push(Vec::new()); // declarative segments drop too
             } else {
                 elems.push(vals);
             }
@@ -972,10 +1216,13 @@ impl Store {
                     Val::I32(v) => v as u32 as u64,
                     _ => unreachable!("validated data offset"),
                 };
-                let mut mems = inst.mems.borrow_mut();
+                let mems = inst.mems.borrow();
                 let mem = mems
-                    .first_mut()
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                    .first()
+                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?
+                    .clone();
+                drop(mems);
+                let mut mem = mem.borrow_mut();
                 let end = off + seg.data.len() as u64;
                 if end > mem.data.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
@@ -1040,7 +1287,7 @@ impl Store {
         if e.kind != ExportKind::Global {
             return Err(Error::Host(alloc::format!("'{}' is not a global", name)));
         }
-        Ok(inst.globals.borrow()[e.idx as usize].val)
+        Ok(inst.globals.borrow()[e.idx as usize].val.get())
     }
 
     pub fn set_global_export(&self, inst: &Rc<Instance>, name: &str, v: Val) -> Result<(), Error> {
@@ -1051,28 +1298,137 @@ impl Store {
         if e.kind != ExportKind::Global {
             return Err(Error::Host(alloc::format!("'{}' is not a global", name)));
         }
-        let mut globals = inst.globals.borrow_mut();
-        let g = &mut globals[e.idx as usize];
+        let globals = inst.globals.borrow();
+        let g = &globals[e.idx as usize];
         if !g.mutable {
             return Err(Error::Host(alloc::format!(
                 "global '{}' is immutable",
                 name
             )));
         }
-        if g.val.ty() != v.ty() {
+        if g.val.get().ty() != v.ty() {
             return Err(Error::Host(alloc::format!(
                 "global '{}' type mismatch",
                 name
             )));
         }
-        g.val = v;
+        g.val.set(v);
         Ok(())
     }
 }
 
+/// Import limits match an export whose current size is `exp_min` and whose
+/// declared max is `exp_max`: spec rule is exp.min >= imp.min, and imp.max
+/// absent always matches, otherwise exp.max must exist and be <= imp.max.
+fn limits_match(imp: &Limits, exp_min: u64, exp_max: Option<u64>) -> bool {
+    exp_min >= imp.min
+        && match imp.max {
+            None => true,
+            Some(m) => exp_max.is_some_and(|e| e <= m),
+        }
+}
+
+fn incompatible_import(module: &str, name: &str) -> Error {
+    Error::Host(alloc::format!(
+        "incompatible import type for \"{}\".\"{}\"",
+        module,
+        name
+    ))
+}
+
+/// Declared (module-wide, imports first) table/mem/global type at `idx`.
+fn module_table_type(m: &Module, idx: u32) -> Option<(RefType, Limits)> {
+    let n_it = m.import_counts().1;
+    if idx < n_it {
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                ImportDesc::Table(t) => Some((t.elem, t.limits)),
+                _ => None,
+            })
+            .nth(idx as usize)
+    } else {
+        m.tables
+            .get((idx - n_it) as usize)
+            .map(|t| (t.elem, t.limits))
+    }
+}
+
+fn module_mem_type(m: &Module, idx: u32) -> Option<MemType> {
+    let n_im = m.import_counts().2;
+    if idx < n_im {
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                ImportDesc::Mem(t) => Some(*t),
+                _ => None,
+            })
+            .nth(idx as usize)
+    } else {
+        m.mems.get((idx - n_im) as usize).copied()
+    }
+}
+
+fn module_global_type(m: &Module, idx: u32) -> Option<GlobalType> {
+    let n_ig = m.import_counts().3;
+    if idx < n_ig {
+        m.imports
+            .iter()
+            .filter_map(|i| match &i.desc {
+                ImportDesc::Global(t) => Some(*t),
+                _ => None,
+            })
+            .nth(idx as usize)
+    } else {
+        m.globals.get((idx - n_ig) as usize).map(|g| g.ty)
+    }
+}
+
+/// mems[0] as a shared handle (clone the Rc so the outer borrow drops).
+fn mem0(inst: &Rc<Instance>) -> Result<Rc<RefCell<Memory>>, Error> {
+    inst.mems
+        .borrow()
+        .first()
+        .cloned()
+        .ok_or(Error::Trap(Trap::OutOfBoundsMemory))
+}
+
+/// Resolve a call_indirect target: the entry's owning instance (a shared
+/// imported table stores funcrefs of whichever instance wrote them) plus
+/// the func index, type-checked against the caller's expected type.
+pub(crate) fn call_indirect_target(
+    inst: &Rc<Instance>,
+    table: u32,
+    typeidx: u32,
+    i: usize,
+) -> Result<(Rc<Instance>, u32), Trap> {
+    let tables = inst.tables.borrow();
+    let tab = tables.get(table as usize).ok_or(Trap::OutOfBoundsTable)?;
+    let tab = tab.borrow();
+    let e = match tab.elems.get(i) {
+        None => return Err(Trap::UndefinedElement),
+        Some(e) => e.clone(),
+    };
+    let func = match e.val {
+        Val::FuncRef(Some(f)) => f,
+        _ => return Err(Trap::UninitializedElement),
+    };
+    let owner = e.owner.clone().unwrap_or_else(|| inst.clone());
+    let want = &inst.module.types[typeidx as usize];
+    let got = match &owner.funcs[func as usize] {
+        FuncInst::WASM { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
+            &owner.module.types[*typeidx as usize]
+        }
+    };
+    if want != got {
+        return Err(Trap::IndirectCallTypeMismatch);
+    }
+    Ok((owner, func))
+}
+
 /// Evaluate a constant expression (global/elem/data offsets, elem entries).
 /// `global.get` may only reference imported globals (validation guarantees).
-fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
+fn eval_const(expr: &ConstExpr, globals: &[Rc<Global>]) -> Result<Val, Error> {
     let mut stack: Vec<Val> = Vec::new();
     for op in &expr.0 {
         match op {
@@ -1080,7 +1436,7 @@ fn eval_const(expr: &ConstExpr, globals: &[Global]) -> Result<Val, Error> {
             ConstOp::I64Const(v) => stack.push(Val::I64(*v)),
             ConstOp::F32Const(v) => stack.push(Val::F32(*v)),
             ConstOp::F64Const(v) => stack.push(Val::F64(*v)),
-            ConstOp::GlobalGet(i) => stack.push(globals[*i as usize].val),
+            ConstOp::GlobalGet(i) => stack.push(globals[*i as usize].val.get()),
             ConstOp::RefNull(r) => stack.push(Val::default(r.valtype())),
             ConstOp::RefFunc(f) => stack.push(Val::FuncRef(Some(*f))),
             ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
@@ -1524,28 +1880,9 @@ impl Vm {
             Instr::CallIndirect { typeidx, table } => {
                 let inst = self.cur_inst();
                 let i = self.pop_i32() as u32 as usize;
-                let func = {
-                    let tables = inst.tables.borrow();
-                    let tab = tables
-                        .get(table as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
-                    match tab.elems.get(i) {
-                        None => return Err(Error::Trap(Trap::UndefinedElement)),
-                        Some(Val::FuncRef(Some(f))) => *f,
-                        Some(_) => return Err(Error::Trap(Trap::UninitializedElement)),
-                    }
-                };
-                // type check against the expected signature
-                let want = &inst.module.types[typeidx as usize];
-                let got = match &inst.funcs[func as usize] {
-                    FuncInst::WASM { typeidx, .. } | FuncInst::Host { typeidx, .. } => {
-                        &inst.module.types[*typeidx as usize]
-                    }
-                };
-                if want != got {
-                    return Err(Error::Trap(Trap::IndirectCallTypeMismatch));
-                }
-                self.call(inst, func)?;
+                let (owner, func) =
+                    call_indirect_target(&inst, table, typeidx, i).map_err(Error::Trap)?;
+                self.call(owner, func)?;
             }
             Instr::Drop => {
                 self.stack.pop();
@@ -1573,12 +1910,20 @@ impl Vm {
                 s.set_slot(base + i as usize, v);
             }
             Instr::GlobalGet(i) => {
-                let v = self.cur_inst().globals.borrow()[i as usize].val;
+                let v = self.cur_inst().globals.borrow()[i as usize].val.get();
                 self.stack.push(v);
             }
             Instr::GlobalSet(i) => {
                 let v = self.stack.pop().unwrap();
-                self.cur_inst().globals.borrow_mut()[i as usize].val = v;
+                let inst = self.cur_inst();
+                let g = &inst.globals.borrow()[i as usize];
+                g.val.set(v);
+                // a funcref stored at runtime belongs to the storing instance
+                *g.owner.borrow_mut() = match v {
+                    Val::FuncRef(Some(_)) => Some(inst.clone()),
+                    Val::FuncRef(None) => None,
+                    _ => g.owner.borrow().clone(),
+                };
             }
             Instr::TableGet(t) => {
                 let inst = self.cur_inst();
@@ -1587,10 +1932,14 @@ impl Vm {
                     let tables = inst.tables.borrow();
                     let tab = tables
                         .get(t as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
-                    *tab.elems
+                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                        .clone();
+                    drop(tables);
+                    let t = tab.borrow();
+                    t.elems
                         .get(i)
                         .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                        .val
                 };
                 self.stack.push(v);
             }
@@ -1598,35 +1947,44 @@ impl Vm {
                 let inst = self.cur_inst();
                 let v = self.stack.pop().unwrap();
                 let i = self.pop_i32() as u32 as usize;
-                let mut tables = inst.tables.borrow_mut();
+                let tables = inst.tables.borrow();
                 let tab = tables
-                    .get_mut(t as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    .get(t as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                    .clone();
+                drop(tables);
+                let mut tab = tab.borrow_mut();
                 if i >= tab.elems.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsTable));
                 }
-                tab.elems[i] = v;
+                tab.elems[i] = table_elem(v, &inst);
             }
             Instr::TableInit { elem, table } => {
                 let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
-                let elems = inst.elems.borrow();
-                let seg = elems
-                    .get(elem as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
-                if src + n > seg.len() {
-                    return Err(Error::Trap(Trap::OutOfBoundsTable));
-                }
-                let mut tables = inst.tables.borrow_mut();
+                let vals: Vec<TableElem> = {
+                    let elems = inst.elems.borrow();
+                    let seg = elems
+                        .get(elem as usize)
+                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    if src + n > seg.len() {
+                        return Err(Error::Trap(Trap::OutOfBoundsTable));
+                    }
+                    seg[src..src + n].to_vec()
+                };
+                let tables = inst.tables.borrow();
                 let tab = tables
-                    .get_mut(table as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    .get(table as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                    .clone();
+                drop(tables);
+                let mut tab = tab.borrow_mut();
                 if dst + n > tab.elems.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsTable));
                 }
-                tab.elems[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+                tab.elems[dst..dst + n].clone_from_slice(&vals);
             }
             Instr::ElemDrop(e) => {
                 if let Some(seg) = self.cur_inst().elems.borrow_mut().get_mut(e as usize) {
@@ -1638,56 +1996,61 @@ impl Vm {
                 let n = self.pop_i32() as u32 as usize;
                 let s = self.pop_i32() as u32 as usize;
                 let d = self.pop_i32() as u32 as usize;
+                let tables = inst.tables.borrow();
+                let get = |idx: u32| -> Result<Rc<RefCell<Table>>, Error> {
+                    tables
+                        .get(idx as usize)
+                        .cloned()
+                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))
+                };
                 if dst == src {
-                    let mut tables = inst.tables.borrow_mut();
-                    let tab = tables
-                        .get_mut(dst as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    let tab = get(dst)?;
+                    let mut tab = tab.borrow_mut();
                     if d + n > tab.elems.len() || s + n > tab.elems.len() {
                         return Err(Error::Trap(Trap::OutOfBoundsTable));
                     }
-                    tab.elems.copy_within(s..s + n, d); // overlap-safe
+                    // overlap-safe via temp (TableElem is not Copy)
+                    let tmp = tab.elems[s..s + n].to_vec();
+                    tab.elems[d..d + n].clone_from_slice(&tmp);
                 } else {
-                    let vals: Vec<Val> = {
-                        let tables = inst.tables.borrow();
-                        let stab = tables
-                            .get(src as usize)
-                            .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    let vals: Vec<TableElem> = {
+                        let stab = get(src)?;
+                        let stab = stab.borrow();
                         if s + n > stab.elems.len() {
                             return Err(Error::Trap(Trap::OutOfBoundsTable));
                         }
                         stab.elems[s..s + n].to_vec()
                     };
-                    let mut tables = inst.tables.borrow_mut();
-                    let dtab = tables
-                        .get_mut(dst as usize)
-                        .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    let dtab = get(dst)?;
+                    let mut dtab = dtab.borrow_mut();
                     if d + n > dtab.elems.len() {
                         return Err(Error::Trap(Trap::OutOfBoundsTable));
                     }
-                    dtab.elems[d..d + n].copy_from_slice(&vals);
+                    dtab.elems[d..d + n].clone_from_slice(&vals);
                 }
             }
             Instr::TableGrow(t) => {
                 let inst = self.cur_inst();
                 let n = self.pop_i32() as u32;
                 let v = self.stack.pop().unwrap();
-                let mut tables = inst.tables.borrow_mut();
+                let tables = inst.tables.borrow();
                 let tab = tables
-                    .get_mut(t as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    .get(t as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                    .clone();
+                drop(tables);
+                let mut tab = tab.borrow_mut();
                 let old = tab.elems.len() as u64;
                 let new = old + n as u64;
-                if new > MAX_TABLE_ENTRIES
-                    || tab.max.is_some_and(|m| new > m)
-                    || tab
-                        .elems
-                        .try_reserve(new as usize - tab.elems.len())
-                        .is_err()
-                {
+                let room = new as usize - tab.elems.len();
+                let growable = new <= MAX_TABLE_ENTRIES
+                    && !tab.max.is_some_and(|m| new > m)
+                    && tab.elems.try_reserve(room).is_ok();
+                if !growable {
                     self.push_i32(-1);
                 } else {
-                    tab.elems.resize(new as usize, v);
+                    let e = table_elem(v, &inst);
+                    tab.elems.resize(new as usize, e);
                     self.push_i32(old as i32);
                 }
             }
@@ -1697,22 +2060,26 @@ impl Vm {
                 let tab = tables
                     .get(t as usize)
                     .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
-                self.push_i32(tab.elems.len() as i32);
+                self.push_i32(tab.borrow().elems.len() as i32);
             }
             Instr::TableFill(t) => {
                 let inst = self.cur_inst();
                 let n = self.pop_i32() as u32 as usize;
                 let v = self.stack.pop().unwrap();
                 let d = self.pop_i32() as u32 as usize;
-                let mut tables = inst.tables.borrow_mut();
+                let tables = inst.tables.borrow();
                 let tab = tables
-                    .get_mut(t as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?;
+                    .get(t as usize)
+                    .ok_or(Error::Trap(Trap::OutOfBoundsTable))?
+                    .clone();
+                drop(tables);
+                let mut tab = tab.borrow_mut();
                 if d + n > tab.elems.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsTable));
                 }
-                for e in &mut tab.elems[d..d + n] {
-                    *e = v;
+                let e = table_elem(v, &inst);
+                for slot in &mut tab.elems[d..d + n] {
+                    *slot = e.clone();
                 }
             }
             Instr::Load {
@@ -1727,8 +2094,8 @@ impl Vm {
                 // read straight from the memory slice — no intermediate Vec
                 let v = {
                     let inst = &self.frames.last().unwrap().inst;
-                    let mems = inst.mems.borrow();
-                    let mem = mems.first().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                    let mrc = mem0(inst)?;
+                    let mem = mrc.borrow();
                     if end > mem.data.len() as u64 {
                         return Err(Error::Trap(Trap::OutOfBoundsMemory));
                     }
@@ -1786,10 +2153,8 @@ impl Vm {
                     _ => unreachable!("validated store type"),
                 }
                 let inst = &self.frames.last().unwrap().inst;
-                let mut mems = inst.mems.borrow_mut();
-                let mem = mems
-                    .first_mut()
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mrc = mem0(inst)?;
+                let mut mem = mrc.borrow_mut();
                 if end > mem.data.len() as u64 {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1797,24 +2162,16 @@ impl Vm {
             }
             Instr::MemorySize => {
                 let inst = self.cur_inst();
-                let mems = inst.mems.borrow();
-                let mem = mems.first().ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
-                self.push_i32(mem.size_pages() as i32);
+                let mrc = mem0(&inst)?;
+                self.push_i32(mrc.borrow().size_pages() as i32);
             }
             Instr::MemoryGrow => {
                 let inst = self.cur_inst();
                 let delta = self.pop_i32() as u32;
-                let old = {
-                    let mut mems = inst.mems.borrow_mut();
-                    let mem = mems
-                        .first_mut()
-                        .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
-                    mem.grow(delta)
-                };
-                if let Some(m) = inst.mems.borrow().first() {
-                    inst.mem0_ptr.set(m.data.as_ptr() as *mut u8);
-                    inst.mem0_len.set(m.data.len());
-                }
+                // grow updates the shared MemView in place, so every
+                // instance aliasing this memory sees the new buffer
+                let mrc = mem0(&inst)?;
+                let old = mrc.borrow_mut().grow(delta);
                 self.push_i32(old);
             }
             Instr::MemoryInit { data } => {
@@ -1822,21 +2179,22 @@ impl Vm {
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
-                let datas = inst.datas.borrow();
-                let seg = datas
-                    .get(data as usize)
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
-                if src + n > seg.len() {
-                    return Err(Error::Trap(Trap::OutOfBoundsMemory));
-                }
-                let mut mems = inst.mems.borrow_mut();
-                let mem = mems
-                    .first_mut()
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let bytes: Vec<u8> = {
+                    let datas = inst.datas.borrow();
+                    let seg = datas
+                        .get(data as usize)
+                        .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                    if src + n > seg.len() {
+                        return Err(Error::Trap(Trap::OutOfBoundsMemory));
+                    }
+                    seg[src..src + n].to_vec()
+                };
+                let mrc = mem0(&inst)?;
+                let mut mem = mrc.borrow_mut();
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
-                mem.data[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+                mem.data[dst..dst + n].copy_from_slice(&bytes);
             }
             Instr::DataDrop(d) => {
                 if let Some(seg) = self.cur_inst().datas.borrow_mut().get_mut(d as usize) {
@@ -1848,10 +2206,8 @@ impl Vm {
                 let n = self.pop_i32() as u32 as usize;
                 let src = self.pop_i32() as u32 as usize;
                 let dst = self.pop_i32() as u32 as usize;
-                let mut mems = inst.mems.borrow_mut();
-                let mem = mems
-                    .first_mut()
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mrc = mem0(&inst)?;
+                let mut mem = mrc.borrow_mut();
                 if src + n > mem.data.len() || dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -1867,10 +2223,8 @@ impl Vm {
                     Val::I64(x) => x as u8,
                     _ => unreachable!("validated fill value"),
                 };
-                let mut mems = inst.mems.borrow_mut();
-                let mem = mems
-                    .first_mut()
-                    .ok_or(Error::Trap(Trap::OutOfBoundsMemory))?;
+                let mrc = mem0(&inst)?;
+                let mut mem = mrc.borrow_mut();
                 if dst + n > mem.data.len() {
                     return Err(Error::Trap(Trap::OutOfBoundsMemory));
                 }
@@ -2510,7 +2864,8 @@ mod layout_tests {
         }
         assert_eq!(layout::VAL_SIZE, 16);
         assert_eq!(layout::VAL_PAYLOAD_OFF, 8);
-        assert_eq!(core::mem::size_of::<Global>(), 24);
+        // JIT code only relies on `val` being the first field of Global
         assert_eq!(layout::GLOBAL_VAL, 0);
+        assert_eq!(layout::GLOBAL_PTR_SIZE, 8);
     }
 }
