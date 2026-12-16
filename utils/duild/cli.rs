@@ -48,12 +48,28 @@ fn remove_dir(dir: &Path) -> Result<(), duild::Error> {
 fn write_depfile(path: &Path, deps: &[String], root: &Path) -> Result<(), duild::Error> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let target = name.strip_suffix(".d").unwrap_or(&name);
+    let target = name.strip_suffix(".d").ok_or_else(|| {
+        duild::Error::Graph(format!(
+            "depfile `{}` must end in `.d`: ninja derives the edge output from the \
+             depfile name minus that suffix",
+            path.display()
+        ))
+    })?;
     let mut out = String::new();
     out.push_str(target);
     out.push(':');
     for d in deps {
-        let rel = pathdiff(dir, &root.join(d));
+        let abs = root.join(d);
+        // a dependency that is not there regenerates forever and never gets
+        // rebuilt: ninja cannot track a missing input
+        if !abs.exists() {
+            return Err(duild::Error::Io(format!(
+                "depfile {}: entry {} does not exist",
+                path.display(),
+                abs.display()
+            )));
+        }
+        let rel = pathdiff(dir, &abs);
         out.push(' ');
         out.push_str(&rel.to_string_lossy().replace(' ', "\\ "));
     }
@@ -142,7 +158,8 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
         Some(r) => absolutize(r)?,
         None => cwd()?,
     };
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let root = std::fs::canonicalize(&root)
+        .map_err(|e| duild::Error::Io(format!("--root {}: {}", root.display(), e)))?;
     // Resolve the variant path against the caller's cwd before switching to
     // the repo root: dhall `duild/fs/glob` patterns and relative paths in the
     // variant files are repo-root-relative. `text` is the exception — its
@@ -194,6 +211,18 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
         }
         Cmd::Build { variant, targets } => {
             let v = duild::render(&variant.to_string_lossy(), &root)?;
+            // ninja would say "unknown target `nope`" with no hint that the id
+            // or the variant is the thing that is wrong
+            for t in targets {
+                if !v.targets.iter().any(|known| &known.name == t) {
+                    return Err(duild::Error::Graph(format!(
+                        "variant `{}` has no target `{}` (`duild list {}` shows them)",
+                        v.id,
+                        t,
+                        variant.display()
+                    )));
+                }
+            }
             let dir = duild::build_dir(&root, &v);
             let mut cmd = std::process::Command::new("ninja");
             cmd.arg("-C").arg(&dir);
@@ -257,6 +286,47 @@ fn run(cli: Cli) -> Result<String, duild::Error> {
 }
 
 #[cfg(test)]
+mod tests {
+    //! `write_depfile` is the one place duild writes a ninja depfile, and both
+    //! of its invariants are silent-failure shaped.
+    use super::*;
+    use std::fs;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("duild-dep-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("build")).unwrap();
+        d
+    }
+
+    #[test]
+    fn depfile_names_the_edge_output_and_rejects_bad_input() {
+        let root = scratch("names");
+        fs::write(root.join("gen.dhall"), "").unwrap();
+        let dep = root.join("build/gen.d");
+        write_depfile(&dep, &["gen.dhall".to_string()], &root).unwrap();
+        let body = fs::read_to_string(&dep).unwrap();
+        assert!(body.starts_with("gen: "), "{}", body);
+        assert!(body.contains("../gen.dhall"), "{}", body);
+
+        let err = write_depfile(&root.join("build/gen.dep"), &[], &root)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("must end in `.d`"), "{}", err);
+
+        let err = write_depfile(&dep, &["gone.dhall".to_string()], &root)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("gone.dhall") && err.contains("does not exist"),
+            "{}",
+            err
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod lit {
     //! Drive the lit/FileCheck suite under tests/duild from `cargo test`
     //! (same pattern as dhallx/cli.rs: one #[test] driver per crate).
@@ -293,7 +363,12 @@ mod lit {
                     .ok_or(())
             })
             .unwrap_or_else(|_| {
+                // <repo>/utils/duild -> <repo>/.. -> the llvm-project checkout
+                // that sits next to the repo (the same layout tests/lit.cfg.py
+                // derives from MOOS_LLVM_BIN)
                 manifest
+                    .parent()
+                    .unwrap()
                     .parent()
                     .unwrap()
                     .parent()

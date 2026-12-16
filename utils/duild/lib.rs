@@ -88,6 +88,35 @@ pub struct Variant {
     pub default: Vec<String>,
 }
 
+/// Read a dhall source. A misspelled variant id used to surface as a bare
+/// `No such file or directory`, so the sibling `.dhall` files are listed.
+fn read_source(path: &str) -> Result<String, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(src) => Ok(src),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+            let mut siblings: Vec<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|d| d.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".dhall"))
+                .collect();
+            siblings.sort();
+            let have = if siblings.is_empty() {
+                format!("no .dhall files in {}", dir.display())
+            } else {
+                format!("{} holds: {}", dir.display(), siblings.join(", "))
+            };
+            Err(Error::Io(format!(
+                "{}: no such file ({}); wrong path or misspelled variant id?",
+                path, have
+            )))
+        }
+        Err(e) => Err(Error::Io(format!("{}: {}", path, e))),
+    }
+}
+
 /// Build a dhallx context with superset + duild extensions + real fs/env I/O
 pub fn duild_context() -> Context {
     let mut ctx = Context::new();
@@ -113,7 +142,7 @@ pub fn load_variant(path: &str) -> Result<Variant, Error> {
 pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<String>), Error> {
     let timing = std::env::var("DUILD_TIMING").is_ok();
     let t0 = std::time::Instant::now();
-    let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
+    let src = read_source(path)?;
     let ctx = duild_context();
     let node = ctx
         .parse(path, &src)
@@ -146,9 +175,11 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
     validate(&v)?;
     // the config record is already evaluated, so emitting it here is free —
     // utils/dhallconf.py reads it instead of paying for a second evaluation
-    let config = match field(&value, "config", "variant") {
-        Ok(cfg) => Some(dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))?),
-        Err(_) => None,
+    let config = match opt_field(&value, "config", "variant")? {
+        Some(cfg) => {
+            Some(dhallrs::output::to_json(cfg).map_err(|e| Error::Dhall(format!("{}", e)))?)
+        }
+        None => None,
     };
     if timing {
         eprintln!("total: {:?}", t0.elapsed());
@@ -168,7 +199,7 @@ pub fn load_variant_full(path: &str) -> Result<(Variant, Vec<String>, Option<Str
 /// reads the `config.json` that `render` writes instead, so this is only the
 /// fallback for a stale cache.
 pub fn config_json(path: &str) -> Result<String, Error> {
-    let src = std::fs::read_to_string(path).map_err(|e| Error::Io(format!("{}: {}", path, e)))?;
+    let src = read_source(path)?;
     let ctx = duild_context();
     let node = ctx
         .parse(path, &src)
@@ -201,25 +232,31 @@ pub fn text_of(generator: &str, arg: &str) -> Result<String, Error> {
 /// hand-maintaining its `inputs` list.
 pub fn text_of_with_deps(generator: &str, arg: &str) -> Result<(String, Vec<String>), Error> {
     let ctx = duild_context();
-    let gen_src = std::fs::read_to_string(generator)
-        .map_err(|e| Error::Io(format!("{}: {}", generator, e)))?;
+    let gen_src = read_source(generator)?;
     let gen_node = ctx
         .parse(generator, &gen_src)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
     let arg_node = ctx
         .parse("<arg>", arg)
-        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+        .map_err(|e| Error::Dhall(format!("generator `{}` argument: {}", generator, e)))?;
     let term = Expr::app(gen_node, arg_node, dhallrs::SLoc::unknown());
     let term = ctx
         .resolve_imports(&term)
         .map_err(|e| Error::Dhall(format!("{}", e)))?;
-    ctx.typecheck_rc(&term)
-        .map_err(|e| Error::Dhall(format!("{}", e)))?;
+    ctx.typecheck_rc(&term).map_err(|e| {
+        Error::Dhall(format!(
+            "generator `{}` applied to `{}`: {}",
+            generator, arg, e
+        ))
+    })?;
     let value = ctx.normalize(&term);
     if let Some(e) = ctx.take_eval_error() {
-        return Err(Error::Dhall(e));
+        return Err(Error::Dhall(format!("generator `{}`: {}", generator, e)));
     }
-    let text = dhallrs::output::to_text(&value).map_err(|e| Error::Dhall(format!("{}", e)))?;
+    // a generator that returns a record or a Natural would otherwise become a
+    // truncated/empty generated file
+    let text = dhallrs::output::to_text(&value)
+        .map_err(|e| Error::Dhall(format!("generator `{}`: {}", generator, e)))?;
     // The generator is read directly rather than imported, so it is not in
     // `imported_files`; its own imports are.
     let mut deps = vec![generator.to_string()];
@@ -275,12 +312,19 @@ fn expect_fields(node: &Expr, want: &[&str], ctx: &str) -> Result<(), Error> {
 /// `ctx` names the record being read, so a renamed field says which of the
 /// hundreds of targets it is missing from.
 fn field<'n>(node: &'n Expr, name: &str, ctx: &str) -> Result<&'n Expr, Error> {
+    opt_field(node, name, ctx)?
+        .ok_or_else(|| Error::Graph(format!("{}: missing field `{}`", ctx, name)))
+}
+
+/// The field's value, or `None` when the record does not carry it. A caller
+/// that treats an absent field as a default has to say so here, instead of
+/// swallowing every error the way `if let Ok(_) = field(..)` does.
+fn opt_field<'n>(node: &'n Expr, name: &str, ctx: &str) -> Result<Option<&'n Expr>, Error> {
     match node {
-        Expr::Record { fields, .. } => fields
+        Expr::Record { fields, .. } => Ok(fields
             .iter()
             .find(|(k, _)| &**k == name)
-            .map(|(_, v)| v.as_ref())
-            .ok_or_else(|| Error::Graph(format!("{}: missing field `{}`", ctx, name))),
+            .map(|(_, v)| v.as_ref())),
         _ => Err(Error::Graph(format!(
             "{}: expected record, got {}",
             ctx, node
@@ -288,41 +332,56 @@ fn field<'n>(node: &'n Expr, name: &str, ctx: &str) -> Result<&'n Expr, Error> {
     }
 }
 
-fn as_text(node: &Expr) -> Result<String, Error> {
+fn as_text(node: &Expr, ctx: &str) -> Result<String, Error> {
     match node {
         Expr::Text { value: s, .. } => Ok(s.to_string()),
-        _ => Err(Error::Graph(format!("expected Text, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "{}: expected Text, got {}",
+            ctx, node
+        ))),
     }
 }
 
-fn as_bool(node: &Expr) -> Result<bool, Error> {
+fn as_bool(node: &Expr, ctx: &str) -> Result<bool, Error> {
     match node {
         Expr::Bool { value: b, .. } => Ok(*b),
-        _ => Err(Error::Graph(format!("expected Bool, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "{}: expected Bool, got {}",
+            ctx, node
+        ))),
     }
 }
 
-fn as_list_text(node: &Expr) -> Result<Vec<String>, Error> {
+fn as_list_text(node: &Expr, ctx: &str) -> Result<Vec<String>, Error> {
     match node {
-        Expr::ListLiteral { elems, .. } => elems.iter().map(|e| as_text(e)).collect(),
+        Expr::ListLiteral { elems, .. } => elems.iter().map(|e| as_text(e, ctx)).collect(),
         Expr::EmptyList { .. } => Ok(Vec::new()),
-        _ => Err(Error::Graph(format!("expected List Text, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "{}: expected List Text, got {}",
+            ctx, node
+        ))),
     }
 }
 
-fn as_list_node(node: &Expr) -> Result<Vec<Rc<Expr>>, Error> {
+fn as_list_node(node: &Expr, ctx: &str) -> Result<Vec<Rc<Expr>>, Error> {
     match node {
         Expr::ListLiteral { elems, .. } => {
             Ok(elems.iter().map(|e| Rc::new((**e).clone())).collect())
         }
         Expr::EmptyList { .. } => Ok(Vec::new()),
-        _ => Err(Error::Graph(format!("expected list, got {}", node))),
+        _ => Err(Error::Graph(format!(
+            "{}: expected list, got {}",
+            ctx, node
+        ))),
     }
 }
 
-fn as_env(node: &Expr) -> Result<Vec<(String, String)>, Error> {
+/// An `Env` is a `Map Text Text`: a non-Text value used to be printed into the
+/// env instead of failing, which silently handed a malformed `env K=V` to the
+/// shell.
+fn as_env(node: &Expr, ctx: &str) -> Result<Vec<(String, String)>, Error> {
     match node {
-        Expr::Map { map: m, .. } => Ok(m
+        Expr::Map { map: m, .. } => m
             .iter()
             .into_iter()
             .map(|(k, v)| {
@@ -330,99 +389,139 @@ fn as_env(node: &Expr) -> Result<Vec<(String, String)>, Error> {
                     dhallrs::map::MapKey::Text(t) => t.to_string(),
                     dhallrs::map::MapKey::Natural(n) => n.to_string(),
                 };
-                (key, as_text(&v).unwrap_or_else(|_| format!("{}", v)))
+                let val = as_text(&v, &format!("{}: env `{}`", ctx, key))?;
+                Ok((key, val))
             })
-            .collect()),
-        _ => Err(Error::Graph(format!("expected Map (env), got {}", node))),
-    }
-}
-
-fn as_optional_text(node: &Expr) -> Result<Option<String>, Error> {
-    match node {
-        Expr::OptionalNone { .. } => Ok(None),
-        Expr::OptionalSome { value: v, .. } => Ok(Some(as_text(v)?)),
+            .collect(),
         _ => Err(Error::Graph(format!(
-            "expected Optional Text, got {}",
-            node
+            "{}: expected Map Text Text (env), got {}",
+            ctx, node
         ))),
     }
 }
 
-fn as_on_error(node: &Expr) -> Result<bool, Error> {
+fn as_optional_text(node: &Expr, ctx: &str) -> Result<Option<String>, Error> {
+    match node {
+        Expr::OptionalNone { .. } => Ok(None),
+        Expr::OptionalSome { value: v, .. } => Ok(Some(as_text(v, ctx)?)),
+        _ => Err(Error::Graph(format!(
+            "{}: expected Optional Text, got {}",
+            ctx, node
+        ))),
+    }
+}
+
+fn as_on_error(node: &Expr, ctx: &str) -> Result<bool, Error> {
     match node {
         Expr::UnionLiteral { constructor, .. } => match &**constructor {
             "Stop" => Ok(true),
             "Continue" => Ok(false),
             other => Err(Error::Graph(format!(
-                "unknown onError alternative {}",
-                other
+                "{}: unknown onError alternative `{}` (expected `Stop` or `Continue`)",
+                ctx, other
             ))),
         },
         _ => Err(Error::Graph(format!(
-            "expected onError union, got {}",
-            node
+            "{}: expected onError union `< Stop | Continue >`, got {}",
+            ctx, node
         ))),
     }
+}
+
+// every field accessor names the record and the field, so a mistyped dhall
+// value points at the field rather than at whatever the renderer did later
+
+fn text_field(node: &Expr, name: &str, ctx: &str) -> Result<String, Error> {
+    as_text(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn bool_field(node: &Expr, name: &str, ctx: &str) -> Result<bool, Error> {
+    as_bool(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn list_text_field(node: &Expr, name: &str, ctx: &str) -> Result<Vec<String>, Error> {
+    as_list_text(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn list_node_field(node: &Expr, name: &str, ctx: &str) -> Result<Vec<Rc<Expr>>, Error> {
+    as_list_node(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn env_field(node: &Expr, name: &str, ctx: &str) -> Result<Vec<(String, String)>, Error> {
+    as_env(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn optional_text_field(node: &Expr, name: &str, ctx: &str) -> Result<Option<String>, Error> {
+    as_optional_text(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn on_error_field(node: &Expr, name: &str, ctx: &str) -> Result<bool, Error> {
+    as_on_error(field(node, name, ctx)?, &field_ctx(ctx, name))
+}
+
+fn field_ctx(ctx: &str, name: &str) -> String {
+    format!("{}: field `{}`", ctx, name)
 }
 
 fn as_step(node: &Expr, ctx: &str) -> Result<Step, Error> {
     expect_fields(node, STEP_FIELDS, ctx)?;
     Ok(Step {
-        exe: as_text(field(node, "exe", ctx)?)?,
-        args: as_list_text(field(node, "args", ctx)?)?,
-        dir: as_optional_text(field(node, "dir", ctx)?)?,
+        exe: text_field(node, "exe", ctx)?,
+        args: list_text_field(node, "args", ctx)?,
+        dir: optional_text_field(node, "dir", ctx)?,
     })
 }
 
 fn as_dep(node: &Expr, ctx: &str) -> Result<Dep, Error> {
     expect_fields(node, DEP_FIELDS, ctx)?;
     Ok(Dep {
-        name: as_text(field(node, "name", ctx)?)?,
-        outputs: as_list_text(field(node, "outputs", ctx)?)?,
+        name: text_field(node, "name", ctx)?,
+        outputs: list_text_field(node, "outputs", ctx)?,
     })
 }
 
 fn as_target(node: &Expr) -> Result<Target, Error> {
-    let name = as_text(field(node, "name", "target")?)?;
+    let name = text_field(node, "name", "target")?;
     let ctx = format!("target `{}`", name);
     expect_fields(node, TARGET_FIELDS, &ctx)?;
     Ok(Target {
         name,
-        deps: as_list_node(field(node, "deps", &ctx)?)?
+        deps: list_node_field(node, "deps", &ctx)?
             .iter()
             .enumerate()
             .map(|(i, n)| as_dep(n, &format!("{} dep {}", ctx, i)))
             .collect::<Result<Vec<_>, _>>()?,
-        inputs: as_list_text(field(node, "inputs", &ctx)?)?,
-        implicit_inputs: as_list_text(field(node, "implicitInputs", &ctx)?)?,
-        outputs: as_list_text(field(node, "outputs", &ctx)?)?,
-        cmd: as_list_node(field(node, "cmd", &ctx)?)?
+        inputs: list_text_field(node, "inputs", &ctx)?,
+        implicit_inputs: list_text_field(node, "implicitInputs", &ctx)?,
+        outputs: list_text_field(node, "outputs", &ctx)?,
+        cmd: list_node_field(node, "cmd", &ctx)?
             .iter()
             .enumerate()
             .map(|(i, n)| as_step(n, &format!("{} step {}", ctx, i)))
             .collect::<Result<Vec<_>, _>>()?,
-        on_error_stop: as_on_error(field(node, "onError", &ctx)?)?,
-        env: as_env(field(node, "env", &ctx)?)?,
-        depfile: as_optional_text(field(node, "depfile", &ctx)?)?,
-        restat: as_bool(field(node, "restat", &ctx)?)?,
-        pool: as_optional_text(field(node, "pool", &ctx)?)?,
-        description: as_optional_text(field(node, "description", &ctx)?)?,
-        compile_file: as_optional_text(field(node, "compileFile", &ctx)?)?,
-        interactive: as_bool(field(node, "interactive", &ctx)?)?,
+        on_error_stop: on_error_field(node, "onError", &ctx)?,
+        env: env_field(node, "env", &ctx)?,
+        depfile: optional_text_field(node, "depfile", &ctx)?,
+        restat: bool_field(node, "restat", &ctx)?,
+        pool: optional_text_field(node, "pool", &ctx)?,
+        description: optional_text_field(node, "description", &ctx)?,
+        compile_file: optional_text_field(node, "compileFile", &ctx)?,
+        interactive: bool_field(node, "interactive", &ctx)?,
     })
 }
 
 fn extract_variant(node: &Expr) -> Result<Variant, Error> {
     expect_fields(node, VARIANT_FIELDS, "variant")?;
-    let id = as_text(field(node, "id", "variant")?)?;
+    let id = text_field(node, "id", "variant")?;
     let build = field(node, "build", "variant")?;
-    expect_fields(build, BUILD_FIELDS, "variant build")?;
-    let root_env = as_env(field(build, "rootEnv", "variant build")?)?;
-    let targets = as_list_node(field(build, "targets", "variant build")?)?
+    let ctx = "variant build";
+    expect_fields(build, BUILD_FIELDS, ctx)?;
+    let root_env = env_field(build, "rootEnv", ctx)?;
+    let targets = list_node_field(build, "targets", ctx)?
         .iter()
         .map(|n| as_target(n))
         .collect::<Result<Vec<_>, _>>()?;
-    let default = as_list_text(field(build, "default", "variant build")?)?;
+    let default = list_text_field(build, "default", ctx)?;
     Ok(Variant {
         id,
         root_env,
@@ -432,6 +531,20 @@ fn extract_variant(node: &Expr) -> Result<Variant, Error> {
 }
 
 // -- validation --
+
+/// Ninja paths are spelled relative to `build/<id>/` (an absolute one made
+/// ninja discard every depfile, which left the whole build permanently dirty),
+/// so an absolute output/depfile is a config bug rather than a valid spelling.
+fn not_absolute(p: &str) -> bool {
+    !Path::new(p).is_absolute()
+}
+
+/// An env name usable in the rendered `K=V` assignment, which is NOT quoted.
+fn env_key_ok(k: &str) -> bool {
+    !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
 
 /// `id` names `build/<id>/`, so it has to be exactly one path segment: `..`
 /// would write outside `build/` and `a/b` would nest silently.
@@ -448,15 +561,61 @@ fn validate(v: &Variant) -> Result<(), Error> {
             v.id, BUILD_DIR
         )));
     }
+    // rootEnv is merged into every target's env assignment list, so its names
+    // are as load-bearing as a target's own
+    for (k, _) in &v.root_env {
+        if !env_key_ok(k) {
+            return Err(Error::Graph(format!(
+                "variant rootEnv: env name `{}` is not a plain identifier",
+                k
+            )));
+        }
+    }
     let mut names = HashSet::new();
     let mut output_owner: HashMap<&str, &str> = HashMap::new();
     for t in &v.targets {
+        if t.name.is_empty() {
+            return Err(Error::Graph(
+                "a target name is empty (it names the ninja edge)".to_string(),
+            ));
+        }
         if !names.insert(&t.name) {
             return Err(Error::Graph(format!("duplicate target name `{}`", t.name)));
         }
         for o in &t.outputs {
+            if o.is_empty() {
+                return Err(Error::Graph(format!(
+                    "target `{}`: an output is the empty string",
+                    t.name
+                )));
+            }
+            if !not_absolute(o) {
+                return Err(Error::Graph(format!(
+                    "target `{}`: output `{}` is absolute; every manifest path is \
+                     relative to {}/<id>/ so the checkout stays movable",
+                    t.name, o, BUILD_DIR
+                )));
+            }
             if output_owner.insert(o.as_str(), t.name.as_str()).is_some() {
                 return Err(Error::Graph(format!("duplicate output `{}`", o)));
+            }
+        }
+        if let Some(d) = &t.depfile {
+            if !not_absolute(d) {
+                return Err(Error::Graph(format!(
+                    "target `{}`: depfile `{}` is absolute; ninja discards a depfile \
+                     whose target does not match the edge output",
+                    t.name, d
+                )));
+            }
+        }
+        for (k, _) in &t.env {
+            if !env_key_ok(k) {
+                return Err(Error::Graph(format!(
+                    "target `{}`: env name `{}` is not a plain identifier (it is rendered \
+                     unquoted as `{}=...`)",
+                    t.name, k, k
+                )));
             }
         }
         if t.interactive && (!t.outputs.is_empty() || t.cmd.is_empty()) {
@@ -488,11 +647,16 @@ fn validate(v: &Variant) -> Result<(), Error> {
             )));
         }
         if phony {
+            // a phony edge renders only `build <name>: phony <deps>`, so every
+            // other field would be dropped without a word
             let dropped = [
                 (!t.inputs.is_empty()).then_some("inputs"),
                 (!t.implicit_inputs.is_empty()).then_some("implicitInputs"),
+                (!t.env.is_empty()).then_some("env"),
                 t.depfile.is_some().then_some("depfile"),
                 t.restat.then_some("restat"),
+                t.pool.is_some().then_some("pool"),
+                t.description.is_some().then_some("description"),
             ];
             if let Some(f) = dropped.into_iter().flatten().next() {
                 return Err(Error::Graph(format!(
@@ -544,27 +708,38 @@ fn validate(v: &Variant) -> Result<(), Error> {
             }
         }
     }
-    // cycle detection via DFS colors
+    // cycle detection via DFS colours; `path` makes the message show the cycle
     fn visit<'a>(
         name: &'a str,
         by_name: &HashMap<&'a str, &'a Target>,
         state: &mut HashMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
     ) -> Result<(), Error> {
         match state.get(name) {
             Some(2) => return Ok(()),
-            Some(1) => return Err(Error::Graph(format!("dependency cycle at `{}`", name))),
+            Some(1) => {
+                let from = path.iter().position(|n| *n == name).unwrap_or(0);
+                let mut cycle = path[from..].to_vec();
+                cycle.push(name);
+                return Err(Error::Graph(format!(
+                    "dependency cycle: {}",
+                    cycle.join(" -> ")
+                )));
+            }
             _ => {}
         }
         state.insert(name, 1);
+        path.push(name);
         for d in &by_name[name].deps {
-            visit(&d.name, by_name, state)?;
+            visit(&d.name, by_name, state, path)?;
         }
+        path.pop();
         state.insert(name, 2);
         Ok(())
     }
     let mut state = HashMap::new();
     for t in &v.targets {
-        visit(&t.name, &by_name, &mut state)?;
+        visit(&t.name, &by_name, &mut state, &mut Vec::new())?;
     }
     for d in &v.default {
         if !names.contains(d) {
@@ -630,13 +805,13 @@ fn render_argv(s: &Step) -> String {
     out
 }
 
-/// Render one step: `( cd <dir> && <argv> )` when it has a dir, then the env
-/// prefix and the argv. The `cd` has to come first — `env ... cd <dir>` would
-/// run `cd` as a program and leave the shell where it was. The subshell keeps
-/// every step's `dir` relative to build/<id>/: a bare `cd` would be relative to
-/// the previous step's cwd, so a target chaining two `stepIn "../.."` steps
-/// would climb two levels above the repo.
-fn render_step_with(s: &Step, env_prefix: &str) -> String {
+/// Render one step: `( cd <dir> && <env><argv> )` when it has a dir, else
+/// `<env><argv>`. The env stays inside the subshell because `K=V ( cd ... )`,
+/// i.e. an assignment before a compound command, is a syntax error. The
+/// subshell keeps every step's `dir` relative to build/<id>/: a bare `cd`
+/// would be relative to the previous step's cwd, so a target chaining two
+/// `stepIn "../.."` steps would climb two levels above the repo.
+fn render_step(s: &Step, env_prefix: &str) -> String {
     let argv = format!("{}{}", env_prefix, render_argv(s));
     match &s.dir {
         Some(dir) => format!("( cd {} && {} )", sh_quote(dir), argv),
@@ -645,8 +820,7 @@ fn render_step_with(s: &Step, env_prefix: &str) -> String {
 }
 
 /// Effective env of a target: rootEnv with the target's own env merged over
-/// it (child wins — decision 10). Rendered as an `env K=V ...` prefix, where
-/// the shell's last-assignment-wins gives the same semantics.
+/// it (child wins — decision 10).
 fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
     let mut env = v.root_env.clone();
     for (k, val) in &t.env {
@@ -656,23 +830,50 @@ fn effective_env(v: &Variant, t: &Target) -> Vec<(String, String)> {
     env
 }
 
+/// The env as a POSIX assignment list (`K='v 2' K2='x'`), which the shell
+/// applies to the command it prefixes with no `env` process in between.
+fn env_assignments(env: &[(String, String)]) -> String {
+    env.iter()
+        .map(|(k, v)| format!("{}={}", k, sh_quote(v)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The target's command line. Convention (decision 21): cmd args in dhall
 /// are already relative to build/<id>/ (inputs spelled ../../path, outputs
 /// bare). Stop joins with &&, Continue with ;
+///
+/// Ninja has no per-rule environment and always runs an edge through
+/// `/bin/sh -c`, so the env is POSIX prefix assignments (`K=V cmd`) rather than
+/// an `env` command: the shell applies them itself at execve, which drops one
+/// process per edge (2000 trivial edges, -j8: 2.57 s with `env` vs 1.52 s with
+/// assignments, ~40%). One assignment list per edge, never per step, and never
+/// in ninja's own environment (that would leak into a hand-run `ninja -f`).
+/// A multi-step edge exports the list once instead of prefixing, because an
+/// assignment binds to a single simple command — it cannot prefix a subshell
+/// and does not carry across `&&`, so the later steps would lose the env.
 fn render_cmd(v: &Variant, t: &Target) -> String {
-    let env = effective_env(v, t);
-    let mut prefix = String::new();
-    if !env.is_empty() {
-        prefix.push_str("env");
-        for (k, val) in &env {
-            prefix.push(' ');
-            prefix.push_str(&format!("{}={}", k, sh_quote(val)));
-        }
-        prefix.push(' ');
-    }
-    let steps: Vec<String> = t.cmd.iter().map(|s| render_step_with(s, &prefix)).collect();
     let sep = if t.on_error_stop { " && " } else { " ; " };
-    steps.join(sep)
+    let env = env_assignments(&effective_env(v, t));
+    if t.cmd.len() == 1 {
+        let prefix = if env.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", env)
+        };
+        return render_step(&t.cmd[0], &prefix);
+    }
+    let chain = t
+        .cmd
+        .iter()
+        .map(|s| render_step(s, ""))
+        .collect::<Vec<_>>()
+        .join(sep);
+    if chain.is_empty() || env.is_empty() {
+        chain
+    } else {
+        format!("export {}; {}", env, chain)
+    }
 }
 
 /// build/<id>/ -> repo root. Every path in a rendered recipe is relative to
@@ -698,11 +899,15 @@ fn ninja_path(repo_root: &Path, p: &str) -> String {
 /// The duild binary as a recipe sees it. A duild that lives inside the
 /// checkout is spelled relative to build/<id>/ so the manifest stays
 /// relocatable; one installed elsewhere keeps its absolute path.
-fn duild_command(repo_root: &Path) -> String {
-    match std::env::current_exe() {
-        Ok(exe) => ninja_path(repo_root, &exe.to_string_lossy()),
-        Err(_) => "duild".to_string(),
-    }
+fn duild_command(repo_root: &Path) -> Result<String, Error> {
+    let exe = std::env::current_exe().map_err(|e| {
+        Error::Io(format!(
+            "cannot resolve the running duild binary ({}): the regeneration edge \
+             would name a `duild` that may not be on PATH",
+            e
+        ))
+    })?;
+    Ok(ninja_path(repo_root, &exe.to_string_lossy()))
 }
 
 /// Ninja rule name for a target: only `[A-Za-z0-9_.-]` is allowed, so path
@@ -734,13 +939,13 @@ fn rule_name(name: &str, used: &mut std::collections::HashSet<String>) -> String
 /// a stale graph. `generator = 1` marks it as the manifest's own rule (ninja
 /// reloads after running it and keeps it out of `all`/`clean`); `restat = 1`
 /// keeps an unchanged manifest from triggering a full rebuild.
-fn render_regen_edge(out: &mut String, regen: &Regen) {
+fn render_regen_edge(out: &mut String, regen: &Regen) -> Result<(), Error> {
     out.push_str("rule rerender\n");
     out.push_str(&format!(
         "  command = {}\n",
         ninja_escape(&format!(
             "{} --root {} render {}",
-            sh_quote(&duild_command(regen.repo_root)),
+            sh_quote(&duild_command(regen.repo_root)?),
             sh_quote(UP),
             sh_quote(&ninja_path(regen.repo_root, regen.variant)),
         )),
@@ -757,6 +962,7 @@ fn render_regen_edge(out: &mut String, regen: &Regen) {
         "build build.ninja: rerender{}\n\n",
         ninja_suffix(&inputs)
     ));
+    Ok(())
 }
 
 /// What the build.ninja regeneration edge needs: the variant file, every
@@ -770,10 +976,10 @@ pub struct Regen<'a> {
 /// Render build.ninja for the variant. Paths inside are relative to
 /// build/<id>/ (ninja runs with -C build/<id>); repo-root-relative inputs are
 /// rewritten with ../../ and every path is escaped for ninja's lexer.
-pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
+pub fn render_ninja(v: &Variant, regen: &Regen) -> Result<String, Error> {
     let mut out = String::new();
     out.push_str("# generated by duild — do not edit\n\n");
-    render_regen_edge(&mut out, regen);
+    render_regen_edge(&mut out, regen)?;
     // ninja rule names are limited to [A-Za-z0-9_.-]; target names are paths
     let mut used = std::collections::HashSet::new();
     let rules: std::collections::HashMap<&str, String> = v
@@ -786,10 +992,7 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
         if t.cmd.is_empty() {
             continue;
         }
-        // validate guarantees every recipe target has a rule
-        let rule = rules
-            .get(t.name.as_str())
-            .expect("validate: every recipe target has a rule");
+        let rule = rules.get(t.name.as_str()).ok_or_else(|| no_rule(t))?;
         out.push_str(&format!("rule {}\n", rule));
         out.push_str(&format!(
             "  command = {}\n",
@@ -832,9 +1035,7 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
         let mut edge = format!(
             "build {}: {}",
             ninja_join(&outs),
-            rules
-                .get(t.name.as_str())
-                .expect("validate: every recipe target has a rule")
+            rules.get(t.name.as_str()).ok_or_else(|| no_rule(t))?
         );
         edge.push_str(&ninja_suffix(&deps));
         if !impls.is_empty() {
@@ -864,25 +1065,33 @@ pub fn render_ninja(v: &Variant, regen: &Regen) -> String {
     if !v.default.is_empty() {
         out.push_str(&format!("\ndefault{}\n", ninja_suffix(&v.default)));
     }
-    out
+    Ok(out)
+}
+
+/// `render_ninja` on a graph `validate` has not seen: say which target, not
+/// `expect`.
+fn no_rule(t: &Target) -> Error {
+    Error::Graph(format!(
+        "target `{}`: every recipe target needs a rule (duplicate name?)",
+        t.name
+    ))
 }
 
 /// The compile_commands.json entry for a target: `directory` is the recipe's
 /// own working directory (build/<id>/, or build/<id>/<step dir>) and `command`
 /// is its argv, already spelled relative to that directory.
-fn compile_entry(t: &Target, repo_root: &Path, variant_id: &str) -> (PathBuf, Step) {
-    // validate rejects compileFile without a cmd
+fn compile_entry(t: &Target, repo_root: &Path, variant_id: &str) -> Result<(PathBuf, Step), Error> {
     let step = t
         .cmd
         .first()
-        .expect("validate: compileFile target has a cmd");
+        .ok_or_else(|| Error::Graph(format!("target `{}`: compileFile without a cmd", t.name)))?;
     let build = repo_root.join(BUILD_DIR).join(variant_id);
     let dir = match &step.dir {
         Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
         Some(d) => build.join(d),
         None => build,
     };
-    (dir, step.clone())
+    Ok((dir, step.clone()))
 }
 
 /// Per-variant compile_commands.json entries (targets with compileFile set).
@@ -895,12 +1104,13 @@ pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, 
         let Some(file) = &t.compile_file else {
             continue;
         };
-        // validate rejects compileFile without outputs
-        let output = t
-            .outputs
-            .first()
-            .expect("validate: compileFile target has an output");
-        let (dir, step) = compile_entry(t, repo_root, &v.id);
+        let output = t.outputs.first().ok_or_else(|| {
+            Error::Graph(format!(
+                "target `{}`: compileFile without an output",
+                t.name
+            ))
+        })?;
+        let (dir, step) = compile_entry(t, repo_root, &v.id)?;
         // both spellings: `arguments` is the raw argv (what clangd and
         // utils/compdb.py use), `command` the shell-quoted one for tools that
         // only read that field
@@ -920,10 +1130,13 @@ pub fn render_compile_commands(v: &Variant, repo_root: &Path) -> Result<String, 
 /// Write `content` to `path` only when it differs (keeps ninja from
 /// re-triggering on mtime bumps)
 pub fn write_if_changed(path: &Path, content: &str) -> Result<(), Error> {
-    if let Ok(old) = std::fs::read_to_string(path) {
-        if old == content {
-            return Ok(());
-        }
+    match std::fs::read_to_string(path) {
+        Ok(old) if old == content => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // an unreadable manifest is not "empty": overwriting it would hide a
+        // permission/link problem until ninja ran
+        Err(e) => return Err(Error::Io(format!("{}: {}", path.display(), e))),
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::Io(format!("{}", e)))?;
@@ -946,7 +1159,7 @@ pub fn render(variant_path: &str, repo_root: &Path) -> Result<Variant, Error> {
             inputs: &inputs,
             repo_root,
         },
-    );
+    )?;
     let cc = render_compile_commands(&v, repo_root)?;
     write_if_changed(&dir.join("build.ninja"), &ninja)?;
     write_if_changed(&dir.join("compile_commands.json"), &format!("{}\n", cc))?;
@@ -1080,7 +1293,10 @@ mod tests {
             name: "all".to_string(),
             outputs: vec![],
         }];
-        assert!(validate(&v).unwrap_err().to_string().contains("cycle"));
+        assert_eq!(
+            validate(&v).unwrap_err().to_string(),
+            "build graph error: dependency cycle: all -> obj -> all"
+        );
     }
 
     /// Every rejection `validate` owns, one variant each.
@@ -1136,6 +1352,38 @@ mod tests {
                 "default target `nope` not found",
                 Box::new(|v| v.default = vec!["nope".to_string()]),
             ),
+            (
+                "is absolute; every manifest path is relative",
+                Box::new(|v| v.targets[2].outputs = vec!["/tmp/app.o".to_string()]),
+            ),
+            (
+                "env name `BAD KEY` is not a plain identifier",
+                Box::new(|v| v.targets[1].env = vec![("BAD KEY".to_string(), "1".to_string())]),
+            ),
+            (
+                "variant rootEnv: env name `A=B`",
+                Box::new(|v| v.root_env = vec![("A=B".to_string(), "1".to_string())]),
+            ),
+            (
+                "phony target cannot set `env`",
+                Box::new(|v| v.targets[0].env = vec![("WHO".to_string(), "x".to_string())]),
+            ),
+            (
+                "phony target cannot set `description`",
+                Box::new(|v| v.targets[0].description = Some("x".to_string())),
+            ),
+            (
+                "depfile `/tmp/main.o.d` is absolute",
+                Box::new(|v| v.targets[2].depfile = Some("/tmp/main.o.d".to_string())),
+            ),
+            (
+                "a target name is empty",
+                Box::new(|v| v.targets[0].name = String::new()),
+            ),
+            (
+                "an output is the empty string",
+                Box::new(|v| v.targets[2].outputs = vec![String::new()]),
+            ),
         ];
         for (want, break_it) in cases {
             let mut v = fixture_variant();
@@ -1174,6 +1422,62 @@ mod tests {
         assert!(err.contains("target `obj/foo.o`: unknown field `rspfile`"));
     }
 
+    /// A field that is present but has the wrong type names the record and the
+    /// field, so a config typo points at the line to fix.
+    #[test]
+    fn wrongly_typed_fields_name_the_field() {
+        let text = |s: &str| {
+            Rc::new(Expr::Text {
+                value: s.into(),
+                sloc: dhallrs::SLoc::unknown(),
+            })
+        };
+        let node = Expr::Record {
+            fields: vec![
+                ("name".into(), text("app")),
+                ("restat".into(), text("yes")),
+                ("env".into(), text("not-a-map")),
+            ],
+            sloc: dhallrs::SLoc::unknown(),
+        };
+        let ctx = "target `app`";
+        let err = bool_field(&node, "restat", ctx).unwrap_err().to_string();
+        assert!(
+            err.contains("target `app`: field `restat`: expected Bool, got"),
+            "{}",
+            err
+        );
+        let err = env_field(&node, "env", ctx).unwrap_err().to_string();
+        assert!(
+            err.contains("target `app`: field `env`: expected Map Text Text (env)"),
+            "{}",
+            err
+        );
+    }
+
+    /// An `Env` value that is not Text used to be `format!`ed into the env,
+    /// which handed the shell a `K=V` it never should have seen.
+    #[test]
+    fn non_text_env_value_is_an_error() {
+        let key = dhallrs::map::MapKey::Text("WHO".into());
+        let value = Rc::new(Expr::Natural {
+            value: 1,
+            sloc: dhallrs::SLoc::unknown(),
+        });
+        let node = Expr::Map {
+            map: Rc::new(dhallrs::map::PMap::new().insert(key, value)),
+            sloc: dhallrs::SLoc::unknown(),
+        };
+        let err = as_env(&node, "target `app`: field `env`")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("target `app`: field `env`: env `WHO`: expected Text, got 1"),
+            "{}",
+            err
+        );
+    }
+
     #[test]
     fn ninja_path_escape_covers_the_lexer() {
         assert_eq!(ninja_path_escape("plain/path.o"), "plain/path.o");
@@ -1196,9 +1500,13 @@ mod tests {
                 inputs: &[],
                 repo_root: Path::new("/r"),
             },
-        );
-        // rootEnv ROOT=1 merged under the target's own env (child wins)
-        assert!(n.contains("rule r_app\n  command = env ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"));
+        )
+        .unwrap();
+        // rootEnv ROOT=1 merged under the target's own env (child wins), as a
+        // prefix assignment rather than an `env` process
+        assert!(n.contains(
+            "rule r_app\n  command = ROOT='1' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"
+        ));
         assert!(n.contains("build app: r_app obj ../../main.cc\n"));
         assert!(n.contains("build all: phony app"));
         assert!(n.contains("  depfile = main.o.d"));
@@ -1264,11 +1572,51 @@ mod tests {
             dir: Some("/repo/kernel".to_string()),
         };
         assert_eq!(
-            render_step_with(&s, ""),
+            render_step(&s, ""),
             "( cd '/repo/kernel' && 'clang' '-c' 'a.cc' )"
         );
         let s = Step { dir: None, ..s };
-        assert_eq!(render_step_with(&s, ""), "'clang' '-c' 'a.cc'");
+        assert_eq!(render_step(&s, ""), "'clang' '-c' 'a.cc'");
+    }
+
+    /// The env is one POSIX assignment prefix on a single-step edge and one
+    /// `export` head on a chain: never an `env` process, never per step.
+    #[test]
+    fn env_is_one_assignment_list_per_edge() {
+        let mut v = fixture_variant();
+        v.root_env = vec![("ROOT".to_string(), "two words".to_string())];
+        let t = v.targets[1].clone();
+        assert_eq!(
+            render_cmd(&v, &t),
+            "ROOT='two words' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc'"
+        );
+        // a chain exports once instead of repeating the list per step
+        let mut chained = t.clone();
+        chained.cmd = vec![t.cmd[0].clone(), t.cmd[0].clone()];
+        assert_eq!(
+            render_cmd(&v, &chained),
+            "export ROOT='two words' CXX='clang++'; 'clang++' '-o' 'app' '../../main.cc' && \
+             'clang++' '-o' 'app' '../../main.cc'"
+        );
+        // a step with a dir keeps the assignments with the command inside the
+        // subshell: `K=V ( cd ... )` is not valid shell
+        let mut dir_step = t.clone();
+        dir_step.cmd = vec![Step {
+            dir: Some("../..".to_string()),
+            ..t.cmd[0].clone()
+        }];
+        assert_eq!(
+            render_cmd(&v, &dir_step),
+            "( cd '../..' && ROOT='two words' CXX='clang++' 'clang++' '-o' 'app' '../../main.cc' )"
+        );
+        // no env at all -> a bare command line
+        let mut bare = fixture_variant();
+        bare.root_env.clear();
+        bare.targets[1].env.clear();
+        assert_eq!(
+            render_cmd(&bare, &bare.targets[1]),
+            "'clang++' '-o' 'app' '../../main.cc'"
+        );
     }
 
     /// A step dir is relative to build/<id>/, not to the previous step's cwd:

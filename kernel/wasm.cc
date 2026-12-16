@@ -537,6 +537,30 @@ uint32_t k_wasi_fd_filestat_get(uint32_t fd, MoosWASMFilestat *out)
   return 0;
 }
 
+/* preview2 fd-filestat-set-size: truncate (or grow) the open file `fd`, which
+ * is the VFS's real truncate op (vfs_ftruncate). Only an fd that names no open
+ * file is EBADF; a descriptor that is valid but has no size (stdio, a socket)
+ * is ENOSYS and the preopen is EISDIR, because EBADF would name the wrong
+ * condition. A backend without a truncate op (a pipe) is ENOSYS from the VFS. */
+uint32_t k_wasi_fd_filestat_set_size(uint32_t fd, uint64_t size)
+    MOOSK_REQUIRES(&g_wasm_args_lock) {
+#if MOOSK_CFG_DRIVERS_NET
+  if (fd >= WASM_FIRST_SOCKET_FD)
+    return WASI_ENOSYS; /* a socket has no size to set */
+#endif
+  if (fd == WASM_PREOPEN_FD)
+    return WASI_EISDIR; /* the preopen handle is a directory */
+  if (fd < WASM_FIRST_FILE_FD)
+    return WASI_ENOSYS; /* stdio: a valid descriptor, but it has no size */
+  if (fd >= WASM_FIRST_FILE_FD + WASM_MAX_FILE_FDS)
+    return WASI_EBADF;
+  struct wasm_file_fd *s = &g_wasm_fds[fd - WASM_FIRST_FILE_FD];
+  if (!s->used)
+    return WASI_EBADF;
+  int r = vfs_ftruncate(&s->f, size);
+  return r ? wasi_err_from_vfs(r) : 0;
+}
+
 uint32_t k_wasi_path_filestat_get(uint32_t dir_fd, uint32_t flags,
                                   const uint8_t *path, size_t path_len,
                                   MoosWASMFilestat *out)
@@ -990,6 +1014,7 @@ const MoosWASMOps k_wasm_ops = {
             .dir_read = k_wasi_dir_read,
             .fd_filestat_get = k_wasi_fd_filestat_get,
             .path_filestat_get = k_wasi_path_filestat_get,
+            .fd_filestat_set_size = k_wasi_fd_filestat_set_size,
             .path_create_directory = k_wasi_path_create_directory,
             .path_unlink_file = k_wasi_path_unlink_file,
             .path_remove_directory = k_wasi_path_remove_directory,

@@ -3,7 +3,8 @@
 ;; path-open + fd-read/write/seek/close over the moosk VFS/9p, then the
 ;; rest of the p2 fs surface — mkdir, a second preopen (path-open DIRECTORY),
 ;; create/write via that dirfd, fd/path-filestat-get, fd-readdir on the
-;; dirfd and the 9p root, rename, EXCL, TRUNC, unlink/rmdir — over tmpfs
+;; dirfd and the 9p root, rename, EXCL, TRUNC, fd-filestat-set-size (grow,
+;; shrink and the ENOSYS/EISDIR/EBADF error legs), unlink/rmdir — over tmpfs
 ;; (/tmp) in sequence. Run with two extra args so args-sizes-get reports
 ;; argc=3 ("aa"/"bbb").
 ;;
@@ -29,6 +30,8 @@
 ;; CHECK-DAG: p2-rename-ok
 ;; CHECK-DAG: p2-excl-ok
 ;; CHECK-DAG: p2-trunc-ok
+;; CHECK-DAG: p2-set-size-ok
+;; CHECK-DAG: p2-set-size-errno-ok
 ;; CHECK-DAG: p2-unlink-ok
 ;; CHECK-DAG: p2-rmdir-ok
 ;; CHECK-DAG: run-wasm: exited (42)
@@ -46,6 +49,7 @@
   (import "wasi:filesystem/filesystem@0.2.0" "path-open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "fd-readdir" (func $fd_rddir (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "fd-filestat-get" (func $fd_fstat (param i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "fd-filestat-set-size" (func $fd_set_size (param i32 i64) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-filestat-get" (func $p_fstat (param i32 i32 i32 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-create-directory" (func $p_mkdir (param i32 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-unlink-file" (func $p_unlink (param i32 i32 i32) (result i32)))
@@ -80,6 +84,8 @@
   (data (i32.const 968) "p2-trunc-ok\n")
   (data (i32.const 980) "p2-unlink-ok\n")
   (data (i32.const 992) "p2-rmdir-ok\n")
+  (data (i32.const 1600) "p2-set-size-ok\n")
+  (data (i32.const 1620) "p2-set-size-errno-ok\n")
   ;; write (ptr,len) to stdout; nwritten out at 504
   (func $emit (param $ptr i32) (param $len i32)
     (i32.store (i32.const 0) (local.get $ptr))
@@ -234,6 +240,23 @@
       (i32.const 42))
     (call $check (i32.eq (call $fd_fstat (i32.load (i32.const 620)) (i32.const 800)) (i32.const 0)) (i32.const 43))
     (call $check (i64.eq (i64.load (i32.const 832)) (i64.const 0)) (i32.const 44))
+    ;; fd-filestat-set-size: grow the open file from 0 to 4 (zero filled) and
+    ;; shrink it to 2, reading the size back through fd-filestat-get each time
+    (call $check (i32.eq (call $fd_set_size (i32.load (i32.const 620)) (i64.const 4)) (i32.const 0)) (i32.const 53))
+    (call $check (i32.eq (call $fd_fstat (i32.load (i32.const 620)) (i32.const 800)) (i32.const 0)) (i32.const 53))
+    (call $check (i64.eq (i64.load (i32.const 832)) (i64.const 4)) (i32.const 53))
+    (call $check (i32.eq (call $fd_set_size (i32.load (i32.const 620)) (i64.const 2)) (i32.const 0)) (i32.const 53))
+    (call $check (i32.eq (call $fd_fstat (i32.load (i32.const 620)) (i32.const 800)) (i32.const 0)) (i32.const 53))
+    (call $check (i64.eq (i64.load (i32.const 832)) (i64.const 2)) (i32.const 53))
+    ;; the errno must name the condition: stdio has no size (ENOSYS 52), the
+    ;; preopen is a directory (EISDIR 31), an fd that names no open file is
+    ;; EBADF (8) - fd 63 is above the file range (4..11) and below the socket
+    ;; range (64..)
+    (call $check (i32.eq (call $fd_set_size (i32.const 1) (i64.const 0)) (i32.const 52)) (i32.const 55))
+    (call $check (i32.eq (call $fd_set_size (i32.const 3) (i64.const 0)) (i32.const 31)) (i32.const 56))
+    (call $check (i32.eq (call $fd_set_size (i32.const 63) (i64.const 0)) (i32.const 8)) (i32.const 57))
+    (call $emit (i32.const 1600) (i32.const 15))
+    (call $emit (i32.const 1620) (i32.const 21))
     (call $check (i32.eq (call $fd_close (i32.load (i32.const 620))) (i32.const 0)) (i32.const 45))
     (call $emit (i32.const 968) (i32.const 12))
     ;; unlink /tmp/p2b.txt -> 0, again -> ENOENT, unlink the dir -> EISDIR (31)

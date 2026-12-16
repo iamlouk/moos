@@ -32,8 +32,9 @@ pub unsafe extern "C" fn moos_wasm_version(len: *mut usize) -> *const u8 {
 /// (WASI preview2 `wasi:filesystem` surface); 3 added the rest of the
 /// preview2 filesystem surface (readdir, filestat, mkdir, unlink, rename);
 /// 4 added `poll_oneoff` (WASI preview2 `wasi:io/poll`); 5 added the
-/// `wasi:sockets` TCP ops (sock_tcp_create/connect/listen/accept).
-pub const WASI_OPS_VERSION: u32 = 5;
+/// `wasi:sockets` TCP ops (sock_tcp_create/connect/listen/accept); 6 added
+/// `fd_filestat_set_size`.
+pub const WASI_OPS_VERSION: u32 = 6;
 pub const MOOS_OPS_VERSION: u32 = 1;
 
 /// wasip2 `filestat` as the C side fills it — exactly the 64-byte
@@ -135,6 +136,9 @@ pub struct MoosWASMWASIOps {
         path_len: usize,
         out: *mut MoosWASMFilestat,
     ) -> u32,
+    /// preview2 fd-filestat-set-size: set file `fd`'s size to `size`. A
+    /// descriptor with no size (stdio, a socket, a pipe) answers ENOSYS.
+    pub fd_filestat_set_size: extern "C" fn(fd: u32, size: u64) -> u32,
     /// preview2 path-create-directory / path-unlink-file /
     /// path-remove-directory / path-rename.
     pub path_create_directory: extern "C" fn(dir_fd: u32, path: *const u8, path_len: usize) -> u32,
@@ -303,6 +307,14 @@ impl WASIBackend for KernelWASI {
         let e = unsafe { ((*self.ops).fd_filestat_get)(fd, &mut st) };
         if e == crate::wasi::errno::SUCCESS {
             Ok(st.into())
+        } else {
+            Err(e)
+        }
+    }
+    fn fd_filestat_set_size(&mut self, fd: u32, size: u64) -> Result<(), u32> {
+        let e = unsafe { ((*self.ops).fd_filestat_set_size)(fd, size) };
+        if e == crate::wasi::errno::SUCCESS {
+            Ok(())
         } else {
             Err(e)
         }
@@ -975,6 +987,15 @@ mod tests {
         }
         0
     }
+    extern "C" fn mock_fd_filestat_set_size(fd: u32, size: u64) -> u32 {
+        if fd != 3 {
+            return 8; // EBADF
+        }
+        if size == u64::MAX {
+            return 31; // EISDIR: the mock fd 3 is a directory
+        }
+        0
+    }
     extern "C" fn mock_path_filestat_get(
         dir_fd: u32,
         _flags: u32,
@@ -1103,6 +1124,7 @@ mod tests {
             dir_read: mock_dir_read,
             fd_filestat_get: mock_fd_filestat_get,
             path_filestat_get: mock_path_filestat_get,
+            fd_filestat_set_size: mock_fd_filestat_set_size,
             path_create_directory: mock_path_leaf,
             path_unlink_file: mock_path_leaf,
             path_remove_directory: mock_path_leaf,
@@ -1149,6 +1171,9 @@ mod tests {
         assert_eq!(st.filetype, 7);
         assert_eq!(st.size, 9);
         assert_eq!(be.path_filestat_get(3, 0, b"nope"), Err(44));
+        assert_eq!(be.fd_filestat_set_size(3, 0), Ok(()));
+        assert_eq!(be.fd_filestat_set_size(3, u64::MAX), Err(31)); // EISDIR
+        assert_eq!(be.fd_filestat_set_size(9, 0), Err(8)); // EBADF
         assert_eq!(be.path_create_directory(3, b"d"), Ok(()));
         assert_eq!(be.path_unlink_file(3, b"f"), Ok(()));
         assert_eq!(be.path_remove_directory(3, b"d"), Ok(()));

@@ -230,6 +230,10 @@ def run_with_timeout(argv, input_lines=None, budget=None,
     try:
         p.wait(timeout=budget)
     except subprocess.TimeoutExpired:
+        # name the cause: FileCheck then reports the missing line as the
+        # failure, and this note says the guest was still running
+        print(f"qemu-util: guest still running after its {budget:.0f}s budget, "
+              "killing it (MOOS_QEMU_BUDGET overrides)", file=sys.stderr)
         p.terminate()
         try:
             p.wait(timeout=2.0)

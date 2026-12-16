@@ -361,7 +361,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wast", nargs="+")
     ap.add_argument("--tool", default=os.path.join(
-        os.path.dirname(__file__), "..", "..", "build", "wasm",
+        os.path.dirname(__file__), "..", "build", "host", "wasm",
         "debug", "moos-wasm"))
     ap.add_argument("--backend", default=None,
                     help="interp (default) or jit")

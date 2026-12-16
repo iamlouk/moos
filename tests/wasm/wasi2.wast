@@ -5,7 +5,8 @@
 ;; 0/1/2, empty args/environ, real clock, /dev/urandom, and the p2 filesystem
 ;; surface over the host FS rooted at $MOOS_WASM_P2_ROOT (the .test creates
 ;; fix.txt = "wasi2-ok\n" in %t.p2; the later invokes create "sub"/"f.txt",
-;; rename a.txt->b.txt, TRUNC fix.txt, and clean up again).
+;; rename a.txt->b.txt, TRUNC fix.txt, grow/shrink it with
+;; fd-filestat-set-size, and clean up again).
 ;; errno values asserted below: SUCCESS=0 EBADF=8 EEXIST=20 EFAULT=21
 ;; ISDIR=31 ENOENT=44 ENOSYS=52 NOTDIR=54 ENOTEMPTY=55.
 ;; "wasi2-ok\n" = w a s i 2 - o k \n: "wasi"=0x69736177, "2-ok"=0x6b6f2d32.
@@ -29,6 +30,7 @@
   (import "wasi:filesystem/filesystem@0.2.0" "path-open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "fd-readdir" (func $fd_readdir (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "fd-filestat-get" (func $fd_fstat (param i32 i32) (result i32)))
+  (import "wasi:filesystem/filesystem@0.2.0" "fd-filestat-set-size" (func $fd_set_size (param i32 i64) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-filestat-get" (func $p_fstat (param i32 i32 i32 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-create-directory" (func $p_mkdir (param i32 i32 i32) (result i32)))
   (import "wasi:filesystem/filesystem@0.2.0" "path-unlink-file" (func $p_unlink (param i32 i32 i32) (result i32)))
@@ -186,6 +188,31 @@
       (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 100)))
     (drop (call $fd_fstat (i32.load (i32.const 100)) (i32.const 700)))
     (i64.load (i32.const 732)))
+  ;; fd-filestat-set-size on the (now empty) TRUNC handle: grow to 4, read the
+  ;; size back, shrink to 1; then the three error legs
+  (func (export "set-size-grow") (result i32)
+    (call $path_open (i32.const 3) (i32.const 0) (i32.const 300) (i32.const 7)
+      (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 100))
+    (drop)
+    (call $fd_set_size (i32.load (i32.const 100)) (i64.const 4)))
+  (func (export "set-size-grow-size") (result i64)
+    (drop (call $fd_fstat (i32.load (i32.const 100)) (i32.const 700)))
+    (i64.load (i32.const 732)))
+  (func (export "set-size-shrink") (result i32)
+    (call $fd_set_size (i32.load (i32.const 100)) (i64.const 1)))
+  (func (export "set-size-shrink-size") (result i64)
+    (drop (call $fd_fstat (i32.load (i32.const 100)) (i32.const 700)))
+    (i64.load (i32.const 732)))
+  (func (export "set-size-close") (result i32)
+    (call $fd_close (i32.load (i32.const 100))))
+  ;; stdio has no size (ENOSYS), the preopen is a directory (EISDIR), and only
+  ;; an fd outside every range is EBADF
+  (func (export "set-size-stdio") (result i32)
+    (call $fd_set_size (i32.const 1) (i64.const 0)))
+  (func (export "set-size-preopen") (result i32)
+    (call $fd_set_size (i32.const 3) (i64.const 0)))
+  (func (export "set-size-badfd") (result i32)
+    (call $fd_set_size (i32.const 63) (i64.const 0)))
   ;; create + write "a.txt" (2 bytes), close it
   (func (export "mk-a") (result i32)
     (call $path_open (i32.const 3) (i32.const 0) (i32.const 360) (i32.const 5)
@@ -284,6 +311,15 @@
 (assert_return (invoke "excl") (i32.const 20))
 (assert_return (invoke "trunc") (i32.const 0))
 (assert_return (invoke "trunc-zero") (i64.const 0))
+;; fd-filestat-set-size: grow 0 -> 4, shrink 4 -> 1, and the errno legs
+(assert_return (invoke "set-size-grow") (i32.const 0))
+(assert_return (invoke "set-size-grow-size") (i64.const 4))
+(assert_return (invoke "set-size-shrink") (i32.const 0))
+(assert_return (invoke "set-size-shrink-size") (i64.const 1))
+(assert_return (invoke "set-size-close") (i32.const 0))
+(assert_return (invoke "set-size-stdio") (i32.const 52))
+(assert_return (invoke "set-size-preopen") (i32.const 31))
+(assert_return (invoke "set-size-badfd") (i32.const 8))
 ;; rename a.txt -> b.txt (size 2), old name gone
 (assert_return (invoke "mk-a") (i32.const 0))
 (assert_return (invoke "wr-a") (i32.const 0))

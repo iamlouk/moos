@@ -25,7 +25,7 @@
 ; No absolute path from the checkout leaks into the manifest.
 ; RUN: not grep -F '%S/Output/incremental/smoke' %S/Output/incremental/smoke/build/smoke-release/build.ninja
 ; RUN: FileCheck %s --input-file %S/Output/incremental/smoke/build/smoke-release/build.ninja --check-prefix=PATHS
-; PATHS: command = env WHO='duild' 'cc' '-o' 'app' '../../src/main.cc'
+; PATHS: command = WHO='duild' 'cc' '-o' 'app' '../../src/main.cc'
 ; PATHS: build app: r_app ../../src/main.cc
 
 ; Move the whole checkout: the manifest still resolves, and a rebuild after

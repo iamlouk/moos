@@ -1,10 +1,11 @@
 ;; wasi:sockets (p2) in-kernel test, arm64 only (new target-independent tests
 ;; default to arm64, 2026-12-15). One guest exercises the wasip2 TCP surface
 ;; over the smoltcp stack through QEMU slirp, both legs:
-;;   - outbound: create-tcp-socket + connect to 10.0.2.2:18084 (the host echo
-;;     server of tests/run-wasi-sock-qemu.py; slirp maps 10.0.2.2 to host
-;;     loopback), fd-write "wasi-tcp-hello", fd-read the echo back byte-for-
-;;     byte, fd-close;
+;;   - outbound: create-tcp-socket + connect to 10.0.2.2:{port} (the host echo
+;;     server of tests/run-wasi-sock-qemu.py on the ephemeral port it picked and
+;;     substituted here before assembling the module; slirp maps 10.0.2.2 to
+;;     host loopback), fd-write "wasi-tcp-hello", fd-read the echo back byte-
+;;     for-byte, fd-close;
 ;;   - inbound: create + listen on port 2223, print "sock-listening" (the
 ;;     runner starts its hostfwd client on that marker), accept, fd-read the
 ;;     client's "wasi-ping", write it back, fd-close. The client checks the
@@ -12,8 +13,10 @@
 ;; The net device is attached via extra QEMU args here, not in the variant
 ;; flags, so per-arch "virtio devices: N" boot counts stay unchanged.
 ;;
-;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs && wat2wasm %s -o %t.fs/wasi-sockets.wasm
-;; RUN: printf 'net addr 10.0.2.15 10.0.2.2\nrun-wasm /wasi-sockets.wasm\nbye\n' | python3 %S/../../run-wasi-sock-qemu.py 18084 12324 %{qemu-arm64} -netdev user,id=n0,hostfwd=tcp:127.0.0.1:12324-:2223 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
+;; RUN: rm -rf %t.fs && cp -R %S/../../fixture %t.fs
+;; the helper picks both host ports, substitutes them into this file and the
+;; QEMU args, and runs wat2wasm itself: the module bakes the outbound port in
+;; RUN: printf 'net addr 10.0.2.15 10.0.2.2\nrun-wasm /wasi-sockets.wasm\nbye\n' | python3 %S/../../run-wasi-sock-qemu.py --wat %s --wasm %t.fs/wasi-sockets.wasm %{qemu-arm64} -netdev user,id=n0,hostfwd=tcp:127.0.0.1:{hostfwd}-:2223 -device virtio-net-device,netdev=n0 -dtb %{dtb-arm64} -share %t.fs | %{FileCheck} %s
 ;; CHECK: moosk: virtio-net up
 ;; CHECK: net: ip 10.0.2.15 gw 10.0.2.2
 ;; CHECK: sock-connect-ok
@@ -57,7 +60,7 @@
     (local.set $fd (i32.load (i32.const 500)))
     (call $check (i32.ge_u (local.get $fd) (i32.const 64)) (i32.const 2))
     (call $check
-      (i32.eq (call $connect (local.get $fd) (i32.const 400) (i32.const 4) (i32.const 18084))
+      (i32.eq (call $connect (local.get $fd) (i32.const 400) (i32.const 4) (i32.const {port}))
               (i32.const 0))
       (i32.const 3))
     ;; fd-write "wasi-tcp-hello" (14 bytes at 352)
