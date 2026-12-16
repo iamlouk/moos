@@ -1,13 +1,11 @@
 /* host-virtio.cc — the emulated virtio-mmio 9p device (host runner's --9p
  * option). Register file at HOSTBM_VIRTIO_BASE, modern v2, device id 9. The
- * 9P2000.L protocol itself is served by the CLI process (host/p9srv.rs,
- * vendored from ~/dev/projects/050-9p-fs) via the moos_host_p9_rpc FFI: on a
- * QNOTIFY write this model walks the avail ring, hands the request descriptor
- * to the server, writes the reply into the writeable descriptor, updates the
- * used ring and raises the device IRQ. Guest physical == host address, so
- * the rings and buffers are accessed directly. The kernel's EXISTING
- * virtio-mmio + 9p client driver (same as QEMU's transport slot 0) drives
- * it — no special kernel driver. */
+ * 9P2000.L protocol itself is served by the CLI process (host/p9srv.rs) via
+ * the moos_host_p9_rpc FFI: on a QNOTIFY write this model walks the avail
+ * ring, hands the request descriptor to the server, writes the reply into the
+ * writeable descriptor, updates the used ring and raises the device IRQ.
+ * Guest physical == host address, so the rings are accessed directly, and the
+ * kernel's EXISTING virtio-mmio + 9p client driver drives it. */
 #include <stdint.h>
 #include <string.h>
 
@@ -45,9 +43,11 @@ enum : uintptr_t {
 #define V9_VERSION_MODERN 2u
 #define V9_DEVID_9P 9u
 #define V9_QNUM_MAX 128u
+#define V9_TAG_MAX 64u
 #define V9_FEAT_MOUNT_TAG (1u << 0)    /* sel 0 */
 #define V9_FEAT_VERSION_1 (1ull << 32) /* sel 1 */
 #define V9_INT_USED 0x1u
+#define V9_EIO (-5)
 
 /* split virtqueue descriptor flags (mirror of kernel virtio.hh) */
 #define VQ_DESC_F_NEXT 0x1u
@@ -73,12 +73,12 @@ struct vq_used {
 
 /* one virtqueue (the 9p device has exactly queue 0) */
 static struct {
-  uint32_t qsel, qnum, qready;
-  uint32_t drvfeatsel, devfeatsel;
+  uint32_t qnum, qready;
+  uint32_t devfeatsel;           /* feature word the driver is reading */
   uint64_t qdesc, qavail, qused; /* guest-physical ring addresses */
   uint32_t status, intstatus;
   uint16_t avail_idx, used_idx; /* host-side shadow of the ring indices */
-  char tag[64];
+  char tag[V9_TAG_MAX];
   uint32_t tag_len;
 } v9;
 
@@ -91,7 +91,7 @@ static void v9_reset(void) {
   v9.tag_len = moos_host_p9_tag(v9.tag, sizeof(v9.tag));
 }
 
-/* process all pending avail entries of queue `qsel` */
+/* process every pending avail entry of queue 0 */
 static void v9_pump(void) {
   if (!v9.qready || !v9.qdesc || !v9.qavail || !v9.qused || !v9.qnum)
     return;
@@ -128,7 +128,7 @@ static void v9_pump(void) {
       if (i >= size)
         break; /* corrupt chain: stop */
     }
-    long n = -5; /* -EIO */
+    long n = V9_EIO;
     if (req && resp)
       n = moos_host_p9_rpc(req, req_len, resp, resp_cap);
     uint32_t wlen = n > 0 ? (uint32_t)n : 0;
@@ -148,7 +148,7 @@ static void v9_pump(void) {
   }
 }
 
-bool hostbm_virtio_read(uintptr_t off, unsigned width, uint64_t *val) {
+bool hostbm_virtio_read(uintptr_t off, uint64_t *val) {
   uint32_t v = 0;
   switch (off) {
   case V9_MAGIC:
@@ -198,20 +198,16 @@ bool hostbm_virtio_read(uintptr_t off, unsigned width, uint64_t *val) {
   return true;
 }
 
-bool hostbm_virtio_write(uintptr_t off, unsigned width, uint64_t val) {
+bool hostbm_virtio_write(uintptr_t off, uint64_t val) {
   uint32_t v = (uint32_t)val;
   switch (off) {
   case V9_DEVFEATSEL:
     v9.devfeatsel = v;
     return true;
   case V9_DRVFEATSEL:
-    v9.drvfeatsel = v;
-    return true;
+  case V9_QSEL: /* only queue 0 exists: no other selection to honour */
   case V9_DRVFEAT:
     return true; /* accepted; FEATURES_OK is just echoed via STATUS */
-  case V9_QSEL:
-    v9.qsel = v;
-    return true;
   case V9_QNUM:
     v9.qnum = v;
     return true;
@@ -232,22 +228,22 @@ bool hostbm_virtio_write(uintptr_t off, unsigned width, uint64_t val) {
   default:
     break;
   }
-  /* 64-bit ring addresses arrive as two 32-bit halves (low at +0, high at +4)
-   */
-  if (off == V9_QDESC || off == V9_QDESC + 4 || off == V9_QAVAIL ||
-      off == V9_QAVAIL + 4 || off == V9_QUSED || off == V9_QUSED + 4) {
-    uint64_t *slot =
-        off == V9_QDESC || off == V9_QDESC + 4
-            ? &v9.qdesc
-            : (off == V9_QAVAIL || off == V9_QAVAIL + 4 ? &v9.qavail
-                                                        : &v9.qused);
-    if ((off & 4) == 0)
-      *slot = (*slot & 0xffffffff00000000ull) | v;
-    else
-      *slot = (*slot & 0xffffffffull) | ((uint64_t)v << 32);
-    return true;
-  }
-  return false;
+  /* the 64-bit ring addresses arrive as two 32-bit halves: low at +0, high
+   * at +4 */
+  uint64_t *slot = NULL;
+  if (off == V9_QDESC || off == V9_QDESC + 4)
+    slot = &v9.qdesc;
+  else if (off == V9_QAVAIL || off == V9_QAVAIL + 4)
+    slot = &v9.qavail;
+  else if (off == V9_QUSED || off == V9_QUSED + 4)
+    slot = &v9.qused;
+  if (!slot)
+    return false;
+  if ((off & 4) == 0)
+    *slot = (*slot & 0xffffffff00000000ull) | v;
+  else
+    *slot = (*slot & 0xffffffffull) | ((uint64_t)v << 32);
+  return true;
 }
 
 /* called once from hostbm device init when the DTB selected the 9p device */
