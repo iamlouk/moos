@@ -248,40 +248,40 @@ static void shell_check_cmds(void) {
         panic("shell: duplicate command name '%v'\n", a->name.arg());
 }
 
-void shell_run(struct console *con) {
+/* ';' separates multiple commands on one line (bootargs use this too) */
+static void run_line(struct console *con, moosk::strref rest) {
+  for (;;) {
+    unsigned sep = rest.find(';');
+    bool more = sep < rest.size();
+    run_cmd(con, rest.slice(0, sep));
+    if (!more)
+      break;
+    rest = rest.slice(sep + 1);
+  }
+}
+
+void shell_run(struct console *con) { shell_run_pre(con, NULL, 0); }
+
+void shell_run_pre(struct console *con, const moosk::strref *pre,
+                   unsigned npre) {
   char line[LINE_MAX];
 
   shell_check_cmds();
   sched_set_con(con);
   con_printf(con, "moosk: shell, 'help' lists commands\n");
+  unsigned next = 0;
   for (;;) {
     con_printf(con, "moosk:%v> ", task_cwd().arg());
-    size_t n = read_line(con, line, sizeof(line));
-
-    /* ';' separates multiple commands on one line (bootargs use this too) */
-    moosk::strref rest(line, (unsigned)n);
-    for (;;) {
-      unsigned sep = rest.find(';');
-      bool more = sep < rest.size();
-      run_cmd(con, rest.slice(0, sep));
-      if (!more)
-        break;
-      rest = rest.slice(sep + 1);
+    /* start-up lines run before anything the channel delivers; echoing them
+     * here (not through the rx ring) is what makes that order guaranteed */
+    if (next < npre) {
+      con_printf(con, "%v\r\n", pre[next].arg());
+      run_line(con, pre[next++]);
+      continue;
     }
+    size_t n = read_line(con, line, sizeof(line));
+    run_line(con, moosk::strref(line, (unsigned)n));
   }
-}
-
-/* queue one input line on the console as if typed */
-static void push_input_line(struct console *con, moosk::strref line) {
-  /* save/restore, not disable/enable: con_rx_push -> sched_wake_all needs
-   * irqs off, but a caller that already had them off must not get them
-   * re-enabled on return */
-  uint64_t ie = hal::hal_irq_save();
-  hal::hal_irq_disable();
-  for (unsigned i = 0; i < line.size(); i++)
-    con_rx_push(con, line[i]);
-  con_rx_push(con, '\n');
-  hal::hal_irq_restore(ie);
 }
 
 /* kernel task: the boot shell. Plain task created from kmain with
@@ -303,10 +303,14 @@ void shell_boot_task(struct task *t) {
 #endif
   fs_tmpfs_mount("/tmp"); /* in-memory scratch, always present */
   struct console *con = sched_con();
+  /* start-up input lines, run by shell_run_pre before the channel is read */
+  static char ci_line[LINE_MAX];
+  moosk::strref pre[2];
+  unsigned npre = 0;
   moosk::strref bootargs = dtb_bootargs();
   if (!bootargs.empty()) {
     printk("moosk: bootargs: %v\n", bootargs.arg());
-    push_input_line(con, bootargs);
+    pre[npre++] = bootargs;
   }
   moosk::strref ci_wasm = dtb_ci_wasm();
   if (!ci_wasm.empty()) {
@@ -315,20 +319,19 @@ void shell_boot_task(struct task *t) {
     static constexpr moosk::strref CI_PREFIX = "run-wasm ";
     static constexpr moosk::strref CI_SUFFIX = "; poweroff";
     if (CI_PREFIX.size() + ci_wasm.size() + CI_SUFFIX.size() < LINE_MAX) {
-      char line[LINE_MAX];
       unsigned n = 0;
-      memcpy(line, CI_PREFIX.data(), CI_PREFIX.size());
+      memcpy(ci_line, CI_PREFIX.data(), CI_PREFIX.size());
       n = CI_PREFIX.size();
-      memcpy(line + n, ci_wasm.data(), ci_wasm.size());
+      memcpy(ci_line + n, ci_wasm.data(), ci_wasm.size());
       n += ci_wasm.size();
-      memcpy(line + n, CI_SUFFIX.data(), CI_SUFFIX.size());
+      memcpy(ci_line + n, CI_SUFFIX.data(), CI_SUFFIX.size());
       n += CI_SUFFIX.size();
-      push_input_line(con, moosk::strref(line, n));
+      pre[npre++] = moosk::strref(ci_line, n);
     } else {
       pr_warn("moosk: ci-wasm path too long, not auto-run\n");
     }
   }
-  shell_run(con);
+  shell_run_pre(con, pre, npre);
 }
 
 #if MOOSK_CFG_DRIVERS_VSERIAL

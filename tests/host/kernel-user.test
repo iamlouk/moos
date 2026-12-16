@@ -5,11 +5,13 @@
 # __PAGEZERO — so `run` spawns a real EL0 task here instead of refusing.
 # Covers the write/exit path (hello), the mmap + heap path (mm), stack
 # strings and varargs (printf) and a Rust image that SPAWNS a second image
-# (two live slots at two different bases). alloc-rs stays in the qemu leg:
-# it is syscall-bound and a syscall-heavy guest is very slow here yet (see
-# round r18 report, open issue on the per-tick host cost).
+# (two live slots at two different bases). alloc-rs stays in the qemu leg: with
+# the tick path fixed it runs here in ~2 s (`debug off` first, the per-syscall
+# trace costs more than the syscall), but it trips a pre-existing runner abort
+# in the trap-entry prologue (see the r19 boot-flake report) ~1% of runs.
 # No sleeps: `bye` on stdin powers off after the last run; `timeout` only
-# backstops a wedged boot.
+# backstops a wedged boot (it can never pass or fail this test: FileCheck
+# does, and lit here has no per-test timeout of its own).
 # RUN: printf 'run /bin/arm64/tests hello\nrun /bin/arm64/tests mm\nrun /bin/arm64/tests printf\nrun /bin/arm64/hello-rs /bin/arm64/tests hello\nbye\n' | timeout 60 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads > %t.out 2>%t.err; true
 # RUN: %{FileCheck} %s < %t.out
 # CHECK: moosk: shell, 'help' lists commands

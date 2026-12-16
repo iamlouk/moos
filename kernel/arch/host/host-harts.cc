@@ -12,6 +12,7 @@
 #endif
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -34,6 +35,9 @@ static uintptr_t g_entry; /* hart 0 entry (load-delta adjusted) */
 static const void *g_dtb;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER; /* stop / timer / wake */
+/* self-pipe: wakes the stdin thread, which blocks in poll(2) and cannot see
+ * hostbm_stop (a run whose stdin never closes hung here after poweroff) */
+static int g_wake_rd = -1, g_wake_wr = -1;
 
 /* tl_hart lives in host-trap.cc */
 
@@ -41,6 +45,18 @@ static uint64_t now_ns(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* pthread_cond_timedwait takes an ABSOLUTE deadline on the condvar's clock
+ * (CLOCK_REALTIME), while the timer deadlines are CLOCK_MONOTONIC: handing it
+ * `now_ns() + wait` made every wait expire instantly, so the timer thread
+ * busy-spun on g_mu and starved the harts' rearm path. */
+static void deadline_after(uint64_t wait_ns, struct timespec *ts) {
+  struct timespec rt;
+  clock_gettime(CLOCK_REALTIME, &rt);
+  uint64_t nsec = (uint64_t)rt.tv_nsec + wait_ns;
+  ts->tv_sec = rt.tv_sec + (time_t)(nsec / 1000000000ull);
+  ts->tv_nsec = (long)(nsec % 1000000000ull);
 }
 
 /* call into the guest with x0 = arg0 (the kernel never returns) */
@@ -109,6 +125,12 @@ void hostbm_wake_all(void) {
   pthread_mutex_lock(&g_mu);
   pthread_cond_broadcast(&g_cv);
   pthread_mutex_unlock(&g_mu);
+  if (g_wake_wr >= 0) {
+    char b = 1;
+    ssize_t rc =
+        write(g_wake_wr, &b, 1); /* non-blocking: a full pipe is fine */
+    (void)rc;
+  }
   for (unsigned i = 0; i < hostbm_nharts; i++) {
     pthread_mutex_lock(&hostbm_harts[i].mu);
     hostbm_harts[i].stop = true;
@@ -123,8 +145,17 @@ void hostbm_timer_rearm(struct hostbm_hart *h) {
   uint64_t deadline = 0;
   if ((h->cntp_ctl & 1) && h->cntp_tval)
     deadline = now_ns() + h->cntp_tval; /* 1 GHz: ticks == ns */
-  __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
+  /* A disarm needs no wakeup: the timer thread re-scans at the deadline it
+   * already holds, and an unarmed hart has no tick to deliver. */
+  if (!deadline) {
+    __atomic_store_n(&h->timer_deadline_ns, 0, __ATOMIC_RELEASE);
+    return;
+  }
+  /* Publish AND wake under g_mu: a store outside the lock could land after
+   * the timer thread's scan but before its wait, so its wakeup was lost and
+   * the tick slipped by a whole idle period. */
   pthread_mutex_lock(&g_mu);
+  __atomic_store_n(&h->timer_deadline_ns, deadline, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&g_cv); /* wake the timer thread to recompute */
   pthread_mutex_unlock(&g_mu);
 }
@@ -144,10 +175,11 @@ static void *timer_main(void *arg) {
     }
     uint64_t now = now_ns();
     if (!deadline || deadline > now) {
+      /* unconditional waits are woken by hostbm_timer_rearm/hostbm_stop */
+      static constexpr uint64_t IDLE_WAIT_NS = 3600ull * 1000000000ull;
+      uint64_t wait = deadline ? deadline - now : IDLE_WAIT_NS;
       struct timespec ts;
-      uint64_t wait = deadline ? deadline : now + 3600ull * 1000000000ull;
-      ts.tv_sec = (time_t)(wait / 1000000000ull);
-      ts.tv_nsec = (long)(wait % 1000000000ull);
+      deadline_after(wait, &ts);
       pthread_cond_timedwait(&g_cv, &g_mu, &ts);
       continue;
     }
@@ -185,13 +217,16 @@ static void *stdin_main(void *arg) {
    * push bytes into the fifo only (the IRQ fires once the guest arms it and
    * idles, via hostbm_console_rx_push's raise when armed). */
   for (;;) {
-    struct pollfd pfd = {.fd = 0, .events = POLLIN, .revents = 0};
-    int rc = poll(&pfd, 1, hostbm_stop ? 0 : -1);
-    if (rc <= 0) {
-      if (hostbm_stop)
-        break;
-      continue;
+    struct pollfd pfd[2] = {{.fd = 0, .events = POLLIN, .revents = 0},
+                            {.fd = g_wake_rd, .events = POLLIN, .revents = 0}};
+    int rc = poll(pfd, g_wake_rd >= 0 ? 2 : 1, -1);
+    if (rc < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
     }
+    if (rc == 0 || pfd[1].revents)
+      break; /* guest powered off: nothing left to feed */
     char buf[256];
     ssize_t n = read(0, buf, sizeof(buf));
     if (n <= 0)
@@ -232,6 +267,12 @@ int moos_host_bm_boot(uintptr_t entry, const void *dtb, size_t dtb_len,
   }
 
   hostbm_install_handlers();
+  int pipe_fds[2];
+  if (pipe(pipe_fds) == 0) {
+    g_wake_rd = pipe_fds[0];
+    g_wake_wr = pipe_fds[1];
+    (void)fcntl(g_wake_wr, F_SETFL, O_NONBLOCK);
+  }
   sigset_t set;
   hostbm_block_signals(&set);
 

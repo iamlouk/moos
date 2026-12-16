@@ -31,6 +31,11 @@ struct shell_cmd {
 
 /* run an interactive shell on console channel con */
 void shell_run(struct console *con);
+/* run a shell that first executes `npre` kernel-synthesized input lines
+ * (bootargs, ci-wasm): they are read before any byte the channel delivers, so
+ * a first typed/scripted line can never overtake them */
+void shell_run_pre(struct console *con, const moosk::strref *pre,
+                   unsigned npre);
 
 struct task;
 /* Kernel-space shell task entries — plain tasks, created from kmain with
