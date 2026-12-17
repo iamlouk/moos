@@ -1271,6 +1271,20 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
       w->head = prev;
     }
     reschedule();
+    /* TRIPWIRE (permanent): a pred that returns true has either not been
+     * enqueued or been woken, and every wake unlinks. Still being queued
+     * here means a wake path unlinked-and-requeued or the pred ran on a
+     * task that is on a waitq — either way the requeue would splice. */
+    struct waitq *still;
+    {
+      sched_guard g;
+      still = prev->wq;
+    }
+    if (still)
+      panic("sched: %v left a waitq wait still queued on %p (cpu %u, "
+            "caller %p)\n",
+            prev->name->arg(), (void *)still, pc->id,
+            __builtin_return_address(0));
   }
 }
 
@@ -1318,6 +1332,40 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
   return !tc.timed_out;
 }
 
+/* TRIPWIRE (permanent): a spin on a sleep lock in a context that may not
+ * block must stay bounded — the holder can only release if it runs, and a
+ * spinner with irqs off is never preempted, so an over-long spin is a
+ * livelock that burns a hart with no ticks and no output. Reachable only
+ * from the idle task and the pre-first-pick context (sched_may_block), so
+ * anything this long means the holder cannot progress. */
+#define SLEEP_LOCK_SPIN_MAX (1u << 22)
+
+static unsigned waitq_len(struct waitq *w) MOOSK_REQUIRES(sched_lock) {
+  unsigned n = 0;
+  for (struct task *t = w->head; t; t = t->next)
+    n++;
+  return n;
+}
+
+static void spin_tripwire(struct sleep_lock *l, moosk::strref where) {
+  struct task *cur;
+  struct task *own;
+  unsigned queued;
+  {
+    sched_guard g;
+    cur = sched_current();
+    own = l->owner;
+    queued = waitq_len(&l->wq);
+  }
+  panic("%v: unbounded spin on a sleep lock this context may not block on "
+        "(holder %v@%p, spinner %v@%p, is_idle %d, waiters %u, depth %u, cpu "
+        "%u, at %v, caller %p)\n",
+        l->name.arg(), own ? own->name->arg() : moosk::strarg{"none", 4},
+        (void *)own, cur ? cur->name->arg() : moosk::strarg{"none", 4},
+        (void *)cur, cur ? (int)cur->is_idle : -1, queued, l->depth,
+        this_cpu()->id, where.arg(), __builtin_return_address(0));
+}
+
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
  * under sched_lock with irqs off, so the claim and the sleep are one
  * critical section and the holder's clear+wake cannot slip between. The
@@ -1331,6 +1379,30 @@ static bool sleep_lock_acquire(void *ctx) MOOSK_REQUIRES(sched_lock) {
     return false;
   __atomic_store_n(&l->owner, sched_current(), __ATOMIC_RELEASE);
   return true;
+}
+
+/* The waiter's own check that the acquire really happened, not just a wake:
+ * a spurious wake would leave a task believing it holds the lock. */
+static void acquired_tripwire(struct sleep_lock *l, moosk::strref where) {
+  struct task *cur;
+  struct task *own;
+  bool held;
+  struct waitq *on;
+  {
+    sched_guard g;
+    cur = sched_current();
+    own = l->owner;
+    held = l->busy;
+    on = cur ? cur->wq : NULL;
+  }
+  if (held && own == cur && !on)
+    return;
+  panic("%v: woken without the claim (busy %d, owner %v@%p, waiter %v@%p, "
+        "still queued on %p, cpu %u, at %v, caller %p)\n",
+        l->name.arg(), (int)held,
+        own ? own->name->arg() : moosk::strarg{"none", 4}, (void *)own,
+        cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)on,
+        this_cpu()->id, where.arg(), __builtin_return_address(0));
 }
 
 void sleep_lock::lock(moosk::strref where) {
@@ -1369,13 +1441,17 @@ void sleep_lock::lock(moosk::strref where) {
      * short non-blocking sections, so spinning is bounded. Record the
      * owner right after the claim; the window cannot false-fire the
      * tripwires (busy is held, so no other task can pass them). */
-    while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))
-      ;
+    unsigned spins = 0;
+    while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+      if (++spins == SLEEP_LOCK_SPIN_MAX)
+        spin_tripwire(this, where);
+    }
     __atomic_store_n(&owner, cur, __ATOMIC_RELEASE);
     hal::hal_irq_restore(ie);
     return;
   }
   sched_wait_until(&wq, sleep_lock_acquire, this); /* records owner */
+  acquired_tripwire(this, where);
   hal::hal_irq_restore(ie);
 }
 
