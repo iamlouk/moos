@@ -201,8 +201,23 @@ mod lit {
     use std::path::PathBuf;
     use std::process::Command;
 
+    /// `cargo test` does not build the bin, and a stale bin silently tests old
+    /// behaviour, so refresh it before the suite runs.
+    fn build_bin() {
+        let out = Command::new(env!("CARGO"))
+            .args(["build", "--bin", "dhall"])
+            .output()
+            .expect("failed to run cargo build");
+        assert!(
+            out.status.success(),
+            "cargo build --bin dhall failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     #[test]
     fn lit_filecheck_suite() {
+        build_bin();
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let lit_dir = manifest.parent().unwrap().join("tests").join("dhallx");
 
