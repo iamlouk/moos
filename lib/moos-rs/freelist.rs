@@ -459,7 +459,7 @@ mod tests {
             let size = 1 + (rng.next() as usize) % 5000;
             let p = unsafe { a.alloc(layout(size, 16)) };
             assert!(!p.is_null(), "alloc of {} failed", size);
-            assert!((p as usize) % 16 == 0);
+            assert!((p as usize).is_multiple_of(16));
             unsafe { ptr::write_bytes(p, 0xAB, size) };
             // live ranges must stay disjoint (no overlap corruption)
             for &(q, qs) in &live {
@@ -469,7 +469,7 @@ mod tests {
                 );
             }
             live.push((p, size));
-            if live.len() > 25 && rng.next() % 2 == 0 {
+            if live.len() > 25 && rng.next().is_multiple_of(2) {
                 let i = (rng.next() as usize) % live.len();
                 let (q, qs) = live.swap_remove(i);
                 assert!(unsafe { ptr::read_volatile(q as *const u8) } == 0xAB);
@@ -523,7 +523,7 @@ mod tests {
             let l = layout(size, align);
             let p = unsafe { a.alloc(l) };
             assert!(!p.is_null(), "alloc({}, {}) failed", size, align);
-            assert!((p as usize) % align == 0, "align {} not honored", align);
+            assert!((p as usize).is_multiple_of(align), "align {} not honored", align);
             assert_eq!(a.chunk_count(), 1);
             unsafe {
                 ptr::write_bytes(p, 0x5A, size);
@@ -544,7 +544,7 @@ mod tests {
         let a = FreeList::new(TEST_BACKEND);
         let p = unsafe { a.alloc(layout(100, 4096)) };
         assert!(!p.is_null());
-        assert!((p as usize) % 4096 == 0, "4096-alignment not honored");
+        assert!((p as usize).is_multiple_of(4096), "4096-alignment not honored");
         unsafe {
             ptr::write_bytes(p, 1, 100);
             a.dealloc(p, layout(100, 4096));
