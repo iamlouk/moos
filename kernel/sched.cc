@@ -1272,8 +1272,13 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
       /* a fresh enqueue is untimed; a pred that wants a timeout re-arms
        * wake_tick itself (futex with timeout, see sched_futex_wait) */
       prev->wake_tick = 0;
-      if (pred(ctx))
+      if (pred(ctx)) {
+        /* a wait that completes without blocking is progress: a task that
+         * serves input without ever parking (a console flood) is not a
+         * stalled leaf spinner, see the stall watchdog */
+        prev->run_ticks = 0;
         return; /* irqs still off */
+      }
       /* commit: check + enqueue are ONE critical section, so a waker
        * on another hart cannot slip between them (it wakes only what
        * is already on the list). */
