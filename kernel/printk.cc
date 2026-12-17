@@ -83,29 +83,30 @@ void vprintf_out(printk_emit_fn out, void *oarg, const char *fmt, va_list ap) {
   moosk_vprintf(out, oarg, fmt, ap);
 }
 
-/* The tx lock is taken CONDITIONALLY (never from IRQ context — an ISR
- * cannot sleep; the tx-region tripwire in console.cc is the runtime
- * backstop for that path), which -Wthread-safety cannot express, so
- * this entry is excluded from the analysis. */
+/* The tx lock is taken only where the caller may take it: whatever
+ * -Wthread-safety cannot express here (the context test below) leaves this
+ * entry out of the analysis. */
 void printk(const char *fmt, ...) MOOSK_NO_TSA;
 void printk(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   struct console *con = console_boot();
-  /* Take the tx lock in ANY non-IRQ context, including the pre-scheduler
-   * boot context (single-threaded there, and sleep_lock handles !started
-   * directly) — only IRQ context must defer. Deferring boot-context lines
-   * overflowed the small defer ring and silently dropped boot banner
-   * lines (boot.test checks them). */
-  bool lock = !trap_in_irq();
-  if (lock) {
+  /* Take the tx lock in every context that may WAIT for it: task context
+   * (including inside a syscall trap), the pre-scheduler boot context
+   * (single-threaded, takes the flag directly) and a hart before its first
+   * pick (its holder is always a task on another cpu). An ISR and the
+   * per-cpu idle task may not, so they hand the line to the deferred ring:
+   * they would spin on the console lock with irqs off, and the holder — a
+   * task the scheduler descheduled mid-region — could never run again (that
+   * livelock burnt a hart under 4-way console flood). */
+  bool may_wait = !trap_in_irq() && !sched_current_is_idle();
+  if (may_wait) {
     moosk::guard<sleep_lock> g(&con->tx);
     defer_drain(con); /* flush IRQ-context lines before our own */
     moosk_vprintf(con_emit, NULL, fmt, ap);
   } else {
-    /* IRQ context: cannot sleep on the tx lock; defer to the next
-     * task-context printk so the line doesn't interleave with a
-     * locked emitter on another hart */
+    /* cannot sleep here: defer to the next task-context printk so the line
+     * doesn't interleave with a locked emitter on another hart */
     defer_push(fmt, ap);
   }
   va_end(ap);

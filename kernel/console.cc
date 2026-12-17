@@ -105,6 +105,19 @@ void con_puts(struct console *c, moosk::strref s) {
  * plain flag read/write lets two printers interleave on the uart.
  * The lock itself — claim + owner recording + tripwires — is the shared
  * sleep_lock (sched.hh). */
+bool con_puts_if_free(struct console *c, moosk::strref s) MOOSK_NO_TSA;
+bool con_puts_if_free(struct console *c, moosk::strref s) {
+  /* try/unlock is invisible to -Wthread-safety (try_lock is unannotated,
+   * like spinlock's), hence MOOSK_NO_TSA above */
+  if (!c->tx.try_lock("con_puts_if_free"))
+    return false;
+  tx_region_check(c, &s, s, __builtin_return_address(0));
+  if (c->ops)
+    c->ops->puts(c->base, s);
+  c->tx.unlock("con_puts_if_free");
+  return true;
+}
+
 int con_getc_nb(struct console *c) { return c->ops ? c->ops->getc_nb() : -1; }
 
 bool con_rx_pending(struct console *c) {

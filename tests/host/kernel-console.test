@@ -24,3 +24,19 @@
 #
 # The same listing through the emulated virtio-9p device (--9p) is covered by
 # kernel-9p.test; this file is the default hostfs backend.
+
+# The console-lock livelock: `config sched.stall_ms 1` makes the stall watchdog
+# fire during the flood, so the idle task prints a scheduler dump while the
+# shell holds the console tx sleep lock — held by a task the scheduler
+# descheduled mid-line. The idle task may not block (a waitq-woken idle can
+# migrate to another hart), so it must print WITHOUT waiting for that lock; it
+# used to spin on it with irqs off, and then neither the holder nor a tick
+# could ever run again (4 of 4 such runs livelocked: a full core burnt, output
+# frozen mid-line, no panic, no stderr). Every echoed line must still come back
+# whole, and the dump must still be emitted as one unbroken print region.
+# RUN: sh -c 'printf "config sched.stall_ms 1\n" > %t.stall.in; yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -300 >> %t.stall.in; printf "ls /\nbye\n" >> %t.stall.in; timeout 120 %{moos-host} --kernel %S/../../build/aarch64-qemu/moosk --share %S/../fixture --cpus 1 --no-threads < %t.stall.in > %t.stall.out 2>%t.stall.err || exit 1; test "$(grep -cE "^moosk: unknown command .x{40}.$" %t.stall.out)" = 300 || exit 1; test "$(grep -c "^sched-dump: cpu 0: current idle0$" %t.stall.out)" -gt 0 || exit 1; test "$(grep -c "PANIC" %t.stall.out)" = 0 || exit 1; test "$(grep -c "moosk: bye" %t.stall.out)" = 1 || exit 1'
+# RUN: %{FileCheck} %s --check-prefix=STALL < %t.stall.out
+# STALL: moosk: shell, 'help' lists commands
+# STALL-DAG: {{^}}sched-dump: cpu 0: current idle0{{$}}
+# STALL-DAG: {{^}}sched-dump: task shell: {{.*}}{{$}}
+# STALL: moosk: bye

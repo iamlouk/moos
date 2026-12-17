@@ -71,10 +71,13 @@ struct waitq {
  * never a window where the lock is held but the owner is stale.
  * Permanent tripwires: recursive acquire and unlock-by-non-owner panic
  * instead of deadlocking or clearing the flag under the holder's feet.
- * Contexts that must never block on a waitq (idle, boot-in-sched: see
- * sched_may_block) spin on the flag instead — it is only held for short
- * non-blocking sections there. The pre-scheduler boot context is
- * single-threaded and takes the flag directly (owner stays NULL). */
+ * A task waits on the waitq. The idle task must never wait (see
+ * sched_may_block) and uses try_lock instead, retrying later: a
+ * descheduled holder it shares its cpu with can only run once the idle
+ * task stops spinning. A hart before its first pick may spin (bounded,
+ * named panic), because its holder is always a task on another cpu; the
+ * pre-scheduler boot context is single-threaded and takes the flag
+ * directly (owner stays NULL). */
 struct MOOSK_LOCKABLE sleep_lock {
   struct waitq wq;           /* blocked acquirers */
   bool busy = false;         /* held */
@@ -88,6 +91,8 @@ struct MOOSK_LOCKABLE sleep_lock {
    * lock()/unlock(); explicit call sites still pass their call-site tag. */
   void lock(moosk::strref where = "guard") MOOSK_ACQUIRE() MOOSK_MAY_BLOCK;
   void unlock(moosk::strref where = "guard") MOOSK_RELEASE();
+  /* never blocks; like a spinlock's, deliberately unannotated */
+  bool try_lock(moosk::strref where = "try") MOOSK_NO_BLOCK;
 };
 
 enum tstate {
@@ -285,6 +290,9 @@ void sched_trap_end(void);
  * (boot/secondary bring-up) or the per-cpu idle task. Callers spin on
  * their flag instead (e.g. sleep_lock). */
 bool sched_may_block(void);
+/* true when this cpu is running its idle task (the one context that may
+ * never wait for a lock, see sched_may_block) */
+bool sched_current_is_idle(void);
 
 /* Big kernel lock (SMP stopgap): while >1 cpu is online, only ONE hart
  * may execute kernel code; the others must be in user mode or idling

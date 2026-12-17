@@ -1103,9 +1103,9 @@ static void sched_snapshot(struct sched_snap *s) {
 /* Stall watchdog: a cpu whose current task stays the SAME non-idle RUNNING
  * task for `sched.stall_ms` in a row is spinning in a leaf with no stack frames
  * to unwind — the failure mode a stack scan cannot see. The dump is DEFERRED
- * to an idle task: pr_err takes the console tx lock, which an ISR must not
- * take (it can sleep), and printing from the tick interleaved lines across
- * harts (the snake-arm64 flake). */
+ * to the idle task: the tick must not print (printing takes the console tx
+ * lock, which an ISR must not take, and it interleaved lines across harts —
+ * the snake-arm64 flake). */
 static bool dump_pending; /* dump ready to print */
 
 /* stall threshold in ticks, from the sched.stall_ms runtime knob */
@@ -1118,9 +1118,11 @@ static uint32_t stall_ticks(void) {
 static moosk::strref state_name(enum tstate s);
 
 #if MOOSK_DEBUG
-/* full scheduler state, for the stall watchdog. Task context only (it
- * prints, and printing takes the console tx lock). */
-static void sched_dump_state(void) {
+/* full scheduler state, for the stall watchdog. Called from the idle task,
+ * which must never WAIT for the console tx lock (it cannot block, see
+ * sched_may_block): a busy console leaves the dump pending and the next idle
+ * pass retries. Returns true when the dump was emitted. */
+static bool sched_dump_state(void) {
   struct sched_snap s;
   sched_snapshot(&s);
   /* ONE print region: a dump emitted as many pr_err calls lets another
@@ -1133,7 +1135,7 @@ static void sched_dump_state(void) {
     if (n < sizeof(buf))                                                       \
       n += (size_t)moosk_snprintf(buf + n, sizeof(buf) - n, __VA_ARGS__);      \
   } while (0)
-  DUMP("sched-dump: ready:");
+  DUMP("E: sched-dump: ready:");
   for (unsigned i = 0; i < s.nready; i++)
     DUMP(" %v", snap_arg(s.ready[i]));
   DUMP("\n");
@@ -1145,8 +1147,10 @@ static void sched_dump_state(void) {
          state_name((enum tstate)s.tasks[i].state).arg(), s.tasks[i].wq,
          s.tasks[i].saved, s.tasks[i].bkl);
 #undef DUMP
-  buf[sizeof(buf) - 1] = 0;
-  pr_err("%s", buf);
+  if (n >= sizeof(buf))
+    n = sizeof(buf) - 1; /* dropped: the buffer is a diagnostic, not a log */
+  /* never waits for the console: a busy one re-arms the flag */
+  return con_puts_if_free(console_boot(), moosk::strref(buf, (unsigned)n));
 }
 #endif
 
@@ -1155,9 +1159,11 @@ static void idle(struct task *t) {
   for (;;) {
 #if MOOSK_DEBUG
     /* deferred stall dump (see sched.stall_ms): an idle task is the only
-     * context that can print it without sleeping in an ISR */
-    if (__atomic_exchange_n(&dump_pending, false, __ATOMIC_ACQ_REL))
-      sched_dump_state();
+     * context that can print it without sleeping in an ISR, and it must not
+     * wait for the console, so a failed try re-arms the flag */
+    if (__atomic_exchange_n(&dump_pending, false, __ATOMIC_ACQ_REL) &&
+        !sched_dump_state())
+      __atomic_store_n(&dump_pending, true, __ATOMIC_RELEASE);
 #endif
     /* reaping happens in sched_yield/sched_tick (irqs off): reaping
      * here with irqs on would race the tick's own reap_dead */
@@ -1223,10 +1229,23 @@ void sched_run(void) {
  * the idle task. An idle that blocked would be woken onto the SHARED
  * ready list and could then run on another cpu — two harts in one
  * task (this exact bug corrupted task stacks under -smp 4). Such
- * callers must spin on their flag instead (see sleep_lock). */
+ * callers must spin on their flag instead (see sleep_lock).
+ *
+ * The two cases are NOT alike: a hart before its first pick always has
+ * its lock holder on another cpu, so spinning on it makes progress,
+ * while the idle task can share its cpu with a descheduled holder that
+ * only a timer tick — masked by the spin — could run. Anything that
+ * would WAIT on behalf of the idle task must use a non-blocking try
+ * instead (see sched_current_is_idle and sleep_lock::try_lock). */
 bool sched_may_block(void) {
   struct task *cur = this_cpu()->current;
   return cur && cur != this_cpu()->idle;
+}
+
+bool sched_current_is_idle(void) {
+  const per_cpu *pc = this_cpu();
+  /* before sched_init both are NULL, and that is NOT the idle task */
+  return pc->idle && pc->current == pc->idle;
 }
 
 void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
@@ -1253,8 +1272,13 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
       /* a fresh enqueue is untimed; a pred that wants a timeout re-arms
        * wake_tick itself (futex with timeout, see sched_futex_wait) */
       prev->wake_tick = 0;
-      if (pred(ctx))
+      if (pred(ctx)) {
+        /* a wait that completes without blocking is progress: a task that
+         * serves input without ever parking (a console flood) is not a
+         * stalled leaf spinner, see the stall watchdog */
+        prev->run_ticks = 0;
         return; /* irqs still off */
+      }
       /* commit: check + enqueue are ONE critical section, so a waker
        * on another hart cannot slip between them (it wakes only what
        * is already on the list). */
@@ -1271,6 +1295,20 @@ void sched_wait_until(struct waitq *w, bool (*pred)(void *ctx), void *ctx) {
       w->head = prev;
     }
     reschedule();
+    /* TRIPWIRE (permanent): a pred that returns true has either not been
+     * enqueued or been woken, and every wake unlinks. Still being queued
+     * here means a wake path unlinked-and-requeued or the pred ran on a
+     * task that is on a waitq — either way the requeue would splice. */
+    struct waitq *still;
+    {
+      sched_guard g;
+      still = prev->wq;
+    }
+    if (still)
+      panic("sched: %v left a waitq wait still queued on %p (cpu %u, "
+            "caller %p)\n",
+            prev->name->arg(), (void *)still, pc->id,
+            __builtin_return_address(0));
   }
 }
 
@@ -1318,6 +1356,40 @@ bool sched_wait_until_timeout(struct waitq *w, bool (*pred)(void *ctx),
   return !tc.timed_out;
 }
 
+/* TRIPWIRE (permanent): a spin on a sleep lock in a context that may not
+ * block must stay bounded — the holder can only release if it runs, and a
+ * spinner with irqs off is never preempted, so an over-long spin is a
+ * livelock that burns a hart with no ticks and no output. Reachable only
+ * from the idle task and the pre-first-pick context (sched_may_block), so
+ * anything this long means the holder cannot progress. */
+#define SLEEP_LOCK_SPIN_MAX (1u << 22)
+
+static unsigned waitq_len(struct waitq *w) MOOSK_REQUIRES(sched_lock) {
+  unsigned n = 0;
+  for (struct task *t = w->head; t; t = t->next)
+    n++;
+  return n;
+}
+
+static void spin_tripwire(struct sleep_lock *l, moosk::strref where) {
+  struct task *cur;
+  struct task *own;
+  unsigned queued;
+  {
+    sched_guard g;
+    cur = sched_current();
+    own = l->owner;
+    queued = waitq_len(&l->wq);
+  }
+  panic("%v: unbounded spin on a sleep lock this context may not block on "
+        "(holder %v@%p, spinner %v@%p, is_idle %d, waiters %u, depth %u, cpu "
+        "%u, at %v, caller %p)\n",
+        l->name.arg(), own ? own->name->arg() : moosk::strarg{"none", 4},
+        (void *)own, cur ? cur->name->arg() : moosk::strarg{"none", 4},
+        (void *)cur, cur ? (int)cur->is_idle : -1, queued, l->depth,
+        this_cpu()->id, where.arg(), __builtin_return_address(0));
+}
+
 /* pred for sleep_lock::lock: try to take the claim (side effect!) — runs
  * under sched_lock with irqs off, so the claim and the sleep are one
  * critical section and the holder's clear+wake cannot slip between. The
@@ -1331,6 +1403,30 @@ static bool sleep_lock_acquire(void *ctx) MOOSK_REQUIRES(sched_lock) {
     return false;
   __atomic_store_n(&l->owner, sched_current(), __ATOMIC_RELEASE);
   return true;
+}
+
+/* The waiter's own check that the acquire really happened, not just a wake:
+ * a spurious wake would leave a task believing it holds the lock. */
+static void acquired_tripwire(struct sleep_lock *l, moosk::strref where) {
+  struct task *cur;
+  struct task *own;
+  bool held;
+  struct waitq *on;
+  {
+    sched_guard g;
+    cur = sched_current();
+    own = l->owner;
+    held = l->busy;
+    on = cur ? cur->wq : NULL;
+  }
+  if (held && own == cur && !on)
+    return;
+  panic("%v: woken without the claim (busy %d, owner %v@%p, waiter %v@%p, "
+        "still queued on %p, cpu %u, at %v, caller %p)\n",
+        l->name.arg(), (int)held,
+        own ? own->name->arg() : moosk::strarg{"none", 4}, (void *)own,
+        cur ? cur->name->arg() : moosk::strarg{"none", 4}, (void *)on,
+        this_cpu()->id, where.arg(), __builtin_return_address(0));
 }
 
 void sleep_lock::lock(moosk::strref where) {
@@ -1369,14 +1465,42 @@ void sleep_lock::lock(moosk::strref where) {
      * short non-blocking sections, so spinning is bounded. Record the
      * owner right after the claim; the window cannot false-fire the
      * tripwires (busy is held, so no other task can pass them). */
-    while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))
-      ;
+    unsigned spins = 0;
+    while (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+      if (++spins == SLEEP_LOCK_SPIN_MAX)
+        spin_tripwire(this, where);
+    }
     __atomic_store_n(&owner, cur, __ATOMIC_RELEASE);
     hal::hal_irq_restore(ie);
     return;
   }
   sched_wait_until(&wq, sleep_lock_acquire, this); /* records owner */
+  acquired_tripwire(this, where);
   hal::hal_irq_restore(ie);
+}
+
+bool sleep_lock::try_lock(moosk::strref where) {
+  /* Non-blocking claim for contexts that may not wait (sched_may_block):
+   * such a context retries later instead of burning the hart on a lock a
+   * descheduled task holds. Same owner recording as lock(), so a
+   * successful try_lock leaves exactly the state lock() would. */
+  uint64_t ie = hal::hal_irq_save();
+  sched_check_current(where);
+  struct task *cur = sched_current();
+  struct task *prev = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+  if (prev && prev == cur) {
+    hal::hal_irq_restore(ie);
+    panic("%v: recursive try_lock (task %v, cpu %u, at %v)\n", name.arg(),
+          prev->name->arg(), this_cpu()->id, where.arg());
+  }
+  bool got = !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE);
+  if (got) {
+    if (started) /* boot ctx keeps the owner NULL, see lock() */
+      __atomic_store_n(&owner, cur, __ATOMIC_RELEASE);
+    depth++;
+  }
+  hal::hal_irq_restore(ie);
+  return got;
 }
 
 void sleep_lock::unlock(moosk::strref where) {

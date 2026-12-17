@@ -70,6 +70,10 @@ unsigned con_rx_drops(struct console *c) MOOSK_NO_BLOCK;
  * The region is ONE call: a logical line or block emitted as several
  * con_putc/con_puts/sh_printf calls is NOT atomic, so anything that
  * prints a multi-part line must format it first and emit it once. */
+/* Emit one block only if the tx region is free, never waiting for it: for
+ * contexts that may not block (see sched_may_block), which retry later.
+ * Returns false when another task holds the console. */
+bool con_puts_if_free(struct console *c, moosk::strref s);
 /* irq entry for channel c's device: drain + wake readers (never blocks) */
 void console_rx_isr_con(struct console *c) MOOSK_NO_BLOCK;
 /* inject one input byte into channel c (rx_push op) + wake readers */
